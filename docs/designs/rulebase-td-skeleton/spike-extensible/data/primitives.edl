@@ -1,0 +1,20 @@
+# Primitive registry: one record per ISA op.  builder and typerule name a
+# strategy from the closed framework tables; op_template renders the emitted op
+# name from attributes.  Adding a record here is the only registration step.
+prim Pset builder=mask results=1 op_template=pto.pset_b{bits} typerule=mask_bits
+  attr bits int required
+
+prim Vcvt builder=value results=1 op=pto.vcvt typerule=result_slot
+  operand input value
+  operand mask  mask
+  attr part str default=
+  attr rnd  str default=
+  attr sat  str default=
+
+prim Vor builder=value results=1 op=pto.vor typerule=result_slot
+  operand lhs  value
+  operand rhs  value
+  operand mask mask
+
+prim Vbitcast builder=bitcast results=1 op=pto.vbitcast typerule=same_as_src
+  operand input value

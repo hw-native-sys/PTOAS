@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: not pto-test-opt %s -split-input-file -vmi-to-vpto 2>&1 | FileCheck %s
+
+module {
+  func.func @invalid_selection(%value: !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
+                               %dst: !pto.ptr<f32, ub>) {
+    %zero = arith.constant 0 : index
+    %stride = arith.constant 64 : index
+    pto.vmi.group_store %value, %dst[%zero], %stride
+        {num_groups = 2 : i64, pto.vmipat.selected = "missing_pattern"}
+        : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    return
+  }
+}
+// CHECK: selected VMIPAT implementation no longer matches the concrete signature
+
+// -----
+
+module {
+  func.func @non_string_selection(%value: !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
+                                 %dst: !pto.ptr<f32, ub>) {
+    %zero = arith.constant 0 : index
+    %stride = arith.constant 64 : index
+    pto.vmi.group_store %value, %dst[%zero], %stride
+        {num_groups = 2 : i64, pto.vmipat.selected = 42 : i64}
+        : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    return
+  }
+}
+// CHECK: invalid VMIPAT selected implementation attribute
+
+// -----
+
+// This ID exists, but stride 65 violates its aligned-row requirement.
+// A stream implementation could match; it must not silently replace a stale
+// solver decision, including when legacy fallback is otherwise enabled.
+module {
+  func.func @stale_alignment_selection(%value: !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
+                                      %dst: !pto.ptr<f32, ub>) {
+    %zero = arith.constant 0 : index
+    %stride = arith.constant 65 : index
+    pto.vmi.group_store %value, %dst[%zero], %stride
+        {num_groups = 2 : i64,
+         pto.vmipat.selected = "gstore_f32_c128_g2_aligned_full_128"}
+        : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    return
+  }
+}
+// CHECK: selected VMIPAT implementation no longer matches the concrete signature

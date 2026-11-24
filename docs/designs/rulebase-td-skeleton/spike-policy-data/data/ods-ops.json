@@ -1,0 +1,162 @@
+{
+ "pto.plt_b16": {
+  "attributes": [],
+  "op": "pto.plt_b16",
+  "operands": [
+   {
+    "name": "scalar",
+    "type": "I32"
+   }
+  ],
+  "record": "PTO_PltB16Op",
+  "results": [
+   "mask",
+   "scalar_out"
+  ]
+ },
+ "pto.plt_b32": {
+  "attributes": [],
+  "op": "pto.plt_b32",
+  "operands": [
+   {
+    "name": "scalar",
+    "type": "I32"
+   }
+  ],
+  "record": "PTO_PltB32Op",
+  "results": [
+   "mask",
+   "scalar_out"
+  ]
+ },
+ "pto.plt_b8": {
+  "attributes": [],
+  "op": "pto.plt_b8",
+  "operands": [
+   {
+    "name": "scalar",
+    "type": "I32"
+   }
+  ],
+  "record": "PTO_PltB8Op",
+  "results": [
+   "mask",
+   "scalar_out"
+  ]
+ },
+ "pto.pset_b16": {
+  "attributes": [
+   {
+    "name": "pattern",
+    "optional": false,
+    "type": "StrAttr"
+   }
+  ],
+  "op": "pto.pset_b16",
+  "operands": [],
+  "record": "PTO_PsetB16Op",
+  "results": [
+   "result"
+  ]
+ },
+ "pto.pset_b32": {
+  "attributes": [
+   {
+    "name": "pattern",
+    "optional": false,
+    "type": "StrAttr"
+   }
+  ],
+  "op": "pto.pset_b32",
+  "operands": [],
+  "record": "PTO_PsetB32Op",
+  "results": [
+   "result"
+  ]
+ },
+ "pto.pset_b8": {
+  "attributes": [
+   {
+    "name": "pattern",
+    "optional": false,
+    "type": "StrAttr"
+   }
+  ],
+  "op": "pto.pset_b8",
+  "operands": [],
+  "record": "PTO_PsetB8Op",
+  "results": [
+   "result"
+  ]
+ },
+ "pto.vbitcast": {
+  "attributes": [],
+  "op": "pto.vbitcast",
+  "operands": [
+   {
+    "name": "input",
+    "type": "PTO_VectorType"
+   }
+  ],
+  "record": "PTO_VbitcastOp",
+  "results": [
+   "result"
+  ]
+ },
+ "pto.vcvt": {
+  "attributes": [
+   {
+    "name": "rnd",
+    "optional": true,
+    "type": "StrAttr"
+   },
+   {
+    "name": "sat",
+    "optional": true,
+    "type": "StrAttr"
+   },
+   {
+    "name": "part",
+    "optional": true,
+    "type": "StrAttr"
+   }
+  ],
+  "op": "pto.vcvt",
+  "operands": [
+   {
+    "name": "input",
+    "type": "PTO_VectorType"
+   },
+   {
+    "name": "mask",
+    "type": "PTO_MaskTypeConstraint"
+   }
+  ],
+  "record": "PTO_VcvtOp",
+  "results": [
+   "result"
+  ]
+ },
+ "pto.vor": {
+  "attributes": [],
+  "op": "pto.vor",
+  "operands": [
+   {
+    "name": "lhs",
+    "type": "PTO_VectorType"
+   },
+   {
+    "name": "rhs",
+    "type": "PTO_VectorType"
+   },
+   {
+    "name": "mask",
+    "type": "PTO_MaskTypeConstraint"
+   }
+  ],
+  "record": "PTO_VorOp",
+  "results": [
+   "result"
+  ]
+ }
+}

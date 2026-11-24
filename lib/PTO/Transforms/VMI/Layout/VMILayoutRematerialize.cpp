@@ -1,21 +1,26 @@
 // Copyright (c) 2026 Huawei Technologies Co., Ltd.
-// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
-// CANN Open Software License Agreement Version 2.0 (the "License").
-// Please refer to the License for details. You may not use this file except in compliance with the License.
-// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
-// See LICENSE in the root of the software repository for the full text of the License.
+// This program is free software, you can redistribute it and/or modify it under
+// the terms and conditions of CANN Open Software License Agreement Version 2.0
+// (the "License"). Please refer to the License for details. You may not use
+// this file except in compliance with the License. THIS SOFTWARE IS PROVIDED ON
+// AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS
+// FOR A PARTICULAR PURPOSE. See LICENSE in the root of the software repository
+// for the full text of the License.
 
 //===- VMILayoutRematerialize.cpp - Rematerialize VMI producers ----------===//
 //===----------------------------------------------------------------------===//
 
-#include "PTO/Support/CodeConstants.h"
 #include "PTO/IR/PTO.h"
 #include "PTO/IR/PTOTypeUtils.h"
 #include "PTO/IR/VMIUtils.h"
+#include "PTO/Support/CodeConstants.h"
 #include "PTO/Transforms/Passes.h"
+#include "PTO/Transforms/VMILayoutConflictSolver.h"
+#include "PTO/Transforms/VMILayoutCostModel.h"
 #include "PTO/Transforms/VMILayoutSupport.h"
-#include "VMI/VMIMaskRematerialization.h"
+#include "PTO/Transforms/VMIPATPatterns.h"
+#include "../VMIMaskRematerialization.h"
 
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -67,30 +72,32 @@ rematerializeWidenExt(ExtOp op, VMIVRegType resultType, Location loc,
   // one.  Keep it where it was produced and let the caller materialize the
   // layout instead.
   if (op.getMask()) {
-      return std::nullopt;
-  }
-
-  VMILayoutSupport supports;
-  FailureOr<VMILayoutAttr> sourceLayout =
-      supports.getWidenSourceLayoutForResultLayout(sourceType, resultType,
-                                                   resultType.getLayoutAttr());
-  if (failed(sourceLayout)) {
     return std::nullopt;
   }
 
+  VMILayoutSupport supports;
+  FailureOr<SmallVector<VMICastLayoutFact, mlir::pto::kValue4>> facts =
+      supports.getGeneratedCastLayoutFacts(
+          op.getOperation(), sourceType, resultType, VMICastLayoutPort::Result,
+          resultType.getLayoutAttr());
+  // The query deduplicates implementations with the same layout pair.  Only
+  // a unique source relation is safe to choose here; competing relations are
+  // the layout planner's decision, not a catalog-order rematerialization.
+  if (failed(facts) || facts->size() != 1) {
+    return std::nullopt;
+  }
   auto rematSourceType =
       VMIVRegType::get(sourceType.getContext(), sourceType.getElementCount(),
-                       sourceType.getElementType(), *sourceLayout);
+                       sourceType.getElementType(), facts->front().sourceLayout);
   if (sourceType != rematSourceType) {
     if (failed(supports.getEnsureLayoutFact(sourceType, rematSourceType))) {
       return std::nullopt;
     }
-
-    FailureOr<int64_t> sourceArity = getVMIPhysicalArity(sourceType);
-    FailureOr<int64_t> rematSourceArity =
-        getVMIPhysicalArity(rematSourceType);
-    if (failed(sourceArity) || failed(rematSourceArity) ||
-        *rematSourceArity > *sourceArity) {
+    auto sourceArity = getVMIPhysicalArity(sourceType);
+    auto rematSourceArity = getVMIPhysicalArity(rematSourceType);
+    bool increasesArity = failed(sourceArity) || failed(rematSourceArity) ||
+                          *rematSourceArity > *sourceArity;
+    if (increasesArity) {
       return std::nullopt;
     }
   }
@@ -142,6 +149,10 @@ static std::optional<Value> rematerializeElementwiseOp(Operation *op,
   state.addOperands(operands);
   state.addTypes(resultType);
   state.addAttributes(op->getAttrs());
+  // The clone has a new concrete layout signature. A selection recorded for
+  // the original signature must not constrain its lowering; the generated
+  // matcher will select a valid implementation for the clone's new ports.
+  state.attributes.erase(kVMIPATSelectionAttr);
   return builder.create(state)->getResult(0);
 }
 
@@ -170,9 +181,9 @@ static std::optional<Value> rematerializeDataProducer(Value value,
     }
   }
 
-    if (isVMIUnspecifiedValue(value.getDefiningOp())) {
-        return builder.create<PTOUnspecifiedValueOp>(loc, resultType).getResult();
-    }
+  if (isVMIUnspecifiedValue(value.getDefiningOp())) {
+    return builder.create<PTOUnspecifiedValueOp>(loc, resultType).getResult();
+  }
 
   if (auto constant = value.getDefiningOp<VMIConstantOp>()) {
     auto denseAttr = dyn_cast<DenseElementsAttr>(constant.getValue());
@@ -208,13 +219,15 @@ static std::optional<Value> rematerializeDataProducer(Value value,
   return std::nullopt;
 }
 
-static std::optional<Value> rematerializeMaskProducer(
-    Value value, VMIMaskType resultType, Location loc, OpBuilder& builder)
-{
-    if (!hasConcreteLayout(resultType)) {
-        return std::nullopt;
-    }
-    return mask_rematerialization::rematerializeMaskProducer(value, resultType, loc, builder);
+static std::optional<Value> rematerializeMaskProducer(Value value,
+                                                      VMIMaskType resultType,
+                                                      Location loc,
+                                                      OpBuilder &builder) {
+  if (!hasConcreteLayout(resultType)) {
+    return std::nullopt;
+  }
+  return mask_rematerialization::rematerializeMaskProducer(value, resultType,
+                                                           loc, builder);
 }
 
 static bool tryReplaceDataEnsure(VMIEnsureLayoutOp ensure) {
@@ -235,13 +248,86 @@ static bool tryReplaceDataEnsure(VMIEnsureLayoutOp ensure) {
   return true;
 }
 
+// Keep this field list in sync with VMILayoutScopeCost.
+static VMILayoutScopeCost addLayoutScopeCosts(const VMILayoutScopeCost &lhs,
+                                              const VMILayoutScopeCost &rhs) {
+  VMILayoutScopeCost sum;
+  sum.total = lhs.total + rhs.total;
+  sum.instructionTotal = lhs.instructionTotal + rhs.instructionTotal;
+  sum.rearrangements = lhs.rearrangements + rhs.rearrangements;
+  sum.merges = lhs.merges + rhs.merges;
+  sum.memoryReads = lhs.memoryReads + rhs.memoryReads;
+  sum.memoryWrites = lhs.memoryWrites + rhs.memoryWrites;
+  sum.memorySetups = lhs.memorySetups + rhs.memorySetups;
+  sum.semantics = lhs.semantics + rhs.semantics;
+  sum.layoutRearrangements =
+      lhs.layoutRearrangements + rhs.layoutRearrangements;
+  sum.predicateSetups = lhs.predicateSetups + rhs.predicateSetups;
+  sum.deinterleaves = lhs.deinterleaves + rhs.deinterleaves;
+  sum.unpacks = lhs.unpacks + rhs.unpacks;
+  sum.packs = lhs.packs + rhs.packs;
+  sum.interleaves = lhs.interleaves + rhs.interleaves;
+  return sum;
+}
+
+static std::optional<VMILayoutScopeCost>
+priceGeneratedPattern(const VMIPATPattern *pattern, Operation *root) {
+  if (!pattern) {
+    return std::nullopt;
+  }
+  FailureOr<VMILayoutScopeCost> cost = getVMIPATFragmentCost(*pattern, root->getContext(), root);
+  if (failed(cost)) {
+    return std::nullopt;
+  }
+  return *cost;
+}
+
+// Resolve the graph the lowering will actually emit for \p op.  Layout
+// assignment records the selected implementation on the operation, so the
+// rematerialization cost gate must price that graph instead of assuming the
+// cheapest relation.  A stale or disabled selection has no usable lowering:
+// return null so the rewrite declines rather than pricing a different graph.
+static const VMIPATPattern *
+resolveEmittedPattern(Operation *op, const VMIPATPattern *fallback) {
+  if (!op) {
+    return fallback;
+  }
+  if (!op->hasAttr(kVMIPATSelectionAttr)) {
+    return fallback;
+  }
+  auto selected = op->getAttrOfType<StringAttr>(kVMIPATSelectionAttr);
+  if (!selected) {
+    return nullptr;
+  }
+  const VMIPATPattern *pattern = findVMIPATPattern(selected.getValue());
+  if (!pattern || !matchesVMIPATPattern(op, *pattern)) {
+    return nullptr;
+  }
+  return pattern;
+}
+
+static std::optional<VMILayoutScopeCost>
+priceEnsureLayout(VMILayoutSupport &supports, Operation *ensureOp,
+                  VMIVRegType sourceType, VMIVRegType resultType) {
+  FailureOr<VMIEnsureLayoutFact> fact =
+      supports.getEnsureLayoutFact(sourceType, resultType);
+  if (failed(fact)) {
+    return std::nullopt;
+  }
+  const VMIPATPattern *pattern = resolveEmittedPattern(ensureOp, fact->pattern);
+  if (!pattern) {
+    return std::nullopt;
+  }
+  return priceGeneratedPattern(pattern, ensureOp);
+}
+
 static bool tryRematerializeTruncIThroughSourceEnsure(VMITruncIOp trunc) {
-    // A masked narrowing can only be rebuilt if the predicate can be re-typed to
-    // the original source layout; skip the rematerialization instead of emitting
-    // an op whose mask layout no longer matches its data (issue #1671).
-    if (trunc.getMask()) {
-        return false;
-    }
+  // A masked narrowing can only be rebuilt if the predicate can be re-typed to
+  // the original source layout; skip the rematerialization instead of emitting
+  // an op whose mask layout no longer matches its data (issue #1671).
+  if (trunc.getMask()) {
+    return false;
+  }
   auto resultType = dyn_cast<VMIVRegType>(trunc.getResult().getType());
   if (!resultType || !hasConcreteLayout(resultType)) {
     return false;
@@ -257,39 +343,132 @@ static bool tryRematerializeTruncIThroughSourceEnsure(VMITruncIOp trunc) {
     return false;
   }
   VMILayoutAttr originalSourceLayout = originalSourceType.getLayoutAttr();
-  if (!originalSourceLayout.isDeinterleaved()) {
-    return false;
-  }
 
   VMILayoutSupport supports;
-  FailureOr<VMICastLayoutFact> fact = supports.getCastLayoutFactForSourceLayout(
-      originalSourceType, resultType, originalSourceLayout);
-  if (failed(fact)) {
+  FailureOr<SmallVector<VMICastLayoutFact, mlir::pto::kValue4>> generated =
+      supports.getGeneratedCastLayoutFacts(
+          trunc, originalSourceType, resultType, VMICastLayoutPort::Source,
+          originalSourceLayout);
+
+  VMILayoutAttr rematResultLayout;
+  bool rematNeedsEnsure = false;
+  const VMIPATPattern *rematPattern = nullptr;
+  bool generatedFact = succeeded(generated) && !generated->empty();
+  if (generatedFact) {
+    // The generated relation domain is authoritative: no source kind or result
+    // signedness is filtered here.  Price the current relation first, then
+    // every legal alternative, including a candidate that keeps the current
+    // result layout and therefore needs no second ensure.
+    auto oldSourceType = dyn_cast<VMIVRegType>(ensure.getResult().getType());
+    if (!oldSourceType || !hasConcreteLayout(oldSourceType)) {
+      return false;
+    }
+    FailureOr<SmallVector<VMICastLayoutFact, mlir::pto::kValue4>> oldFacts =
+        supports.getGeneratedCastLayoutFacts(trunc, oldSourceType, resultType,
+                                             /*port=*/std::nullopt,
+                                             /*layout=*/{});
+    bool oldFactsMissing = failed(oldFacts) || oldFacts->empty();
+    if (oldFactsMissing) {
+      return false;
+    }
+    const VMIPATPattern *oldPattern =
+        resolveEmittedPattern(trunc, oldFacts->front().pattern);
+    if (!oldPattern) {
+      return false;
+    }
+    std::optional<VMILayoutScopeCost> oldCastCost =
+        priceGeneratedPattern(oldPattern, trunc);
+    if (!oldCastCost) {
+      return false;
+    }
+    VMILayoutScopeCost oldCost = *oldCastCost;
+    // A shared source ensure stays in the IR for its other uses, so its cost
+    // cancels from the incremental old/new comparison.  A single-use source
+    // ensure is removed and its cost belongs on the old side only.
+    bool removesSourceEnsure = ensure->hasOneUse();
+    if (removesSourceEnsure) {
+      std::optional<VMILayoutScopeCost> sourceEnsureCost = priceEnsureLayout(
+          supports, ensure, originalSourceType, oldSourceType);
+      if (!sourceEnsureCost) {
+        return false;
+      }
+      oldCost = addLayoutScopeCosts(oldCost, *sourceEnsureCost);
+    }
+
+    std::optional<VMILayoutScopeCost> bestCost;
+    bool found = false;
+    for (const VMICastLayoutFact &fact : *generated) {
+      std::optional<VMILayoutScopeCost> castCost =
+          priceGeneratedPattern(fact.pattern, trunc);
+      if (!castCost) {
+        continue;
+      }
+      bool needsEnsure = fact.resultLayout != resultType.getLayoutAttr();
+      VMILayoutScopeCost candidateCost = *castCost;
+      if (needsEnsure) {
+        auto rematType = VMIVRegType::get(
+            resultType.getContext(), resultType.getElementCount(),
+            resultType.getElementType(), fact.resultLayout);
+        std::optional<VMILayoutScopeCost> ensureCost = priceEnsureLayout(
+            supports, /*ensureOp=*/nullptr, rematType, resultType);
+        if (!ensureCost) {
+          continue;
+        }
+        candidateCost = addLayoutScopeCosts(candidateCost, *ensureCost);
+      }
+      bool exceedsOldCost =
+          compareVMILayoutScopeCosts(candidateCost, oldCost) > 0;
+      if (exceedsOldCost) {
+        continue;
+      }
+      bool better = !found;
+      if (!better) {
+        int order = compareVMILayoutScopeCosts(candidateCost, *bestCost);
+        better = order < 0 || (order == 0 && rematNeedsEnsure && !needsEnsure);
+      }
+      if (!better) {
+        continue;
+      }
+      found = true;
+      bestCost = candidateCost;
+      rematResultLayout = fact.resultLayout;
+      rematNeedsEnsure = needsEnsure;
+      rematPattern = fact.pattern;
+    }
+    if (!found || !rematPattern) {
+      return false;
+    }
+  } else {
+    // The generated relation domain is authoritative; a missing generated
+    // relation is not rematerialized from a retired table.
     return false;
   }
 
-  unsigned resultBits =
-      pto::getPTOStorageElemBitWidth(resultType.getElementType());
-  if (resultBits == mlir::pto::kValue8 &&
-      !cast<IntegerType>(resultType.getElementType()).isUnsigned()) {
-    return false;
-  }
-
-  VMILayoutAttr rematResultLayout = fact->resultLayout;
   auto rematResultType =
       VMIVRegType::get(resultType.getContext(), resultType.getElementCount(),
                        resultType.getElementType(), rematResultLayout);
-  if (rematResultType == resultType) {
-    return false;
-  }
-
   OpBuilder builder(trunc);
-  Value remat = builder
-                    .create<VMITruncIOp>(
-                        trunc->getLoc(), rematResultType, ensure.getSource(), trunc.getMask(), trunc.getSaturateAttr())
-                    .getResult();
+  auto rematOp =
+      builder.create<VMITruncIOp>(trunc->getLoc(), rematResultType,
+                                  ensure.getSource(), trunc.getMask(), trunc.getSaturateAttr());
+  // Pin the priced implementation so a later selection cannot realize a
+  // different (possibly costlier) graph for the same concrete relation.
+  if (rematPattern) {
+    rematOp->setAttr(
+        kVMIPATSelectionAttr,
+        StringAttr::get(resultType.getContext(), rematPattern->id));
+    bool emittedPatternMatches =
+        matchesVMIPATPattern(rematOp.getOperation(), *rematPattern);
+    if (!emittedPatternMatches) {
+      rematOp.erase();
+      return false;
+    }
+  }
+  Value remat = rematOp.getResult();
   Value replacement =
-      materializeDataLayout(remat, resultType, trunc->getLoc(), builder);
+      rematNeedsEnsure
+          ? materializeDataLayout(remat, resultType, trunc->getLoc(), builder)
+          : remat;
   trunc.getResult().replaceAllUsesWith(replacement);
   trunc.erase();
   return true;

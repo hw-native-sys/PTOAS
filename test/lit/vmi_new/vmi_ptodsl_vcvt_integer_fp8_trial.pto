@@ -1,0 +1,98 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -pto-validate-vmi-layout-ir -vmi-to-vpto -verify-each | FileCheck %s
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -pto-validate-vmi-layout-ir -verify-each | FileCheck %s --check-prefix=SELECT
+
+module {
+  func.func @signed_widen(%src: !pto.vmi.vreg<64xsi16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xsi32, #pto.vmi.layout<deinterleaved = 2>> {
+    %cast = pto.vmi.vcvt %src
+        : !pto.vmi.vreg<64xsi16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xsi32, #pto.vmi.layout<deinterleaved = 2>>
+    return %cast : !pto.vmi.vreg<64xsi32, #pto.vmi.layout<deinterleaved = 2>>
+  }
+
+  func.func @sat_narrow(%src: !pto.vmi.vreg<64xsi32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xsi16, #pto.vmi.layout<contiguous, lane_stride = 2>> {
+    %cast = pto.vmi.vcvt %src {saturate = "SAT"}
+        : !pto.vmi.vreg<64xsi32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xsi16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+    return %cast : !pto.vmi.vreg<64xsi16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+  }
+
+  func.func @f32_fp8(%src: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 4>> {
+    %cast = pto.vmi.vcvt %src {saturate = "SAT"}
+        : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 4>>
+    return %cast : !pto.vmi.vreg<64xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 4>>
+  }
+
+  func.func @f16_fp8(%src: !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 2>> {
+    %cast = pto.vmi.vcvt %src {saturate = "SAT"}
+        : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 2>>
+    return %cast : !pto.vmi.vreg<64xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 2>>
+  }
+}
+
+// CHECK-LABEL: func.func @signed_widen(
+// CHECK-SAME: %[[V0:[^ ,:)]+]]: !pto.vreg<128xsi16>) -> (!pto.vreg<64xsi32>, !pto.vreg<64xsi32>) {
+// CHECK-NEXT: %[[V1:[^ ,:)]+]] = pto.pset_b16 "PAT_ALL" : !pto.mask<b16>
+// CHECK-NEXT: %[[V2:[^ ,:)]+]] = pto.vcvt %[[V0]], %[[V1]] {part = "EVEN"} : !pto.vreg<128xsi16>, !pto.mask<b16> -> !pto.vreg<64xsi32>
+// CHECK-NEXT: %[[V3:[^ ,:)]+]] = pto.vcvt %[[V0]], %[[V1]] {part = "ODD"} : !pto.vreg<128xsi16>, !pto.mask<b16> -> !pto.vreg<64xsi32>
+// CHECK-NEXT: return %[[V2]], %[[V3]] : !pto.vreg<64xsi32>, !pto.vreg<64xsi32>
+// CHECK-NEXT: }
+// CHECK-LABEL: func.func @sat_narrow(
+// CHECK-SAME: %[[V0:[^ ,:)]+]]: !pto.vreg<64xsi32>) -> !pto.vreg<128xsi16> {
+// CHECK-NEXT: %[[V1:[^ ,:)]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// CHECK-NEXT: %[[V2:[^ ,:)]+]] = pto.vcvt %[[V0]], %[[V1]] {part = "EVEN", sat = "SAT"} : !pto.vreg<64xsi32>, !pto.mask<b32> -> !pto.vreg<128xsi16>
+// CHECK-NEXT: return %[[V2]] : !pto.vreg<128xsi16>
+// CHECK-NEXT: }
+// CHECK-LABEL: func.func @f32_fp8(
+// CHECK-SAME: %[[V0:[^ ,:)]+]]: !pto.vreg<64xf32>) -> !pto.vreg<256xf8E4M3FN> {
+// CHECK-NEXT: %[[V1:[^ ,:)]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// CHECK-NEXT: %[[V2:[^ ,:)]+]] = pto.vcvt %[[V0]], %[[V1]] {part = "P0", rnd = "R", sat = "SAT"} : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<256xf8E4M3FN>
+// CHECK-NEXT: return %[[V2]] : !pto.vreg<256xf8E4M3FN>
+// CHECK-NEXT: }
+// CHECK-LABEL: func.func @f16_fp8(
+// CHECK-SAME: %[[V0:[^ ,:)]+]]: !pto.vreg<128xf16>) -> !pto.vreg<256xf8E4M3FN> {
+// CHECK-NEXT: %[[V1:[^ ,:)]+]] = pto.pset_b16 "PAT_ALL" : !pto.mask<b16>
+// CHECK-NEXT: %[[V2:[^ ,:)]+]] = pto.vcvt %[[V0]], %[[V1]] {part = "EVEN"} : !pto.vreg<128xf16>, !pto.mask<b16> -> !pto.vreg<64xf32>
+// CHECK-NEXT: %[[V3:[^ ,:)]+]] = pto.vcvt %[[V0]], %[[V1]] {part = "ODD"} : !pto.vreg<128xf16>, !pto.mask<b16> -> !pto.vreg<64xf32>
+// CHECK-NEXT: %[[V4:[^ ,:)]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// CHECK-NEXT: %[[V5:[^ ,:)]+]] = pto.pset_b8 "PAT_ALL" : !pto.mask<b8>
+// CHECK-NEXT: %[[V6:[^ ,:)]+]] = pto.vcvt %[[V2]], %[[V4]] {part = "P0", rnd = "R", sat = "SAT"} : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<256xf8E4M3FN>
+// CHECK-NEXT: %[[V7:[^ ,:)]+]] = pto.vcvt %[[V3]], %[[V4]] {part = "P2", rnd = "R", sat = "SAT"} : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<256xf8E4M3FN>
+// CHECK-NEXT: %[[V8:[^ ,:)]+]] = pto.vor %[[V6]], %[[V7]], %[[V5]] : !pto.vreg<256xf8E4M3FN>, !pto.vreg<256xf8E4M3FN>, !pto.mask<b8> -> !pto.vreg<256xf8E4M3FN>
+// CHECK-NEXT: return %[[V8]] : !pto.vreg<256xf8E4M3FN>
+// CHECK-NEXT: }
+
+// SELECT-LABEL: func.func @signed_widen(
+// SELECT-SAME: %[[V0:[^ ,:)]+]]: !pto.vmi.vreg<64xsi16, #pto.vmi.layout<contiguous>>) -> !pto.vmi.vreg<64xsi32, #pto.vmi.layout<deinterleaved = 2>> {
+// SELECT-NEXT: %[[V1:[^ ,:)]+]] = pto.vmi.extsi %[[V0]]{{.*}} : !pto.vmi.vreg<64xsi16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64xsi32, #pto.vmi.layout<deinterleaved = 2>>
+// SELECT-NEXT: return %[[V1]] : !pto.vmi.vreg<64xsi32, #pto.vmi.layout<deinterleaved = 2>>
+// SELECT-NEXT: }
+// SELECT-LABEL: func.func @sat_narrow(
+// SELECT-SAME: %[[V0:[^ ,:)]+]]: !pto.vmi.vreg<64xsi32, #pto.vmi.layout<contiguous>>) -> !pto.vmi.vreg<64xsi16, #pto.vmi.layout<contiguous, lane_stride = 2>> {
+// SELECT-NEXT: %[[V1:[^ ,:)]+]] = pto.vmi.trunci %[[V0]] {{{.*}}saturate = "SAT"{{.*}}} : !pto.vmi.vreg<64xsi32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64xsi16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// SELECT-NEXT: return %[[V1]] : !pto.vmi.vreg<64xsi16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// SELECT-NEXT: }
+// SELECT-LABEL: func.func @f32_fp8(
+// SELECT-SAME: %[[V0:[^ ,:)]+]]: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>) -> !pto.vmi.vreg<64xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 4>> {
+// SELECT-NEXT: %[[V1:[^ ,:)]+]] = pto.vmi.truncf %[[V0]] {{{.*}}saturate = "SAT"{{.*}}} : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 4>>
+// SELECT-NEXT: return %[[V1]] : !pto.vmi.vreg<64xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 4>>
+// SELECT-NEXT: }
+// SELECT-LABEL: func.func @f16_fp8(
+// SELECT-SAME: %[[V0:[^ ,:)]+]]: !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>) -> !pto.vmi.vreg<64xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 2>> {
+// SELECT-NEXT: %[[V1:[^ ,:)]+]] = pto.vmi.extf %[[V0]]{{.*}} : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>
+// SELECT-NEXT: %[[V2:[^ ,:)]+]] = pto.vmi.truncf %[[V1]] {{{.*}}saturate = "SAT"{{.*}}} : !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<64xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// SELECT-NEXT: return %[[V2]] : !pto.vmi.vreg<64xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// SELECT-NEXT: }

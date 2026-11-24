@@ -139,6 +139,10 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # 1. 显式寻找 LLVM (这是解决 tablegen 报错的关键)
 # =========================================================
 find_package(LLVM REQUIRED CONFIG)
+# Generated VMIPAT fragments use LLVM Support's zlib decoder.
+if(NOT LLVM_ENABLE_ZLIB)
+  message(FATAL_ERROR "VMIPAT catalogs require LLVM built with LLVM_ENABLE_ZLIB=ON")
+endif()
 message(STATUS "Found LLVM ${LLVM_PACKAGE_VERSION}")
 message(STATUS "LLVM CMake Dir: ${LLVM_CMAKE_DIR}")
 message(STATUS "LLVM Include Dir: ${LLVM_INCLUDE_DIRS}")
@@ -176,6 +180,8 @@ include(AddMLIR)
 # all enforce the same diagnostics contract. Warnings are errors by default;
 # directories that compile only third-party sources may opt out narrowly.
 option(PTOAS_ENABLE_WERROR "Treat PTOAS warnings as errors" ON)
+option(PTOAS_ENABLE_ODS_SCHEMA_GEN
+  "Generate the optional PTO ODS operation schema artifact" OFF)
 if(PTOAS_ENABLE_WERROR)
   if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
     add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-Werror>")
@@ -236,6 +242,10 @@ if(BUILD_TESTING AND NOT TARGET ptoas_runtime_deps)
   add_custom_target(ptoas_runtime_deps)
 endif()
 add_subdirectory(include)
+# The VMI rule tables are generated at build time by pto-tblgen, so its target
+# must exist before lib/PTO/Transforms wires the generated files as sources.
+add_subdirectory(tools/pto-tblgen)
+add_subdirectory(tools/pto-vmi-pattern-probe)
 add_subdirectory(lib)
 add_subdirectory(tools)
 

@@ -1,0 +1,3859 @@
+{
+ "schema": "vmi-capability-census/1",
+ "meta": {
+  "authority_tree": "/home/mouliangyu/projects/github.com/mouliangyu/PTOAS-5/.work/upstream-port/workspaces/port-upgrade-recon",
+  "branch": "feature/vmi-layout-solver-cost-rework",
+  "head": "2dcf3d539753fd9e86bee04603770772d80a9352",
+  "materials": [
+   "tools/vmi-rulegen/data/process/form-a-scan.json",
+   "tools/vmi-rulegen/data/process/form-a-declarations.json",
+   "tools/vmi-rulegen/data/process/emission-inventory.json",
+   "tools/vmi-rulegen/data/process/emit-golden.json",
+   "docs/designs/rulebase-td-skeleton/process/S4-remaining-36-gap-list.md",
+   "docs/designs/rulebase-td-skeleton/process/form-A-small-class-diagnosis.md"
+  ],
+  "counting_rule": "99 selectable = 144 def - 5 executable=0; declared = 61 TD emitExpr == form-a-declarations; driven = isStepTableDrivenRule 白名单 25; no_decl = 78; declared_not_driven = 36",
+  "method": "per-rule implementation path = emission-inventory handler dispatch; declared-rule gap = S4 six families (file:line); no-decl-rule gap = handler path-level concept requirement (no trace, upper bound)"
+ },
+ "concepts": [
+  {
+   "id": "K_match",
+   "label": "匹配键 / 布局 / 宽度对 / packed class / rank（规则选择）",
+   "capability": "supported",
+   "required_rule_count": 139,
+   "blocker_rule_count": 0,
+   "direct_unlock_rule_count": 0,
+   "evidence": "VMICommon.td:453-520 (VMIEmitRule); VMIRuleEmitter.cpp:1252-1340 (bind -> findS1Rule)"
+  },
+  {
+   "id": "K_slot",
+   "label": "显式结果槽 %out[i] 与加法/Size 槽表达式",
+   "capability": "supported",
+   "required_rule_count": 139,
+   "blocker_rule_count": 0,
+   "direct_unlock_rule_count": 0,
+   "evidence": "VMIRuleStepInterpreter.cpp:70-92,369-406; VMIRuleEmitStepsEmitter.cpp:1268-1277 (encodeSlotExpr)"
+  },
+  {
+   "id": "K_share",
+   "label": "值共享（let 复用、同一掩码被多次消费）",
+   "capability": "supported",
+   "required_rule_count": 139,
+   "blocker_rule_count": 0,
+   "direct_unlock_rule_count": 0,
+   "evidence": "representation-spec.md §1.1; VMIRuleStepInterpreter.cpp:83-92 (scope/env)"
+  },
+  {
+   "id": "K_domain",
+   "label": "绑定相关迭代域 + 基数（ResultChunks/GSChunks/SourceChunks，单 ForEach）",
+   "capability": "supported",
+   "required_rule_count": 139,
+   "blocker_rule_count": 0,
+   "direct_unlock_rule_count": 0,
+   "evidence": "VMIRuleStepInterpreter.cpp:87-92,348-356; VMIRuleEmitStepsEmitter.cpp:667-700 (checkDomain)"
+  },
+  {
+   "id": "K_part",
+   "label": "Vcvt part 选择（EVEN/ODD/P0..P3/{P0,P2}/空）",
+   "capability": "supported",
+   "required_rule_count": 100,
+   "blocker_rule_count": 0,
+   "direct_unlock_rule_count": 0,
+   "evidence": "VMIRuleEmitStepsEmitter.cpp:639-646; VMIRuleEmitter.cpp:3470-3480 (driveSteps Vcvt)"
+  },
+  {
+   "id": "K_mask_alltrue",
+   "label": "全真掩码 Pset(bits)",
+   "capability": "supported",
+   "required_rule_count": 73,
+   "blocker_rule_count": 0,
+   "direct_unlock_rule_count": 0,
+   "evidence": "VMIRuleEmitter.cpp:290-293 (default PAT_ALL),:3453-3469 (drive Pset)"
+  },
+  {
+   "id": "K_fold",
+   "label": "Vor 折叠/归并",
+   "capability": "supported",
+   "required_rule_count": 29,
+   "blocker_rule_count": 0,
+   "direct_unlock_rule_count": 0,
+   "evidence": "VMIRuleEmitter.cpp:330-336 (vmiRuleVorStep); driveSteps Vor 分支"
+  },
+  {
+   "id": "K_typebranch",
+   "label": "按类型/变体的规则级分支（signedness/NOSAT/fastmath/GS dense-legacy）",
+   "capability": "supported",
+   "required_rule_count": 44,
+   "blocker_rule_count": 0,
+   "direct_unlock_rule_count": 0,
+   "evidence": "VMIRuleEmitter.cpp:1479-1500 (selectVariant); VMICommon.td:404-417 (VMIVariantAxis)"
+  },
+  {
+   "id": "K_mask_pattern",
+   "label": "静态前缀掩码 Pset(pattern=PAT_VL*)",
+   "capability": "grammar_absent",
+   "required_rule_count": 12,
+   "blocker_rule_count": 12,
+   "direct_unlock_rule_count": 11,
+   "evidence": "VMIRuleEmitter.cpp:2286-2311 (PAT_VL1/PAT_VL8),:280-286 (maskPattern 字段); VMIRuleEmitStepsEmitter.cpp:579-581,625-636 (解析器只认 bits); :427-462 (trace 不打印 pattern)"
+  },
+  {
+   "id": "K_mask_runtime",
+   "label": "运行期前缀掩码 pto.plt（activeLanes 越出静态表）",
+   "capability": "grammar_absent",
+   "required_rule_count": 0,
+   "blocker_rule_count": 0,
+   "direct_unlock_rule_count": 0,
+   "evidence": "VMIToVPTOConversionInternals.cpp:22,936-955,1001-1009; VMIRuleEmitStepsEmitter.cpp:592-603 (canonicalTraceOp 无 Plt); VMIRuleEmitter.cpp:3333-3335"
+  },
+  {
+   "id": "K_view",
+   "label": "中间的 VRegType / 源结果视图重解释（bf16x2<->bf16、signed/unsigned alias、carrier）",
+   "capability": "grammar_absent",
+   "required_rule_count": 48,
+   "blocker_rule_count": 46,
+   "direct_unlock_rule_count": 17,
+   "evidence": "VMIRuleEmitter.cpp:2001-2033 (createRuleVcvtResult),:2097-2140 (vmiRuleNarrowSourceViewType),:3388-3413 (resolveResultType failure)"
+  },
+  {
+   "id": "K_fanout",
+   "label": "多结果 fan-out：Vintlv/Vdintlv 取 low/high",
+   "capability": "grammar_absent",
+   "required_rule_count": 21,
+   "blocker_rule_count": 21,
+   "direct_unlock_rule_count": 2,
+   "evidence": "VMIRuleEmitter.cpp:324-355 (view),:1742-1749,:2358-2362; VMIRuleStepInterpreter.cpp:70-81 (leaf 无 view 字段)"
+  },
+  {
+   "id": "K_srcindex",
+   "label": "源操作数索引表达式/顺序（chunk+resultCount、partIndex*resultCount+chunk、交错源序）",
+   "capability": "grammar_absent",
+   "required_rule_count": 38,
+   "blocker_rule_count": 38,
+   "direct_unlock_rule_count": 19,
+   "evidence": "VMIRuleEmitter.cpp:3420-3442 (refi index==decl->index),:2212-2213,:2573-2577"
+  },
+  {
+   "id": "K_order",
+   "label": "发射顺序/调度（part-major 跨 loop、source-major）",
+   "capability": "grammar_absent",
+   "required_rule_count": 30,
+   "blocker_rule_count": 30,
+   "direct_unlock_rule_count": 11,
+   "evidence": "VMIRuleEmitter.cpp:1570-1600 (evalEvenOddPartMajor part-major); VMIRuleEmitStepsEmitter.cpp:895-949 (单 ForEach)"
+  },
+  {
+   "id": "K_seed",
+   "label": "常量种子 / zero 角色（Vdup 0 / Vintlv(zero,..)）",
+   "capability": "drive_absent",
+   "required_rule_count": 20,
+   "blocker_rule_count": 18,
+   "direct_unlock_rule_count": 0,
+   "evidence": "VMIRuleEmitter.cpp:268-278 (appendVMIRuleZeroVectorSteps),:1731-1733; VMIRuleEmitter.cpp:3333-3335 (Vdup 不在 drive 叶集); VMIRuleStepInterpreter.cpp:70-81 (无 zero 角色)"
+  },
+  {
+   "id": "K_unpack",
+   "label": "载体解包链 Vzunpack/Vsunpack（增长类型 + part=0 操作数）",
+   "capability": "drive_absent",
+   "required_rule_count": 5,
+   "blocker_rule_count": 5,
+   "direct_unlock_rule_count": 5,
+   "evidence": "VMIRuleEmitter.cpp:350-365 (step 构建),:2798-2840 (dense 链); VMIRuleEmitStepsEmitter.cpp:592-603 (语法识别) vs VMIRuleEmitter.cpp:3333-3335 (不可 drive)"
+  },
+  {
+   "id": "K_escape",
+   "label": "结构性逃逸 / 具名过程 emitFunc（地址、掩码算术、逐 group 物化）",
+   "capability": "supported",
+   "required_rule_count": 0,
+   "blocker_rule_count": 0,
+   "direct_unlock_rule_count": 0,
+   "evidence": "VMICommon.td:459-460 + representation-spec.md §1.6; VMIMemoryRules.td procedure 行; cast 规则 0 条"
+  }
+ ],
+ "distribution": {
+  "denominator_selectable": 139,
+  "driven": 25,
+  "no_decl": 78,
+  "declared_not_driven": 36,
+  "td_only": 5,
+  "drivable_now_total": 45,
+  "blocked_total": 94,
+  "evidence_only_blocked": 20,
+  "structure_split_needed": 7,
+  "concept_blocker_frequency": {
+   "K_view": 46,
+   "K_srcindex": 38,
+   "K_order": 30,
+   "K_fanout": 21,
+   "K_seed": 18,
+   "K_mask_pattern": 12,
+   "K_unpack": 5
+  },
+  "required_concept_frequency": {
+   "K_match": 139,
+   "K_slot": 139,
+   "K_share": 139,
+   "K_domain": 139,
+   "K_part": 100,
+   "K_mask_alltrue": 73,
+   "K_fold": 29,
+   "K_typebranch": 44,
+   "K_mask_pattern": 12,
+   "K_mask_runtime": 0,
+   "K_view": 48,
+   "K_fanout": 21,
+   "K_srcindex": 38,
+   "K_order": 30,
+   "K_seed": 20,
+   "K_unpack": 5,
+   "K_escape": 0
+  },
+  "direct_single_concept_unlock": {
+   "K_view": 17,
+   "K_srcindex": 19,
+   "K_order": 11,
+   "K_fanout": 2,
+   "K_mask_pattern": 11,
+   "K_unpack": 5
+  },
+  "greedy_marginal": [
+   {
+    "concept": "K_srcindex",
+    "newly_unlocked": 19,
+    "cumulative_unlocked": 64
+   },
+   {
+    "concept": "K_view",
+    "newly_unlocked": 26,
+    "cumulative_unlocked": 90
+   },
+   {
+    "concept": "K_mask_pattern",
+    "newly_unlocked": 12,
+    "cumulative_unlocked": 102
+   },
+   {
+    "concept": "K_order",
+    "newly_unlocked": 11,
+    "cumulative_unlocked": 113
+   },
+   {
+    "concept": "K_unpack",
+    "newly_unlocked": 5,
+    "cumulative_unlocked": 118
+   },
+   {
+    "concept": "K_fanout",
+    "newly_unlocked": 3,
+    "cumulative_unlocked": 121
+   },
+   {
+    "concept": "K_seed",
+    "newly_unlocked": 18,
+    "cumulative_unlocked": 139
+   }
+  ],
+  "blocker_kinds": {
+   "none": 25,
+   "evidence": 20,
+   "evidence+vocabulary": 51,
+   "vocabulary": 36,
+   "structure+vocabulary": 7
+  }
+ },
+ "new_type_extrapolation": {
+  "question": "加一个新类型（f16x2 / int4 packed）= 加数据？",
+  "case_f16x2": {
+   "assumption": "packed pair of f16, 4 bytes, 仿 bf16x2",
+   "requirements": [
+    "R1 IR 类型定义: include/PTO/IR/PTOTypeDefs.td:433-440 (BF16x2Type 旁) + DataLayoutTypeInterface",
+    "R2 存储位宽: lib/PTO/IR/PTOTypeUtils.cpp:129-148 getPTOStorageElemBitWidth -> 32",
+    "R3 谓词: PTOTypeUtils.cpp:43 isPTOBF16x2Type 同形 + isPTOLowPrecisionType:96-100",
+    "R4 packed class 数据: VMIRuleEmitter.cpp:657-711 getVMIRulePackedClass + VMICommon.td:69-86 PC_*",
+    "R5 规则: VMICastConvertRules.td cell + emitExpr（若沿用现有 handler 即纯数据）",
+    "R6 视图特判（若需要）: VMIRuleEmitter.cpp:2001-2033 createRuleVcvtResult / :2103-2111 vmiRuleNarrowSourceViewType 硬编码 BF16x2 -> 新类型需新代码",
+    "R7 掩码粒度/part 映射: VMIRuleEmitter.cpp:246-258 vmiRuleMaskTypeForVReg; 按 32/16/8 可复用",
+    "R8 校验与后端: lib/PTO/IR/VMIInternal.h:78-96; VPTO...EmitterTypeHelpers.cpp:623-731 VcvtElemKind 表"
+   ],
+   "maps_to_taxonomy": "emission 侧需求落在 K_view/K_part/K_mask_*/K_typebranch；R1-R3/R6-R8 是类型系统管线，不在发射概念清单内",
+   "verdict": "仅当新类型的 cast 对沿用现有 handler 且无需新视图时成立；否则 = 加代码"
+  },
+  "case_int4": {
+   "assumption": "packed 2x i4（1 byte）或 i4 元素",
+   "requirements": [
+    "R1' 类型/存储位宽 4 或 8；子字节宽度",
+    "R2' isPsetBits 仅 {8,16,32}（VMIRuleEmitStepsEmitter.cpp:579-581）-> 无 4-bit Pset 粒度",
+    "R3' vmiRuleMaskTypeForVReg 对 4-bit 落 b16 兜底（VMIRuleEmitter.cpp:246-258）-> 错误掩码",
+    "R4' part 选择按 sourceBits==8?P0:EVEN 的硬编码启发（:2090,:2105 等）对 4-bit 失效",
+    "R5' ratio=8 需要新 part 词表（现闭集仅 EVEN/ODD/P0..P3）-> K_part 扩词 + 规则拆分",
+    "R6' packed class + 新规则"
+   ],
+   "maps_to_taxonomy": "K_part/K_mask_alltrue/K_typebranch 落在清单；但掩码粒度枚举 {8,16,32} 与 part 闭集是清单外的词表常量",
+   "verdict": "不成立：子字节类型强制新掩码粒度、新 part 词表与规则拆分，不是纯数据"
+  }
+ },
+ "per_rule": [
+  {
+   "rule": "R_BC_EQWIDTH",
+   "executable": true,
+   "status": "driven",
+   "s4_family": null,
+   "handlers": [
+    "evalBitcast"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "none"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_BC_WIDENING_C",
+   "executable": true,
+   "status": "driven",
+   "s4_family": null,
+   "handlers": [
+    "evalBitcast"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "none"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_FPI_16_16_SAMEWIDTH",
+   "executable": true,
+   "status": "driven",
+   "s4_family": null,
+   "handlers": [
+    "evalFpToSiSameWidth"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "none"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_FPI_32_32_SAMEWIDTH",
+   "executable": true,
+   "status": "driven",
+   "s4_family": null,
+   "handlers": [
+    "evalFpToSiSameWidth"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "none"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_FPI_NARROW_4X",
+   "executable": false,
+   "status": "td_only",
+   "s4_family": null,
+   "handlers": [],
+   "scan_reason": null,
+   "required_concepts": [],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "td_only"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_FPI_WIDEN_DENSE",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalLaneStrideSingleVcvt"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "evidence"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_FPI_WIDEN_FACTOR",
+   "executable": false,
+   "status": "td_only",
+   "s4_family": null,
+   "handlers": [],
+   "scan_reason": null,
+   "required_concepts": [],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "td_only"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_FS_16_16_SAME",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalFpToSiSameWidth"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "evidence"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_FS_16_32_C_D2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalEvenOddPartMajor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_order",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [
+    "K_order"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_FS_16_32_D2_D4",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalEvenOddPartMajor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_order",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [
+    "K_order"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_FS_16_32_GS",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalLaneStrideSingleVcvt"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "evidence"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_FS_16_32_LS2_C",
+   "executable": true,
+   "status": "driven",
+   "s4_family": null,
+   "handlers": [
+    "evalLaneStrideSingleVcvt"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "none"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_FS_16_8_C_LS2",
+   "executable": true,
+   "status": "driven",
+   "s4_family": null,
+   "handlers": [
+    "evalLaneStrideSingleVcvt"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "none"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_FS_16_8_D2_C",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalNarrowWithVor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_srcindex"
+   ],
+   "primary_missing": [
+    "K_srcindex"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_FS_16_8_D4_D2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalNarrowWithVor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_srcindex"
+   ],
+   "primary_missing": [
+    "K_srcindex"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_FS_16_8_GS",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalLaneStrideSingleVcvt"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "evidence"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_FS_32_16_C_LS2",
+   "executable": true,
+   "status": "driven",
+   "s4_family": null,
+   "handlers": [
+    "evalLaneStrideSingleVcvt"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "none"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_FS_32_16_D2_C",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalNarrowWithVor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_srcindex"
+   ],
+   "primary_missing": [
+    "K_srcindex"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_FS_32_16_D4_D2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalNarrowWithVor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_srcindex"
+   ],
+   "primary_missing": [
+    "K_srcindex"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_FS_32_16_GS",
+   "executable": true,
+   "status": "driven",
+   "s4_family": null,
+   "handlers": [
+    "evalLaneStrideSingleVcvt"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "none"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_FS_32_32_SAME",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalFpToSiSameWidth"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "evidence"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_FU_16_8_C_LS2",
+   "executable": true,
+   "status": "driven",
+   "s4_family": null,
+   "handlers": [
+    "evalLaneStrideSingleVcvt"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "none"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_FU_16_8_D2_C",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalNarrowWithVor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_srcindex"
+   ],
+   "primary_missing": [
+    "K_srcindex"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_FU_16_8_D4_D2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalNarrowWithVor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_srcindex"
+   ],
+   "primary_missing": [
+    "K_srcindex"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_FU_16_8_GS",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalLaneStrideSingleVcvt"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "evidence"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_SF_32_32_SAME",
+   "executable": true,
+   "status": "driven",
+   "s4_family": null,
+   "handlers": [
+    "evalSameWidth"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "none"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_SF_8_16_C_D2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalEvenOddPartMajor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_order",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [
+    "K_order"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_SF_8_16_D2_D4",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalEvenOddPartMajor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_order",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [
+    "K_order"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_SF_8_16_GS",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalEvenOddPartMajor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_order",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [
+    "K_order"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_SF_8_16_LS2_C",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalEvenOddPartMajor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_order",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [
+    "K_order"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_SWC_IDENTITY",
+   "executable": false,
+   "status": "td_only",
+   "s4_family": null,
+   "handlers": [],
+   "scan_reason": null,
+   "required_concepts": [],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "td_only"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_16_16_CC",
+   "executable": true,
+   "status": "driven",
+   "s4_family": null,
+   "handlers": [
+    "evalSameWidth"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "none"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_16_8_C_LS2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalLaneStrideSingleVcvt"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "evidence"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_16_8_D2_C",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalNarrowWithVor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_srcindex"
+   ],
+   "primary_missing": [
+    "K_srcindex"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_16_8_D4_D2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalNarrowWithParts"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_srcindex"
+   ],
+   "primary_missing": [
+    "K_srcindex"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_32_16_CC",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalNarrowWithVor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_srcindex"
+   ],
+   "primary_missing": [
+    "K_srcindex"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_32_16_C_LS2",
+   "executable": true,
+   "status": "driven",
+   "s4_family": null,
+   "handlers": [
+    "evalLaneStrideSingleVcvt"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "none"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_32_16_D2_C",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "E_srcindex",
+   "handlers": [
+    "evalNarrowWithVor"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_srcindex"
+   ],
+   "primary_missing": [
+    "K_srcindex"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_32_16_D2_D2LS2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalSpineCompositeNarrowing"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "evidence"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_32_16_D4_C",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalDeinterleaved4ToContiguous"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fanout",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_order",
+    "K_part",
+    "K_slot",
+    "K_srcindex",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_fanout",
+    "K_order",
+    "K_srcindex",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_32_16_D4_D2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalNarrowWithParts"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_srcindex"
+   ],
+   "primary_missing": [
+    "K_srcindex"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_32_16_D4_D4LS2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalSpineCompositeNarrowing"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "evidence"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_32_16_GS",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "A_mask_pattern",
+   "handlers": [
+    "evalGroupSlotTruncElementwise"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_mask_pattern",
+    "K_match",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [
+    "K_mask_pattern"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_32_8_C_LS4",
+   "executable": true,
+   "status": "driven",
+   "s4_family": null,
+   "handlers": [
+    "evalNarrowLaneStrideSingle"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "none"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_32_8_D2_D2LS4",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalSpineCompositeNarrowing"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "evidence"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_32_8_D2_LS2",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "E_srcindex",
+   "handlers": [
+    "evalNarrowWithParts"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_srcindex"
+   ],
+   "primary_missing": [
+    "K_srcindex"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_32_8_D4_C",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "E_srcindex",
+   "handlers": [
+    "evalNarrowWithParts"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_srcindex"
+   ],
+   "primary_missing": [
+    "K_srcindex"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_32_8_D4_D4LS4",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalSpineCompositeNarrowing"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "evidence"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_32_8_GS",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalGroupSlotTruncElementwise"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_pattern",
+    "K_match",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [
+    "K_mask_pattern"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_BF16X2_F4_C_LS4",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "C_view",
+   "handlers": [
+    "evalNarrowLaneStrideSingle"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_BF16X2_F4_D2_LS2",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "C_view",
+   "handlers": [
+    "evalNarrowWithParts"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_BF16X2_F4_D4_C",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "C_view",
+   "handlers": [
+    "evalNarrowWithParts"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_BF16_F32_CC",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalBf16PairNarrowing"
+   ],
+   "scan_reason": "variant-split",
+   "required_concepts": [
+    "K_domain",
+    "K_fanout",
+    "K_mask_alltrue",
+    "K_match",
+    "K_order",
+    "K_part",
+    "K_seed",
+    "K_slot",
+    "K_srcindex",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_fanout",
+    "K_order",
+    "K_seed",
+    "K_srcindex",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "structure",
+    "vocabulary"
+   ],
+   "structural_split_needed": true
+  },
+  {
+   "rule": "R_TF_BF16_F32_D2LS2_D2LS2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalBf16PairNarrowing"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fanout",
+    "K_mask_alltrue",
+    "K_match",
+    "K_order",
+    "K_part",
+    "K_seed",
+    "K_slot",
+    "K_srcindex",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_fanout",
+    "K_order",
+    "K_seed",
+    "K_srcindex",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_BF16_F32_D2LS4_D2LS4",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalBf16PairNarrowing"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fanout",
+    "K_mask_alltrue",
+    "K_match",
+    "K_order",
+    "K_part",
+    "K_seed",
+    "K_slot",
+    "K_srcindex",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_fanout",
+    "K_order",
+    "K_seed",
+    "K_srcindex",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_BF16_F32_D2_D2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalBf16PairNarrowing"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fanout",
+    "K_mask_alltrue",
+    "K_match",
+    "K_order",
+    "K_part",
+    "K_seed",
+    "K_slot",
+    "K_srcindex",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_fanout",
+    "K_order",
+    "K_seed",
+    "K_srcindex",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_BF16_F32_D4LS2_D4LS2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalBf16PairNarrowing"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fanout",
+    "K_mask_alltrue",
+    "K_match",
+    "K_order",
+    "K_part",
+    "K_seed",
+    "K_slot",
+    "K_srcindex",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_fanout",
+    "K_order",
+    "K_seed",
+    "K_srcindex",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_BF16_F32_D4LS4_D4LS4",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalBf16PairNarrowing"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fanout",
+    "K_mask_alltrue",
+    "K_match",
+    "K_order",
+    "K_part",
+    "K_seed",
+    "K_slot",
+    "K_srcindex",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_fanout",
+    "K_order",
+    "K_seed",
+    "K_srcindex",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_BF16_F32_D4_D4",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalBf16PairNarrowing"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fanout",
+    "K_mask_alltrue",
+    "K_match",
+    "K_order",
+    "K_part",
+    "K_seed",
+    "K_slot",
+    "K_srcindex",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_fanout",
+    "K_order",
+    "K_seed",
+    "K_srcindex",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_BF16_F32_GS_ELEM",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "A_mask_pattern",
+   "handlers": [
+    "evalGroupSlotBf16Reduce",
+    "evalGroupSlotTruncElementwise"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_mask_pattern",
+    "K_match",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [
+    "K_mask_pattern"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_BF16_F32_GS_REDUCE",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "D_fanout",
+   "handlers": [
+    "evalGroupSlotBf16Reduce",
+    "evalGroupSlotTruncElementwise"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_fanout",
+    "K_match",
+    "K_seed",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_fanout"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_BF16_F32_LS2_LS2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalBf16PairNarrowing"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fanout",
+    "K_mask_alltrue",
+    "K_match",
+    "K_order",
+    "K_part",
+    "K_seed",
+    "K_slot",
+    "K_srcindex",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_fanout",
+    "K_order",
+    "K_seed",
+    "K_srcindex",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TF_BF16_F32_LS4_LS4",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalBf16PairNarrowing"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fanout",
+    "K_mask_alltrue",
+    "K_match",
+    "K_order",
+    "K_part",
+    "K_seed",
+    "K_slot",
+    "K_srcindex",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_fanout",
+    "K_order",
+    "K_seed",
+    "K_srcindex",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TI_16_8_C_LS2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalTruncICarrier",
+    "evalTruncILaneStride"
+   ],
+   "scan_reason": "no-symbolic-skeleton",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "structure",
+    "vocabulary"
+   ],
+   "structural_split_needed": true
+  },
+  {
+   "rule": "R_TI_16_8_D2_C",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalTruncIFactor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_srcindex",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_srcindex",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TI_16_8_GS_CARRIER",
+   "executable": true,
+   "status": "driven",
+   "s4_family": null,
+   "handlers": [
+    "evalTruncIGroupSlot"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "none"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TI_16_8_GS_LANE",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "A_mask_pattern",
+   "handlers": [
+    "evalTruncIGroupSlot"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_mask_pattern",
+    "K_match",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [
+    "K_mask_pattern"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TI_32_16_C_LS2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalTruncICarrier",
+    "evalTruncILaneStride"
+   ],
+   "scan_reason": "no-symbolic-skeleton",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "structure",
+    "vocabulary"
+   ],
+   "structural_split_needed": true
+  },
+  {
+   "rule": "R_TI_32_16_D2_C",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "E_srcindex",
+   "handlers": [
+    "evalTruncIFactor"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_srcindex"
+   ],
+   "primary_missing": [
+    "K_srcindex"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TI_32_16_D4_D2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalTruncIFactor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_srcindex",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_srcindex",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TI_32_16_GS",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalTruncIGroupSlot"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_pattern",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_mask_pattern",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TI_32_8_C_LS4",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalTruncICarrier",
+    "evalTruncILaneStride"
+   ],
+   "scan_reason": "no-symbolic-skeleton",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "structure",
+    "vocabulary"
+   ],
+   "structural_split_needed": true
+  },
+  {
+   "rule": "R_TI_32_8_D2_LS2",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "E_srcindex",
+   "handlers": [
+    "evalTruncIFactor"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_srcindex"
+   ],
+   "primary_missing": [
+    "K_srcindex"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TI_32_8_D4_C",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalTruncIFactor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_srcindex",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_srcindex",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_TI_32_8_GS",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "A_mask_pattern",
+   "handlers": [
+    "evalTruncIGroupSlot"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_mask_pattern",
+    "K_match",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [
+    "K_mask_pattern"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XF_16_16_C_C",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalSameWidth"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "evidence"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XF_16_32_CC",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalEvenOddPartMajor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_order",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [
+    "K_order"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XF_16_32_C_D2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalEvenOddPartMajor"
+   ],
+   "scan_reason": "no-symbolic-skeleton",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_order",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [
+    "K_order"
+   ],
+   "blocker_kinds": [
+    "structure",
+    "vocabulary"
+   ],
+   "structural_split_needed": true
+  },
+  {
+   "rule": "R_XF_16_32_D2LS2_D2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalSpineCompositeWidening"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "evidence"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XF_16_32_D2_D4",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalEvenOddPartMajor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_order",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [
+    "K_order"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XF_16_32_D4LS2_D4",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalSpineCompositeWidening"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "evidence"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XF_16_32_GS",
+   "executable": true,
+   "status": "driven",
+   "s4_family": null,
+   "handlers": [
+    "evalGroupSlotWiden"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "none"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XF_16_32_LS2_C",
+   "executable": true,
+   "status": "driven",
+   "s4_family": null,
+   "handlers": [
+    "evalLaneStrideSingleVcvt"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "none"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XF_8_16_C_D2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalEvenOddPartMajor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_order",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [
+    "K_order"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XF_8_16_D2_D4",
+   "executable": false,
+   "status": "td_only",
+   "s4_family": null,
+   "handlers": [],
+   "scan_reason": null,
+   "required_concepts": [],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "td_only"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XF_8_16_LS2_C",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalLaneStrideSingleVcvt"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "evidence"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XF_8_16_LS2_C_ANY",
+   "executable": false,
+   "status": "td_only",
+   "s4_family": null,
+   "handlers": [],
+   "scan_reason": null,
+   "required_concepts": [],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "td_only"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XF_8_32_C_D4",
+   "executable": true,
+   "status": "driven",
+   "s4_family": null,
+   "handlers": [
+    "evalPackedWidenFactor"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "none"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XF_8_32_D2LS4_D2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalSpineCompositeWidening"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "evidence"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XF_8_32_D4LS4_D4",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalSpineCompositeWidening"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "evidence"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XF_8_32_GS",
+   "executable": true,
+   "status": "driven",
+   "s4_family": null,
+   "handlers": [
+    "evalGroupSlotWiden"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "none"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XF_8_32_LS2_D2",
+   "executable": true,
+   "status": "driven",
+   "s4_family": null,
+   "handlers": [
+    "evalPackedWidenFactor"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "none"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XF_8_32_LS2_D2_F4",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalPackedWidenFactor"
+   ],
+   "scan_reason": "no-symbolic-skeleton",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "structure",
+    "vocabulary"
+   ],
+   "structural_split_needed": true
+  },
+  {
+   "rule": "R_XF_8_32_LS4_C",
+   "executable": true,
+   "status": "driven",
+   "s4_family": null,
+   "handlers": [
+    "evalPackedWidenLaneStrideSingle"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "none"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XF_8_32_LS4_C_ANY",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalPackedWidenLaneStrideSingle"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "evidence"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XF_8_32_LS4_C_F4",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "C_view",
+   "handlers": [
+    "evalPackedWidenLaneStrideSingle"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XF_BF16_F32_CC",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalBf16PairWidening"
+   ],
+   "scan_reason": "no-symbolic-skeleton",
+   "required_concepts": [
+    "K_domain",
+    "K_fanout",
+    "K_match",
+    "K_order",
+    "K_seed",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_fanout",
+    "K_order",
+    "K_seed",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "structure",
+    "vocabulary"
+   ],
+   "structural_split_needed": true
+  },
+  {
+   "rule": "R_XF_BF16_F32_D2LS2_D2LS2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalBf16PairWidening"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fanout",
+    "K_match",
+    "K_order",
+    "K_seed",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_fanout",
+    "K_order",
+    "K_seed",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XF_BF16_F32_D2LS4_D2LS4",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalBf16PairWidening"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fanout",
+    "K_match",
+    "K_order",
+    "K_seed",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_fanout",
+    "K_order",
+    "K_seed",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XF_BF16_F32_D2_D2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalBf16PairWidening"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fanout",
+    "K_match",
+    "K_order",
+    "K_seed",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_fanout",
+    "K_order",
+    "K_seed",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XF_BF16_F32_D4LS2_D4LS2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalBf16PairWidening"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fanout",
+    "K_match",
+    "K_order",
+    "K_seed",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_fanout",
+    "K_order",
+    "K_seed",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XF_BF16_F32_D4LS4_D4LS4",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalBf16PairWidening"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fanout",
+    "K_match",
+    "K_order",
+    "K_seed",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_fanout",
+    "K_order",
+    "K_seed",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XF_BF16_F32_D4_D4",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalBf16PairWidening"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fanout",
+    "K_match",
+    "K_order",
+    "K_seed",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_fanout",
+    "K_order",
+    "K_seed",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XF_BF16_F32_GS",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "D_fanout",
+   "handlers": [
+    "evalBf16PairWidening"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_fanout",
+    "K_match",
+    "K_seed",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_fanout"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XF_BF16_F32_LS2_LS2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalBf16PairWidening"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fanout",
+    "K_match",
+    "K_order",
+    "K_seed",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_fanout",
+    "K_order",
+    "K_seed",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XF_BF16_F32_LS4_LS4",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalBf16PairWidening"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fanout",
+    "K_match",
+    "K_order",
+    "K_seed",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_fanout",
+    "K_order",
+    "K_seed",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XI_16_32_C_D2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalExtSIFactor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_srcindex"
+   ],
+   "primary_missing": [
+    "K_srcindex"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XI_16_32_D2_D4",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "F_order",
+   "handlers": [
+    "evalExtSIFactor"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_order",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [
+    "K_order"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XI_16_32_GS_DENSE",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "B_unpack",
+   "handlers": [
+    "evalExtSIGroupSlot"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_unpack"
+   ],
+   "primary_missing": [
+    "K_unpack"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XI_16_32_GS_LEGACY",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "A_mask_pattern",
+   "handlers": [
+    "evalExtSIGroupSlot"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_mask_pattern",
+    "K_match",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [
+    "K_mask_pattern"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XI_16_32_LS2_C",
+   "executable": true,
+   "status": "driven",
+   "s4_family": null,
+   "handlers": [
+    "evalExtSIDenseLane"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "none"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XI_8_16_C_D2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalExtSIFactor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_srcindex"
+   ],
+   "primary_missing": [
+    "K_srcindex"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XI_8_16_D2_D4",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalExtSIFactor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_srcindex"
+   ],
+   "primary_missing": [
+    "K_srcindex"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XI_8_16_GS",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "A_mask_pattern",
+   "handlers": [
+    "evalExtSIGroupSlot"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_mask_pattern",
+    "K_match",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [
+    "K_mask_pattern"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XI_8_16_LS2_C",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalExtSIDenseLane"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "evidence"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XI_8_32_C_D4",
+   "executable": true,
+   "status": "driven",
+   "s4_family": null,
+   "handlers": [
+    "evalExtSIFactor"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "none"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XI_8_32_GS_DENSE",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "B_unpack",
+   "handlers": [
+    "evalExtSIGroupSlot"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_unpack"
+   ],
+   "primary_missing": [
+    "K_unpack"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XI_8_32_GS_LEGACY",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "A_mask_pattern",
+   "handlers": [
+    "evalExtSIGroupSlot"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_mask_pattern",
+    "K_match",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [
+    "K_mask_pattern"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XI_8_32_LS2_D2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalExtSIFactor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_srcindex"
+   ],
+   "primary_missing": [
+    "K_srcindex"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XI_8_32_LS4_C",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalExtSIDenseLane"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "evidence"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XU_16_32_C_D2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalExtUIFactor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_srcindex",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_srcindex",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XU_16_32_D2_D4",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalExtUIFactor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_srcindex",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_srcindex",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XU_16_32_GS_DENSE",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "B_unpack",
+   "handlers": [
+    "evalExtUIGroupSlot"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_unpack"
+   ],
+   "primary_missing": [
+    "K_unpack"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XU_16_32_GS_LEGACY_II",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "C_view",
+   "handlers": [
+    "evalExtUIGroupSlot"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XU_16_32_GS_LEGACY_IU",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "C_view",
+   "handlers": [
+    "evalExtUIGroupSlot"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XU_16_32_GS_LEGACY_UI",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "C_view",
+   "handlers": [
+    "evalExtUIGroupSlot"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XU_16_32_GS_LEGACY_UU",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "A_mask_pattern",
+   "handlers": [
+    "evalExtUIGroupSlot"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_mask_pattern",
+    "K_match",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [
+    "K_mask_pattern"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XU_16_32_LS2_C",
+   "executable": true,
+   "status": "driven",
+   "s4_family": null,
+   "handlers": [
+    "evalExtUIDenseLane"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "none"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XU_8_16_C_D2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalExtUIFactor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_srcindex",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_srcindex",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XU_8_16_D2_D4",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalExtUIFactor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_srcindex",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_srcindex",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XU_8_16_GS_DENSE",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "B_unpack",
+   "handlers": [
+    "evalExtUIGroupSlot"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_unpack"
+   ],
+   "primary_missing": [
+    "K_unpack"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XU_8_16_GS_LEGACY_II",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "C_view",
+   "handlers": [
+    "evalExtUIGroupSlot"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XU_8_16_GS_LEGACY_IU",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "C_view",
+   "handlers": [
+    "evalExtUIGroupSlot"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XU_8_16_GS_LEGACY_UI",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "C_view",
+   "handlers": [
+    "evalExtUIGroupSlot"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XU_8_16_GS_LEGACY_UU",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "A_mask_pattern",
+   "handlers": [
+    "evalExtUIGroupSlot"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_mask_pattern",
+    "K_match",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [
+    "K_mask_pattern"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XU_8_16_LS2_C",
+   "executable": true,
+   "status": "driven",
+   "s4_family": null,
+   "handlers": [
+    "evalExtUIDenseLane"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "none"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XU_8_32_C_D4",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalExtUIFactor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_srcindex",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_srcindex",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XU_8_32_GS_DENSE",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "B_unpack",
+   "handlers": [
+    "evalExtUIGroupSlot"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_unpack"
+   ],
+   "primary_missing": [
+    "K_unpack"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XU_8_32_GS_LEGACY_II",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "C_view",
+   "handlers": [
+    "evalExtUIGroupSlot"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XU_8_32_GS_LEGACY_IU",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "C_view",
+   "handlers": [
+    "evalExtUIGroupSlot"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XU_8_32_GS_LEGACY_UI",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "C_view",
+   "handlers": [
+    "evalExtUIGroupSlot"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XU_8_32_GS_LEGACY_UU",
+   "executable": true,
+   "status": "declared_not_driven",
+   "s4_family": "A_mask_pattern",
+   "handlers": [
+    "evalExtUIGroupSlot"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_mask_pattern",
+    "K_match",
+    "K_part",
+    "K_slot"
+   ],
+   "primary_missing": [
+    "K_mask_pattern"
+   ],
+   "blocker_kinds": [
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XU_8_32_LS2_D2",
+   "executable": true,
+   "status": "no_decl",
+   "s4_family": null,
+   "handlers": [
+    "evalExtUIFactor"
+   ],
+   "scan_reason": "no-trace",
+   "required_concepts": [
+    "K_domain",
+    "K_fold",
+    "K_mask_alltrue",
+    "K_match",
+    "K_part",
+    "K_slot",
+    "K_srcindex",
+    "K_view"
+   ],
+   "primary_missing": [
+    "K_srcindex",
+    "K_view"
+   ],
+   "blocker_kinds": [
+    "evidence",
+    "vocabulary"
+   ],
+   "structural_split_needed": false
+  },
+  {
+   "rule": "R_XU_8_32_LS4_C",
+   "executable": true,
+   "status": "driven",
+   "s4_family": null,
+   "handlers": [
+    "evalExtUIDenseLane"
+   ],
+   "scan_reason": null,
+   "required_concepts": [
+    "K_domain",
+    "K_match",
+    "K_slot"
+   ],
+   "primary_missing": [],
+   "blocker_kinds": [
+    "none"
+   ],
+   "structural_split_needed": false
+  }
+ ],
+ "confidence": {
+  "high": "139/61/25/36/78 计数、handler 归属、S4 六族 per-rule gap（带 file:line）",
+  "medium": "78 条 no-decl 的 per-rule 概念需求按 handler 路径推断，无 trace 证实；掩码运行期 Plt 是否在语料命中未统计",
+  "unverified": [
+   "intermediate VRegType 的规范拼写",
+   "R_TI_*_C_LS2 的 NOSAT/SAT 两骨架在语料命中分布",
+   "R_XF_8_16_LS2_C 等无 trace 规则的绑定分支"
+  ]
+ }
+}

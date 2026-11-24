@@ -1,0 +1,143 @@
+{
+ "schema": "vmi-policy-rules/1",
+ "rules": [
+  {
+   "id": "R_TF_BF16_F32_GS_ELEM",
+   "plan": "group_slot_trunc_elementwise",
+   "case": "gs1_cast",
+   "facts": {
+    "slots": 1,
+    "laneStride": 1,
+    "sourceBits": 32,
+    "resultBits": 16,
+    "maskBits": 32
+   },
+   "source": {
+    "type": "f32",
+    "lanes": 64,
+    "parts": 4
+   },
+   "result": {
+    "type": "bf16",
+    "lanes": 128,
+    "parts": 4
+   },
+   "attrs": {
+    "rnd": "R",
+    "sat": "SAT"
+   },
+   "derive": {
+    "pattern": {
+     "call": "getGroupSlotTruncPrefixToken",
+     "args": {
+      "slots": "slots"
+     }
+    }
+   }
+  },
+  {
+   "id": "R_TI_16_8_GS_LANE",
+   "plan": "group_slot_active_lanes",
+   "case": "trunci_lane_stride",
+   "facts": {
+    "slots": 8,
+    "laneStride": 1,
+    "sourceBits": 16,
+    "resultBits": 8,
+    "maskBits": 16
+   },
+   "source": {
+    "type": "i16",
+    "lanes": 128,
+    "parts": 1
+   },
+   "result": {
+    "type": "i8",
+    "lanes": 256,
+    "parts": 1
+   },
+   "attrs": {
+    "sat": "SAT"
+   }
+  },
+  {
+   "id": "R_TF_BF16X2_F4_C_LS4",
+   "plan": "narrow_lane_stride_single",
+   "case": "bf16x2_f4_ls4c",
+   "facts": {
+    "sourceBits": 32,
+    "resultBits": 8,
+    "parts": [
+     "P0"
+    ],
+    "resultLaneStride": 1
+   },
+   "source": {
+    "type": "bf16x2",
+    "lanes": 64,
+    "parts": 1
+   },
+   "result": {
+    "type": "f4x2",
+    "lanes": 256,
+    "parts": 1
+   },
+   "attrs": {
+    "rnd": "R"
+   }
+  },
+  {
+   "id": "R_TF_BF16X2_F4_D4_C",
+   "plan": "narrow_with_parts",
+   "case": "bf16x2_f4_d4",
+   "facts": {
+    "sourceBits": 32,
+    "resultBits": 8,
+    "parts": [
+     "P0",
+     "P1",
+     "P2",
+     "P3"
+    ],
+    "resultLaneStride": 1
+   },
+   "source": {
+    "type": "bf16x2",
+    "lanes": 64,
+    "parts": 4
+   },
+   "result": {
+    "type": "f4x2",
+    "lanes": 256,
+    "parts": 1
+   },
+   "attrs": {
+    "rnd": "R"
+   }
+  },
+  {
+   "id": "R_XF_8_32_LS4_C_F4",
+   "plan": "packed_widen_lane_stride_single",
+   "case": "f4x2_bf16x2_ls4",
+   "facts": {
+    "sourceBits": 8,
+    "resultBits": 32,
+    "parts": [
+     "P0"
+    ],
+    "resultLaneStride": 1
+   },
+   "source": {
+    "type": "f4x2",
+    "lanes": 256,
+    "parts": 1
+   },
+   "result": {
+    "type": "bf16x2",
+    "lanes": 64,
+    "parts": 1
+   },
+   "attrs": {}
+  }
+ ]
+}

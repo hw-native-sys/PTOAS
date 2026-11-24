@@ -1,0 +1,73 @@
+# Dn failing-set attribution (four-arm matrix Tn TP Dn DP; P=pass F=fail)
+
+## (i) patch-related (Dn!=DP; patch changes the outcome on the delete-total base)
+  [PPFP] vmi_to_vpto_reduce_addf_store.pto
+
+## (ii) delete-total-related (Tn=TP=P, Dn=DP=F; patch is a strict no-op)
+  [PPFF] opt/blockquant_bf16_group4_scale_expand_vmi_opt.pto
+  [PPFF] vmi_group_sparse_compare.pto
+  [PPFF] vmi_layout_assignment_cmp_mask_granularity.pto
+  [PPFF] vmi_layout_assignment_dense_f16_f32_store.pto
+  [PPFF] vmi_layout_assignment_f8_compute_f8.pto
+  [PPFF] vmi_layout_assignment_fp8_ls4_to_contiguous.pto
+  [PPFF] vmi_layout_assignment_group_reduce_half_block.pto
+  [PPFF] vmi_layout_assignment_group_slot_load_dual_layout.pto
+  [PPFF] vmi_to_vpto_group_broadcast_slots1_four_block.pto
+  [PPFF] vmi_to_vpto_iota_group_deint_assign.pto
+  [PPFF] vmi_to_vpto_truncf_bf16x2_d2_dynamic_mask.pto
+  [PPFF] vmi_vcg_integer_native_layout.pto
+
+## (iii) independent of both changes (F in all four arms)
+  [FFFF] opt/fused_quant_dequant_vmi_opt.pto
+  [FFFF] opt/per_block_bf16_group8_quant_vmi_opt.pto
+  [FFFF] vmi_bitcast_class_edge_spine_crossing.pto
+  [FFFF] vmi_bitcast_equal_width_layout_class.pto
+  [FFFF] vmi_bitcast_width_changing_boundary.pto
+  [FFFF] vmi_compact_group_broadcast.pto
+  [FFFF] vmi_deinterleave_load_layout_propagation.pto
+  [FFFF] vmi_explicit_integer_cast_reduction_paths.pto
+  [FFFF] vmi_group_execution_paths.pto
+  [FFFF] vmi_integer_reductions_i8_invalid.pto
+  [FFFF] vmi_layout_assignment_broadcast_dense_group_users.pto
+  [FFFF] vmi_layout_assignment_call_boundary.pto
+  [FFFF] vmi_layout_assignment_cast_roundtrip.pto
+  [FFFF] vmi_layout_assignment_create_group_mask_s16.pto
+  [FFFF] vmi_layout_assignment_dense_group_reduce_multi_consumer.pto
+  [FFFF] vmi_layout_assignment_f32_f8_store_reduce.pto
+  [FFFF] vmi_layout_assignment_group_broadcast_deint4_consumer.pto
+  [FFFF] vmi_layout_assignment_group_broadcast_multi_consumer.pto
+  [FFFF] vmi_layout_assignment_group_load_block8_truncf.pto
+  [FFFF] vmi_layout_assignment_group_reduce_partial_slots8.pto
+  [FFFF] vmi_layout_assignment_group_reduce_typed.pto
+  [FFFF] vmi_layout_assignment_group_slots_scf_for.pto
+  [FFFF] vmi_layout_assignment_intlv_lane_stride.pto
+  [FFFF] vmi_layout_assignment_masked_load_dense_group_users.pto
+  [FFFF] vmi_layout_assignment_masked_load_group_tail_s32.pto
+  [FFFF] vmi_layout_assignment_non_load_s32_reduce.pto
+  [FFFF] vmi_layout_assignment_rematerialize_weak_producers.pto
+  [FFFF] vmi_layout_assignment_scf_execute_region.pto
+  [FFFF] vmi_layout_assignment_scf_index_switch.pto
+  [FFFF] vmi_layout_assignment_store_prefer_lane_stride.pto
+  [FFFF] vmi_layout_assignment_trunci_lane_stride.pto
+  [FFFF] vmi_layout_gate_gs1_dense_join_invalid.pto
+  [FFFF] vmi_prefer_lane_stride_narrowing.pto
+  [FFFF] vmi_ptoas_cli_integer_vneg_layout.pto
+  [FFFF] vmi_ptodsl_vunzip_vzip_validation.pto
+  [FFFF] vmi_to_vpto_call_boundary.pto
+  [FFFF] vmi_to_vpto_extui_compact_vl4.pto
+  [FFFF] vmi_to_vpto_iota_group_size1_vdup.pto
+  [FFFF] vmi_to_vpto_quant_dequant.pto
+  [FFFF] vmi_to_vpto_vselr_invalid.pto
+
+
+## delete-total also FIXED these baseline failures (Tn=TP=F, Dn=DP=P)
+  [FFPP] opt/compute_y1_to_fp8_fp16_vmi_opt.pto
+  [FFPP] vmi_to_vpto_group_store_dense_alias.pto
+  [FFPP] vmi_to_vpto_iota_group_subvl.pto
+  [FFPP] vmi_to_vpto_vector_scalar_ops.pto
+
+## summary counts
+  patch-related: 1
+  delete-total-only regressions: 12
+  independent (all four fail): 40
+  deltotal fixed: 4

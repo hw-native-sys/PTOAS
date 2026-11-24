@@ -1,0 +1,216 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Original unsupported completion inputs, checked independently.
+// RUN: split-file %s %t
+// RUN: not pto-test-opt %t/case0.pto -vmi-layout-assignment -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE0
+// RUN: not pto-test-opt %t/case1.pto -vmi-layout-assignment -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE1
+// RUN: not pto-test-opt %t/case2.pto -vmi-layout-assignment -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE2
+// RUN: not pto-test-opt %t/case3.pto -vmi-layout-assignment -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE3
+// RUN: not pto-test-opt %t/case4.pto -vmi-layout-assignment -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE4
+// RUN: not pto-test-opt %t/case5.pto -vmi-layout-assignment -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE5
+// RUN: not pto-test-opt %t/case6.pto -vmi-layout-assignment -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE6
+// RUN: not pto-test-opt %t/case7.pto -vmi-layout-assignment -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE7
+// RUN: not pto-test-opt %t/case8.pto -vmi-layout-assignment -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE8
+// RUN: not pto-test-opt %t/case9.pto -vmi-layout-assignment -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE9
+// RUN: not pto-test-opt %t/case10.pto -vmi-layout-assignment -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE10
+// RUN: not pto-test-opt %t/case11.pto -vmi-layout-assignment -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE11
+// RUN: not pto-test-opt %t/case12.pto -vmi-layout-assignment -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE12
+// RUN: not pto-test-opt %t/case13.pto -vmi-layout-assignment -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE13
+
+// CASE0: error: VMI-{{UNSUPPORTED}}:
+// CASE0: note: see current operation: {{.*}}"pto.vmi.load"
+
+// CASE1: error: VMI-{{UNSUPPORTED}}:
+// CASE1: note: see current operation: {{.*}}"pto.vmi.load"
+
+// CASE2: error: VMI-{{UNSUPPORTED}}:
+// CASE2: note: see current operation: {{.*}}"pto.vmi.load"
+
+// CASE3: error: VMI-{{UNSUPPORTED}}:
+// CASE3: note: see current operation: {{.*}}"pto.vmi.load"
+
+// CASE4: error: VMI-{{UNSUPPORTED}}:
+// CASE4: note: see current operation: {{.*}}"pto.vmi.load"
+
+// CASE5: error: VMI-{{UNSUPPORTED}}:
+// CASE5: note: see current operation: {{.*}}"pto.vmi.store"
+
+// CASE6: error: VMI-{{UNSUPPORTED}}:
+// CASE6: note: see current operation: {{.*}}"pto.vmi.store"
+
+// CASE7: error: VMI-{{UNSUPPORTED}}:
+// CASE7: note: see current operation: {{.*}}"pto.vmi.store"
+
+// CASE8: error: VMI-{{UNSUPPORTED}}:
+// CASE8: note: see current operation: {{.*}}"pto.vmi.store"
+
+// CASE9: error: VMI-{{UNSUPPORTED}}:
+// CASE9: note: see current operation: {{.*}}"pto.vmi.ensure_layout"
+
+// CASE10: error: VMI-{{UNSUPPORTED}}:
+// CASE10: note: see current operation: {{.*}}"pto.vmi.ensure_layout"
+
+// CASE11: error: VMI-{{UNSUPPORTED}}:
+// CASE11: note: see current operation: {{.*}}"pto.vmi.ensure_layout"
+
+// CASE12: error: VMI-{{UNSUPPORTED}}:
+// CASE12: note: see current operation: {{.*}}"pto.vmi.group_load"
+
+// CASE13: error: VMI-{{UNSUPPORTED}}:
+// CASE13: note: see current operation: {{.*}}"pto.vmi.ensure_layout"
+
+//--- case0.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_dense_partial_d2_brc_load(%source: !pto.ptr<f32, ub>, %destination: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %value = pto.vmi.load %source[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<deinterleaved = 2>>
+    pto.vmi.store %value, %destination[%c0] : !pto.vmi.vreg<1xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+//--- case1.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_dense_partial_d4_brc_load(%source: !pto.ptr<f32, ub>, %destination: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %value = pto.vmi.load %source[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<deinterleaved = 4>>
+    pto.vmi.store %value, %destination[%c0] : !pto.vmi.vreg<1xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+//--- case2.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_dense_partial_d4_x2_load(%source: memref<1024xf32, #pto.address_space<vec>>, %destination: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %value = pto.vmi.load %source[%c0] : memref<1024xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<2xf32, #pto.vmi.layout<deinterleaved = 4>>
+    pto.vmi.store %value, %destination[%c0] : !pto.vmi.vreg<2xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+//--- case3.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_dense_partial_d4_quad_load(%source: memref<1024xf32, #pto.address_space<vec>>, %destination: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %value = pto.vmi.load %source[%c0] : memref<1024xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 4>>
+    pto.vmi.store %value, %destination[%c0] : !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+//--- case4.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_dense_stream_d4_x2_load(%source: memref<1024xf32, #pto.address_space<vec>>, %destination: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %c1 = arith.constant 1 : index
+    %value = pto.vmi.load %source[%c1] : memref<1024xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<2xf32, #pto.vmi.layout<deinterleaved = 4>>
+    pto.vmi.store %value, %destination[%c1] : !pto.vmi.vreg<2xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+//--- case5.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_dense_partial_d2_brc_store(%destination: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %value = "pto.vmi.constant"() {value = dense<0.0> : tensor<1xf32>} : () -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<deinterleaved = 2>>
+    pto.vmi.store %value, %destination[%c0] : !pto.vmi.vreg<1xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+//--- case6.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_dense_partial_d4_brc_store(%destination: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %value = "pto.vmi.constant"() {value = dense<0.0> : tensor<1xf32>} : () -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<deinterleaved = 4>>
+    pto.vmi.store %value, %destination[%c0] : !pto.vmi.vreg<1xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+//--- case7.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_dense_partial_d4_x2_store(%destination: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %value = "pto.vmi.constant"() {value = dense<0.0> : tensor<2xf32>} : () -> !pto.vmi.vreg<2xf32, #pto.vmi.layout<deinterleaved = 4>>
+    pto.vmi.store %value, %destination[%c0] : !pto.vmi.vreg<2xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+//--- case8.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_dense_partial_d4_quad_store(%destination: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %value = "pto.vmi.constant"() {value = dense<0.0> : tensor<8xf32>} : () -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 4>>
+    pto.vmi.store %value, %destination[%c0] : !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+//--- case9.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_block_bd2_128_aligned(%source: !pto.ptr<f32, ub>, %destination: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %c16 = arith.constant 16 : index
+    %value = "pto.vmi.group_load"(%source, %c0, %c16) {num_groups = 8 : i64} : (!pto.ptr<f32, ub>, index, index) -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>
+    %contiguous = pto.vmi.ensure_layout %value : !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+    pto.vmi.store %contiguous, %destination[%c0] : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+//--- case10.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_block_bd2_256_g16_aligned(%source: !pto.ptr<f32, ub>, %destination: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %c16 = arith.constant 16 : index
+    %value = "pto.vmi.group_load"(%source, %c0, %c16) {num_groups = 16 : i64} : (!pto.ptr<f32, ub>, index, index) -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 2>>
+    %contiguous = pto.vmi.ensure_layout %value : !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 2>> -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+    pto.vmi.store %contiguous, %destination[%c0] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+//--- case11.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_block_bd2_256_g16_scalar(%source: !pto.ptr<f32, ub>, %destination: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %c1 = arith.constant 1 : index
+    %c16 = arith.constant 16 : index
+    %value = "pto.vmi.group_load"(%source, %c1, %c16) {num_groups = 16 : i64} : (!pto.ptr<f32, ub>, index, index) -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 2>>
+    %contiguous = pto.vmi.ensure_layout %value : !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 2>> -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+    pto.vmi.store %contiguous, %destination[%c1] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+//--- case12.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_block_bd2_256_g16_scalar_memref(%source: memref<8192xf32, #pto.address_space<vec>>, %destination: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %c1 = arith.constant 1 : index
+    %c16 = arith.constant 16 : index
+    %value = "pto.vmi.group_load"(%source, %c1, %c16) {num_groups = 16 : i64} : (memref<8192xf32, #pto.address_space<vec>>, index, index) -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 2>>
+    %contiguous = pto.vmi.ensure_layout %value : !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 2>> -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+    pto.vmi.store %contiguous, %destination[%c1] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+//--- case13.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_block_bd4_256_aligned(%source: !pto.ptr<f32, ub>, %destination: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %c16 = arith.constant 16 : index
+    %value = "pto.vmi.group_load"(%source, %c0, %c16) {num_groups = 8 : i64} : (!pto.ptr<f32, ub>, index, index) -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 4>>
+    %contiguous = pto.vmi.ensure_layout %value : !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 4>> -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+    pto.vmi.store %contiguous, %destination[%c0] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    return
+  }
+}

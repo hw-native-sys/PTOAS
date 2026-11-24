@@ -47,6 +47,13 @@ struct StatefulStoreStream {
 
 static std::optional<int64_t> getConstantInt64(Value value) {
   APInt constant;
+  if (auto literal = value.getDefiningOp<pto::ConstantOp>()) {
+    auto integer = dyn_cast<IntegerAttr>(literal.getValue());
+    if (!integer || !integer.getValue().isSignedIntN(64)) {
+      return std::nullopt;
+    }
+    return integer.getValue().getSExtValue();
+  }
   bool isConstant = matchPattern(value, m_ConstantInt(&constant)) &&
                     constant.isSignedIntN(64);
   if (!isConstant) {

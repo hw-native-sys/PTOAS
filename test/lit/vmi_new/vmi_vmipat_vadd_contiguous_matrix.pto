@@ -1,0 +1,71 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. See LICENSE in the root of the software repository.
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment | FileCheck %s --check-prefix=SELECT
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+
+module {
+  func.func @f16_tail(%a: !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>,
+                      %b: !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>> {
+    %r = pto.vmi.vadd %a, %b : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>,
+      !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>> ->
+      !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+    return %r : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @f16_tail_masked(
+      %a: !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>,
+      %b: !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>,
+      %m: !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>> {
+    %r = pto.vmi.vadd %a, %b, %m : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>,
+      !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>,
+      !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous>> ->
+      !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+    return %r : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @i8_tail(%a: !pto.vmi.vreg<64xi8, #pto.vmi.layout<contiguous>>,
+                     %b: !pto.vmi.vreg<64xi8, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xi8, #pto.vmi.layout<contiguous>> {
+    %r = pto.vmi.vadd %a, %b {pmode = "zero"} :
+      !pto.vmi.vreg<64xi8, #pto.vmi.layout<contiguous>>,
+      !pto.vmi.vreg<64xi8, #pto.vmi.layout<contiguous>> ->
+      !pto.vmi.vreg<64xi8, #pto.vmi.layout<contiguous>>
+    return %r : !pto.vmi.vreg<64xi8, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @f32_small(%a: !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>,
+                       %b: !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>> {
+    %r = pto.vmi.vadd %a, %b : !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>,
+      !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>> ->
+      !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
+    return %r : !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
+  }
+}
+
+// SELECT-LABEL: func.func @f16_tail(
+// SELECT: pto.vmi.vadd
+// SELECT-LABEL: func.func @f16_tail_masked(
+// SELECT: pto.vmi.vadd
+// SELECT-LABEL: func.func @i8_tail(
+// SELECT: pto.vmi.vadd
+// SELECT-LABEL: func.func @f32_small(
+// SELECT: pto.vmi.vadd
+
+// LOWER-LABEL: func.func @f16_tail(
+// LOWER: pto.pset_b16 "PAT_ALL"
+// LOWER: pto.vadd
+// LOWER-LABEL: func.func @f16_tail_masked(
+// LOWER: pto.vadd {{.*}}!pto.mask<b16>
+// LOWER-LABEL: func.func @i8_tail(
+// LOWER: pto.pset_b8 "PAT_ALL"
+// LOWER: pto.vadd
+// LOWER-LABEL: func.func @f32_small(
+// LOWER: pto.pset_b32 "PAT_ALL"
+// LOWER: pto.vadd
+// LOWER-NOT: pto.vmi.

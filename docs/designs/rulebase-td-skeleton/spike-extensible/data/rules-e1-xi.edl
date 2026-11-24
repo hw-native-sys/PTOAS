@@ -1,0 +1,10 @@
+# E1 addition: one more same-shape rule.  R_XI_16_32_LS2_C has the same body
+# as R_XF_16_32_LS2_C (one EVEN Vcvt per result chunk); only the match key and
+# the bound types differ.  Adding it changes no framework file.
+
+rule R_XI_16_32_LS2_C
+  key op=pto.vmi.extsi src_bits=16 dst_bits=32 src_layout=LS<2> dst_layout=C
+  let %m = Pset(bits=16)
+  foreach ResultChunks %c
+    let %out[%c] = Vcvt(part=EVEN, input=%src[%c], mask=%m)
+  endfor

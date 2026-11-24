@@ -1,0 +1,43 @@
+{
+ "gs1_cast": {
+  "file": "oracle/gs1_consumer_matrix.ir",
+  "func": "gs1_cast",
+  "slots": [
+   "%11",
+   "%12",
+   "%13",
+   "%14"
+  ]
+ },
+ "trunci_lane_stride": {
+  "file": "oracle/trunci_lane_stride.ir",
+  "func": "vmi_layout_assignment_group_slot_trunci_lane_stride2",
+  "slots": [
+   "%3"
+  ]
+ },
+ "bf16x2_f4_ls4c": {
+  "file": "oracle/bf16x2_f4_ls4c.ir",
+  "func": "bf16x2_to_f4x2_contiguous",
+  "slots": [
+   "%3"
+  ],
+  "inputs": [
+   "%0"
+  ]
+ },
+ "bf16x2_f4_d4": {
+  "file": "oracle/bf16x2_f4_d4.ir",
+  "func": "bf16x2_d4_to_f4x2_packed4",
+  "slots": [
+   "%12"
+  ]
+ },
+ "f4x2_bf16x2_ls4": {
+  "file": "oracle/f4x2_bf16x2_ls4.ir",
+  "func": "f4e1m2x2_ls4_to_bf16x2_contiguous",
+  "slots": [
+   "%2"
+  ]
+ }
+}

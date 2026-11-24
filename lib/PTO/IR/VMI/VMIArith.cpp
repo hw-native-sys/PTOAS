@@ -12,6 +12,8 @@
 #include "VMIInternal.h"
 #include "mlir/IR/BuiltinOps.h"
 
+#include <string>
+
 using namespace mlir;
 using namespace mlir::pto;
 
@@ -358,32 +360,6 @@ LogicalResult VMICompressOp::verify() {
   return verifyMaskMatchesData(getOperation(), maskType, sourceType);
 }
 
-LogicalResult VMIShuffleOp::verify() {
-  auto sourceType = cast<VMIVRegType>(getSource().getType());
-  auto resultType = cast<VMIVRegType>(getResult().getType());
-  if (sourceType.getElementType() != resultType.getElementType()) {
-    return emitOpError(
-        "requires result element type to match source element type");
-  }
-  if (static_cast<int64_t>(getIndices().size()) != resultType.getElementCount()) {
-    return emitOpError(
-        "requires shuffle index count to match result logical lane count");
-  }
-  for (int64_t index : getIndices()) {
-    if (index < 0 || index >= sourceType.getElementCount()) {
-      return emitOpError("requires every shuffle index to select an existing "
-                         "source logical lane");
-    }
-  }
-  if (isLayoutAssigned(sourceType) || isLayoutAssigned(resultType)) {
-    if (!isLayoutAssigned(sourceType) || !isLayoutAssigned(resultType)) {
-      return emitOpError("requires either both source and result to carry "
-                         "layout or neither to carry layout");
-    }
-  }
-  return success();
-}
-
 LogicalResult verifyChannelSplitLayout(Operation *op,
                                               VMIVRegType sourceType,
                                               ValueRange results) {
@@ -444,6 +420,16 @@ LogicalResult verifyChannelMergeLayout(Operation *op,
     }
   }
   return success();
+}
+
+// Layout conversions preserve logical values. Cancel only an exact round trip;
+// shared intermediate conversions remain alive for their other users.
+OpFoldResult VMIEnsureLayoutOp::fold(FoldAdaptor) {
+  auto inner = getSource().getDefiningOp<VMIEnsureLayoutOp>();
+  if (inner && inner.getSource().getType() == getResult().getType()) {
+    return inner.getSource();
+  }
+  return {};
 }
 
 LogicalResult VMIEnsureLayoutOp::verify() {
@@ -728,6 +714,17 @@ LogicalResult VMIPgeOp::verify() {
     return emitOpError("PAT_VL active lanes ") << activeLanes
                                                << " exceeds mask element count " << resultType.getElementCount();
   }
+  if (auto groupAttr = getGroupAttr()) {
+    int64_t numGroups = groupAttr.getInt();
+    if (numGroups <= 0) {
+      return emitOpError("requires group to be positive");
+    }
+    int64_t totalLanes = resultType.getElementCount();
+    if (totalLanes % numGroups != 0) {
+      return emitOpError("requires mask element count ")
+             << totalLanes << " to be divisible by group " << numGroups;
+    }
+  }
   if (!resultType.isPred() && !isLayoutAssigned(resultType)) {
     return emitOpError("requires concrete mask result to carry layout");
   }
@@ -804,11 +801,21 @@ LogicalResult VMIVdivOp::verify()
         return failure();
     }
     auto elementType = cast<VMIVRegType>(getLhs().getType()).getElementType();
+    const DivPrecision precision = getPrecisionType();
+    const bool integerHasUnsupportedPrecision =
+        elementType.isInteger() && precision != DivPrecision::Intrinsic;
+    if (integerHasUnsupportedPrecision) {
+        return emitOpError("integer division requires intrinsic precisionType");
+    }
+    const bool softwarePrecisionRequiresF32 =
+        !elementType.isInteger() &&
+        usesSoftwareDivExpansion(precision, elementType) && !elementType.isF32();
+    if (softwarePrecisionRequiresF32) {
+        return emitOpError(getDivAlgoToken(precision).str() +
+                           " requires f32 VMI element type");
+    }
     if (!elementType.isInteger()) {
         return success();
-    }
-    if (getPrecisionType() != DivPrecision::Intrinsic) {
-        return emitOpError("integer division requires intrinsic precisionType");
     }
     // The parser's target already accounts for command-line overrides. The
     // module attributes are updated only after parsing and verification.
@@ -1355,6 +1362,18 @@ LogicalResult VMIVselrOp::verify() {
 
   if (!isa<IntegerType>(indexType.getElementType())) {
     return emitOpError("requires index element type to be integer");
+  }
+
+  // These packed and scale payload types have storage widths, but no
+  // executable pto.vselr ABI.  Reject them at the VMI boundary instead of
+  // allowing a later VPTO conversion to fail after layout assignment.
+  bool unsupportedPackedSource =
+      pto::isPTOF8E8M0Type(sourceType.getElementType()) ||
+      pto::isPTOBF16x2Type(sourceType.getElementType());
+  if (unsupportedPackedSource) {
+    return emitOpError(
+        "requires a vselr-executable source/result element type; f8E8M0 and "
+        "bf16x2 are conversion-only payload types");
   }
 
   unsigned sourceBits =

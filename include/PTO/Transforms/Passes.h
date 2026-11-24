@@ -1,10 +1,12 @@
 // Copyright (c) 2026 Huawei Technologies Co., Ltd.
-// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
-// CANN Open Software License Agreement Version 2.0 (the "License").
-// Please refer to the License for details. You may not use this file except in compliance with the License.
-// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
-// See LICENSE in the root of the software repository for the full text of the License.
+// This program is free software, you can redistribute it and/or modify it under
+// the terms and conditions of CANN Open Software License Agreement Version 2.0
+// (the "License"). Please refer to the License for details. You may not use
+// this file except in compliance with the License. THIS SOFTWARE IS PROVIDED ON
+// AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS
+// FOR A PARTICULAR PURPOSE. See LICENSE in the root of the software repository
+// for the full text of the License.
 
 //===- Passes.h - Pass Entrypoints ------------------------------*- C++ -*-===//
 //===----------------------------------------------------------------------===//
@@ -20,17 +22,17 @@
 #include <vector>
 
 #include "PTO/IR/PTO.h"
-#include "mlir/IR/BuiltinOps.h"
-#include "mlir/Support/LLVM.h"
-#include "llvm/ADT/DenseMap.h"
-#include "llvm/ADT/StringRef.h"
-#include "mlir/Pass/Pass.h"
 #include "PTO/IR/PTODialect.h"
 #include "PTO/Transforms/TileLibService.h"
 #include "PTO/Transforms/VPTOBridgeWhitelist.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
-#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/IR/BuiltinOps.h"
+#include "mlir/Pass/Pass.h"
+#include "mlir/Support/LLVM.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/StringRef.h"
 
 namespace mlir {
 namespace pto {
@@ -52,7 +54,8 @@ std::unique_ptr<Pass> createVPTONormalizeContainerPass();
 std::unique_ptr<Pass> createVPTOPack4StoreMaskNormalizePass();
 std::unique_ptr<Pass> createVPTOResolveBridgeInstancesPass();
 std::unique_ptr<Pass> createVPTOBridgeCallLoweringPass();
-std::unique_ptr<Pass> createPTOLowerBridgeOpsPass(llvm::StringRef policyPath = "");
+std::unique_ptr<Pass>
+createPTOLowerBridgeOpsPass(llvm::StringRef policyPath = "");
 std::unique_ptr<Pass>
 createVPTOPrintDTDataABIPass(llvm::StringRef mode = "implicit");
 std::unique_ptr<Pass> createVPTOBridgeWrapperGenPass();
@@ -62,7 +65,8 @@ LogicalResult lowerPipeFamilyOps(mlir::func::FuncOp func,
 std::unique_ptr<Pass> createPTOVerifyTFreePass();
 
 // Creates a pass for ...
-std::unique_ptr<Pass> createPTOInsertSyncPass(bool deduplicateSlotEvents = true);
+std::unique_ptr<Pass>
+createPTOInsertSyncPass(bool deduplicateSlotEvents = true);
 std::unique_ptr<Pass> createPTOInjectBarrierAllSyncPass();
 std::unique_ptr<Pass>
 createPTOBufidSyncPass(const PTOBufidSyncOptions &options = {});
@@ -72,12 +76,12 @@ std::unique_ptr<Pass> createEmitPTOManualPass();
 // Explicitly select target arch for codegen.
 std::unique_ptr<Pass> createEmitPTOManualPass(PTOArch arch);
 
-
 std::unique_ptr<Pass> createPTOLowerGenericOpsPass();
 
 // Operation-family support for PTODSL's early EmitC diagnostic. This is not
 // complete operand/type legality checking; conversion still validates those.
-std::vector<std::string> getPTOGenericLoweringOperationNames(MLIRContext *context);
+std::vector<std::string>
+getPTOGenericLoweringOperationNames(MLIRContext *context);
 std::vector<std::string> getEmitCSupportedOperationNames(MLIRContext *context);
 
 /// Create a pass to infer, propagate, and add memory scope information to
@@ -99,8 +103,7 @@ std::unique_ptr<Pass> createPTORemoveIdentityTMovPass();
 std::unique_ptr<Pass> createPreFusionAnalysisPass();
 std::unique_ptr<Pass> createPrintPreFusionAnalysisPass();
 std::unique_ptr<Pass> createFusionPlanPass();
-std::unique_ptr<Pass>
-createFusionPlanPass(const FusionPlanOptions &options);
+std::unique_ptr<Pass> createFusionPlanPass(const FusionPlanOptions &options);
 std::unique_ptr<Pass> createOpSchedulingPass();
 std::unique_ptr<Pass> createPTOMarkLastUsePass();
 std::unique_ptr<Pass> createPTOFusionRegionGenPass();
@@ -122,8 +125,8 @@ std::unique_ptr<Pass> createVPTOSoftPostUpdatePass();
 std::unique_ptr<Pass> createVPTOGuardedLICMPass();
 std::unique_ptr<Pass> createPTOPrintAddressAnalysisPass();
 std::unique_ptr<Pass> createPTOVPTOPtrBoundaryPass();
-std::unique_ptr<Pass>
-createPTOLowLevelLoopFusionPass(const PTOLowLevelLoopFusionOptions &options = {});
+std::unique_ptr<Pass> createPTOLowLevelLoopFusionPass(
+    const PTOLowLevelLoopFusionOptions &options = {});
 std::unique_ptr<Pass> createPTOFusionPredicateElisionPass();
 std::unique_ptr<Pass> createPTOFusionLoadStoreElisionPass();
 std::unique_ptr<Pass> createPTOVexpdifFusionPass();
@@ -143,8 +146,9 @@ LogicalResult validateVPTOEmissionIR(ModuleOp module,
                                      llvm::raw_ostream *diagOS = nullptr);
 std::unique_ptr<Pass> createPTOValidateVPTOIRPass();
 std::unique_ptr<Pass> createPTOValidateVPTOEmissionIRPass();
-LogicalResult validateVMIProducerBoundaryIR(ModuleOp module,
-                                            llvm::raw_ostream *diagOS = nullptr);
+LogicalResult
+validateVMIProducerBoundaryIR(ModuleOp module,
+                              llvm::raw_ostream *diagOS = nullptr);
 LogicalResult validateVMILayoutAssignedIR(ModuleOp module,
                                           llvm::raw_ostream *diagOS = nullptr,
                                           bool verifyHelperSupports = true);
@@ -152,22 +156,18 @@ std::unique_ptr<Pass> createPTOValidateVMIIRPass();
 std::unique_ptr<Pass> createPTOValidateVMILayoutIRPass();
 std::unique_ptr<Pass> createVMISetFastmathStatePass();
 std::unique_ptr<Pass> createVMIPreAssignmentCombinePass();
-std::unique_ptr<Pass> createVMIExpandImplicitEnsureLayoutsPass();
 std::unique_ptr<Pass> createVMIMaskGranularityAssignmentPass();
 std::unique_ptr<Pass> createVMILayoutRematerializeWeakProducersPass();
 std::unique_ptr<Pass> createVMILayoutAssignmentPass();
-struct VMILayoutPlannerOptions;
 std::unique_ptr<Pass>
-createVMILayoutAssignmentPass(const VMILayoutPlannerOptions &options);
-std::unique_ptr<Pass> createVMILayoutFoldPass();
+createVMILayoutAssignmentPass(const VMILayoutAssignmentOptions &options);
 std::unique_ptr<Pass> createVMILayoutRematerializePass();
 std::unique_ptr<Pass> createVMILayoutSinkMaterializationPass();
 std::unique_ptr<Pass> createVMILegalizeArithSelectPass();
 std::unique_ptr<Pass> createVMILowerUnifiedToLegacyPass();
 std::unique_ptr<Pass> createVMINormalizeSignlessIntToUnsignedPass();
 std::unique_ptr<Pass> createVMIToVPTOPass();
-std::unique_ptr<Pass>
-createVMIToVPTOPass(const VMIToVPTOOptions &options);
+std::unique_ptr<Pass> createVMIToVPTOPass(const VMIToVPTOOptions &options);
 std::unique_ptr<Pass> createVPTOStatefulStreamFusionPass();
 std::unique_ptr<Pass> createPTOExpandSoftLibPass();
 std::unique_ptr<Pass> createInsertTemplateAttributesPass();
@@ -187,41 +187,50 @@ std::unique_ptr<Pass> createPTOInlineBackendHelpersPass(
 // Registration
 //===----------------------------------------------------------------------===//
 
-/// G3: device-id legality. `bufidCapacity` is K, the number of buffer ids the arch
-/// exposes: 0 on A3, 32 on A5.
-/// `injectFault` names a synthetic fault to append to the gate's own record list, so
-/// that the gate can be shown to catch a class the IR cannot express -- an event id
-/// outside [0, 8) is unrepresentable, because `pto.set_flag` spells its id as an
+/// G3: device-id legality. `bufidCapacity` is K, the number of buffer ids the
+/// arch exposes: 0 on A3, 32 on A5. `injectFault` names a synthetic fault to
+/// append to the gate's own record list, so that the gate can be shown to catch
+/// a class the IR cannot express -- an event id outside [0, 8) is
+/// unrepresentable, because `pto.set_flag` spells its id as an
 /// EVENT_ID0..EVENT_ID7 enum. Empty in normal use.
-std::unique_ptr<Pass> createPTOCheckSyncIdsPass(unsigned bufidCapacity = 0, llvm::StringRef injectFault = "");
+std::unique_ptr<Pass>
+createPTOCheckSyncIdsPass(unsigned bufidCapacity = 0,
+                          llvm::StringRef injectFault = "");
 
 /// G2: assert no two overlapping intervals share a sync id.
-std::unique_ptr<Pass> createPTOCheckSyncInterferencePass(llvm::StringRef injectFault = "");
+std::unique_ptr<Pass>
+createPTOCheckSyncInterferencePass(llvm::StringRef injectFault = "");
 
 /// G1-self: assert every dependence the front end reports is ordered by emitted
 /// sync. `maxViolations` caps the per-function detail lines; 0 prints all.
-std::unique_ptr<Pass> createPTOCheckSyncSelfCoveragePass(unsigned maxViolations = 8);
+std::unique_ptr<Pass>
+createPTOCheckSyncSelfCoveragePass(unsigned maxViolations = 8);
 
 /// G1: dump the happens-before edges this run's emitted sync induces, as the
 /// reference profile a later run is compared against.
 std::unique_ptr<Pass> createPTODumpSyncCoveragePass();
 
 /// G1: assert this run establishes every ordering recorded in `referenceFile`.
-std::unique_ptr<Pass> createPTOCheckSyncCoveragePass(llvm::StringRef referenceFile);
+std::unique_ptr<Pass>
+createPTOCheckSyncCoveragePass(llvm::StringRef referenceFile);
 
 /// G4: dump this run's kernel-body sync-op counts, one line per function.
 std::unique_ptr<Pass> createPTODumpSyncCountsPass();
 
 /// G4: assert this run's counts do not regress against `referenceFile`.
-std::unique_ptr<Pass> createPTOCheckSyncCountFloorPass(llvm::StringRef referenceFile);
+std::unique_ptr<Pass>
+createPTOCheckSyncCountFloorPass(llvm::StringRef referenceFile);
 
 std::unique_ptr<Pass> createPTODumpSyncExtractPass();
 
 /// The unified allocator: event ids, buffer ids and barriers as three resource
-/// classes over one interval-colouring problem. `bufidCapacity` is K, the number of
-/// buffer ids the arch exposes -- 0 on A3, 32 on A5 -- and it is the only arch input.
-std::unique_ptr<Pass> createPTOUnifiedSyncPass(unsigned bufidCapacity = 0, bool debugEnabled = false,
-                                               llvm::StringRef forceMechanism = "", bool checkAddrReuse = false);
+/// classes over one interval-colouring problem. `bufidCapacity` is K, the
+/// number of buffer ids the arch exposes -- 0 on A3, 32 on A5 -- and it is the
+/// only arch input.
+std::unique_ptr<Pass>
+createPTOUnifiedSyncPass(unsigned bufidCapacity = 0, bool debugEnabled = false,
+                         llvm::StringRef forceMechanism = "",
+                         bool checkAddrReuse = false);
 
 #undef GEN_PASS_DECL
 #define GEN_PASS_REGISTRATION
@@ -229,6 +238,5 @@ std::unique_ptr<Pass> createPTOUnifiedSyncPass(unsigned bufidCapacity = 0, bool 
 
 } // namespace pto
 } // namespace mlir
-
 
 #endif // MLIR_DIALECT_PTO_TRANSFORMS_PASSES_H

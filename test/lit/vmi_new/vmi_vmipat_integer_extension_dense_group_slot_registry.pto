@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. See LICENSE in the root of the software repository.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// The checker derives the dense family from registration, freezes its default
+// gate, parses every generated physical graph with -verify-each, runs an
+// independent placement/boundary oracle, and compares the current compiled lowering with the generated graphs.
+// This checks catalog integration, not equivalence to a mainline binary.
+// RUN: python3 %S/Inputs/check_vmipat_integer_extension_dense.py pto-test-opt | FileCheck %s
+
+// CHECK: dense group-slot patterns: 60 (extsi=12, extui=48)
+// CHECK: physical graphs verified: 60
+// CHECK: placement oracle cases: 60
+// CHECK: compiled cases compared: 60
+// CHECK: compiled dense matches: {{[0-9]+}}
+// CHECK: compiled fallbacks: {{[0-9]+}}

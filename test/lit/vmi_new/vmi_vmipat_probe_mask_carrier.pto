@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Residual lane stride uses the generated b32 carrier, not b64/b128.
+// RUN: pto-vmi-pattern-probe '!pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous, lane_stride = 4>>' | FileCheck %s --check-prefix=PARTS
+// PARTS: ["!pto.mask<b32>","!pto.mask<b32>","!pto.mask<b32>","!pto.mask<b32>","!pto.mask<b32>","!pto.mask<b32>","!pto.mask<b32>","!pto.mask<b32>"]
+// RUN: pto-vmi-pattern-probe --lane-map '!pto.vmi.mask<8xb32, #pto.vmi.layout<contiguous, lane_stride = 4>>' | FileCheck %s --check-prefix=MAP
+// MAP: LANE_MAP logical_count=8 lanes_per_part=64 physical_scope=0:0 physical_lane_limit=32
+// MAP-NEXT: LOGICAL_TO_PHYSICAL 0:0:0 0:0:4 0:0:8 0:0:12 0:0:16 0:0:20 0:0:24 0:0:28
+// MAP-NEXT: PHYSICAL_TO_LOGICAL 0 - - - 1 - - - 2 - - - 3 - - - 4 - - - 5 - - - 6 - - - 7 - - -
+// MAP-NEXT: PADDING 0 1 1 1 0 1 1 1 0 1 1 1 0 1 1 1 0 1 1 1 0 1 1 1 0 1 1 1 0 1 1 1
+module {}

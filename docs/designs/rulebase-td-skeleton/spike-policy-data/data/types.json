@@ -1,0 +1,58 @@
+{
+ "bf16": {
+  "kind": "vreg",
+  "elem": "bf16",
+  "elem_bits": 16,
+  "packed": 1
+ },
+ "bf16x2": {
+  "kind": "vreg",
+  "elem": "bf16",
+  "elem_bits": 16,
+  "packed": 2,
+  "of": "bf16"
+ },
+ "f32": {
+  "kind": "vreg",
+  "elem": "f32",
+  "elem_bits": 32,
+  "packed": 1
+ },
+ "f4x2": {
+  "kind": "vreg",
+  "elem": "f4",
+  "elem_bits": 4,
+  "packed": 2,
+  "of": "f4"
+ },
+ "i8": {
+  "kind": "vreg",
+  "elem": "i8",
+  "elem_bits": 8,
+  "packed": 1
+ },
+ "i16": {
+  "kind": "vreg",
+  "elem": "i16",
+  "elem_bits": 16,
+  "packed": 1
+ },
+ "i32": {
+  "kind": "vreg",
+  "elem": "i32",
+  "elem_bits": 32,
+  "packed": 1
+ },
+ "mask8": {
+  "kind": "mask",
+  "elem_bits": 8
+ },
+ "mask16": {
+  "kind": "mask",
+  "elem_bits": 16
+ },
+ "mask32": {
+  "kind": "mask",
+  "elem_bits": 32
+ }
+}

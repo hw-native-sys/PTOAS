@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+
+module {
+  func.func @g1_ui8(
+      %value: !pto.vmi.vreg<1xui8, #pto.vmi.layout<num_groups = 1, slots = 8>>,
+      %dst: !pto.ptr<ui8, ub>, %off: index) {
+    %stride = arith.constant 1 : index
+    pto.vmi.group_store %value, %dst[%off], %stride {num_groups = 1 : i64}
+        : !pto.vmi.vreg<1xui8, #pto.vmi.layout<num_groups = 1, slots = 8>>,
+          !pto.ptr<ui8, ub>, index
+    return
+  }
+
+  func.func @g2_ui8_aligned(
+      %value: !pto.vmi.vreg<2xui8, #pto.vmi.layout<num_groups = 2, slots = 8>>) {
+    %base = arith.constant 102400 : i64
+    %dst = pto.castptr %base : i64 -> !pto.ptr<ui8, ub>
+    %off = arith.constant 0 : index
+    %stride = arith.constant 1 : index
+    pto.vmi.group_store %value, %dst[%off], %stride {num_groups = 2 : i64}
+        : !pto.vmi.vreg<2xui8, #pto.vmi.layout<num_groups = 2, slots = 8>>,
+          !pto.ptr<ui8, ub>, index
+    return
+  }
+
+  func.func @g2_f16_unknown(
+      %value: !pto.vmi.vreg<2xf16, #pto.vmi.layout<num_groups = 2, slots = 8>>,
+      %dst: !pto.ptr<f16, ub>, %off: index) {
+    %stride = arith.constant 1 : index
+    pto.vmi.group_store %value, %dst[%off], %stride {num_groups = 2 : i64}
+        : !pto.vmi.vreg<2xf16, #pto.vmi.layout<num_groups = 2, slots = 8>>,
+          !pto.ptr<f16, ub>, index
+    return
+  }
+}
+
+// ASSIGN-LABEL: func.func @g1_ui8(
+// The one-lane group stays in slots=8 and writes lane zero directly.
+// ASSIGN-NOT: pto.vmi.ensure_layout
+// ASSIGN: pto.vmi.group_store
+// ASSIGN-LABEL: func.func @g2_ui8_aligned(
+// The aligned static base keeps the natural slots=8 two-byte packet and the
+// generated aligned graph.
+// ASSIGN: pto.vmi.group_store
+// ASSIGN-LABEL: func.func @g2_f16_unknown(
+// The dynamic offset cannot prove alignment, so the generated stream graph is
+// selected instead of the aligned packet.
+// ASSIGN: pto.vmi.group_store
+
+// LOWER-LABEL: func.func @g1_ui8(
+// g1 writes one byte at the runtime %arg2 offset; bind the value, address,
+// and the PAT_VL1 predicate instead of only the opcode.
+// LOWER: %[[M1:.*]] = pto.pset_b8 "PAT_VL1" : !pto.mask<b8>
+// LOWER: pto.vsts %arg0, %arg1[%arg2], %[[M1]] {dist = "1PT_B8"}
+// LOWER-NOT: pto.vstus
+// LOWER-LABEL: func.func @g2_ui8_aligned(
+// LOWER: %[[M2:.*]] = pto.pset_b8 "PAT_VL2" : !pto.mask<b8>
+// LOWER: pto.vsts %arg0, %0[%c0], %[[M2]] : !pto.vreg<256xui8>, !pto.ptr<ui8, ub>, index, !pto.mask<b8>
+// LOWER-NOT: pto.vstus
+// LOWER-LABEL: func.func @g2_f16_unknown(
+// LOWER: %[[Z2:.*]] = arith.constant 0 : i32
+// LOWER: %[[N2:.*]] = arith.constant 2 : i32
+// The count-2 stream starts at the cast pointer plus %arg2 and carries the
+// argument value; both base and value are SSA-bound.
+// LOWER: %[[B2:.*]] = pto.addptr %arg1, %arg2 : <f16, ub>, index -> <f16, ub>
+// LOWER: %[[I2:.*]] = pto.init_align : !pto.align
+// LOWER: %[[A2:.*]], %{{.*}} = pto.vstus %[[I2]], %[[N2]], %arg0, %[[B2]] : !pto.align, i32, !pto.vreg<128xf16>, !pto.ptr<f16, ub> -> !pto.align, !pto.ptr<f16, ub>
+// LOWER: pto.vstas %[[A2]], %{{.*}}, %[[Z2]]
+// LOWER-NOT: pto.vmi.

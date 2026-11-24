@@ -20,14 +20,11 @@ module {
 }
 
 // CHECK-LABEL: func.func @compact_f16_vl8(
-// The compact group_slots carrier must be materialized as a logical unit-step
-// ramp in one physical f16 vector, then stored with an 8-lane prefix mask.
-// lane_stride = 1 needs no scaling, so the ramp is vci(0) + vadds(base).
-// CHECK: %[[ZERO:.*]] = arith.constant 0.000000e+00 : f16
-// CHECK: %[[INDEX:.*]] = pto.vci %[[ZERO]] : f16 -> !pto.vreg<128xf16>
-// CHECK: %[[VALUE:.*]] = pto.vadds %[[INDEX]], %arg0
-// CHECK: pto.pset_b16 "PAT_VL8" : !pto.mask<b16>
-// CHECK: pto.vsts %[[VALUE]]
-// CHECK-NOT: pto.vmuls
+// Contiguous iota already places the eight valid values in the compact
+// group carrier's lanes. The store alias requires no additional instruction.
+// CHECK: %[[VALUE:[^ ]+]] = pto.vci %arg0 : f16 -> !pto.vreg<128xf16>
+// CHECK-NEXT: %[[MASK:[^ ]+]] = pto.pset_b16 "PAT_VL8" : !pto.mask<b16>
+// CHECK-NEXT: pto.vsts %[[VALUE]], %arg1[{{.*}}], %[[MASK]] {dist = "NORM_B16"}
+// CHECK-NEXT: return
 // CHECK-NOT: pto.vmi.
 // CHECK-NOT: !pto.vmi.

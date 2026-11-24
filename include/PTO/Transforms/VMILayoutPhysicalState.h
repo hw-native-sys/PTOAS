@@ -22,25 +22,39 @@ namespace mlir::pto {
 
 struct VMILayoutScopeCost;
 
+struct VMILayoutFutureOperandRequest {
+  OpOperand *use = nullptr;
+  VMILayoutAttr targetLayout;
+};
+
 class VMILayoutPhysicalState {
 public:
-    VMILayoutPhysicalState();
-    VMILayoutPhysicalState(const VMILayoutPhysicalState&);
-    VMILayoutPhysicalState(VMILayoutPhysicalState&&) noexcept;
-    VMILayoutPhysicalState& operator=(const VMILayoutPhysicalState&);
-    VMILayoutPhysicalState& operator=(VMILayoutPhysicalState&&) noexcept;
-    ~VMILayoutPhysicalState();
+  VMILayoutPhysicalState();
+  VMILayoutPhysicalState(const VMILayoutPhysicalState &);
+  VMILayoutPhysicalState(VMILayoutPhysicalState &&) noexcept;
+  VMILayoutPhysicalState &operator=(const VMILayoutPhysicalState &);
+  VMILayoutPhysicalState &operator=(VMILayoutPhysicalState &&) noexcept;
+  ~VMILayoutPhysicalState();
 
 private:
-    struct Impl;
-    std::shared_ptr<Impl> impl;
+  struct Impl;
+  std::shared_ptr<Impl> impl;
 
-    friend FailureOr<VMILayoutPhysicalState> appendVMILayoutPhysicalRelation(
-        const VMILayoutPhysicalState& state, const VMILayoutOpRelation& relation, const VMILayoutPlan& partialPlan);
-    friend FailureOr<std::string> getVMILayoutContinuationKey(
-        const VMILayoutPhysicalState& state, ArrayRef<Operation*> remainingOps);
-    friend VMILayoutScopeCost getVMILayoutPhysicalCost(const VMILayoutPhysicalState& state);
+  friend FailureOr<VMILayoutPhysicalState>
+  appendVMILayoutPhysicalRelation(const VMILayoutPhysicalState &,
+                                  const VMILayoutOpRelation &,
+                                  const VMILayoutPlan &);
+  friend FailureOr<std::string>
+  getVMILayoutContinuationKey(const VMILayoutPhysicalState &,
+                              ArrayRef<Operation *>);
+  friend FailureOr<std::string>
+  getVMILayoutContinuationKey(const VMILayoutPhysicalState &,
+                              ArrayRef<Operation *>,
+                              ArrayRef<VMILayoutFutureOperandRequest>);
+  friend VMILayoutScopeCost
+  getVMILayoutPhysicalCost(const VMILayoutPhysicalState &);
 };
+
 
 } // namespace mlir::pto
 

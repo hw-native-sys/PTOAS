@@ -1,0 +1,215 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto > %t.default
+// RUN: FileCheck %s --check-prefix=SHAPE < %t.default
+
+module {
+  func.func @f16_2_SAT(
+      %x: !pto.vmi.vreg<2xf32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<2xf16, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x {saturate = "SAT"}
+        : !pto.vmi.vreg<2xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<2xf16, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<2xf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @f16_2_NOSAT(
+      %x: !pto.vmi.vreg<2xf32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<2xf16, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x {saturate = "NOSAT"}
+        : !pto.vmi.vreg<2xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<2xf16, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<2xf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @bf16_2_SAT(
+      %x: !pto.vmi.vreg<2xf32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<2xbf16, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x {saturate = "SAT"}
+        : !pto.vmi.vreg<2xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<2xbf16, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<2xbf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @bf16_2_NOSAT(
+      %x: !pto.vmi.vreg<2xf32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<2xbf16, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x {saturate = "NOSAT"}
+        : !pto.vmi.vreg<2xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<2xbf16, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<2xbf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @f16_4_SAT(
+      %x: !pto.vmi.vreg<4xf32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<4xf16, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x {saturate = "SAT"}
+        : !pto.vmi.vreg<4xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<4xf16, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<4xf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @f16_4_NOSAT(
+      %x: !pto.vmi.vreg<4xf32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<4xf16, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x {saturate = "NOSAT"}
+        : !pto.vmi.vreg<4xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<4xf16, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<4xf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @bf16_4_SAT(
+      %x: !pto.vmi.vreg<4xf32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<4xbf16, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x {saturate = "SAT"}
+        : !pto.vmi.vreg<4xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<4xbf16, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<4xbf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @bf16_4_NOSAT(
+      %x: !pto.vmi.vreg<4xf32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<4xbf16, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x {saturate = "NOSAT"}
+        : !pto.vmi.vreg<4xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<4xbf16, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<4xbf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @f16_8_SAT(
+      %x: !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<8xf16, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x {saturate = "SAT"}
+        : !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<8xf16, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<8xf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @f16_8_NOSAT(
+      %x: !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<8xf16, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x {saturate = "NOSAT"}
+        : !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<8xf16, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<8xf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @bf16_8_SAT(
+      %x: !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<8xbf16, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x {saturate = "SAT"}
+        : !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<8xbf16, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<8xbf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @bf16_8_NOSAT(
+      %x: !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<8xbf16, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x {saturate = "NOSAT"}
+        : !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<8xbf16, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<8xbf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @f16_64_SAT(
+      %x: !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x {saturate = "SAT"}
+        : !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @f16_64_NOSAT(
+      %x: !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x {saturate = "NOSAT"}
+        : !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @bf16_64_SAT(
+      %x: !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x {saturate = "SAT"}
+        : !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @bf16_64_NOSAT(
+      %x: !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x {saturate = "NOSAT"}
+        : !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @f16_128_SAT(
+      %x: !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x {saturate = "SAT"}
+        : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @f16_128_NOSAT(
+      %x: !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x {saturate = "NOSAT"}
+        : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @bf16_128_SAT(
+      %x: !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x {saturate = "SAT"}
+        : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @bf16_128_NOSAT(
+      %x: !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x {saturate = "NOSAT"}
+        : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @f16_256_SAT(
+      %x: !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x {saturate = "SAT"}
+        : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @f16_256_NOSAT(
+      %x: !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x {saturate = "NOSAT"}
+        : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @bf16_256_SAT(
+      %x: !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<256xbf16, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x {saturate = "SAT"}
+        : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<256xbf16, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<256xbf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @bf16_256_NOSAT(
+      %x: !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<256xbf16, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x {saturate = "NOSAT"}
+        : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<256xbf16, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<256xbf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @f16_128_round_R(
+      %x: !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x {rounding = "R", saturate = "SAT"}
+        : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @f16_128_round_A(
+      %x: !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x {rounding = "A", saturate = "SAT"}
+        : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>
+  }
+
+}
+
+
+// SHAPE-LABEL: func.func @f16_2_SAT(
+// SHAPE: pto.vcvt {{.*}} {part = "EVEN", rnd = "R", sat = "SAT"}
+// SHAPE: pto.vcvt {{.*}} {part = "ODD", rnd = "R", sat = "SAT"}
+// SHAPE: pto.vor
+// SHAPE-LABEL: func.func @bf16_128_NOSAT(
+// SHAPE: pto.vcvt {{.*}} {part = "EVEN", rnd = "R", sat = "NOSAT"}
+// SHAPE: pto.vcvt {{.*}} {part = "ODD", rnd = "R", sat = "NOSAT"}
+// SHAPE: pto.vor
+// SHAPE-LABEL: func.func @bf16_256_NOSAT(
+// SHAPE: %[[E0:.*]] = pto.vcvt %arg0, {{.*}} {part = "EVEN", rnd = "R", sat = "NOSAT"}
+// SHAPE: %[[O0:.*]] = pto.vcvt %arg2, {{.*}} {part = "ODD", rnd = "R", sat = "NOSAT"}
+// SHAPE: %[[M0:.*]] = pto.vor %[[E0]], %[[O0]],
+// SHAPE: %[[E1:.*]] = pto.vcvt %arg1, {{.*}} {part = "EVEN", rnd = "R", sat = "NOSAT"}
+// SHAPE: %[[O1:.*]] = pto.vcvt %arg3, {{.*}} {part = "ODD", rnd = "R", sat = "NOSAT"}
+// SHAPE: %[[M1:.*]] = pto.vor %[[E1]], %[[O1]],
+// SHAPE: return %[[M0]], %[[M1]]
+// SHAPE-LABEL: func.func @f16_128_round_A(
+// SHAPE: pto.vcvt {{.*}} {part = "EVEN", rnd = "A", sat = "SAT"}

@@ -192,10 +192,9 @@ class _StructDescriptor(_DType):
         fields = ", ".join(repr(field) for field in self._field_descriptors)
         return f"<pto.struct {fields}>"
 
-# Legal logical lane counts for VMI vreg/mask types on the formal PTODSL
-# surface: compact/group-slot flows use the first four values, full logical
-# vectors use 64/128/256.  The IR layer intentionally accepts additional
-# positive lane counts for internal compatibility.
+# Legal logical lane counts for VMI vreg/mask types in PTODSL and VMI IR:
+# compact/group-slot flows use the first four values, full logical vectors
+# use 64/128/256.
 VMI_LANE_COUNTS = (1, 2, 4, 8, 64, 128, 256)
 
 class _VMIVRegDescriptor(_DType):

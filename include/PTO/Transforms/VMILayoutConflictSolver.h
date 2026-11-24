@@ -17,32 +17,53 @@
 #include "PTO/Transforms/VMILayoutCostModel.h"
 
 #include "llvm/ADT/FunctionExtras.h"
+#include <string>
 
 namespace mlir::pto {
 
+/// Rearrangement, memory and coupling priorities shared with
+/// implicit conversion selection. Negative means lhs is preferred.
+int compareVMILayoutScopeCosts(const VMILayoutScopeCost &lhs,
+                               const VMILayoutScopeCost &rhs);
+
+/// Select the cheapest generated physical fragment among `candidates` using
+/// getVMIPATFragmentCost and the shared compareVMILayoutScopeCosts prefix.
+/// Every candidate must already match one fixed concrete port signature; this
+/// does not search the catalog or reproduce the solver's deterministic
+/// materialization-position tie-break. Equal shared-policy costs fall back to
+/// the stable catalog id. Returns failure if any candidate cannot be priced.
+FailureOr<const VMIPATPattern *>
+selectCheapestVMIPATFragment(ArrayRef<const VMIPATPattern *> candidates,
+                             MLIRContext *context, Operation *root = nullptr);
+
 struct VMILayoutSolverOp {
-    Operation* op = nullptr;
-    SmallVector<VMILayoutOpRelation, mlir::pto::kValue4> relations;
+  Operation *op = nullptr;
+  SmallVector<VMILayoutOpRelation, mlir::pto::kValue4> relations;
 };
 
 // Optional solver-level sharing of relation decisions.  A group relation is
 // mapped to one relation per member operation; it does not equate SSA value
 // layouts or physical values.
 struct VMILayoutDecisionGroup {
-    SmallVector<unsigned, mlir::pto::kValue4> opIndices;
-    SmallVector<SmallVector<unsigned, mlir::pto::kValue4>, mlir::pto::kValue4> memberRelationIndices;
+  SmallVector<unsigned, mlir::pto::kValue4> opIndices;
+  SmallVector<SmallVector<unsigned, mlir::pto::kValue4>, mlir::pto::kValue4>
+      memberRelationIndices;
 };
 
 struct VMILayoutConflictSolverOptions {
-    unsigned maxFrontierEntries = 128;
-    unsigned maxTransitions = 4096;
-    ArrayRef<VMILayoutEqualityConstraint> equalityConstraints;
-    ArrayRef<VMILayoutFixedAssignment> fixedAssignments;
-    ArrayRef<VMILayoutDecisionGroup> decisionGroups;
+  unsigned maxFrontierEntries = 128;
+  unsigned maxTransitions = 4096;
+  ArrayRef<VMILayoutEqualityConstraint> equalityConstraints;
+  ArrayRef<VMILayoutFixedAssignment> fixedAssignments;
+  ArrayRef<VMILayoutDecisionGroup> decisionGroups;
 };
 
-FailureOr<VMILayoutPlan> solveVMILayoutConflictComponent(
-    ArrayRef<VMILayoutSolverOp> ops, const VMILayoutConflictSolverOptions& options, std::string* reason = nullptr);
+/// On failure, reason distinguishes an exhausted search budget from no legal
+/// plan. A successful validated pilot fallback leaves reason empty.
+FailureOr<VMILayoutPlan>
+solveVMILayoutConflictComponent(ArrayRef<VMILayoutSolverOp> ops,
+                                const VMILayoutConflictSolverOptions &options,
+                                std::string *reason = nullptr);
 
 } // namespace mlir::pto
 

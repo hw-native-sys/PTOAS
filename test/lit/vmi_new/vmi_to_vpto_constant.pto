@@ -10,14 +10,10 @@
 
 module {
   func.func @vmi_to_vpto_constant_splat()
-      -> (!pto.vreg<64xf32>, !pto.vreg<64xf32>) {
-    %value = "pto.vmi.constant"() {
-      value = dense<1.000000e+00> : tensor<128xf32>
-    } : () -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
-    %p0, %p1 = "pto.vmi.unpack"(%value)
-        : (!pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>)
-        -> (!pto.vreg<64xf32>, !pto.vreg<64xf32>)
-    return %p0, %p1 : !pto.vreg<64xf32>, !pto.vreg<64xf32>
+      -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>> {
+    %value = "pto.vmi.constant"() {value = dense<1.0> : tensor<128xf32>}
+        : () -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
+    return %value : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
   }
 }
 

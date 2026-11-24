@@ -16,6 +16,8 @@
 
 #include "mlir/IR/Dialect.h"
 
+#include "PTO/IR/VMIRepresentationBoundary.h"
+
 #include "PTO/IR/PTODialect.h.inc"
 #include "PTO/IR/PTOOps.h.inc"
 

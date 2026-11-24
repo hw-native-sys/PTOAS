@@ -1,0 +1,23 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Full residual-family graph/address/mask/value oracle over the real
+// registration.  The checker compares the registration-derived gate with an
+// independent prefix partition, rebuilds every graph from the ODS schemas,
+// interprets the generated physical SSA and verifies the fragments with the
+// real pto-test-opt. Dedicated stride-load and masked-store checkers own the
+// three counted families without recipes; retired scatter rows are rejected.
+// Lane-stride streams use two byte planes to preserve element identity through
+// packing; read/write addresses are checked independently at full width.
+// Other families use element-addressed tokens. Full packed encoding validation
+// remains the independent byte oracle's responsibility.
+//
+// RUN: %python %S/Inputs/check_vmipat_memory_residual.py pto-test-opt | FileCheck %s
+// CHECK: RESIDUAL_MEMORY_ORACLE families=23 rules=16464 oracle_rules=13032 cases=250848
+// CHECK-SAME: physical=pass
+module {}

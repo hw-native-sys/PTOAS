@@ -62,6 +62,16 @@ module {
         -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
     return %merged : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
   }
+  func.func @vmi_channel_merge4_unannotated(
+      %a: !pto.vmi.vreg<64xf32>, %b: !pto.vmi.vreg<64xf32>,
+      %c: !pto.vmi.vreg<64xf32>, %d: !pto.vmi.vreg<64xf32>)
+      -> !pto.vmi.vreg<256xf32> {
+    %r = "pto.vmi.channel_merge"(%a, %b, %c, %d)
+        : (!pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>,
+           !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>)
+        -> !pto.vmi.vreg<256xf32>
+    return %r : !pto.vmi.vreg<256xf32>
+  }
 }
 
 // CHECK-LABEL: func.func @vmi_channel_split_merge2(
@@ -93,3 +103,15 @@ module {
 // CHECK-NOT: pto.vmi.
 // CHECK-NOT: !pto.vmi.
 // CHECK-NOT: unrealized_conversion_cast
+
+// CHECK-LABEL: func.func @vmi_channel_merge4_unannotated(
+// CHECK-SAME: %[[A:[^,]+]]: !pto.vreg<64xf32>, %[[B:[^,]+]]: !pto.vreg<64xf32>, %[[C:[^,]+]]: !pto.vreg<64xf32>, %[[D:[^)]+]]: !pto.vreg<64xf32>
+// CHECK-NOT: pto.vintlv
+// CHECK: return %[[A]], %[[B]], %[[C]], %[[D]]
+
+// SELECT-LABEL: func.func @vmi_channel_split_merge2(
+// SELECT: "pto.vmi.channel_merge"
+// SELECT-LABEL: func.func @vmi_channel_split_deint2_identity(
+// SELECT: "pto.vmi.channel_split"
+// SELECT-LABEL: func.func @vmi_channel_merge4_unannotated(
+// SELECT: "pto.vmi.channel_merge"

@@ -1,10 +1,12 @@
 // Copyright (c) 2026 Huawei Technologies Co., Ltd.
-// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
-// CANN Open Software License Agreement Version 2.0 (the "License").
-// Please refer to the License for details. You may not use this file except in compliance with the License.
-// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
-// See LICENSE in the root of the software repository for the full text of the License.
+// This program is free software, you can redistribute it and/or modify it under
+// the terms and conditions of CANN Open Software License Agreement Version 2.0
+// (the "License"). Please refer to the License for details. You may not use
+// this file except in compliance with the License. THIS SOFTWARE IS PROVIDED ON
+// AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS
+// FOR A PARTICULAR PURPOSE. See LICENSE in the root of the software repository
+// for the full text of the License.
 
 //===- VMIUtils.h - PTO VMI shared helpers ----------------------*- C++ -*-===//
 //===----------------------------------------------------------------------===//
@@ -20,21 +22,19 @@
 
 namespace mlir::pto {
 
-inline bool isVMIUnspecifiedValue(Operation *op)
-{
-    auto unspecifiedValue = dyn_cast_or_null<PTOUnspecifiedValueOp>(op);
-    return unspecifiedValue &&
-        isa<VMIVRegType, VMIMaskType>(unspecifiedValue.getResult().getType());
+inline bool isVMIUnspecifiedValue(Operation *op) {
+  auto unspecifiedValue = dyn_cast_or_null<PTOUnspecifiedValueOp>(op);
+  return unspecifiedValue &&
+         isa<VMIVRegType, VMIMaskType>(unspecifiedValue.getResult().getType());
 }
+bool isLegalVMILogicalLaneCount(int64_t count);
 
 inline constexpr StringLiteral kVMIDiagUnsupported = "VMI-UNSUPPORTED";
-inline constexpr StringLiteral kVMIDiagLayoutContract =
-    "VMI-LAYOUT-CONTRACT";
+inline constexpr StringLiteral kVMIDiagLayoutContract = "VMI-LAYOUT-CONTRACT";
 inline constexpr StringLiteral kVMIDiagPassInvariant = "VMI-PASS-INVARIANT";
 inline constexpr StringLiteral kVMIDiagResidualOp = "VMI-RESIDUAL-OP";
 
-inline constexpr StringLiteral kVMIDiagUnsupportedPrefix =
-    "VMI-UNSUPPORTED: ";
+inline constexpr StringLiteral kVMIDiagUnsupportedPrefix = "VMI-UNSUPPORTED: ";
 inline constexpr StringLiteral kVMIDiagLayoutContractPrefix =
     "VMI-LAYOUT-CONTRACT: ";
 inline constexpr StringLiteral kVMIDiagPassInvariantPrefix =
@@ -42,37 +42,36 @@ inline constexpr StringLiteral kVMIDiagPassInvariantPrefix =
 inline constexpr StringLiteral kVMIDiagResidualOpPrefix = "VMI-RESIDUAL-OP: ";
 
 /// Layout explicitly attached to a VMI data or predicate type.
-inline VMILayoutAttr getVMIExplicitLayout(Type type)
-{
-    if (auto vreg = dyn_cast<VMIVRegType>(type)) {
-        return vreg.getLayoutAttr();
-    }
-    if (auto mask = dyn_cast<VMIMaskType>(type)) {
-        return mask.getLayoutAttr();
-    }
-    return {};
+inline VMILayoutAttr getVMIExplicitLayout(Type type) {
+  if (auto vreg = dyn_cast<VMIVRegType>(type)) {
+    return vreg.getLayoutAttr();
+  }
+  if (auto mask = dyn_cast<VMIMaskType>(type)) {
+    return mask.getLayoutAttr();
+  }
+  return {};
 }
 
 /// A predicate carrier retains lane order and drops the logical lane stride.
-inline VMILayoutAttr getVMIMaskCarrierLayout(VMILayoutAttr layout)
-{
-    if (!layout) {
-        return {};
-    }
-    MLIRContext* ctx = layout.getContext();
-    if (layout.isContiguous()) {
-        return VMILayoutAttr::getContiguous(ctx);
-    }
-    if (layout.isDeinterleaved()) {
-        return VMILayoutAttr::getDeinterleaved(ctx, layout.getFactor());
-    }
-    if (layout.isBlockDeinterleaved()) {
-        return VMILayoutAttr::getBlockDeinterleaved(ctx, layout.getFactor());
-    }
-    if (layout.isGroupSlots()) {
-        return VMILayoutAttr::getGroupSlots(ctx, layout.getNumGroups(), layout.getSlots());
-    }
+inline VMILayoutAttr getVMIMaskCarrierLayout(VMILayoutAttr layout) {
+  if (!layout) {
     return {};
+  }
+  MLIRContext *ctx = layout.getContext();
+  if (layout.isContiguous()) {
+    return VMILayoutAttr::getContiguous(ctx);
+  }
+  if (layout.isDeinterleaved()) {
+    return VMILayoutAttr::getDeinterleaved(ctx, layout.getFactor());
+  }
+  if (layout.isBlockDeinterleaved()) {
+    return VMILayoutAttr::getBlockDeinterleaved(ctx, layout.getFactor());
+  }
+  if (layout.isGroupSlots()) {
+    return VMILayoutAttr::getGroupSlots(ctx, layout.getNumGroups(),
+                                        layout.getSlots());
+  }
+  return {};
 }
 
 struct VMIPhysicalLane {
@@ -89,10 +88,12 @@ FailureOr<int64_t> getDataLanesPerPart(Type elementType);
 FailureOr<int64_t> getMaskLanesPerPart(StringRef granularity);
 FailureOr<int64_t> getVMILayoutBlockElems(Type type);
 FailureOr<int64_t> getVMIPhysicalArity(Type type);
+FailureOr<int64_t> getVMIMaskPhysicalBitWidth(VMIMaskType type);
+FailureOr<int64_t> getVMIMaskResidualLaneStride(VMIMaskType type);
 FailureOr<VMIPhysicalLane> mapLogicalLaneToPhysical(Type type,
-                                                     int64_t logicalLane);
+                                                    int64_t logicalLane);
 FailureOr<int64_t> mapPhysicalLaneToLogical(Type type, int64_t part,
-                                             int64_t chunk, int64_t lane);
+                                            int64_t chunk, int64_t lane);
 FailureOr<bool> isPaddingLane(Type type, int64_t part, int64_t chunk,
                               int64_t lane);
 
@@ -154,8 +155,8 @@ struct VMIFpToSiContract {
 
 /// Returns the FpToSi contract for the given src→dst element type pair,
 /// or nullopt if this float→signed-int path is not supported by the hardware.
-std::optional<VMIFpToSiContract>
-lookupVMIFpToSiContract(Type srcElem, Type dstElem);
+std::optional<VMIFpToSiContract> lookupVMIFpToSiContract(Type srcElem,
+                                                         Type dstElem);
 
 // ---------------------------------------------------------------------------
 // VMI FpToUi hardware contract (mirrors VPTO lookupVcvtContract).
@@ -169,8 +170,8 @@ struct VMIFpToUiContract {
 
 /// Returns the FpToUi contract for the given src→dst element type pair,
 /// or nullopt if this float→unsigned-int path is not supported by the hardware.
-std::optional<VMIFpToUiContract>
-lookupVMIFpToUIContract(Type srcElem, Type dstElem);
+std::optional<VMIFpToUiContract> lookupVMIFpToUIContract(Type srcElem,
+                                                         Type dstElem);
 
 // ---------------------------------------------------------------------------
 // VMI FpToFp hardware contract (VMI-owned; may diverge from VPTO).
@@ -187,8 +188,8 @@ struct VMIFpToFpContract {
 
 /// Returns the FpToFp contract for the given src->dst element type pair,
 /// or nullopt if this fp-to-fp path is not supported by the VMI contract.
-std::optional<VMIFpToFpContract>
-lookupVMIFpToFpContract(Type srcElem, Type dstElem);
+std::optional<VMIFpToFpContract> lookupVMIFpToFpContract(Type srcElem,
+                                                         Type dstElem);
 
 } // namespace mlir::pto
 

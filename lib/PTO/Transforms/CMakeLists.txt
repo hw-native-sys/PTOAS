@@ -27,28 +27,22 @@ endif()
 # units (VMIToVPTO.cpp includes them inside its own anonymous namespace).
 set(_ptoas_vmi_split_units
   VMIToVPTO/VMIToVPTOConversionInternals.cpp
-  VMIToVPTO/VMIToVPTOMemoryInternals.cpp
   VMIToVPTO/VMIToVPTOMaskInternals.cpp
-  VMIToVPTO/VMIToVPTODataLayoutInternals.cpp
-  VMIToVPTO/VMIToVPTOMaskLayoutInternals.cpp
-  VMIToVPTO/VMIToVPTOUnifiedMaskInternals.cpp
-  VMIToVPTO/VMIToVPTOPatternInternals0.cpp
-  VMIToVPTO/VMIToVPTOPatternInternals1.cpp
-  VMIToVPTO/VMIToVPTOPatternInternals2.cpp
-  VMIToVPTO/VMIToVPTOPatternInternals3.cpp
-  VMIToVPTO/VMIToVPTOPatternInternals4.cpp
-  VMIToVPTO/VMIToVPTOPatternInternals5.cpp
-  VMIToVPTO/VMIToVPTOPatternInternals10.cpp
-  VMIToVPTO/VMIToVPTOPatternInternals6.cpp
-  VMIToVPTO/VMIToVPTOUnifiedPatternInternals.cpp
   VMIToVPTO/VMIToVPTOPatternInternals7.cpp
   VMIToVPTO/VMIToVPTOPatternInternals8.cpp
   VMIToVPTO/VMIToVPTOPatternInternals9.cpp
+  VMIToVPTO/VMIPATConversionFacts.cpp
+  VMIToVPTO/VMIPATConversionPatterns.cpp
 )
 set_source_files_properties(${_ptoas_vmi_split_units} PROPERTIES HEADER_FILE_ONLY TRUE)
 
 add_mlir_dialect_library(PTOTransforms
   ENABLE_AGGREGATION
+
+  VMI/VMIPATPatterns.cpp
+  VMI/VMIPATDenseRuns.cpp
+  VMI/VMIPATCatalog.cpp
+  VMI/VMIPATRepresentationMetadata.cpp
 
   TileFusion/FusionAnalysis.cpp
   TileFusion/FusionOpSemantics.cpp
@@ -130,7 +124,6 @@ add_mlir_dialect_library(PTOTransforms
   Passes/PTOPromotePersistentFragmentLoopsPass.cpp
   Passes/PTOUnrollLoopsPass.cpp
   Passes/PTOValidateVMIIR.cpp
-  VMI/VMIExpandImplicitEnsureLayouts.cpp
   VMI/VMIPreAssignmentCombine.cpp
   VMI/VMIFastmathState.cpp
   VMI/VMIPackedOutputCombine.cpp
@@ -140,29 +133,15 @@ add_mlir_dialect_library(PTOTransforms
   VMI/VMILowerUnifiedToLegacy.cpp
   VMI/VMINormalizeSignlessIntToUnsigned.cpp
   VMI/Layout/VMILayoutRematerializeWeakProducers.cpp
-  VMI/Layout/VMILayoutStructuralAssignment.cpp
   VMI/Layout/VMILayoutAssignment.cpp
-  VMI/Layout/VMILayoutSpineAnalysis.cpp
-  VMI/Layout/VMILayoutFold.cpp
   VMI/Layout/VMILayoutPropagation.cpp
   VMI/Layout/VMILayoutConflictSolver.cpp
-  VMI/Layout/VMILayoutCostGraph.cpp
-  VMI/Layout/VMILayoutCostOperations.cpp
-  VMI/Layout/VMILayoutCostMaterialization.cpp
   VMI/Layout/VMILayoutCostModel.cpp
   VMI/LayoutSupport/VMILayoutSupport.cpp
-  VMI/LayoutSupport/VMILayoutSupportAlignment.cpp
-  VMI/LayoutSupport/VMILayoutSupportBF16.cpp
-  VMI/LayoutSupport/VMILayoutSupportGroupSlots.cpp
   VMI/Layout/VMILayoutRematerialize.cpp
   VMI/Layout/VMILayoutSinkMaterialization.cpp
   VMI/Layout/VMILayoutOpClasses.cpp
-  VMI/Layout/VMILayoutRelations.cpp
-  VMI/Layout/VMILayoutCasts.cpp
-  VMI/Layout/VMILayoutMemory.cpp
-  VMI/Layout/VMILayoutArithmetic.cpp
   VMI/Layout/VMILayoutPlanner.cpp
-  VMI/Layout/VMILayoutComponentGraph.cpp
   VMIToVPTO/VMIToVPTO.cpp
   ${_ptoas_vmi_split_units}
   VPTO/VPTOStatefulStreamFusion.cpp
@@ -359,6 +338,7 @@ add_mlir_dialect_library(PTOTransforms
   MLIRSCFUtils
   MLIRVectorDialect
   MLIRParser
+  MLIRRewrite
   MLIRArithTransforms
   MLIRSCFToEmitC
   MLIRSCFDialect
@@ -436,4 +416,77 @@ if(TARGET vfsim::ir_planner)
       $<BUILD_INTERFACE:vfsim::ir_planner>)
     target_compile_definitions(obj.PTOTransforms PRIVATE PTO_ENABLE_VFSIM_IR_PLANNER=1)
   endif()
+endif()
+
+
+# =========================================================
+# Optional ODS schema export by pto-tblgen
+# =========================================================
+if(PTOAS_ENABLE_ODS_SCHEMA_GEN)
+  set(_ptoas_ods_schema_gen_dir ${CMAKE_CURRENT_BINARY_DIR}/ods-schema)
+  file(MAKE_DIRECTORY ${_ptoas_ods_schema_gen_dir})
+  set(_ptoas_ods_schema_includes -I ${PROJECT_SOURCE_DIR}/include)
+  foreach(_inc IN LISTS LLVM_INCLUDE_DIRS MLIR_INCLUDE_DIRS)
+    list(APPEND _ptoas_ods_schema_includes -I ${_inc})
+  endforeach()
+  add_custom_command(
+    OUTPUT ${_ptoas_ods_schema_gen_dir}/PTOODSOpSchema.gen.inc
+    COMMAND pto-tblgen -gen-ods-op-schema
+            ${_ptoas_ods_schema_includes}
+            ${PROJECT_SOURCE_DIR}/include/PTO/IR/PTOOps.td
+            -o ${_ptoas_ods_schema_gen_dir}/PTOODSOpSchema.gen.inc
+    DEPENDS pto-tblgen ${PROJECT_SOURCE_DIR}/include/PTO/IR/PTOOps.td
+    COMMENT "Generating optional PTO ODS operation schema"
+    VERBATIM)
+  add_custom_target(ptoas-ods-op-schema
+    DEPENDS ${_ptoas_ods_schema_gen_dir}/PTOODSOpSchema.gen.inc)
+endif()
+# PTOIR's build step generates both the arity contract and this catalog from
+# Python. Transforms consumes the already generated pattern artifact.
+set(_ptoas_vmipat_output_dir ${PROJECT_BINARY_DIR}/vmipat)
+set(_ptoas_vmipat_catalog
+  ${_ptoas_vmipat_output_dir}/VMIPATPatterns.gen.inc)
+set(_ptoas_vmipat_representation_metadata
+  ${_ptoas_vmipat_output_dir}/VMIPATRepresentationMetadata.gen.inc)
+add_custom_target(ptoas-vmi-pattern-catalog-check ALL
+  DEPENDS PTO_VMIArtifactsGen)
+foreach(_target PTOTransforms obj.PTOTransforms)
+  if(TARGET ${_target})
+    target_include_directories(${_target} PRIVATE ${_ptoas_vmipat_output_dir})
+    add_dependencies(${_target} ptoas-vmi-pattern-catalog-check)
+  endif()
+endforeach()
+set_source_files_properties(
+  VMIToVPTO/VMIToVPTO.cpp
+  VMI/Layout/VMILayoutPlanner.cpp
+  VMI/Layout/VMILayoutCostModel.cpp
+  VMI/Layout/VMILayoutAssignment.cpp
+  VMI/VMILowerUnifiedToLegacy.cpp
+  PROPERTIES OBJECT_DEPENDS ${_ptoas_vmipat_catalog})
+set_source_files_properties(
+  VMI/VMIPATRepresentationMetadata.cpp
+  PROPERTIES OBJECT_DEPENDS ${_ptoas_vmipat_representation_metadata})
+
+if(PTOAS_VMIPAT_BINARY_CATALOG)
+  enable_language(ASM)
+  set(_ptoas_vmipat_binary ${_ptoas_vmipat_output_dir}/VMIPATCatalog.bin)
+  set(_ptoas_vmipat_assembly ${_ptoas_vmipat_output_dir}/VMIPATCatalog.S)
+  configure_file(VMI/VMIPATCatalog.S.in ${_ptoas_vmipat_assembly} @ONLY)
+  if(TARGET obj.PTOTransforms)
+    target_sources(obj.PTOTransforms PRIVATE ${_ptoas_vmipat_assembly})
+  else()
+    target_sources(PTOTransforms PRIVATE ${_ptoas_vmipat_assembly})
+  endif()
+  set_source_files_properties(${_ptoas_vmipat_assembly}
+    PROPERTIES OBJECT_DEPENDS ${_ptoas_vmipat_binary})
+  foreach(_target PTOTransforms obj.PTOTransforms)
+    if(TARGET ${_target})
+      target_compile_definitions(${_target} PRIVATE PTO_VMIPAT_BINARY_CATALOG=1)
+    endif()
+  endforeach()
+  set_source_files_properties(VMI/VMIPATCatalog.cpp
+    PROPERTIES OBJECT_DEPENDS ${_ptoas_vmipat_catalog})
+else()
+  set_source_files_properties(VMI/VMIPATCatalog.cpp
+    PROPERTIES OBJECT_DEPENDS "${_ptoas_vmipat_catalog};${_ptoas_vmipat_output_dir}/VMIPATCatalog.gen.inc")
 endif()

@@ -1,0 +1,67 @@
+{
+ "schema": "vmi-policy-data/1",
+ "derivations": [
+  {
+   "name": "getStaticPrefixPattern",
+   "kind": "prefix_table",
+   "params": [
+    "activeLanes"
+   ],
+   "all_false": "PAT_ALLF",
+   "supported_lanes": [
+    1,
+    2,
+    3,
+    4,
+    8,
+    16,
+    32,
+    64,
+    128
+   ],
+   "vl_template": "PAT_VL{lane}",
+   "fallback": {
+    "kind": "runtime",
+    "op_template": "pto.plt_b{bits}"
+   }
+  },
+  {
+   "name": "getPrefixPattern",
+   "kind": "prefix_table_gated",
+   "params": [
+    "activeLanes",
+    "lanesPerPart"
+   ],
+   "all_false": "PAT_ALLF",
+   "all_true": "PAT_ALL",
+   "base": "getStaticPrefixPattern"
+  },
+  {
+   "name": "getGroupSlotTruncPrefixToken",
+   "kind": "lookup_default",
+   "params": [
+    "slots"
+   ],
+   "table": [
+    {
+     "when": {
+      "op": "eq",
+      "param": "slots",
+      "value": 1
+     },
+     "value": "PAT_VL1"
+    }
+   ],
+   "default": "PAT_VL8"
+  }
+ ],
+ "packed_view": {
+  "kind": "packed_view",
+  "detect": {
+   "attr": "packed",
+   "gt": 1
+  },
+  "unpack_op": "pto.vbitcast",
+  "wrap_op": "pto.vbitcast"
+ }
+}

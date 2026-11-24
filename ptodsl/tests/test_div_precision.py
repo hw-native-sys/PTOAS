@@ -65,6 +65,50 @@ def test_scalar_div_softlib_materializes():
     assert "pto.divf" in text
 
 
+def test_scalar_div_0ulp_ftz_true_softlib_materializes():
+    module, entry = materialize(
+        "a5", "pto.divf",
+        '{"dtype":"f32","precision":"precision_0ulp_ftz_true"}',
+        make_context(),
+    )
+    assert entry == "div_f32_soft"
+    assert module.operation.verify()
+    text = str(module)
+    assert "pto.divi" in text
+    assert "pto.select" in text
+    assert "pto.divf" in text
+
+
+def test_scalar_high_precision_and_0ulp_share_one_helper():
+    specs = {
+        "precision": "high_precision",
+        "0ulp": "precision_0ulp_ftz_true",
+    }
+    modules = {}
+    for name, token in specs.items():
+        text = json.dumps({"dtype": "f32", "precision": token})
+        module, entry = materialize("a5", "pto.divf", text, make_context())
+        assert entry == "div_f32_soft"
+        modules[name] = str(module)
+    assert modules["precision"] == modules["0ulp"]
+
+
+def test_scalar_rejects_vector_only_software_selectors():
+    for token in (
+        "diff_compensation",
+        "precision_1ulp_ftz_true",
+        "precision_0ulp_ftz_false",
+        "precision_1ulp_ftz_false",
+    ):
+        specs = json.dumps({"dtype": "f32", "precision": token})
+        try:
+            materialize("a5", "pto.divf", specs, make_context())
+        except ValueError as error:
+            assert "not supported for scalar division" in str(error)
+        else:
+            raise AssertionError(f"unsupported scalar selector accepted: {token}")
+
+
 def test_reject_integer_precision():
     with make_context(), Location.unknown():
         module = Module.create()
@@ -448,6 +492,9 @@ if __name__ == "__main__":
     test_scalar_div_precision_attribute()
     test_scalar_div_precision_normalizes_names_and_rejects_unknown_values()
     test_scalar_div_softlib_materializes()
+    test_scalar_div_0ulp_ftz_true_softlib_materializes()
+    test_scalar_high_precision_and_0ulp_share_one_helper()
+    test_scalar_rejects_vector_only_software_selectors()
     test_reject_integer_precision()
     test_vector_precision_attribute()
     test_vector_div_precision_normalizes_names_and_rejects_unknown_values()

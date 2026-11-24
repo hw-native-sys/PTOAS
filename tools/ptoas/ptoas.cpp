@@ -1,13 +1,15 @@
 // Copyright (c) 2026 Huawei Technologies Co., Ltd.
-// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
-// CANN Open Software License Agreement Version 2.0 (the "License").
-// Please refer to the License for details. You may not use this file except in compliance with the License.
-// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
-// See LICENSE in the root of the software repository for the full text of the License.
+// This program is free software, you can redistribute it and/or modify it under
+// the terms and conditions of CANN Open Software License Agreement Version 2.0
+// (the "License"). Please refer to the License for details. You may not use
+// this file except in compliance with the License. THIS SOFTWARE IS PROVIDED ON
+// AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS
+// FOR A PARTICULAR PURPOSE. See LICENSE in the root of the software repository
+// for the full text of the License.
 
-#include "ptoas_internal.h"
 #include "PTO/Transforms/VMILayoutPlanner.h"
+#include "ptoas_internal.h"
 
 #include "mlir/Dialect/Arith/Transforms/BufferizableOpInterfaceImpl.h"
 #include "mlir/Dialect/Tensor/Transforms/BufferizableOpInterfaceImpl.h"
@@ -30,13 +32,11 @@ struct PTOASFuncInlinerInterface final : public DialectInlinerInterface {
     return !call->hasAttr("no_inline") && !callable->hasAttr("no_inline");
   }
 
-  bool isLegalToInline(Operation *, Region *, bool,
-                       IRMapping &) const final {
+  bool isLegalToInline(Operation *, Region *, bool, IRMapping &) const final {
     return true;
   }
 
-  bool isLegalToInline(Region *, Region *, bool,
-                       IRMapping &) const final {
+  bool isLegalToInline(Region *, Region *, bool, IRMapping &) const final {
     return true;
   }
 
@@ -46,8 +46,7 @@ struct PTOASFuncInlinerInterface final : public DialectInlinerInterface {
       return;
     }
     OpBuilder builder(op);
-    builder.create<cf::BranchOp>(op->getLoc(), newDest,
-                                 returnOp.getOperands());
+    builder.create<cf::BranchOp>(op->getLoc(), newDest, returnOp.getOperands());
     op->erase();
   }
 
@@ -120,10 +119,8 @@ void mlir::pto::loadPTOASDialects(MLIRContext &context) {
   context.getOrLoadDialect<mlir::LLVM::LLVMDialect>();
 }
 
-
 llvm::cl::opt<VPTOSchedulerCLIMode> vptoSchedulerMode(
-    "vpto-scheduler",
-    llvm::cl::desc("VPTO scheduler mode"),
+    "vpto-scheduler", llvm::cl::desc("VPTO scheduler mode"),
     llvm::cl::values(
         clEnumValN(VPTOSchedulerCLIMode::Off, "off", "Disable scheduling"),
         clEnumValN(VPTOSchedulerCLIMode::Analyze, "analyze",
@@ -159,107 +156,126 @@ llvm::cl::opt<bool> vptoSchedulerRemat(
         "(defaults to on with the A5 scheduler; use =false to disable)"),
     llvm::cl::init(false));
 
-llvm::cl::opt<bool> dumpSyncExtract("dump-sync-extract",
-                                    llvm::cl::desc("Render the structured extraction of whatever sync the selected "
-                                                   "mode emitted. Read-only"),
-                                    llvm::cl::init(false));
+llvm::cl::opt<bool> dumpSyncExtract(
+    "dump-sync-extract",
+    llvm::cl::desc(
+        "Render the structured extraction of whatever sync the selected "
+        "mode emitted. Read-only"),
+    llvm::cl::init(false));
 
-llvm::cl::opt<bool> enableUnifiedSync("enable-unified-sync",
-                                      llvm::cl::desc("Enable the unified intra-core sync allocator: event ids, buffer "
-                                                     "ids and barriers as three resource classes over one "
-                                                     "interval-colouring problem"),
-                                      llvm::cl::init(false));
+llvm::cl::opt<bool> enableUnifiedSync(
+    "enable-unified-sync",
+    llvm::cl::desc(
+        "Enable the unified intra-core sync allocator: event ids, buffer "
+        "ids and barriers as three resource classes over one "
+        "interval-colouring problem"),
+    llvm::cl::init(false));
 
-llvm::cl::opt<bool>
-    enableUnifiedSyncDebug("enable-unified-sync-debug",
-                           llvm::cl::desc("Print the unified allocator's model, routing, colouring and "
-                                          "emission reports to stderr. Off by default; gate violations are "
-                                          "reported either way"),
-                           llvm::cl::init(false));
+llvm::cl::opt<bool> enableUnifiedSyncDebug(
+    "enable-unified-sync-debug",
+    llvm::cl::desc(
+        "Print the unified allocator's model, routing, colouring and "
+        "emission reports to stderr. Off by default; gate violations are "
+        "reported either way"),
+    llvm::cl::init(false));
 
-llvm::cl::opt<std::string>
-    unifiedSyncForceMechanism("unified-sync-force-mechanism",
-                              llvm::cl::desc("Test-only: route hazard group 0 off its TYPE-derived mechanism "
-                                             "(bufid | bufid-spill), so the buffer-id path and the "
-                                             "resource-exhaustion downgrade can be exercised on a kernel the "
-                                             "router would otherwise leave alone"),
-                              llvm::cl::init(""), llvm::cl::Hidden);
+llvm::cl::opt<std::string> unifiedSyncForceMechanism(
+    "unified-sync-force-mechanism",
+    llvm::cl::desc(
+        "Test-only: route hazard group 0 off its TYPE-derived mechanism "
+        "(bufid | bufid-spill), so the buffer-id path and the "
+        "resource-exhaustion downgrade can be exercised on a kernel the "
+        "router would otherwise leave alone"),
+    llvm::cl::init(""), llvm::cl::Hidden);
 
-llvm::cl::opt<bool> checkAddrReuseWar("check-addr-reuse-war",
-                                      llvm::cl::desc("List the synchronization orderings whose two endpoints are "
-                                                     "distinct tile allocations placed at the same physical "
-                                                     "address in one scope. Reports; never fails"),
-                                      llvm::cl::init(false));
+llvm::cl::opt<bool> checkAddrReuseWar(
+    "check-addr-reuse-war",
+    llvm::cl::desc("List the synchronization orderings whose two endpoints are "
+                   "distinct tile allocations placed at the same physical "
+                   "address in one scope. Reports; never fails"),
+    llvm::cl::init(false));
 
-llvm::cl::opt<bool> dumpSyncCoverage("dump-sync-coverage",
-                                     llvm::cl::desc("Write the happens-before edges this run's emitted sync induces, "
-                                                    "as the reference profile for --check-sync-coverage"),
-                                     llvm::cl::init(false));
+llvm::cl::opt<bool> dumpSyncCoverage(
+    "dump-sync-coverage",
+    llvm::cl::desc(
+        "Write the happens-before edges this run's emitted sync induces, "
+        "as the reference profile for --check-sync-coverage"),
+    llvm::cl::init(false));
 
-llvm::cl::opt<std::string>
-    checkSyncCoverage("check-sync-coverage",
-                      llvm::cl::desc("Run oracle gate G1: assert this run establishes every ordering "
-                                     "in the given file (a prior --dump-sync-coverage run). "
-                                     "DIFFERENTIAL -- its strength is bounded by that reference"),
-                      llvm::cl::init(""), llvm::cl::value_desc("profile-file"));
+llvm::cl::opt<std::string> checkSyncCoverage(
+    "check-sync-coverage",
+    llvm::cl::desc(
+        "Run oracle gate G1: assert this run establishes every ordering "
+        "in the given file (a prior --dump-sync-coverage run). "
+        "DIFFERENTIAL -- its strength is bounded by that reference"),
+    llvm::cl::init(""), llvm::cl::value_desc("profile-file"));
 
-llvm::cl::opt<bool> dumpSyncCounts("dump-sync-counts",
-                                   llvm::cl::desc("Write this run's kernel-body sync-op counts, one line per "
-                                                  "function, as the reference for --check-sync-count-floor"),
-                                   llvm::cl::init(false));
+llvm::cl::opt<bool> dumpSyncCounts(
+    "dump-sync-counts",
+    llvm::cl::desc("Write this run's kernel-body sync-op counts, one line per "
+                   "function, as the reference for --check-sync-count-floor"),
+    llvm::cl::init(false));
 
-llvm::cl::opt<std::string>
-    checkSyncCountFloor("check-sync-count-floor",
-                        llvm::cl::desc("Run oracle gate G4: assert this run does not synchronize more "
-                                       "than the given reference profile, per class (total, barriers, "
-                                       "PIPE_ALL barriers). DIFFERENTIAL"),
-                        llvm::cl::init(""), llvm::cl::value_desc("profile-file"));
+llvm::cl::opt<std::string> checkSyncCountFloor(
+    "check-sync-count-floor",
+    llvm::cl::desc(
+        "Run oracle gate G4: assert this run does not synchronize more "
+        "than the given reference profile, per class (total, barriers, "
+        "PIPE_ALL barriers). DIFFERENTIAL"),
+    llvm::cl::init(""), llvm::cl::value_desc("profile-file"));
 
-llvm::cl::opt<bool> checkSyncIds("check-sync-ids",
-                                 llvm::cl::desc("Run oracle gate G3: verify every static emitted sync id is "
-                                                "legal for its direction, op and arch. Rotating set_flag_dyn / "
-                                                "wait_flag_dyn ids resolve at runtime and are not checked "
-                                                "(fails on violation)"),
-                                 llvm::cl::init(false));
+llvm::cl::opt<bool> checkSyncIds(
+    "check-sync-ids",
+    llvm::cl::desc(
+        "Run oracle gate G3: verify every static emitted sync id is "
+        "legal for its direction, op and arch. Rotating set_flag_dyn / "
+        "wait_flag_dyn ids resolve at runtime and are not checked "
+        "(fails on violation)"),
+    llvm::cl::init(false));
 
-llvm::cl::opt<std::string>
-    checkSyncIdsInjectFault("check-sync-ids-inject-fault",
-                            llvm::cl::desc("Gate self-test: feed G3 a synthetic illegal id "
-                                           "(event-oor | block-all-stomp | bufid-oor). Appended to the "
-                                           "gate's own record list after extraction, never to the IR, "
-                                           "because an out-of-range event id is unrepresentable in IR"),
-                            llvm::cl::init(""), llvm::cl::Hidden);
+llvm::cl::opt<std::string> checkSyncIdsInjectFault(
+    "check-sync-ids-inject-fault",
+    llvm::cl::desc("Gate self-test: feed G3 a synthetic illegal id "
+                   "(event-oor | block-all-stomp | bufid-oor). Appended to the "
+                   "gate's own record list after extraction, never to the IR, "
+                   "because an out-of-range event id is unrepresentable in IR"),
+    llvm::cl::init(""), llvm::cl::Hidden);
 
-llvm::cl::opt<std::string>
-    checkSyncInterferenceInjectFault("check-sync-interference-inject-fault",
-                                     llvm::cl::desc("Gate self-test: judge a synthetic pre-codegen shape "
-                                                    "(comp-conflict | multi-id-conflict) on its own record list. "
-                                                    "Never added to the IR, so it cannot reach codegen"),
-                                     llvm::cl::init(""), llvm::cl::Hidden);
+llvm::cl::opt<std::string> checkSyncInterferenceInjectFault(
+    "check-sync-interference-inject-fault",
+    llvm::cl::desc(
+        "Gate self-test: judge a synthetic pre-codegen shape "
+        "(comp-conflict | multi-id-conflict) on its own record list. "
+        "Never added to the IR, so it cannot reach codegen"),
+    llvm::cl::init(""), llvm::cl::Hidden);
 
-llvm::cl::opt<bool> checkSyncInterference("check-sync-interference",
-                                          llvm::cl::desc("Run oracle gate G2: assert no two overlapping intervals "
-                                                         "share a sync id (fails on nesting / leak)"),
-                                          llvm::cl::init(false));
+llvm::cl::opt<bool> checkSyncInterference(
+    "check-sync-interference",
+    llvm::cl::desc("Run oracle gate G2: assert no two overlapping intervals "
+                   "share a sync id (fails on nesting / leak)"),
+    llvm::cl::init(false));
 
-llvm::cl::opt<bool>
-    checkSyncSelfCoverage("check-sync-self-coverage",
-                          llvm::cl::desc("Run oracle gate G1-self: assert every dependency the "
-                                         "front-end analysis (DepBetween) reports is ordered by the "
-                                         "emitted sync, except pairs on mutually exclusive scf.if arms, "
-                                         "PIPE_S->PIPE_S pairs on every arch, and, on A5, "
-                                         "PIPE_V->PIPE_V pairs the target orders itself; all three "
-                                         "exclusions are counted and reported. ABSOLUTE -- no "
-                                         "reference profile and nothing inherited from the sync pass"),
-                          llvm::cl::init(false));
+llvm::cl::opt<bool> checkSyncSelfCoverage(
+    "check-sync-self-coverage",
+    llvm::cl::desc(
+        "Run oracle gate G1-self: assert every dependency the "
+        "front-end analysis (DepBetween) reports is ordered by the "
+        "emitted sync, except pairs on mutually exclusive scf.if arms, "
+        "PIPE_S->PIPE_S pairs on every arch, and, on A5, "
+        "PIPE_V->PIPE_V pairs the target orders itself; all three "
+        "exclusions are counted and reported. ABSOLUTE -- no "
+        "reference profile and nothing inherited from the sync pass"),
+    llvm::cl::init(false));
 
-llvm::cl::opt<bool> enableInsertSync("enable-insert-sync",
-                                            llvm::cl::desc("Enable automatic synchronization insertion pass"),
-                                            llvm::cl::init(false));
+llvm::cl::opt<bool> enableInsertSync(
+    "enable-insert-sync",
+    llvm::cl::desc("Enable automatic synchronization insertion pass"),
+    llvm::cl::init(false));
 
 llvm::cl::opt<bool> deduplicateSlotEvents(
     "pto-deduplicate-slot-events",
-    llvm::cl::desc("Deduplicate identical slot event protocols without changing their lifetime"),
+    llvm::cl::desc("Deduplicate identical slot event protocols without "
+                   "changing their lifetime"),
     llvm::cl::init(true));
 
 llvm::cl::opt<bool> enableVmiFastmath(
@@ -284,6 +300,15 @@ llvm::cl::opt<unsigned> vmiLayoutMaxTransitions(
     llvm::cl::desc("Maximum VMI layout search transitions per component "
                    "(must be positive)"),
     llvm::cl::init(VMILayoutPlannerOptions{}.maxTransitionsPerComponent));
+llvm::cl::opt<std::string> vmiLoadSafety(
+    "vmi-load-safety",
+    llvm::cl::desc("Physical read safety policy for generated VMI loads. "
+                   "'policy' (default) keeps Unknown-envelope graphs and "
+                   "reports a remark at lowering, 'warn' keeps them and "
+                   "reports a warning, 'error' requires a Proven read. "
+                   "Disproven reads always fail. Applied consistently to "
+                   "vmi-layout-assignment and vmi-to-vpto."),
+    llvm::cl::init("policy"));
 
 llvm::cl::opt<bool> planMemoryOrderBySize(
     "plan-memory-order-by-size",
@@ -319,12 +344,14 @@ llvm::cl::opt<bool> enableInjectBarrierAllSync(
     llvm::cl::init(false));
 
 llvm::cl::opt<bool> enableVecScopeMemBar(
-    "enable-vecscope-mem-bar", llvm::cl::desc("Insert memory barriers for VPTO vecscope hazards"),
+    "enable-vecscope-mem-bar",
+    llvm::cl::desc("Insert memory barriers for VPTO vecscope hazards"),
     llvm::cl::init(true));
 
 llvm::cl::opt<bool> enableVecScopeMemBarAll(
     "enable-vecscope-mem-bar-all",
-    llvm::cl::desc("Insert family-wide barriers before vecscope UB vector and scalar accesses"),
+    llvm::cl::desc("Insert family-wide barriers before vecscope UB vector and "
+                   "scalar accesses"),
     llvm::cl::init(false));
 
 static llvm::cl::opt<bool> enableTileOpExpand(
@@ -356,10 +383,11 @@ llvm::cl::opt<bool> enableUnrollAfterLoopFusion(
 
 llvm::cl::opt<bool> enableShapeInference(
     "enable-shape-inference",
-    llvm::cl::desc("Enable shape inference (ShapeConstraintSolver) for A5 tile "
-                  "fusion. On by default: uses the ShapeConstraintSolver for "
-                  "iteration-domain inference; pass --enable-shape-inference=false "
-                  "to fall back to static/direct-bound inference."),
+    llvm::cl::desc(
+        "Enable shape inference (ShapeConstraintSolver) for A5 tile "
+        "fusion. On by default: uses the ShapeConstraintSolver for "
+        "iteration-domain inference; pass --enable-shape-inference=false "
+        "to fall back to static/direct-bound inference."),
     llvm::cl::init(true));
 
 llvm::cl::opt<bool> enableVfSimCostmodelOptimization(
@@ -394,8 +422,7 @@ llvm::cl::opt<bool> emitAddPtrTrace(
     llvm::cl::init(false));
 
 llvm::cl::opt<bool> mlir::pto::emitMlirIR(
-    "emit-pto-ir",
-    llvm::cl::desc("Emit PTO IR after lowering instead of C++"),
+    "emit-pto-ir", llvm::cl::desc("Emit PTO IR after lowering instead of C++"),
     llvm::cl::init(false));
 
 llvm::cl::opt<std::string> mlir::pto::ptoTargetArch(
@@ -404,25 +431,25 @@ llvm::cl::opt<std::string> mlir::pto::ptoTargetArch(
     llvm::cl::value_desc("a2|a3|a5|linx"),
     llvm::cl::init("a3"));
 
-llvm::cl::opt<std::string> ptoBuildLevel(
-    "pto-level",
-    llvm::cl::desc("Build level for pass pipeline: level1, level2, or level3 (default: level2)"),
-    llvm::cl::value_desc("level1|level2|level3"),
-    llvm::cl::init("level2"));
+llvm::cl::opt<std::string>
+    ptoBuildLevel("pto-level",
+                  llvm::cl::desc("Build level for pass pipeline: level1, "
+                                 "level2, or level3 (default: level2)"),
+                  llvm::cl::value_desc("level1|level2|level3"),
+                  llvm::cl::init("level2"));
 
 llvm::cl::opt<std::string> mlir::pto::ptoBackend(
     "pto-backend",
     llvm::cl::desc("Final PTOAS backend: emitc or vpto (default: emitc)"),
     llvm::cl::value_desc("emitc|vpto"), llvm::cl::init("emitc"));
 
-llvm::cl::opt<bool> mlir::pto::emitVPTO(
-    "emit-vpto",
-    llvm::cl::desc("Write final post-pass VPTO IR to -o"),
-    llvm::cl::init(false));
+llvm::cl::opt<bool>
+    mlir::pto::emitVPTO("emit-vpto",
+                        llvm::cl::desc("Write final post-pass VPTO IR to -o"),
+                        llvm::cl::init(false));
 
 llvm::cl::opt<bool> mlir::pto::emitVPTOLLVMDialect(
-    "emit-vpto-llvm-ir",
-    llvm::cl::desc("Write translated VPTO LLVM IR to -o"),
+    "emit-vpto-llvm-ir", llvm::cl::desc("Write translated VPTO LLVM IR to -o"),
     llvm::cl::init(false));
 
 llvm::cl::opt<bool> mlir::pto::emitVPTODeviceObject(
@@ -440,21 +467,22 @@ llvm::cl::opt<std::string> mlir::pto::cannOutputVersion(
         "toolchain-detected one (e.g. 9.0.0-beta.1); mainly for tests"),
     llvm::cl::value_desc("x.y.z[-beta.N]"), llvm::cl::init(""));
 
-static llvm::cl::opt<bool> vptoPrintIR(
-    "vpto-print-ir",
-    llvm::cl::desc("Print post-pass VPTO backend IR to stderr"),
-    llvm::cl::init(false));
+static llvm::cl::opt<bool>
+    vptoPrintIR("vpto-print-ir",
+                llvm::cl::desc("Print post-pass VPTO backend IR to stderr"),
+                llvm::cl::init(false));
 
 static llvm::cl::opt<std::string> vptoLoweringStrategy(
     "vpto-lowering-strategy",
-    llvm::cl::desc("VPTO vector lowering strategy: post-update or no-post-update"),
+    llvm::cl::desc(
+        "VPTO vector lowering strategy: post-update or no-post-update"),
     llvm::cl::value_desc("post-update|no-post-update"),
     llvm::cl::init("post-update"));
 
-llvm::cl::opt<bool> dumpVPTOIR(
-    "dump-vpto-ir",
-    llvm::cl::desc("Print post-pass VPTO backend IR to stderr"),
-    llvm::cl::init(false));
+llvm::cl::opt<bool>
+    dumpVPTOIR("dump-vpto-ir",
+               llvm::cl::desc("Print post-pass VPTO backend IR to stderr"),
+               llvm::cl::init(false));
 
 llvm::cl::opt<bool> mlir::pto::ptoPrintSeamIR(
     "pto-print-seam-ir",
@@ -464,12 +492,12 @@ llvm::cl::opt<bool> mlir::pto::ptoPrintSeamIR(
 llvm::cl::opt<std::string> mlir::pto::ptoSeamIRFile(
     "pto-seam-ir-file",
     llvm::cl::desc("Write shared pre-backend seam IR to a file"),
-    llvm::cl::value_desc("path"),
-    llvm::cl::init(""));
+    llvm::cl::value_desc("path"), llvm::cl::init(""));
 
 llvm::cl::opt<mlir::pto::VFSIMTSizeFixMode> mlir::pto::vptoFixVFSIMTSize(
     "vpto-fix-vfsimt-size",
-    llvm::cl::desc("Validate or repair VF_SIMT code sizes in VPTO vector objects"),
+    llvm::cl::desc(
+        "Validate or repair VF_SIMT code sizes in VPTO vector objects"),
     llvm::cl::value_desc("auto|off|verify"),
     llvm::cl::values(
         clEnumValN(mlir::pto::VFSIMTSizeFixMode::Auto, "auto",
@@ -482,19 +510,22 @@ llvm::cl::opt<mlir::pto::VFSIMTSizeFixMode> mlir::pto::vptoFixVFSIMTSize(
 
 llvm::cl::opt<bool> mlir::pto::enableBishengVecMISched(
     "enable-bisheng-vec-misched",
-    llvm::cl::desc(
-        "Use Bisheng's default vector MI scheduler behavior for "
-        "VPTO device compilation instead of explicitly disabling "
-        "the scheduler"),
+    llvm::cl::desc("Use Bisheng's default vector MI scheduler behavior for "
+                   "VPTO device compilation instead of explicitly disabling "
+                   "the scheduler"),
     llvm::cl::init(false));
 
 llvm::cl::opt<mlir::pto::BishengSchedulerMode> mlir::pto::bishengSchedulerMode(
-    "bisheng-vec-misched", llvm::cl::desc("Bisheng vector scheduling policy for device LLVM compilation"),
+    "bisheng-vec-misched",
+    llvm::cl::desc(
+        "Bisheng vector scheduling policy for device LLVM compilation"),
     llvm::cl::value_desc("auto|on|off"),
     llvm::cl::values(
-        clEnumValN(
-            BishengSchedulerMode::Auto, "auto",
-            "Retry off on compilation failure or nonzero VF stack; prefer the smaller stack (default)"),
-        clEnumValN(BishengSchedulerMode::On, "on", "Keep Bisheng default scheduling without retry"),
-        clEnumValN(BishengSchedulerMode::Off, "off", "Disable Bisheng vector scheduling without retry")),
+        clEnumValN(BishengSchedulerMode::Auto, "auto",
+                   "Retry off on compilation failure or nonzero VF stack; "
+                   "prefer the smaller stack (default)"),
+        clEnumValN(BishengSchedulerMode::On, "on",
+                   "Keep Bisheng default scheduling without retry"),
+        clEnumValN(BishengSchedulerMode::Off, "off",
+                   "Disable Bisheng vector scheduling without retry")),
     llvm::cl::init(BishengSchedulerMode::Auto));

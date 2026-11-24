@@ -15,6 +15,7 @@
 #include "PTO/Support/CodeConstants.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/MemRef/IR/MemRef.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/Pass/AnalysisManager.h"
 #include "llvm/Support/MathExtras.h"
@@ -234,6 +235,54 @@ pointerRemainderThroughAddPtr(AddPtrOp add, int64_t alignmentBytes,
   return normalizeRemainder(*base + *offset * elementBytes, alignmentBytes);
 }
 
+// Descriptor-preserving views share the aligned allocation base. Only
+// function arguments inherit the ABI assumption; region arguments need proof
+// from their incoming values and remain unknown here.
+static std::optional<int64_t>
+getMemRefBaseRemainder(Value value, int64_t alignmentBytes, unsigned depth) {
+  if (depth > kPointerTraceMaxDepth) {
+    return std::nullopt;
+  }
+  if (auto argument = dyn_cast<BlockArgument>(value)) {
+    if (isa<func::FuncOp>(argument.getOwner()->getParentOp())) {
+      return 0;
+    }
+    return std::nullopt;
+  }
+  if (auto view = value.getDefiningOp<memref::SubViewOp>()) {
+    return getMemRefBaseRemainder(view.getSource(), alignmentBytes, depth + 1);
+  }
+  if (auto view = value.getDefiningOp<memref::ReinterpretCastOp>()) {
+    return getMemRefBaseRemainder(view.getSource(), alignmentBytes, depth + 1);
+  }
+  if (auto cast = value.getDefiningOp<memref::CastOp>()) {
+    return getMemRefBaseRemainder(cast.getSource(), alignmentBytes, depth + 1);
+  }
+  return std::nullopt;
+}
+
+static std::optional<int64_t>
+getMemRefFirstElementRemainder(Value value, int64_t alignmentBytes,
+                               unsigned depth) {
+  auto type = cast<MemRefType>(value.getType());
+  SmallVector<int64_t> strides;
+  int64_t offset = 0;
+  auto bytes = getElementBytes(value);
+  auto base = getMemRefBaseRemainder(value, alignmentBytes, depth);
+  if (!base || !bytes ||
+      failed(getPTOMemRefStridesAndOffset(type, strides, offset)) ||
+      ShapedType::isDynamic(offset)) {
+    return std::nullopt;
+  }
+  int64_t displacement = 0;
+  int64_t address = 0;
+  if (llvm::MulOverflow(offset, *bytes, displacement) ||
+      llvm::AddOverflow(*base, displacement, address)) {
+    return std::nullopt;
+  }
+  return normalizeRemainder(address, alignmentBytes);
+}
+
 static std::optional<int64_t>
 getKnownPointerRemainder(Value pointer, int64_t alignmentBytes,
                          unsigned depth = 0) {
@@ -242,6 +291,9 @@ getKnownPointerRemainder(Value pointer, int64_t alignmentBytes,
   }
   if (depth > kPointerTraceMaxDepth) {
     return std::nullopt;
+  }
+  if (isa<MemRefType>(pointer.getType())) {
+    return getMemRefFirstElementRemainder(pointer, alignmentBytes, depth);
   }
   if (isa<BlockArgument>(pointer)) {
     return 0;
@@ -253,6 +305,10 @@ getKnownPointerRemainder(Value pointer, int64_t alignmentBytes,
     }
     if (isa<IntegerType>(input.getType())) {
       return getKnownIndexRemainder(input, alignmentBytes);
+    }
+    // ODS castptr extracts the aligned base, not the view's first element.
+    if (isa<MemRefType>(input.getType())) {
+      return getMemRefBaseRemainder(input, alignmentBytes, depth + 1);
     }
     return std::nullopt;
   }
@@ -651,4 +707,212 @@ PTOAddressAnalysis::getDifferenceBytes(const PTOAddressExpr &from,
         makePTOConstantExpr(0, result ? result->type : Type()));
   }
   return PTOAnalysisResult<PTOTypedExprRef>::known(std::move(result));
+}
+
+PTOReadEnvelopeProof mlir::pto::proveReadEnvelope(
+    Value source, Value offset, int64_t readBytes, int64_t logicalBytes,
+    int64_t blockBytes, Value stride, int64_t strideMultiplier,
+    PTOReadEnvelopeStrideInterpretation strideInterpretation,
+    int64_t unsignedStrideMultiplier) {
+  using Status = PTOReadEnvelopeStatus;
+  using StrideInterpretation = PTOReadEnvelopeStrideInterpretation;
+  auto unknown = [](StringRef reason) {
+    return PTOReadEnvelopeProof{Status::Unknown, reason.str()};
+  };
+  if (readBytes <= 0 || logicalBytes <= 0 || readBytes < logicalBytes ||
+      (blockBytes != 0 && blockBytes != 32) || strideMultiplier < 0 ||
+      unsignedStrideMultiplier < 0 ||
+      (!stride && (strideMultiplier != 0 || unsignedStrideMultiplier != 0))) {
+    return unknown("invalid generated read envelope");
+  }
+  if (stride && !stride.getType().isIntOrIndex()) {
+    return unknown("read envelope requires an integer row stride");
+  }
+  // The second term models the raw 16-bit hardware block field. Its
+  // signed/unsigned difference is a multiple of every supported byte alignment.
+  if (unsignedStrideMultiplier && (!stride || !stride.getType().isSignlessInteger(16))) {
+    return unknown("mixed read envelope requires an i16 stride");
+  }
+  auto memref = dyn_cast<MemRefType>(source.getType());
+  // An unrounded read entirely inside a static unit-stride view is safe
+  // without treating the view as its underlying allocation. Rounded reads
+  // still require base-address provenance and the existing alignment proof.
+  bool contiguousView = false;
+  if (memref && memref.hasStaticShape() && memref.getRank() == 1 &&
+      blockBytes == 0) {
+    SmallVector<int64_t> strides;
+    int64_t viewOffset = 0;
+    contiguousView = succeeded(getPTOMemRefStridesAndOffset(
+                         memref, strides, viewOffset)) &&
+                     strides.size() == 1 && strides.front() == 1;
+  }
+  if (!memref || !memref.hasStaticShape() ||
+      (!memref.getLayout().isIdentity() && !contiguousView)) {
+    if (readBytes == logicalBytes && blockBytes == 0) {
+      return {Status::Proven, {}};
+    }
+    return unknown("read envelope requires a static identity memref");
+  }
+  // Unrounded unit-stride reads use the view's own extent. Other view reads
+  // require composing offsets/strides with allocation provenance; never use
+  // a view's extent as the originating allocation for rounded accesses.
+  if (Operation *definition = source.getDefiningOp()) {
+    StringRef name = definition->getName().getStringRef();
+    if (!contiguousView && name != "memref.alloc" && name != "memref.alloca" &&
+        name != "memref.get_global") {
+      return unknown("read envelope has unproven memref view provenance");
+    }
+  }
+  auto elementBytes = getElementBytes(source);
+  if (!elementBytes) {
+    return unknown("read envelope requires byte-addressable elements");
+  }
+  auto getRange = [&](Value value, StrideInterpretation interpretation) {
+    std::optional<int64_t> minimum;
+    std::optional<int64_t> maximum;
+    IntegerAttr constant;
+    if (matchPattern(value, m_Constant(&constant))) {
+      const APInt &bits = constant.getValue();
+      if (interpretation == StrideInterpretation::Unsigned) {
+        // Zero-extend the declared field.  The proof's byte arithmetic is
+        // int64_t, so a value whose zero-extension does not fit is Unknown
+        // rather than an overflow or a silent signed reinterpretation.
+        const bool fitsInt64 = bits.getActiveBits() <= 63;
+        if (fitsInt64) {
+          minimum = maximum = static_cast<int64_t>(bits.getZExtValue());
+        }
+      } else if (bits.isSignedIntN(kSignExtendedIntBitWidth)) {
+        minimum = maximum = bits.getSExtValue();
+      }
+      return std::make_pair(minimum, maximum);
+    }
+    Operation *anchor = value.getDefiningOp();
+    if (!anchor) {
+      anchor = value.getParentBlock()->getParentOp();
+    }
+    auto loop = dyn_cast_or_null<scf::ForOp>(anchor);
+    if (!loop && anchor) {
+      loop = anchor->getParentOfType<scf::ForOp>();
+    }
+    auto func = anchor ? anchor->getParentOfType<func::FuncOp>() : func::FuncOp();
+    if (!loop || !func) {
+      return std::make_pair(minimum, maximum);
+    }
+    PTOValueEvolutionAnalysis evolution(func);
+    auto range = evolution.getRange(value, loop);
+    if (!range) {
+      return std::make_pair(minimum, maximum);
+    }
+    // An unsigned declaration must not reinterpret a signed range that can
+    // reach below zero.  A nonnegative signed range is identical under both
+    // interpretations, so it stays usable; a signed range below zero is
+    // conservatively Unknown.
+    if (interpretation == StrideInterpretation::Unsigned &&
+        !range.value->unsignedInterpretation) {
+      const APInt &lower = range.value->lowerInclusive;
+      const APInt &upper = range.value->upperInclusive;
+      bool lowerNonNegative =
+          lower.isSignedIntN(kSignExtendedIntBitWidth) && !lower.isNegative();
+      bool upperNonNegative =
+          upper.isSignedIntN(kSignExtendedIntBitWidth) && !upper.isNegative();
+      if (!lowerNonNegative || !upperNonNegative) {
+        return std::make_pair(minimum, maximum);
+      }
+    }
+    auto bound = [&](const APInt &boundValue) -> std::optional<int64_t> {
+      if (range.value->unsignedInterpretation) {
+        return boundValue.getActiveBits() <= 63
+                   ? std::optional<int64_t>(boundValue.getZExtValue()) : std::nullopt;
+      }
+      return boundValue.isSignedIntN(kSignExtendedIntBitWidth)
+                 ? std::optional<int64_t>(boundValue.getSExtValue()) : std::nullopt;
+    };
+    minimum = bound(range.value->lowerInclusive);
+    maximum = bound(range.value->upperInclusive);
+    return std::make_pair(minimum, maximum);
+  };
+  auto [minimum, maximum] = getRange(offset, StrideInterpretation::Signed);
+  auto addStrideTerm = [&](int64_t multiplier, StrideInterpretation interpretation)
+      -> std::optional<PTOReadEnvelopeProof> {
+    if (!stride || multiplier == 0)
+      return std::nullopt;
+    auto [strideMin, strideMax] = getRange(stride, interpretation);
+    if (!minimum || !maximum || !strideMin || !strideMax || *strideMax < *strideMin) {
+      return unknown("read envelope requires a proven row stride range");
+    }
+    int64_t lowerDelta;
+    int64_t upperDelta;
+    int64_t lower;
+    int64_t upper;
+    if (llvm::MulOverflow(*strideMin, multiplier, lowerDelta) ||
+        llvm::MulOverflow(*strideMax, multiplier, upperDelta) ||
+        llvm::AddOverflow(*minimum, lowerDelta, lower) ||
+        llvm::AddOverflow(*maximum, upperDelta, upper)) {
+      return unknown("read row offset overflows int64");
+    }
+    minimum = lower;
+    maximum = upper;
+    return std::nullopt;
+  };
+  if (auto failure = addStrideTerm(strideMultiplier, strideInterpretation))
+    return *failure;
+  if (auto failure = addStrideTerm(unsignedStrideMultiplier, StrideInterpretation::Unsigned))
+    return *failure;
+  if (!minimum || !maximum || *maximum < *minimum) {
+    return unknown("read envelope requires a proven offset range");
+  }
+  if (*minimum < 0) {
+    return {Status::Disproven, "negative read offset"};
+  }
+  int64_t allocationBytes = *elementBytes;
+  for (int64_t dimension : memref.getShape()) {
+    if (llvm::MulOverflow(allocationBytes, dimension, allocationBytes)) {
+      return unknown("read allocation extent overflows int64");
+    }
+  }
+  int64_t begin;
+  int64_t maximumBegin;
+  if (llvm::MulOverflow(*minimum, *elementBytes, begin) ||
+      llvm::MulOverflow(*maximum, *elementBytes, maximumBegin)) {
+    return unknown("read offset overflows int64");
+  }
+  int64_t remainder = 0;
+  int64_t footprint = readBytes;
+  if (blockBytes) {
+    auto known = getKnownAddressRemainderBytes(
+        source, offset, memref.getElementType(), blockBytes);
+    if (!known) {
+      return unknown("read envelope requires a fixed address remainder");
+    }
+    remainder = *known;
+    if (stride && (strideMultiplier != 0 || unsignedStrideMultiplier != 0)) {
+      auto strideRemainder = getKnownIndexRemainder(
+          stride, blockBytes / std::gcd(blockBytes, *elementBytes));
+      if (!strideRemainder) {
+        return unknown("read envelope requires a fixed row stride remainder");
+      }
+      // Reduce before multiplying: each term stays below blockBytes squared.
+      int64_t delta = (*strideRemainder * (*elementBytes % blockBytes)) % blockBytes;
+      int64_t multiplierRemainder =
+          (strideMultiplier % blockBytes + unsignedStrideMultiplier % blockBytes) % blockBytes;
+      delta = (delta * multiplierRemainder) % blockBytes;
+      remainder = normalizeRemainder(remainder + delta, blockBytes);
+    }
+    int64_t rounded;
+    if (llvm::AddOverflow(readBytes, remainder, rounded) ||
+        llvm::AddOverflow(rounded, blockBytes - 1, rounded)) {
+      return unknown("rounded read extent overflows int64");
+    }
+    footprint = rounded / blockBytes * blockBytes;
+  }
+  int64_t end;
+  if (llvm::SubOverflow(begin, remainder, begin) ||
+      llvm::SubOverflow(maximumBegin, remainder, maximumBegin) ||
+      llvm::AddOverflow(maximumBegin, footprint, end)) {
+    return unknown("read envelope overflows int64");
+  }
+  if (begin < 0 || end > allocationBytes) {
+    return {Status::Disproven, "physical read envelope exceeds static memref extent"};
+  }
+  return {Status::Proven, {}};
 }

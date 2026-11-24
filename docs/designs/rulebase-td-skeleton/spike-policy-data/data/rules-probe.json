@@ -1,0 +1,90 @@
+{
+ "schema": "vmi-policy-rules/1",
+ "rules": [
+  {
+   "id": "PROBE_GS_TRUNC_SLOTS8",
+   "plan": "group_slot_trunc_elementwise",
+   "case": "",
+   "facts": {
+    "slots": 8,
+    "laneStride": 1,
+    "sourceBits": 32,
+    "resultBits": 16,
+    "maskBits": 32
+   },
+   "source": {
+    "type": "f32",
+    "lanes": 64,
+    "parts": 4
+   },
+   "result": {
+    "type": "bf16",
+    "lanes": 128,
+    "parts": 4
+   },
+   "attrs": {
+    "rnd": "R",
+    "sat": "SAT"
+   },
+   "derive": {
+    "pattern": {
+     "call": "getGroupSlotTruncPrefixToken",
+     "args": {
+      "slots": "slots"
+     }
+    }
+   }
+  },
+  {
+   "id": "PROBE_GS_ACTIVE_LANES_32",
+   "plan": "group_slot_active_lanes",
+   "case": "",
+   "facts": {
+    "slots": 8,
+    "laneStride": 4,
+    "sourceBits": 16,
+    "resultBits": 8,
+    "maskBits": 16
+   },
+   "source": {
+    "type": "i16",
+    "lanes": 128,
+    "parts": 1
+   },
+   "result": {
+    "type": "i8",
+    "lanes": 256,
+    "parts": 1
+   },
+   "attrs": {
+    "sat": "SAT"
+   }
+  },
+  {
+   "id": "PROBE_PACKED_F16X2_SOURCE",
+   "plan": "narrow_lane_stride_single",
+   "case": "",
+   "facts": {
+    "sourceBits": 32,
+    "resultBits": 8,
+    "parts": [
+     "P0"
+    ],
+    "resultLaneStride": 1
+   },
+   "source": {
+    "type": "f16x2",
+    "lanes": 64,
+    "parts": 1
+   },
+   "result": {
+    "type": "f4x2",
+    "lanes": 256,
+    "parts": 1
+   },
+   "attrs": {
+    "rnd": "R"
+   }
+  }
+ ]
+}

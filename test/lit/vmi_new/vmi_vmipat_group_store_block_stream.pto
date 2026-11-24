@@ -1,0 +1,26 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: %python %S/Inputs/check_vmipat_group_full_stores.py pto-test-opt
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not=pto.vstus --implicit-check-not=pto.vselr
+
+module { func.func @row_store(%value: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>, %dst: !pto.ptr<f32, ub>) {
+ %zero = arith.constant 1 : index
+ %stride = arith.constant 16 : index
+ "pto.vmi.group_store"(%value, %dst, %zero, %stride) {num_groups = 8 : i64} : (!pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index, index) -> ()
+ return
+} }
+// One 32B row per group: the baseline constrains row stride, not initial offset.
+// CHECK-LABEL: func.func @row_store(
+// CHECK: %[[OFFSET:.*]] = arith.constant 1 : index
+// CHECK: %[[STRIDE:.*]] = arith.constant 2 : i16
+// CHECK: %[[ZERO:.*]] = arith.constant 0 : i16
+// CHECK: %[[MASK:.*]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// CHECK: %[[BASE:.*]] = pto.addptr %arg1, %[[OFFSET]] : <f32, ub>, index -> <f32, ub>
+// CHECK: pto.vsstb %arg0, %[[BASE]], %[[STRIDE]], %[[ZERO]], %[[MASK]]
+// CHECK: return

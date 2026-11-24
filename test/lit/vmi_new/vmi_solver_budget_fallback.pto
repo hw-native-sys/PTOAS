@@ -1,0 +1,18 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// The focused solver test covers three paths on one cost-tied fixture:
+//  - the ordinary exact pass completes and returns a cost-minimal plan;
+//  - a real frontier-budget exhaustion keeps the legal pilot and revalidates
+//    its full cost and constraints;
+//  - an exact-only invariant failure and conflicting hard assignments are
+//    propagated rather than downgraded to the pilot/success.
+//
+// RUN: pto-vmi-data-cost-test --vmi-solver-budget-tests | FileCheck %s
+// CHECK: solver-invalid-suffix: pass
+// CHECK: solver-budget: exact=pass fallback=pass invariant=fail-not-swallowed constraint=fail-not-swallowed

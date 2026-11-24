@@ -16,6 +16,7 @@ import platform
 import re
 import subprocess
 import tempfile
+import uuid
 
 import lit.formats
 import lit.util
@@ -39,9 +40,22 @@ config.test_source_root = os.path.dirname(__file__)
 
 # test_exec_root: The root path where tests should be run.
 config.test_exec_root = os.path.join(config.ptoir_obj_root, 'test/lit')
+
+# Shard runs may select a brand-new output root; the default stays unchanged.
+_ptoas_output_root = os.environ.get('PTOAS_LIT_OUTPUT_ROOT')
+if _ptoas_output_root:
+    config.test_exec_root = os.path.abspath(_ptoas_output_root)
+
+# Generate exactly one run id per lit invocation when the caller did not supply
+# one.  Ordinary check-pto/llvm-lit runs therefore need no manual environment
+# setup, while a whole-run aggregation can pin an explicit id to bind records
+# to that invocation.
+_ptoas_lit_run_id = os.environ.get('PTOAS_LIT_RUN_ID') or str(uuid.uuid4())
 config.ptoir_tools_dir = os.path.join(config.ptoir_obj_root, 'tools/ptoas')
 config.ptoir_test_tools_dir = os.path.join(config.ptoir_obj_root,
                                            'tools/pto-test-opt')
+config.ptoir_pattern_probe_dir = os.path.join(
+    config.ptoir_obj_root, 'tools/pto-vmi-pattern-probe')
 
 config.substitutions.append(('%PATH%', config.environment['PATH']))
 config.substitutions.append(('%shlibext', config.llvm_shlib_ext))
@@ -52,7 +66,15 @@ if getattr(config, 'pto_enable_vfsim_costmodel', False):
 llvm_config.with_system_environment(
     ['HOME', 'INCLUDE', 'LIB', 'TMP', 'TEMP',
      'ASCEND_HOME_PATH', 'ASCEND_OPP_PATH', 'ASCEND_AICPU_PATH',
-     'ASCEND_TOOLKIT_HOME', 'LD_LIBRARY_PATH', 'PYTHONPATH'])
+     'ASCEND_TOOLKIT_HOME', 'LD_LIBRARY_PATH', 'PYTHONPATH',
+     'PTOAS_LIT_RUN_ID'])
+
+config.environment['PTOAS_LIT_RUN_ID'] = _ptoas_lit_run_id
+
+# Registration checks also run without a pto-test-opt command-line argument.
+# Always use this build's ODS schema, rather than an ambient checkout's schema.
+config.environment['VMIPAT_TEST_ODS_JSON'] = os.path.join(
+    config.ptoir_obj_root, 'vmipat', 'PTOOps.json')
 
 # Keep build-tree lit tests self-contained. The PTOAS build stages the complete
 # MLIR Python runtime together with generated PTO dialect modules and the PTO
@@ -72,11 +94,15 @@ config.excludes = ['Inputs', 'Examples', 'CMakeLists.txt', 'README.txt', 'LICENS
 llvm_config.with_environment('PATH', config.llvm_tools_dir, append_path=True)
 
 tool_dirs = [config.ptoir_tools_dir, config.ptoir_test_tools_dir,
-             config.llvm_tools_dir]
+             config.ptoir_pattern_probe_dir, config.llvm_tools_dir]
 tools = [
     'ptoas',
     'pto-test-opt',
     'pto-uf-token-model-test',
+    'pto-read-envelope-test',
+    'pto-vmi-mask-cost-test',
+    'pto-vmi-data-cost-test',
+    'pto-vmi-pattern-probe',
     'pto-vpto-scheduler-tracker-test',
     'pto-bisheng-scheduler-test',
     'pto-slot-sync-dedup-test',

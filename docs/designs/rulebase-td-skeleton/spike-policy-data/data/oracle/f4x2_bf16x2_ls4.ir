@@ -1,0 +1,14 @@
+module {
+  func.func @f4e1m2x2_ls4_to_bf16x2_contiguous(%arg0: !pto.vreg<256x!pto.f4E1M2x2>, %arg1: !pto.ptr<!pto.bf16x2, ub>, %arg2: index) {
+    %c0_i32 = arith.constant 0 : i32
+    %c64_i32 = arith.constant 64 : i32
+    %0 = pto.pset_b8 "PAT_ALL" : !pto.mask<b8>
+    %1 = pto.vcvt %arg0, %0 {part = "P0"} : !pto.vreg<256x!pto.f4E1M2x2>, !pto.mask<b8> -> !pto.vreg<128xbf16>
+    %2 = pto.vbitcast %1 : !pto.vreg<128xbf16> -> !pto.vreg<64x!pto.bf16x2>
+    %3 = pto.addptr %arg1, %arg2 : <!pto.bf16x2, ub> -> <!pto.bf16x2, ub>
+    %4 = pto.init_align : !pto.align
+    %align_out, %base_out = pto.vstus %4, %c64_i32, %2, %3 : !pto.align, i32, !pto.vreg<64x!pto.bf16x2>, !pto.ptr<!pto.bf16x2, ub> -> !pto.align, !pto.ptr<!pto.bf16x2, ub>
+    pto.vstas %align_out, %base_out, %c0_i32 : !pto.align, !pto.ptr<!pto.bf16x2, ub>, i32
+    return
+  }
+}

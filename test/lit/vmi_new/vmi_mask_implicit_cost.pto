@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-vmi-mask-cost-test | FileCheck %s
+
+// CHECK: identity aliases and invalid signatures: pass
+// CHECK: delta instructions actual=[[N:[0-9]+]] expected=[[N]]
+// CHECK-NEXT: delta interleave actual=[[I:[0-9]+]] expected=[[I]]
+// CHECK-NEXT: delta deinterleave actual=[[D:[0-9]+]] expected=[[D]]
+// CHECK-NEXT: delta pack actual=[[P:[0-9]+]] expected=[[P]]
+// CHECK-NEXT: delta unpack actual=[[U:[0-9]+]] expected=[[U]]
+// CHECK-NEXT: delta merge actual=[[M:[0-9]+]] expected=[[M]]
+// CHECK-NEXT: delta predicate actual=[[S:[0-9]+]] expected=[[S]]
+// CHECK-NEXT: delta layout actual=0 expected=0
+// CHECK-NEXT: delta total actual=[[T0:[0-9]+]] expected=[[T0]]
+// CHECK-NEXT: implicit mask conversion: pass
+
+// CHECK-NEXT: granularity b32-to-b16
+// CHECK-NEXT: delta instructions actual=[[G0:[0-9]+]] expected=[[G0]]
+// CHECK-NEXT: delta interleave actual=[[G1:[0-9]+]] expected=[[G1]]
+// CHECK-NEXT: delta deinterleave actual=[[G2:[0-9]+]] expected=[[G2]]
+// CHECK-NEXT: delta pack actual=[[G3:[0-9]+]] expected=[[G3]]
+// CHECK-NEXT: delta unpack actual=[[G4:[0-9]+]] expected=[[G4]]
+// CHECK-NEXT: delta merge actual=[[G5:[0-9]+]] expected=[[G5]]
+// CHECK-NEXT: delta predicate actual=[[G6:[0-9]+]] expected=[[G6]]
+// CHECK-NEXT: delta layout actual=0 expected=0
+// CHECK-NEXT: delta total actual=[[T1:[0-9]+]] expected=[[T1]]
+// CHECK-NEXT: granularity b32-to-b16: pass
+
+// CHECK-NEXT: granularity stride-normalization
+// CHECK-NEXT: delta instructions actual=0 expected=0
+// CHECK-NEXT: delta interleave actual=0 expected=0
+// CHECK-NEXT: delta deinterleave actual=0 expected=0
+// CHECK-NEXT: delta pack actual=0 expected=0
+// CHECK-NEXT: delta unpack actual=0 expected=0
+// CHECK-NEXT: delta merge actual=0 expected=0
+// CHECK-NEXT: delta predicate actual=0 expected=0
+// CHECK-NEXT: delta layout actual=0 expected=0
+// CHECK-NEXT: delta total actual=0 expected=0
+// CHECK-NEXT: granularity stride-normalization: pass
+
+// CHECK-NEXT: granularity identity
+// CHECK-NEXT: delta instructions actual=0 expected=0
+// CHECK-NEXT: delta interleave actual=0 expected=0
+// CHECK-NEXT: delta deinterleave actual=0 expected=0
+// CHECK-NEXT: delta pack actual=0 expected=0
+// CHECK-NEXT: delta unpack actual=0 expected=0
+// CHECK-NEXT: delta merge actual=0 expected=0
+// CHECK-NEXT: delta predicate actual=0 expected=0
+// CHECK-NEXT: delta layout actual=0 expected=0
+// CHECK-NEXT: delta total actual=0 expected=0
+// CHECK-NEXT: granularity identity: pass

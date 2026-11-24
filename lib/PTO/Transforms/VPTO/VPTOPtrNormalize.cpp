@@ -22,6 +22,7 @@
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/DialectConversion.h"
 #include "llvm/ADT/Twine.h"
+#include "llvm/ADT/DenseMap.h"
 
 namespace mlir {
 namespace pto {
@@ -207,10 +208,16 @@ static LogicalResult computeSubviewElementOffset(memref::SubViewOp op,
                                                      baseOffset))) {
     return failure();
   }
-  // The SSA source already names the base address after ptr-boundary
-  // normalization. A dynamic memref layout offset here is metadata we can
-  // ignore for ptr normalization and model as zero.
-  if (baseOffset == ShapedType::kDynamic) {
+  // A converted view already points at its first element. Its descriptor
+  // offset must not be added again when computing a child subview's delta.
+  // Boundary memrefs retain the existing base-pointer convention.
+  Value source = op.getSource();
+  while (auto cast = source.getDefiningOp<memref::CastOp>()) {
+    source = cast.getSource();
+  }
+  if (source.getDefiningOp<memref::SubViewOp>() ||
+      source.getDefiningOp<memref::ReinterpretCastOp>() ||
+      baseOffset == ShapedType::kDynamic) {
     baseOffset = 0;
   }
 
@@ -267,6 +274,22 @@ static Value castPtrToResultType(Value pointer, Type resultType,
   return rewriter.create<pto::CastPtrOp>(loc, resultType, pointer);
 }
 
+// Reinterpret replaces descriptor metadata while preserving the underlying
+// aligned pointer, including when its source is another view.
+static Value getUnderlyingViewSource(Value source) {
+  while (true) {
+    if (auto cast = source.getDefiningOp<memref::CastOp>()) {
+      source = cast.getSource();
+    } else if (auto view = source.getDefiningOp<memref::SubViewOp>()) {
+      source = view.getSource();
+    } else if (auto view = source.getDefiningOp<memref::ReinterpretCastOp>()) {
+      source = view.getSource();
+    } else {
+      return source;
+    }
+  }
+}
+
 static Value materializeReinterpretCastPtr(memref::ReinterpretCastOp reinterpret,
                                            PatternRewriter &rewriter,
                                            Location loc) {
@@ -275,7 +298,8 @@ static Value materializeReinterpretCastPtr(memref::ReinterpretCastOp reinterpret
   if (!ptrType) {
     return {};
   }
-  Value basePtr = materializeScalarAccessPtr(reinterpret.getSource(), rewriter, loc);
+  Value basePtr = materializeScalarAccessPtr(
+      getUnderlyingViewSource(reinterpret.getSource()), rewriter, loc);
   if (!basePtr) {
     return {};
   }
@@ -432,7 +456,11 @@ struct ConvertTileBufAddrToPtrPattern
 };
 
 struct ConvertCastPtrPattern : public OpConversionPattern<pto::CastPtrOp> {
-  using OpConversionPattern::OpConversionPattern;
+  ConvertCastPtrPattern(TypeConverter &converter, MLIRContext *context,
+                       const llvm::DenseMap<Operation *, int64_t> &sourceOffsets)
+      : OpConversionPattern(converter, context), sourceOffsets(sourceOffsets) {}
+
+  const llvm::DenseMap<Operation *, int64_t> &sourceOffsets;
 
   LogicalResult
   matchAndRewrite(pto::CastPtrOp op, OpAdaptor adaptor,
@@ -444,6 +472,20 @@ struct ConvertCastPtrPattern : public OpConversionPattern<pto::CastPtrOp> {
     }
 
     Value input = adaptor.getInput();
+    auto entry = sourceOffsets.find(op.getOperation());
+    if (entry != sourceOffsets.end()) {
+      // ODS castptr extracts the aligned base, not the first view element.
+      input = rewriter.getRemappedValue(getUnderlyingViewSource(op.getInput()));
+      if (!input || !isa<pto::PtrType>(input.getType())) {
+        return rewriter.notifyMatchFailure(op, "cannot recover aligned memref base");
+      }
+      if (entry->second != 0) {
+        Value oldOffset = rewriter.create<arith::ConstantIndexOp>(op.getLoc(), entry->second);
+        Value zero = rewriter.create<arith::ConstantIndexOp>(op.getLoc(), 0);
+        Value delta = rewriter.create<arith::SubIOp>(op.getLoc(), zero, oldOffset);
+        input = rewriter.create<pto::AddPtrOp>(op.getLoc(), input.getType(), input, delta);
+      }
+    }
     Type inputType = input.getType();
     if (isMemRefType(inputType) || isMemRefType(convertedResultType)) {
       return rewriter.notifyMatchFailure(op,
@@ -497,6 +539,67 @@ struct ConvertSubviewToAddPtrPattern
     }
 
     rewriter.replaceOpWithNewOp<pto::AddPtrOp>(op, ptrType, basePtr, offset);
+    return success();
+  }
+};
+
+// Capture descriptor offsets before conversion detaches or replaces blocks.
+// Function entry memrefs use the underlying-pointer ABI; region values carry
+// the first-element pointer and need their descriptor offset removed.
+static int64_t getViewSourceOffset(Value value) {
+  Value source = getUnderlyingViewSource(value);
+  if (auto arg = dyn_cast<BlockArgument>(source)) {
+    if (isa_and_nonnull<func::FuncOp>(arg.getOwner()->getParentOp())) {
+      return 0;
+    }
+  }
+  auto type = dyn_cast<MemRefType>(source.getType());
+  SmallVector<int64_t> strides;
+  int64_t offset = 0;
+  if (!type || failed(pto::getPTOMemRefStridesAndOffset(type, strides, offset))) {
+    return ShapedType::kDynamic;
+  }
+  return offset;
+}
+
+struct ConvertReinterpretToAddPtrPattern
+    : public OpConversionPattern<memref::ReinterpretCastOp> {
+  ConvertReinterpretToAddPtrPattern(
+      TypeConverter &converter, MLIRContext *context,
+      const llvm::DenseMap<Operation *, int64_t> &sourceOffsets)
+      : OpConversionPattern(converter, context), sourceOffsets(sourceOffsets) {}
+
+  const llvm::DenseMap<Operation *, int64_t> &sourceOffsets;
+
+  LogicalResult
+  matchAndRewrite(memref::ReinterpretCastOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    auto ptrType =
+        dyn_cast<pto::PtrType>(getTypeConverter()->convertType(op.getType()));
+    if (!ptrType) {
+      return rewriter.notifyMatchFailure(op, "expected pointer result type");
+    }
+    Value source = getUnderlyingViewSource(op.getSource());
+    Value base = rewriter.getRemappedValue(source);
+    if (!base || !isa<pto::PtrType>(base.getType())) {
+      return rewriter.notifyMatchFailure(op, "underlying view base is not a pointer");
+    }
+    auto entry = sourceOffsets.find(op.getOperation());
+    if (entry == sourceOffsets.end() || ShapedType::isDynamic(entry->second)) {
+      return rewriter.notifyMatchFailure(
+          op, "cannot recover underlying pointer from dynamic view offset");
+    }
+    base = castPtrToResultType(base, ptrType, rewriter, op.getLoc());
+    if (entry->second != 0) {
+      Value oldOffset =
+          rewriter.create<arith::ConstantIndexOp>(op.getLoc(), entry->second);
+      Value zero = rewriter.create<arith::ConstantIndexOp>(op.getLoc(), 0);
+      Value delta = rewriter.create<arith::SubIOp>(op.getLoc(), zero, oldOffset);
+      base = rewriter.create<pto::AddPtrOp>(op.getLoc(), ptrType, base, delta);
+    }
+    Value offset = getValueOrCreateConstantIndexOp(
+        rewriter, op.getLoc(), op.getMixedOffsets().front());
+    rewriter.replaceOpWithNewOp<pto::AddPtrOp>(op, ptrType, base, offset);
     return success();
   }
 };
@@ -990,6 +1093,10 @@ static void populateSimtAndSubviewLegality(ConversionTarget &target) {
         return !hasPtrNormalizeMemRefType(op->getOperandTypes()) &&
                llvm::none_of(op.getArgs(), isTransientPtrMemRefBridge);
       });
+  target.addDynamicallyLegalOp<memref::ReinterpretCastOp>(
+      [](memref::ReinterpretCastOp op) {
+        return !isPtrNormalizeMemRefType(op.getType());
+      });
   target.addDynamicallyLegalOp<memref::SubViewOp>(
       [](memref::SubViewOp op) { return !needsSubviewPtrConversion(op); });
 }
@@ -1036,8 +1143,9 @@ static void populatePtrNormalizePatterns(RewritePatternSet &patterns,
                                                                  typeConverter);
   populateCallOpTypeConversionPattern(patterns, typeConverter);
   populateReturnOpTypeConversionPattern(patterns, typeConverter);
-  patterns.add<ConvertTileBufAddrToPtrPattern, ConvertCastPtrPattern,
-               ConvertSubviewToAddPtrPattern, ConvertVldsSubviewOperandPattern,
+  patterns.add<ConvertTileBufAddrToPtrPattern,
+               ConvertSubviewToAddPtrPattern,
+               ConvertVldsSubviewOperandPattern,
                ConvertVstsSubviewOperandPattern,
                ConvertVsstbSubviewOperandPattern,
                ConvertMteUbUbOperandPattern,
@@ -1079,8 +1187,45 @@ struct VPTOPtrNormalizePass
     ConversionTarget target(*context);
     populatePtrNormalizeTarget(target, typeConverter);
 
+    llvm::DenseMap<Operation *, int64_t> sourceOffsets;
+    WalkResult offsetsValid = module.walk([&sourceOffsets](memref::ReinterpretCastOp op) {
+      if (!isPtrNormalizeMemRefType(op.getType())) {
+        return WalkResult::advance();
+      }
+      int64_t offset = getViewSourceOffset(op.getSource());
+      if (ShapedType::isDynamic(offset)) {
+        op.emitError("cannot recover underlying pointer from a region-carried "
+                     "dynamic view offset; descriptor metadata must be preserved");
+        return WalkResult::interrupt();
+      }
+      sourceOffsets.try_emplace(op.getOperation(), offset);
+      return WalkResult::advance();
+    });
+    if (offsetsValid.wasInterrupted()) {
+      signalPassFailure();
+      return;
+    }
+    WalkResult castsValid = module.walk([&sourceOffsets](pto::CastPtrOp op) {
+      if (!isPtrNormalizeMemRefType(op.getInput().getType())) {
+        return WalkResult::advance();
+      }
+      int64_t offset = getViewSourceOffset(op.getInput());
+      if (ShapedType::isDynamic(offset)) {
+        op.emitError("cannot recover aligned base from a dynamic region-carried view");
+        return WalkResult::interrupt();
+      }
+      sourceOffsets.try_emplace(op.getOperation(), offset);
+      return WalkResult::advance();
+    });
+    if (castsValid.wasInterrupted()) {
+      signalPassFailure();
+      return;
+    }
     RewritePatternSet patterns(context);
     populatePtrNormalizePatterns(patterns, typeConverter, target, context);
+    patterns.add<ConvertCastPtrPattern>(typeConverter, context, sourceOffsets);
+    patterns.add<ConvertReinterpretToAddPtrPattern>(typeConverter, context,
+                                                  sourceOffsets);
 
     if (failed(applyPartialConversion(module, target, std::move(patterns)))) {
       signalPassFailure();

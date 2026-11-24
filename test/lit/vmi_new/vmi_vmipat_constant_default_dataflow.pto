@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-layout-assignment -verify-each | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
+
+// Keep the result logical until OneToN conversion expands both channel parts.
+// A true splat selects the cheap condition-gated candidate: one scalar binding,
+// one shared all-active predicate, and one vdup per channel.  It must not fall
+// back to the per-lane prefix chain that the generic candidate uses for
+// distinct data.
+
+module {
+  func.func @vmi_to_vpto_constant_splat_two_channels()
+      -> !pto.vmi.vreg<2xf32, #pto.vmi.layout<deinterleaved = 2>> {
+    %value = "pto.vmi.constant"() {
+      value = dense<1.000000e+00> : tensor<2xf32>
+    } : () -> !pto.vmi.vreg<2xf32, #pto.vmi.layout<deinterleaved = 2>>
+    return %value : !pto.vmi.vreg<2xf32, #pto.vmi.layout<deinterleaved = 2>>
+  }
+}
+
+// ASSIGN-LABEL: func.func @vmi_to_vpto_constant_splat_two_channels
+// LOWER-LABEL: func.func @vmi_to_vpto_constant_splat_two_channels
+// LOWER: %[[C0:.*]] = arith.constant 1.000000e+00 : f32
+// LOWER-NEXT: %[[M0:.*]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// LOWER-NEXT: %[[P0:.*]] = pto.vdup %[[C0]], %[[M0]] : f32, !pto.mask<b32> -> !pto.vreg<64xf32>
+// LOWER-NEXT: %[[M1:.*]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// LOWER-NEXT: %[[P1:.*]] = pto.vdup %[[C0]], %[[M1]] : f32, !pto.mask<b32> -> !pto.vreg<64xf32>
+// LOWER-NEXT: return %[[P0]], %[[P1]] : !pto.vreg<64xf32>, !pto.vreg<64xf32>

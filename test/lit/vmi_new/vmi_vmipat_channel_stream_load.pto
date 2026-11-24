@@ -1,0 +1,38 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: %python %S/Inputs/check_vmipat_channel_stream_loads.py pto-test-opt
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto=load-safety=error -verify-each | FileCheck %s --implicit-check-not=pto.vmi.
+module {
+  func.func @channel_stream(%src: memref<264xf32, #pto.address_space<vec>>, %dst: !pto.ptr<f32, ub>) {
+    %one = arith.constant 1 : index
+    %zero = arith.constant 0 : index
+    %v = pto.vmi.load %src[%one] : memref<264xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+    pto.vmi.store %v, %dst[%zero] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index
+    return
+  }
+}
+// Full D4 reads four carriers and reconstructs channels before paired stores.
+// The short N=8 D4 load is outside the mainline-supported conversion domain.
+// CHECK-LABEL: func.func @channel_stream
+// CHECK: pto.vldas
+// CHECK: pto.vldus
+// CHECK: pto.vldus
+// CHECK: pto.vldus
+// CHECK: pto.vldus
+// CHECK: %[[E0:[^ ,]+]], %[[O0:[^ ,]+]] = pto.vdintlv
+// CHECK: %[[E1:[^ ,]+]], %[[O1:[^ ,]+]] = pto.vdintlv
+// CHECK: %[[C0:[^ ,]+]], %[[C2:[^ ,]+]] = pto.vdintlv %[[E0]], %[[E1]]
+// CHECK: %[[C1:[^ ,]+]], %[[C3:[^ ,]+]] = pto.vdintlv %[[O0]], %[[O1]]
+// CHECK: pto.vintlv
+// CHECK: pto.vintlv
+// CHECK: pto.pset_b32 "PAT_ALL"
+// CHECK: pto.vstsx2 {{.*}} "INTLV_B32"
+// CHECK: pto.vstsx2 {{.*}} "INTLV_B32"
+// CHECK-NOT: pto.vsts
+// CHECK: return

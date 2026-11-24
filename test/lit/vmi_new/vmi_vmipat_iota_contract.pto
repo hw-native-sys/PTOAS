@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// All finite legal iota/group_iota signatures: domain, rounding semantics,
+// real assignment/lowering, canonical typed DAG, and exact result aliases.
+// RUN: %python %S/Inputs/check_vmipat_iota.py pto-test-opt --output-dir %t.default | FileCheck %s
+// CHECK: registered=5187 missing=0 extra=0
+// CHECK: IOTA_NEGATIVE rejected=5
+// CHECK: IOTA_ROUNDING cases=3
+// CHECK: IOTA_SCALAR cases=4 invalid_bridge=rejected
+// CHECK: IOTA_NATIVE scope=full graphs=5187 dag=pass semantics=pass
+module {}
+
+// RUN: %python %S/Inputs/check_vmipat_iota.py pto-test-opt --output-dir %t.unassigned --unassigned | FileCheck %s --check-prefix=UNASSIGNED
+// UNASSIGNED: IOTA_UNASSIGNED PASS signatures=1734

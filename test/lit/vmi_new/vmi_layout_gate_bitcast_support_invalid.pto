@@ -10,13 +10,11 @@
 
 module {
   func.func @vmi_layout_gate_bitcast_support_invalid(
-      %source: !pto.vmi.vreg<65xf32, #pto.vmi.layout<deinterleaved = 2>>) {
-    // CHECK: VMI-LAYOUT-CONTRACT: pto.vmi.bitcast has no registered layout support
-    // CHECK-SAME: width-changing bitcast layout does not match a bitcast layout table row
-    // CHECK: note: see current operation: %{{.*}} = "pto.vmi.bitcast"
+      %source: !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>) {
+    // CHECK: VMIPAT-only root has no generated layout support
     %out = pto.vmi.vinterpret_cast %source
-        : !pto.vmi.vreg<65xf32, #pto.vmi.layout<deinterleaved = 2>>
-        -> !pto.vmi.vreg<130xi16, #pto.vmi.layout<deinterleaved = 2>>
+        : !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>
+        -> !pto.vmi.vreg<128xi16, #pto.vmi.layout<deinterleaved = 2>>
     return
   }
 }

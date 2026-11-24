@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// The original f16 input has an invalid rounding mode; keep it independent
+// from the valid bf16 assignment and lowering case.
+// RUN: split-file %s %t
+// RUN: not pto-test-opt %t/f16.pto -verify-each 2>&1 | FileCheck %s --check-prefix=INVALID
+// RUN: pto-test-opt %t/bf16.pto -vmi-lower-unified-to-legacy -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi.
+// RUN: pto-test-opt %t/bf16.pto -vmi-lower-unified-to-legacy -vmi-layout-assignment -verify-each | FileCheck %s --check-prefix=SELECT
+
+// INVALID: error: 'pto.vmi.vcvt' op rounding is not valid for this fp-to-fp conversion type pair
+// INVALID: note: see current operation: {{.*}}"pto.vmi.vcvt"
+// SELECT-LABEL: func.func @narrow_bf16_256(
+// SELECT: pto.vmi.truncf
+// LOWER-LABEL: func.func @narrow_bf16_256(
+// LOWER-SAME: %[[A:.*]]: !pto.vreg<64xf32>, %[[B:.*]]: !pto.vreg<64xf32>, %[[C:.*]]: !pto.vreg<64xf32>, %[[D:.*]]: !pto.vreg<64xf32>)
+// LOWER: %[[M:.*]] = pto.pset_b32 "PAT_ALL"
+// LOWER-NEXT: %[[R0:.*]] = pto.vcvt %[[A]], %[[M]] {part = "EVEN", rnd = "Z", sat = "NOSAT"} : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<128xbf16>
+// LOWER-NEXT: %[[R1:.*]] = pto.vcvt %[[B]], %[[M]] {part = "EVEN", rnd = "Z", sat = "NOSAT"} : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<128xbf16>
+// LOWER-NEXT: %[[R2:.*]] = pto.vcvt %[[C]], %[[M]] {part = "EVEN", rnd = "Z", sat = "NOSAT"} : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<128xbf16>
+// LOWER-NEXT: %[[R3:.*]] = pto.vcvt %[[D]], %[[M]] {part = "EVEN", rnd = "Z", sat = "NOSAT"} : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<128xbf16>
+// LOWER-NEXT: return %[[R0]], %[[R1]], %[[R2]], %[[R3]]
+
+//--- f16.pto
+module {
+  func.func @narrow_f16_128(%src: !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous, lane_stride = 2>> {
+    %cast = pto.vmi.vcvt %src {rounding = "H", saturate = "SAT"}
+        : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+    return %cast : !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+  }
+}
+
+//--- bf16.pto
+module {
+  func.func @narrow_bf16_256(%src: !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<256xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>> {
+    %cast = pto.vmi.vcvt %src {rounding = "Z", saturate = "NOSAT"}
+        : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<256xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+    return %cast : !pto.vmi.vreg<256xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+  }
+}

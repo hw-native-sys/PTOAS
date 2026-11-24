@@ -1,0 +1,61 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -verify-each | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
+
+// Two logical tail masks consume 128 lanes each; each becomes two b32 parts.
+module {
+  func.func @plt_chain(%rem: i32)
+      -> (!pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>, i32) {
+    %m1, %n1 = pto.vmi.plt %rem
+        : i32 -> !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>, i32
+    %m2, %n2 = pto.vmi.plt %n1
+        : i32 -> !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>, i32
+    return %m1, %m2, %n2
+        : !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>, i32
+  }
+}
+
+// ASSIGN-LABEL: func.func @plt_chain(
+// ASSIGN-SAME: %[[REM:.*]]: i32)
+// ASSIGN: %[[N:.*]] = arith.constant 128 : i32
+// ASSIGN: %[[TAKE0:.*]] = arith.minsi %[[REM]], %[[N]] : i32
+// ASSIGN: %[[IDX0:.*]] = arith.index_cast %[[TAKE0]] : i32 to index
+// ASSIGN: %[[MASK0:.*]] = pto.vmi.create_mask %[[IDX0]] {{{.*}}}
+// ASSIGN: %[[LEFT0:.*]] = arith.subi %[[REM]], %[[TAKE0]] : i32
+// ASSIGN: %[[N1:.*]] = arith.constant 128 : i32
+// ASSIGN: %[[TAKE1:.*]] = arith.minsi %[[LEFT0]], %[[N1]] : i32
+// ASSIGN: %[[IDX1:.*]] = arith.index_cast %[[TAKE1]] : i32 to index
+// ASSIGN: %[[MASK1:.*]] = pto.vmi.create_mask %[[IDX1]] {{{.*}}}
+// ASSIGN: %[[LEFT1:.*]] = arith.subi %[[LEFT0]], %[[TAKE1]] : i32
+// ASSIGN: return %[[MASK0]], %[[MASK1]], %[[LEFT1]]
+
+// LOWER-LABEL: func.func @plt_chain(
+// LOWER-SAME: %[[REM:.*]]: i32)
+// LOWER: %[[ZERO:.*]] = arith.constant 0 : i32
+// LOWER: %[[N:.*]] = arith.constant 128 : i32
+// LOWER: %[[TAKE0:.*]] = arith.minsi %[[REM]], %[[N]] : i32
+// LOWER: %[[IDX0:.*]] = arith.index_cast %[[TAKE0]] : i32 to index
+// LOWER: %[[COUNT0:.*]] = arith.index_cast %[[IDX0]] : index to i32
+// LOWER: %[[NONNEG0:.*]] = arith.maxsi %[[COUNT0]], %[[ZERO]] : i32
+// LOWER: %[[CLAMP0:.*]] = arith.minui %[[NONNEG0]], %[[N]] : i32
+// LOWER: %[[M0:.*]], %[[R0:.*]] = pto.plt_b32 %[[CLAMP0]] : i32 -> !pto.mask<b32>, i32
+// LOWER-NEXT: %[[M1:.*]], %[[R1:.*]] = pto.plt_b32 %[[R0]] : i32 -> !pto.mask<b32>, i32
+// LOWER: %[[LEFT0:.*]] = arith.subi %[[REM]], %[[TAKE0]] : i32
+// LOWER: %[[TAKE1:.*]] = arith.minsi %[[LEFT0]], %[[N]] : i32
+// LOWER: %[[IDX1:.*]] = arith.index_cast %[[TAKE1]] : i32 to index
+// LOWER: %[[COUNT1:.*]] = arith.index_cast %[[IDX1]] : index to i32
+// LOWER: %[[NONNEG1:.*]] = arith.maxsi %[[COUNT1]], %[[ZERO]] : i32
+// LOWER: %[[CLAMP1:.*]] = arith.minui %[[NONNEG1]], %[[N]] : i32
+// LOWER: %[[M2:.*]], %[[R2:.*]] = pto.plt_b32 %[[CLAMP1]] : i32 -> !pto.mask<b32>, i32
+// LOWER-NEXT: %[[M3:.*]], %[[R3:.*]] = pto.plt_b32 %[[R2]] : i32 -> !pto.mask<b32>, i32
+// LOWER: %[[LEFT1:.*]] = arith.subi %[[LEFT0]], %[[TAKE1]] : i32
+// LOWER: return %[[M0]], %[[M1]], %[[M2]], %[[M3]], %[[LEFT1]]

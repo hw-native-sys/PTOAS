@@ -6,6 +6,7 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
+// Constant masks use native predicate intervals, matching mainline.
 // RUN: pto-test-opt %s -vmi-to-vpto | FileCheck %s
 
 module {
@@ -20,15 +21,12 @@ module {
   }
 }
 
-// CHECK-LABEL: func.func @vmi_to_vpto_constant_mask_nonprefix
-// CHECK: %[[ALL:.*]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
-// CHECK: %[[RUN0:.*]] = pto.pset_b32 "PAT_VL1" : !pto.mask<b32>
-// CHECK: %[[P3:.*]] = pto.pset_b32 "PAT_VL3" : !pto.mask<b32>
-// CHECK: %[[P2:.*]] = pto.pset_b32 "PAT_VL2" : !pto.mask<b32>
-// CHECK: %[[NOT_P2:.*]] = pto.pnot %[[P2]], %[[ALL]] : !pto.mask<b32>, !pto.mask<b32> -> !pto.mask<b32>
-// CHECK: %[[RUN1:.*]] = pto.pand %[[P3]], %[[NOT_P2]], %[[ALL]] : !pto.mask<b32>, !pto.mask<b32>, !pto.mask<b32> -> !pto.mask<b32>
-// CHECK: %[[OUT:.*]] = pto.por %[[RUN0]], %[[RUN1]], %[[ALL]] : !pto.mask<b32>, !pto.mask<b32>, !pto.mask<b32> -> !pto.mask<b32>
-// CHECK: return %[[OUT]]
-// CHECK-NOT: pto.vmi.
-// CHECK-NOT: !pto.vmi.
-// CHECK-NOT: unrealized_conversion_cast
+// CHECK-LABEL: func.func @vmi_to_vpto_constant_mask_nonprefix(
+// CHECK-NEXT: %[[P0:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// CHECK-NEXT: %[[P1:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_VL1" : !pto.mask<b32>
+// CHECK-NEXT: %[[P2:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_VL3" : !pto.mask<b32>
+// CHECK-NEXT: %[[P3:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_VL2" : !pto.mask<b32>
+// CHECK-NEXT: %[[P4:[a-zA-Z0-9_.$-]+]] = pto.pnot %[[P3]], %[[P0]] : !pto.mask<b32>, !pto.mask<b32> -> !pto.mask<b32>
+// CHECK-NEXT: %[[P5:[a-zA-Z0-9_.$-]+]] = pto.pand %[[P2]], %[[P4]], %[[P0]] : !pto.mask<b32>, !pto.mask<b32>, !pto.mask<b32> -> !pto.mask<b32>
+// CHECK-NEXT: %[[P6:[a-zA-Z0-9_.$-]+]] = pto.por %[[P1]], %[[P5]], %[[P0]] : !pto.mask<b32>, !pto.mask<b32>, !pto.mask<b32> -> !pto.mask<b32>
+// CHECK-NEXT: return %[[P6]] : !pto.mask<b32>

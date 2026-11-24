@@ -1,5 +1,13 @@
 # VMIToVPTO 静态分析报告记录
 
+> 当前迁移说明：下文为按时间保留的历史验收记录，不是当前支持矩阵。
+> VMIPAT 已支持多分片 partial-mask expand_load 以及运行时 stride 的 group_broadcast_load。
+> 旧 `vmi_to_vpto_expand_load_partial_mask_invalid.pto` 与
+> `vmi_to_vpto_group_broadcast_load_e2b_b16_stride_invalid.pto` 已分别替换为
+> `vmi_to_vpto_expand_load_partial_mask_multichunk.pto` 和
+> `vmi_to_vpto_group_broadcast_load_b16_runtime_stride.pto`，默认 layout assignment → lowering 验收通过。
+> 下文对应的 one-chunk / E2B stride 拒绝记录不再代表当前限制。
+
 ## structured-load verifier 语义族拆分（2026-09-06）
 
 本轮将 `verifySupportedVMIStructuredLoadOp` 按 deinterleave、stride、group、group-slot 和

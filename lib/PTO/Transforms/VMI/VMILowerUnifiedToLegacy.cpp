@@ -1,25 +1,28 @@
 // Copyright (c) 2026 Huawei Technologies Co., Ltd.
-// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
-// CANN Open Software License Agreement Version 2.0 (the "License").
-// Please refer to the License for details. You may not use this file except in compliance with the License.
-// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
-// See LICENSE in the root of the software repository for the full text of the License.
+// This program is free software, you can redistribute it and/or modify it under
+// the terms and conditions of CANN Open Software License Agreement Version 2.0
+// (the "License"). Please refer to the License for details. You may not use
+// this file except in compliance with the License. THIS SOFTWARE IS PROVIDED ON
+// AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS
+// FOR A PARTICULAR PURPOSE. See LICENSE in the root of the software repository
+// for the full text of the License.
 
 //===- VMILowerUnifiedToLegacy.cpp - Lower unified v-ops to legacy ops ----===//
 //
-// Lowers unified v-prefixed VMI ops to their legacy equivalents under the
-// opt-in --vmi-two-stage-lowering flag.
+// Normalizes unified VMI spellings before layout assignment in the default
+// pipeline. VMIPAT emits the physical graphs for the resulting semantic roots.
 //
 // Category A — pure syntactic renames (4 ops):
 //   vci             → iota
 //   vinterpret_cast → bitcast
 //   vsel            → select
-//   vbrc            → broadcast  (skipped when num_groups is present)
+//   vbrc            → broadcast / group_broadcast
 //
-// Category B — elementwise arithmetic / bitwise:
-//   vreg operations remain unified and lower directly to masked VPTO ops.
-//   Predicate-only vand/vor/vxor/vnot still use the legacy mask operations.
+// Category B — dual-form bitwise operations:
+//   vand/vor/vxor/vnot normalize to mask or vreg bitwise roots.
+//   Vreg forms retain their governed predicate; arithmetic roots remain
+//   unified.
 //
 // Category C1 — compare + seed (2 ops):
 //   vcmp  → cmpf/cmpi + mask_and
@@ -43,6 +46,10 @@
 //
 // Category C6 — unified reduce (3 ops):
 //   vcadd → reduce_addf/reduce_addi or group_reduce_addf/group_reduce_addi
+//   An assigned full result keeps reduce_addi/reduce_addf; only an unassigned
+//   full result is normalized to a single logical group. 16-bit integer full
+//   reductions keep the public one-lane i16 result; the legacy full integer
+//   add lowering widens the accumulator and exposes the low halfword.
 //   vcmax → reduce_maxf/reduce_maxi or group_reduce_maxf/group_reduce_maxi
 //   vcmin → reduce_minf/reduce_mini or group_reduce_minf/group_reduce_mini
 //
@@ -61,10 +68,11 @@
 //
 //===----------------------------------------------------------------------===//
 
-#include "PTO/Support/CodeConstants.h"
 #include "PTO/IR/PTO.h"
 #include "PTO/IR/PTOTypeUtils.h"
+#include "PTO/Support/CodeConstants.h"
 #include "PTO/Transforms/Passes.h"
+#include "PTO/Transforms/VMIPATPatterns.h"
 #include "PTO/Transforms/VMILayoutSupport.h"
 #include "VMI/VMIIndexUtils.h"
 
@@ -76,7 +84,6 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/Support/ErrorHandling.h"
-
 
 namespace mlir {
 namespace pto {
@@ -92,7 +99,7 @@ namespace {
 constexpr unsigned kIndexBitWidth = 64;
 constexpr int64_t kSingleGroupCount = 1;
 constexpr int64_t kDecimalRadix = 10;
-}
+} // namespace
 
 //===----------------------------------------------------------------------===//
 // Helpers
@@ -110,20 +117,18 @@ static Value createZeroConstant(OpBuilder &builder, Location loc,
     zeroAttr = DenseElementsAttr::get(
         shapedType, APFloat::getZero(floatType.getFloatSemantics()));
   } else if (auto intType = dyn_cast<IntegerType>(elemType)) {
-    zeroAttr = DenseElementsAttr::get(
-        shapedType, APInt::getZero(intType.getWidth()));
+    zeroAttr =
+        DenseElementsAttr::get(shapedType, APInt::getZero(intType.getWidth()));
   } else {
     llvm_unreachable("unsupported VMI element type for zero constant");
   }
   return builder.create<VMIConstantOp>(loc, vmiType, zeroAttr).getResult();
 }
 
-
 /// Map a unified vcmp `cmp` mode to the predicate string for legacy
 /// cmpf/cmpi. Float operands use ordered predicates (olt, oeq, ...);
 /// integer operands select signedness from the element type.
-static std::string mapCmpPredicate(StringRef cmp, Type elemType,
-                                   bool isFloat) {
+static std::string mapCmpPredicate(StringRef cmp, Type elemType, bool isFloat) {
   if (isFloat) {
     // Already ordered/unordered — pass through.
     if (cmp.starts_with("o") || cmp.starts_with("u")) {
@@ -143,7 +148,7 @@ static std::string mapCmpPredicate(StringRef cmp, Type elemType,
   if (intType && !intType.isSigned()) {
     return ("u" + cmp).str(); // e.g. "lt" -> "ult"
   }
-  return ("s" + cmp).str();   // e.g. "lt" -> "slt"
+  return ("s" + cmp).str(); // e.g. "lt" -> "slt"
 }
 
 /// Return true when \p elemType is a floating-point type.
@@ -158,7 +163,8 @@ static Type getVMIElementType(Value v) {
   return cast<VMIVRegType>(v.getType()).getElementType();
 }
 
-/// Return the storage bit width for VMI element types (float / float-like / int).
+/// Return the storage bit width for VMI element types (float / float-like /
+/// int).
 static unsigned getVMIElementBitWidth(Type type) {
   if (isa<IndexType>(type)) {
     return kIndexBitWidth;
@@ -276,8 +282,8 @@ static LogicalResult lowerVCmps(VMIVcmpsOp op, OpBuilder &builder) {
   std::string predicate = mapCmpPredicate(cmpMode, elemType, isFloat);
 
   // 1. Broadcast scalar to vector.
-  Value brc = builder.create<VMIBroadcastOp>(loc, srcVmiType, scalar)
-                  .getResult();
+  Value brc =
+      builder.create<VMIBroadcastOp>(loc, srcVmiType, scalar).getResult();
 
   // 2. Legacy cmpf or cmpi.
   Value rawMask;
@@ -321,8 +327,7 @@ static bool isFp8NarrowDestination(Type dstElem) {
          pto::isPTOFloat8E5M2LikeType(dstElem);
 }
 
-static bool needsFp8NarrowF32Staging(Type srcElem, Type dstElem,
-                                     VMICvtOp op) {
+static bool needsFp8NarrowF32Staging(Type srcElem, Type dstElem, VMICvtOp op) {
   bool srcIsSixteenBitFloat = srcElem.isF16() || srcElem.isBF16();
   if (!srcIsSixteenBitFloat) {
     return false;
@@ -334,39 +339,43 @@ static bool needsFp8NarrowF32Staging(Type srcElem, Type dstElem,
          isa<VMIVRegType>(op.getResult().getType());
 }
 
-/// Pick the layout for the staged f32 intermediate of a f16/bf16 -> fp8
-/// narrow.  Only hand-written IR carries explicit layouts this early; when
-/// both ends are explicit, choose a compatible f32 layout whose 16->32 widen
-/// leg and 32->8 narrow leg are both legal cast table rows, so the chain
-/// lowers without waiting for the layout solver.  Otherwise return a null
-/// layout and let the solver assign the intermediate.
-static Attribute pickStagedF32Layout(VMIVRegType srcVReg,
-                                     VMIVRegType dstVReg,
-                                     VMIVRegType f32VReg) {
-  VMILayoutAttr srcLayout = srcVReg.getLayoutAttr();
-  VMILayoutAttr dstLayout = dstVReg.getLayoutAttr();
-  if (!srcLayout || !dstLayout) {
-    return Attribute();
+// Preserve an already-assigned conversion boundary when both generated legs
+// agree on a unique intermediate layout. Ambiguous relations remain a solver
+// decision; catalog ordering must not become a hidden layout preference.
+static void resolveStagedF32Layout(VMIExtFOp widen, VMITruncFOp narrow) {
+  auto sourceType = cast<VMIVRegType>(widen.getSource().getType());
+  auto resultType = cast<VMIVRegType>(narrow.getResult().getType());
+  auto middleType = cast<VMIVRegType>(widen.getResult().getType());
+  if (!sourceType.getLayoutAttr() || !resultType.getLayoutAttr()) {
+    return;
   }
   VMILayoutSupport supports;
-  auto widenFacts = supports.getCastLayoutFactsForLayout(
-      srcVReg, f32VReg, VMICastLayoutPort::Source, srcLayout);
-  if (failed(widenFacts)) {
-    return Attribute();
+  auto widenFacts = supports.getGeneratedCastLayoutFacts(
+      widen, sourceType, middleType, VMICastLayoutPort::Source,
+      sourceType.getLayoutAttr());
+  auto narrowFacts = supports.getGeneratedCastLayoutFacts(
+      narrow, middleType, resultType, VMICastLayoutPort::Result,
+      resultType.getLayoutAttr());
+  if (failed(widenFacts) || failed(narrowFacts)) {
+    return;
   }
-  auto narrowFacts = supports.getCastLayoutFactsForLayout(
-      f32VReg, dstVReg, VMICastLayoutPort::Result, dstLayout);
-  if (failed(narrowFacts)) {
-    return Attribute();
-  }
-  for (const VMICastLayoutFact &widen : *widenFacts) {
-    for (const VMICastLayoutFact &narrow : *narrowFacts) {
-      if (widen.resultLayout == narrow.sourceLayout) {
-        return widen.resultLayout;
+  VMILayoutAttr selected;
+  for (const auto &wide : *widenFacts) {
+    for (const auto &packed : *narrowFacts) {
+      if (wide.resultLayout != packed.sourceLayout) {
+        continue;
       }
+      if (selected && selected != wide.resultLayout) {
+        return;
+      }
+      selected = wide.resultLayout;
     }
   }
-  return Attribute();
+  if (selected) {
+    widen.getResult().setType(VMIVRegType::get(
+        middleType.getContext(), middleType.getElementCount(),
+        middleType.getElementType(), selected));
+  }
 }
 
 /// Lower vcvt by dispatching on src→dst element types.
@@ -383,17 +392,17 @@ static LogicalResult lowerVCvt(VMICvtOp op, OpBuilder &builder) {
 
   if (direction == "widen_fp") {
     // A5 has no fp8 -> f16/bf16 vcvt: vcvtff only widens a 16-bit source to f32
-    // and a float8 source to f32.  The documented radix-2 pair therefore expands
-    // here, before layout assignment, into fp8 -> f32 followed by f32 -> f16/bf16.
-    // Both steps are exact for e4m3 and e5m2 into f16/bf16, so the narrow step
-    // can use the default round/saturate modes.
+    // and a float8 source to f32.  The documented radix-2 pair therefore
+    // expands here, before layout assignment, into fp8 -> f32 followed by f32
+    // -> f16/bf16. Both steps are exact for e4m3 and e5m2 into f16/bf16, so the
+    // narrow step can use the default round/saturate modes.
     //
-    // Only the FpWiden contract's 8-bit sources expand: e4m3, e5m2 and hif8.  All
-    // three are exact through f32 into f16/bf16 (hif8 tops out at 32768 with at
-    // most five mantissa bits), so the default R/SAT modes never change a result.
-    // f8E8M0 is not part of that contract, so it stays a single extf and the
-    // verifier rejects it with its own diagnostic instead of expanding into IR it
-    // then refuses.
+    // Only the FpWiden contract's 8-bit sources expand: e4m3, e5m2 and hif8.
+    // All three are exact through f32 into f16/bf16 (hif8 tops out at 32768
+    // with at most five mantissa bits), so the default R/SAT modes never change
+    // a result. f8E8M0 is not part of that contract, so it stays a single extf
+    // and the verifier rejects it with its own diagnostic instead of expanding
+    // into IR it then refuses.
     unsigned srcBits = pto::getPTOStorageElemBitWidth(srcElem);
     unsigned dstBits = pto::getPTOStorageElemBitWidth(dstElem);
     bool isWidenableFloat8 = pto::isPTOFloat8E4M3LikeType(srcElem) ||
@@ -401,35 +410,34 @@ static LogicalResult lowerVCvt(VMICvtOp op, OpBuilder &builder) {
                              pto::isPTOHiFloat8Type(srcElem);
     if (srcBits == mlir::pto::kValue8 && dstBits == mlir::pto::kValue16 &&
         isWidenableFloat8) {
-      // Take the layout from the result, not the source: the source may declare a
-      // lane-strided carrier form that the f32 extf has no layout contract for.
-      // Layout assignment then materializes whatever the f32 -> f16/bf16 truncf
-      // needs (a deinterleaved = 2 intermediate cannot be created here, the VMI
-      // producer boundary rejects non-surface layouts).
+      // Take the layout from the result, not the source: the source may declare
+      // a lane-strided carrier form that the f32 extf has no layout contract
+      // for. Layout assignment then materializes whatever the f32 -> f16/bf16
+      // truncf needs (a deinterleaved = 2 intermediate cannot be created here,
+      // the VMI producer boundary rejects non-surface layouts).
       auto resultVRegType = cast<VMIVRegType>(resultType);
       auto wideType = VMIVRegType::get(
           builder.getContext(), resultVRegType.getElementCount(),
           builder.getF32Type(), resultVRegType.getLayout());
       Value wide = builder
-                       .create<VMIExtFOp>(
-                           loc, wideType, source,
-                           /*mask=*/op.getMask())
+                       .create<VMIExtFOp>(loc, wideType, source,
+                                          /*mask=*/op.getMask())
                        .getResult();
-      result = builder
-                   // The extf half already zeroed the inactive f8 lanes, so the
-                   // intermediate f32 lanes are zero there and the f32->f16
-                   // truncf needs no predicate; forwarding the b8 source mask here
-                   // would violate the truncf mask granularity (issue #1671).
-                   .create<VMITruncFOp>(
-                       loc, resultType, wide,
-                       /*mask=*/Value(), builder.getStringAttr("R"), builder.getStringAttr("SAT"))
-                   .getResult();
+      result =
+          builder
+              // The extf half already zeroed the inactive f8 lanes, so the
+              // intermediate f32 lanes are zero there and the f32->f16
+              // truncf needs no predicate; forwarding the b8 source mask here
+              // would violate the truncf mask granularity (issue #1671).
+              .create<VMITruncFOp>(loc, resultType, wide,
+                                   /*mask=*/Value(), builder.getStringAttr("R"),
+                                   builder.getStringAttr("SAT"))
+              .getResult();
     } else {
-        result = builder
-                     .create<VMIExtFOp>(
-                         loc, resultType, source,
-                         /*mask=*/op.getMask())
-                     .getResult();
+      result = builder
+                   .create<VMIExtFOp>(loc, resultType, source,
+                                      /*mask=*/op.getMask())
+                   .getResult();
     }
   } else if (direction == "narrow_fp") {
     StringAttr roundingAttr = op.getRoundingAttr();
@@ -437,45 +445,46 @@ static LogicalResult lowerVCvt(VMICvtOp op, OpBuilder &builder) {
       // Widen exactly to f32 first, then apply the user rounding/saturate
       // on the f32 -> fp8 leg, which is the profile the hardware exposes.
       auto srcVReg = cast<VMIVRegType>(source.getType());
-      auto dstVReg = cast<VMIVRegType>(resultType);
-      auto f32VReg = VMIVRegType::get(op->getContext(),
-                                      srcVReg.getElementCount(),
-                                      builder.getF32Type(), Attribute());
-      Attribute f32Layout = pickStagedF32Layout(srcVReg, dstVReg, f32VReg);
-      if (f32Layout) {
-        f32VReg = VMIVRegType::get(op->getContext(),
-                                   srcVReg.getElementCount(),
-                                   builder.getF32Type(), f32Layout);
-      }
+      auto f32VReg =
+          VMIVRegType::get(op->getContext(), srcVReg.getElementCount(),
+                           builder.getF32Type(), Attribute());
+      // Unassigned boundaries leave both legs to the relation solver. An
+      // assigned boundary can propagate a unique generated middle layout.
       // The authored predicate is expressed in source-element granularity, so
       // it rides the widening leg; the intermediate f32 inactive lanes are
       // zero by the conversion's zero-inactive semantics, so the narrowing leg
       // needs no predicate (issue #1671).
       Value widened = builder
-                          .create<VMIExtFOp>(
-                              loc, f32VReg, source,
-                              /*mask=*/op.getMask())
+                          .create<VMIExtFOp>(loc, f32VReg, source,
+                                             /*mask=*/op.getMask())
                           .getResult();
-      result = builder
-                   .create<VMITruncFOp>(
-                       loc, resultType, widened,
-                       /*mask=*/Value(), roundingAttr, saturateAttr)
-                   .getResult();
+      result =
+          builder
+              .create<VMITruncFOp>(loc, resultType, widened,
+                                   /*mask=*/Value(), roundingAttr, saturateAttr)
+              .getResult();
+      resolveStagedF32Layout(widened.getDefiningOp<VMIExtFOp>(),
+                            result.getDefiningOp<VMITruncFOp>());
     } else {
-        result = builder
-                     .create<VMITruncFOp>(
-                         loc, resultType, source,
-                         /*mask=*/op.getMask(), roundingAttr, saturateAttr)
-                     .getResult();
+      result = builder
+                   .create<VMITruncFOp>(loc, resultType, source,
+                                        /*mask=*/op.getMask(), roundingAttr,
+                                        saturateAttr)
+                   .getResult();
     }
   } else if (direction == "fptosi") {
-      result = builder.create<VMIFPToSIOp>(loc, resultType, source, op.getMask(), op.getRoundingAttr(), saturateAttr)
-                   .getResult();
+    result = builder
+                 .create<VMIFPToSIOp>(loc, resultType, source, op.getMask(),
+                                      op.getRoundingAttr(), saturateAttr)
+                 .getResult();
   } else if (direction == "fptoui") {
-      result = builder.create<VMIFPToUIOp>(loc, resultType, source, op.getMask(), op.getRoundingAttr(), saturateAttr)
-                   .getResult();
+    result = builder
+                 .create<VMIFPToUIOp>(loc, resultType, source, op.getMask(),
+                                      op.getRoundingAttr(), saturateAttr)
+                 .getResult();
   } else if (direction == "sitofp") {
-      result = builder.create<VMISIToFPOp>(loc, resultType, source, op.getMask()).getResult();
+    result = builder.create<VMISIToFPOp>(loc, resultType, source, op.getMask())
+                 .getResult();
   } else if (direction == "widen_int") {
     // Use source type signedness to decide signed vs unsigned extension.
     bool useSigned = true;
@@ -483,12 +492,17 @@ static LogicalResult lowerVCvt(VMICvtOp op, OpBuilder &builder) {
       useSigned = intTy.isSigned();
     }
     if (useSigned) {
-        result = builder.create<VMIExtSIOp>(loc, resultType, source, op.getMask()).getResult();
+      result = builder.create<VMIExtSIOp>(loc, resultType, source, op.getMask())
+                   .getResult();
     } else {
-        result = builder.create<VMIExtUIOp>(loc, resultType, source, op.getMask()).getResult();
-}
+      result = builder.create<VMIExtUIOp>(loc, resultType, source, op.getMask())
+                   .getResult();
+    }
   } else if (direction == "narrow_int") {
-      result = builder.create<VMITruncIOp>(loc, resultType, source, op.getMask(), saturateAttr).getResult();
+    result = builder
+                 .create<VMITruncIOp>(loc, resultType, source, op.getMask(),
+                                      saturateAttr)
+                 .getResult();
   } else {
     return failure();
   }
@@ -512,13 +526,14 @@ static StringAttr getMaskGranularity(Type elementType, OpBuilder &builder) {
 
 static Value createAllActiveMask(VMIVRegType valueType, Location loc,
                                  OpBuilder &builder) {
-  auto maskType = VMIMaskType::get(
-      builder.getContext(), valueType.getElementCount(),
-      getMaskGranularity(valueType.getElementType(), builder),
-      valueType.getLayout());
+  auto maskType =
+      VMIMaskType::get(builder.getContext(), valueType.getElementCount(),
+                       getMaskGranularity(valueType.getElementType(), builder),
+                       valueType.getLayout());
   Value activeLanes = builder.create<arith::ConstantOp>(
       loc, builder.getIndexAttr(valueType.getElementCount()));
-  return builder.create<VMICreateMaskOp>(loc, maskType, activeLanes).getResult();
+  return builder.create<VMICreateMaskOp>(loc, maskType, activeLanes)
+      .getResult();
 }
 
 static LogicalResult lowerGroupedLoad(VMIvLoadOp op, OpBuilder &builder) {
@@ -534,17 +549,16 @@ static LogicalResult lowerGroupedLoad(VMIvLoadOp op, OpBuilder &builder) {
                       .getResult();
   } else {
     replacement = builder
-                      .create<VMIGroupLoadOp>(
-                          op.getLoc(), resultType, op.getSource(),
-                          op.getOffset(), op.getStride(), op.getGroupAttr())
+                      .create<VMIGroupLoadOp>(op.getLoc(), resultType,
+                                              op.getSource(), op.getOffset(),
+                                              op.getStride(), op.getGroupAttr())
                       .getResult();
   }
   op.getResult().replaceAllUsesWith(replacement);
   return success();
 }
 
-static LogicalResult lowerBlockStrideLoad(VMIvLoadOp op,
-                                          OpBuilder &builder) {
+static LogicalResult lowerBlockStrideLoad(VMIvLoadOp op, OpBuilder &builder) {
   auto resultType = cast<VMIVRegType>(op.getResult().getType());
   Value mask = createAllActiveMask(resultType, op.getLoc(), builder);
   Value replacement =
@@ -561,8 +575,7 @@ static LogicalResult lowerBlockStrideLoad(VMIvLoadOp op,
 // physical access VMIToVPTO plans for it, not of the logical lane layout, so
 // the length must not change which legacy op -- and therefore which layout
 // contract -- the value carries.
-static LogicalResult lowerContinuousLoad(VMIvLoadOp op,
-                                         OpBuilder &builder) {
+static LogicalResult lowerContinuousLoad(VMIvLoadOp op, OpBuilder &builder) {
   auto resultType = cast<VMIVRegType>(op.getResult().getType());
   Value replacement = builder
                           .create<VMILoadOp>(op.getLoc(), resultType,
@@ -588,50 +601,48 @@ static LogicalResult lowerVLoad(VMIvLoadOp op, OpBuilder &builder) {
   return success();
 }
 
-static LogicalResult lowerBlockStrideStore(VMIvStoreOp op,
-                                           OpBuilder &builder) {
+static LogicalResult lowerBlockStrideStore(VMIvStoreOp op, OpBuilder &builder) {
   auto valueType = cast<VMIVRegType>(op.getValue().getType());
   Value mask = op.getMask().empty()
                    ? createAllActiveMask(valueType, op.getLoc(), builder)
                    : op.getMask()[0];
-  builder.create<VMIStrideStoreOp>(
-      op.getLoc(), op.getValue(), op.getDestination(), op.getOffset(),
-      op.getBlockStride(), mask);
+  builder.create<VMIStrideStoreOp>(op.getLoc(), op.getValue(),
+                                   op.getDestination(), op.getOffset(),
+                                   op.getBlockStride(), mask);
   return success();
 }
 
-static LogicalResult lowerContinuousStore(VMIvStoreOp op,
-                                           OpBuilder &builder) {
+static LogicalResult lowerContinuousStore(VMIvStoreOp op, OpBuilder &builder) {
   Value value = op.getValue();
   Value mask = op.getMask().empty() ? Value() : op.getMask().front();
   auto valueType = cast<VMIVRegType>(value.getType());
   int64_t numGroups = valueType.getElementCount();
-  bool canUseGroupStore = isCompactGroupCount(numGroups) &&
-                          (!mask || isAllActiveSeed(mask));
+  bool canUseGroupStore =
+      isCompactGroupCount(numGroups) && (!mask || isAllActiveSeed(mask));
   if (canUseGroupStore) {
     Value unitStride = builder.create<arith::ConstantIndexOp>(op.getLoc(), 1);
-    builder.create<VMIGroupStoreOp>(
-        op.getLoc(), value, op.getDestination(), op.getOffset(),
-        unitStride, builder.getI64IntegerAttr(numGroups));
+    builder.create<VMIGroupStoreOp>(op.getLoc(), value, op.getDestination(),
+                                    op.getOffset(), unitStride,
+                                    builder.getI64IntegerAttr(numGroups));
     return success();
   }
   if (mask) {
-    builder.create<VMIMaskedStoreOp>(op.getLoc(), value,
-                                     op.getDestination(), op.getOffset(), mask);
+    builder.create<VMIMaskedStoreOp>(op.getLoc(), value, op.getDestination(),
+                                     op.getOffset(), mask);
   } else {
-    builder.create<VMIStoreOp>(op.getLoc(), value,
-                               op.getDestination(), op.getOffset());
+    builder.create<VMIStoreOp>(op.getLoc(), value, op.getDestination(),
+                               op.getOffset());
   }
   return success();
 }
 
 /// A group store whose row stride equals the per-group element count writes the
 /// rows back to back, so the whole access is one dense contiguous store.
-/// kGroupStoreLayoutPatterns only covers a few group shapes, so recognizing the
-/// degenerate row stride here (instead of registering every group size) keeps
-/// the store on the dense path.  One-lane groups are the slot form: the compact
-/// and group_slots paths already lower those, so they keep the group form, and
-/// so does any group store that carries a mask.
+/// The generated group-store catalog covers the finite group shapes, so
+/// recognizing the degenerate row stride here (instead of registering every
+/// group size) keeps the store on the dense path.  One-lane groups are the
+/// slot form: the compact and group_slots paths already lower those, so they
+/// keep the group form, and so does any group store that carries a mask.
 static bool isDenseAliasedGroupStore(VMIvStoreOp op) {
   if (!op.getMask().empty()) {
     return false;
@@ -675,9 +686,9 @@ static LogicalResult lowerVStore(VMIvStoreOp op, OpBuilder &builder) {
       // Rows are packed, so the dense store aliases the group store exactly.
       result = lowerContinuousStore(op, builder);
     } else {
-      builder.create<VMIGroupStoreOp>(
-          op.getLoc(), op.getValue(), op.getDestination(), op.getOffset(),
-          op.getStride(), op.getGroupAttr());
+      builder.create<VMIGroupStoreOp>(op.getLoc(), op.getValue(),
+                                      op.getDestination(), op.getOffset(),
+                                      op.getStride(), op.getGroupAttr());
     }
   } else if (op.getBlockStride()) {
     result = lowerBlockStrideStore(op, builder);
@@ -725,9 +736,9 @@ static LogicalResult lowerPge(VMIPgeOp op, OpBuilder &builder) {
   if (pattern.starts_with("PAT_VL")) {
     StringRef numStr = pattern.drop_front(6); // strlen("PAT_VL")
     int64_t parsed = 0;
-    bool hasValidLaneCount =
-        !numStr.empty() && !numStr.getAsInteger(kDecimalRadix, parsed) &&
-        parsed > 0;
+    bool hasValidLaneCount = !numStr.empty() &&
+                             !numStr.getAsInteger(kDecimalRadix, parsed) &&
+                             parsed > 0;
     if (hasValidLaneCount) {
       numLanes = parsed;
     }
@@ -747,9 +758,9 @@ static LogicalResult lowerPge(VMIPgeOp op, OpBuilder &builder) {
     Value result =
         builder
             .create<VMICreateGroupMaskOp>(loc, maskType, activeLanes,
-                           builder.getI64IntegerAttr(numGroups),
-                           builder.getI64IntegerAttr(groupSize))
-                       .getResult();
+                                          builder.getI64IntegerAttr(numGroups),
+                                          builder.getI64IntegerAttr(groupSize))
+            .getResult();
     op.getResult().replaceAllUsesWith(result);
   } else {
     Value result =
@@ -772,14 +783,15 @@ static LegacyReductionKind getLegacyReductionKind(ReductionOp op) {
   if (auto pmode = op.getPmode(); pmode && *pmode != "zero") {
     return LegacyReductionKind::Unsupported;
   }
-  Type elementType = cast<VMIVRegType>(op.getSource().getType()).getElementType();
+  Type elementType =
+      cast<VMIVRegType>(op.getSource().getType()).getElementType();
   if (elementType.isF16() || elementType.isF32()) {
     return LegacyReductionKind::Float;
   }
   if (auto integerType = dyn_cast<IntegerType>(elementType)) {
     unsigned width = integerType.getWidth();
     if (width == mlir::pto::kValue16 || width == mlir::pto::kValue32) {
-        return LegacyReductionKind::Integer;
+      return LegacyReductionKind::Integer;
     }
   }
   return LegacyReductionKind::Unsupported;
@@ -868,7 +880,8 @@ static LogicalResult lowerVcmin(VMIvcminOp op, OpBuilder &builder) {
 ///   %act  = arith.minsi %rem, %cL         // min(rem, L)
 ///   %aidx = arith.index_cast %act          // i32 -> index
 ///   %mask = vmi.create_mask %aidx
-///   %next = arith.subi %rem, %act          // rem - min(rem, L) = max(rem-L, 0)
+///   %next = arith.subi %rem, %act          // rem - min(rem, L) = max(rem-L,
+///   0)
 static LogicalResult lowerPlt(VMIPltOp op, OpBuilder &builder) {
   Location loc = op.getLoc();
   auto maskType = cast<VMIMaskType>(op.getMask().getType());
@@ -878,8 +891,8 @@ static LogicalResult lowerPlt(VMIPltOp op, OpBuilder &builder) {
   Value cL = builder.create<arith::ConstantOp>(
       loc, i32Type, builder.getIntegerAttr(i32Type, laneCount));
   Value act = builder.create<arith::MinSIOp>(loc, i32Type, op.getScalar(), cL);
-  Value aidx = builder.create<arith::IndexCastOp>(
-      loc, builder.getIndexType(), act);
+  Value aidx =
+      builder.create<arith::IndexCastOp>(loc, builder.getIndexType(), act);
   Value mask = builder.create<VMICreateMaskOp>(loc, maskType, aidx).getResult();
   Value next = builder.create<arith::SubIOp>(loc, i32Type, op.getScalar(), act);
 
@@ -909,7 +922,7 @@ static LogicalResult lowerVgather(VMIVgatherOp op, OpBuilder &builder) {
       builder
           .create<VMIGatherOp>(loc, resultType, op.getSource(), op.getOffsets(),
                                op.getMask(), passthru)
-                     .getResult();
+          .getResult();
   op.getResult().replaceAllUsesWith(result);
   op->erase();
   return success();
@@ -935,15 +948,16 @@ static void lowerBitwiseOnVRegOrMask(UnifiedOp op, OpBuilder &builder) {
   builder.setInsertionPoint(op);
   Value result;
   if (isa<VMIMaskType>(op.getLhs().getType())) {
-    result = builder.create<MaskOp>(op.getLoc(), op.getResult().getType(),
-                                    op.getLhs(), op.getRhs())
+    result = builder
+                 .create<MaskOp>(op.getLoc(), op.getResult().getType(),
+                                 op.getLhs(), op.getRhs())
                  .getResult();
   } else {
-    result = builder
-                 .create<DataOp>(op.getLoc(), op.getResult().getType(),
-                                 op.getLhs(), op.getRhs(), op.getMask(),
-                                 op.getPmodeAttr())
-                 .getResult();
+    result =
+        builder
+            .create<DataOp>(op.getLoc(), op.getResult().getType(), op.getLhs(),
+                            op.getRhs(), op.getMask(), op.getPmodeAttr())
+            .getResult();
   }
   op.getResult().replaceAllUsesWith(result);
   op.erase();
@@ -960,11 +974,11 @@ static void lowerBitwiseNotOnVRegOrMask(UnifiedOp op, OpBuilder &builder) {
                                  op.getSource())
                  .getResult();
   } else {
-    result = builder
-                 .create<DataOp>(op.getLoc(), op.getResult().getType(),
-                                 op.getSource(), op.getMask(),
-                                 op.getPmodeAttr())
-                 .getResult();
+    result =
+        builder
+            .create<DataOp>(op.getLoc(), op.getResult().getType(),
+                            op.getSource(), op.getMask(), op.getPmodeAttr())
+            .getResult();
   }
   op.getResult().replaceAllUsesWith(result);
   op.erase();
@@ -980,6 +994,10 @@ struct VMILowerUnifiedToLegacyPass
     : public mlir::pto::impl::VMILowerUnifiedToLegacyBase<
           VMILowerUnifiedToLegacyPass> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(VMILowerUnifiedToLegacyPass)
+
+  VMILowerUnifiedToLegacyPass()
+      : mlir::pto::impl::VMILowerUnifiedToLegacyBase<
+            VMILowerUnifiedToLegacyPass>() {}
 
   void runOnOperation() override;
 
@@ -1002,37 +1020,38 @@ struct VMILowerUnifiedToLegacyPass
 /// The destructor runs on every exit path of the per-op body, including the
 /// `continue` taken by each lowering branch.
 struct DiscardableAttributeForwarder {
-    Block* block;
-    Operation* before;
-    Operation* after;
-    SmallVector<NamedAttribute, mlir::pto::kValue4> attributes;
+  Block *block;
+  Operation *before;
+  Operation *after;
+  SmallVector<NamedAttribute, mlir::pto::kValue4> attributes;
 
-    ~DiscardableAttributeForwarder()
-    {
-        if (attributes.empty()) {
-            return;
-        }
-        Operation* replacement = after ? after->getPrevNode() : (block->empty() ? nullptr : &block->back());
-        // Nothing was inserted for this op, so there is no replacement to carry the
-        // attributes.
-        if (!replacement || replacement == before) {
-            return;
-        }
-        for (NamedAttribute attribute : attributes) {
-            replacement->setAttr(attribute.getName(), attribute.getValue());
-        }
+  ~DiscardableAttributeForwarder() {
+    if (attributes.empty()) {
+      return;
     }
+    Operation *replacement = after
+                                 ? after->getPrevNode()
+                                 : (block->empty() ? nullptr : &block->back());
+    // Nothing was inserted for this op, so there is no replacement to carry the
+    // attributes.
+    if (!replacement || replacement == before) {
+      return;
+    }
+    for (NamedAttribute attribute : attributes) {
+      replacement->setAttr(attribute.getName(), attribute.getValue());
+    }
+  }
 };
 
-static SmallVector<NamedAttribute, mlir::pto::kValue4> getDiscardableAttributes(Operation* op)
-{
-    SmallVector<NamedAttribute, mlir::pto::kValue4> attributes;
-    for (NamedAttribute attribute : op->getAttrs()) {
-        if (attribute.getName().getValue().contains('.')) {
-            attributes.push_back(attribute);
-        }
+static SmallVector<NamedAttribute, mlir::pto::kValue4>
+getDiscardableAttributes(Operation *op) {
+  SmallVector<NamedAttribute, mlir::pto::kValue4> attributes;
+  for (NamedAttribute attribute : op->getAttrs()) {
+    if (attribute.getName().getValue().contains('.')) {
+      attributes.push_back(attribute);
     }
-    return attributes;
+  }
+  return attributes;
 }
 
 void VMILowerUnifiedToLegacyPass::runOnOperation() {
@@ -1069,9 +1088,8 @@ void VMILowerUnifiedToLegacyPass::runOnOperation() {
     // to VMIToVPTO which must provide direct 1:N lowering patterns.
     // (`plt` belongs to Category C4 above and does have a legacy lowering.)
     if (isa<VMIAddSOp, VMIMulSOp, VMIMaxSOp, VMIMinSOp, VMIShlSOp, VMIShrSOp,
-            VMIVaddcOp, VMIVsubcOp, VMIVaddcsOp, VMIVsubcsOp,
-            VMIVintlvOp, VMIVdintlvOp, VMIVselrOp, VMIVgatherbOp, VMIVmullOp>(
-            op)) {
+            VMIVaddcOp, VMIVsubcOp, VMIVaddcsOp, VMIVsubcsOp, VMIVintlvOp,
+            VMIVdintlvOp, VMIVselrOp, VMIVgatherbOp, VMIVmullOp>(op)) {
       op->emitRemark("VMI unified op has no legacy equivalent — "
                      "requires direct VMIToVPTO 1:N lowering");
     }
@@ -1082,8 +1100,18 @@ void VMILowerUnifiedToLegacyPass::runOnOperation() {
     if (!op->getBlock()) {
       continue;
     }
-    DiscardableAttributeForwarder forwarder{
-        op->getBlock(), op->getPrevNode(), op->getNextNode(), getDiscardableAttributes(op)};
+    bool hasDefaultPattern =
+        llvm::any_of(getVMIPATPatternsForRoot(op->getName().getStringRef()),
+                     [&](const VMIPATPattern *pattern) {
+                       return matchesVMIPATPattern(op, *pattern);
+                     });
+    bool patternSelected = useVMIPATPatterns(op) && hasDefaultPattern;
+    if (patternSelected) {
+      continue;
+    }
+    DiscardableAttributeForwarder forwarder{op->getBlock(), op->getPrevNode(),
+                                            op->getNextNode(),
+                                            getDiscardableAttributes(op)};
     OpBuilder builder(op);
 
     // ---- Category A: pure syntactic renames ----
@@ -1113,8 +1141,7 @@ void VMILowerUnifiedToLegacyPass::runOnOperation() {
                                             vop.getBase(), orderAttr, groupAttr)
                     .getResult();
             Value converted =
-                builder
-                    .create<VMIEnsureLayoutOp>(op->getLoc(), vmiTy, contig)
+                builder.create<VMIEnsureLayoutOp>(op->getLoc(), vmiTy, contig)
                     .getResult();
             vop.getResult().replaceAllUsesWith(converted);
             op->erase();
@@ -1134,7 +1161,7 @@ void VMILowerUnifiedToLegacyPass::runOnOperation() {
       Value iota = builder
                        .create<VMIIotaOp>(op->getLoc(), resultType,
                                           vop.getBase(), orderAttr)
-              .getResult();
+                       .getResult();
       vop.getResult().replaceAllUsesWith(iota);
       op->erase();
       continue;
@@ -1175,8 +1202,8 @@ void VMILowerUnifiedToLegacyPass::runOnOperation() {
         result = builder
                      .create<VMIGroupBroadcastOp>(
                          op->getLoc(), vop.getResult().getType(),
-                                             vop.getValue(), vop.getGroupAttr())
-                .getResult();
+                         vop.getValue(), vop.getGroupAttr())
+                     .getResult();
       } else {
         result =
             builder
@@ -1240,7 +1267,7 @@ void VMILowerUnifiedToLegacyPass::runOnOperation() {
     if (auto vop = dyn_cast<VMIVsstbOp>(op)) {
       builder.create<VMIStrideStoreOp>(vop.getLoc(), vop.getValue(),
                                        vop.getDestination(), vop.getOffset(),
-          vop.getBlockStride(), vop.getMask());
+                                       vop.getBlockStride(), vop.getMask());
       vop->erase();
       continue;
     }

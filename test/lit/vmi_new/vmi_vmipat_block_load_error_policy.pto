@@ -1,0 +1,110 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Ordinary loads have no block-deinterleaved result contract on mainline;
+// masked loads support contiguous layouts only. A sufficient allocation
+// does not make these authored BD layouts legal. Check each original input
+// independently so the first rejection cannot hide the other cases.
+// RUN: split-file %s %t
+// RUN: not pto-test-opt %t/case0.pto -vmi-layout-assignment -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE0
+// RUN: not pto-test-opt %t/case1.pto -vmi-layout-assignment -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE1
+// RUN: not pto-test-opt %t/case2.pto -vmi-layout-assignment -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE2
+// RUN: not pto-test-opt %t/case3.pto -vmi-layout-assignment -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE3
+// RUN: not pto-test-opt %t/case4.pto -vmi-layout-assignment -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE4
+// CASE0: VMI-UNSUPPORTED{{:}} {{.*}}would rewrite a hard-pinned memory result layout
+// CASE1: VMI-UNSUPPORTED{{:}} {{.*}}would rewrite a hard-pinned memory result layout
+// CASE2: VMI-UNSUPPORTED{{:}} generated operand constraint is not satisfied: 0,1=static_read_extent:64
+// CASE3: VMI-UNSUPPORTED{{:}} {{.*}}would rewrite a hard-pinned memory result layout
+// CASE4: VMI-UNSUPPORTED{{:}} {{.*}}requires an operand layout conversion with no generated ensure_layout / ensure_mask_layout row
+
+//--- case0.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @bd2_aligned_f32_ptr_exact(
+      %src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) {
+    %c0 = arith.constant 0 : index
+    %x = pto.vmi.load %src[%c0]
+        : !pto.ptr<f32, ub>, index
+          -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>
+    pto.vmi.store %x, %dst[%c0]
+        : !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>,
+          !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+//--- case1.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @bd2_aligned_f32_memref_exact(
+      %src: memref<128xf32, #pto.address_space<vec>>,
+      %dst: !pto.ptr<f32, ub>) {
+    %c0 = arith.constant 0 : index
+    %x = pto.vmi.load %src[%c0]
+        : memref<128xf32, #pto.address_space<vec>>, index
+          -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>
+    pto.vmi.store %x, %dst[%c0]
+        : !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>,
+          !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+//--- case2.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @bd4_masked_aligned_f32_memref_exact(
+      %src: memref<8xf32, #pto.address_space<vec>>,
+      %dst: !pto.ptr<f32, ub>,
+      %mask: !pto.vmi.mask<8xb32, #pto.vmi.layout<block_deinterleaved = 4>>,
+      %passthru: !pto.vmi.vreg<8xf32, #pto.vmi.layout<block_deinterleaved = 4>>) {
+    %c0 = arith.constant 0 : index
+    %x = pto.vmi.masked_load %src[%c0], %mask, %passthru
+        : memref<8xf32, #pto.address_space<vec>>, index,
+          !pto.vmi.mask<8xb32, #pto.vmi.layout<block_deinterleaved = 4>>,
+          !pto.vmi.vreg<8xf32, #pto.vmi.layout<block_deinterleaved = 4>>
+          -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<block_deinterleaved = 4>>
+    pto.vmi.store %x, %dst[%c0]
+        : !pto.vmi.vreg<8xf32, #pto.vmi.layout<block_deinterleaved = 4>>,
+          !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+//--- case3.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @bd2_stream_f32_memref_padded(
+      %src: memref<1024xf32, #pto.address_space<vec>>,
+      %dst: !pto.ptr<f32, ub>) {
+    %c1 = arith.constant 1 : index
+    %x = pto.vmi.load %src[%c1]
+        : memref<1024xf32, #pto.address_space<vec>>, index
+          -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>
+    pto.vmi.store %x, %dst[%c1]
+        : !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>,
+          !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+//--- case4.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @bd2_stream_masked_f32_memref_padded(
+      %src: memref<1024xf32, #pto.address_space<vec>>,
+      %dst: !pto.ptr<f32, ub>,
+      %mask: !pto.vmi.mask<128xb32, #pto.vmi.layout<block_deinterleaved = 2>>,
+      %passthru: !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>) {
+    %c1 = arith.constant 1 : index
+    %x = pto.vmi.masked_load %src[%c1], %mask, %passthru
+        : memref<1024xf32, #pto.address_space<vec>>, index,
+          !pto.vmi.mask<128xb32, #pto.vmi.layout<block_deinterleaved = 2>>,
+          !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>
+          -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>
+    pto.vmi.store %x, %dst[%c1]
+        : !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>,
+          !pto.ptr<f32, ub>, index
+    return
+  }
+}

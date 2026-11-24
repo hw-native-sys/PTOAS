@@ -1,0 +1,16 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Nonzero element offsets use the same contiguous block-store family as
+// zero offsets. Exercise all pointer types and counts through layout
+// assignment and lowering; reject any reintroduced scatter fallback.
+// RUN: %python %S/Inputs/check_vmipat_stride_store_domain.py pto-test-opt --offset-one | FileCheck %s
+// CHECK: STRIDE_STORE_DOMAIN signatures=525 ports=525ptr+0memref unassigned_selection=PASS
+// CHECK: STRIDE_STORE_DOMAIN identity_memrefs_rejected=483
+// CHECK: STRIDE_STORE_DOMAIN nonidentity_subview=rejected
+// CHECK: STRIDE_STORE_DOMAIN default=PASS physical_stores=615

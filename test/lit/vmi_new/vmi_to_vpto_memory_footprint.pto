@@ -11,7 +11,7 @@
 module {
   func.func @vmi_to_vpto_load_deint2_f16_no_widen(
       %src: memref<144xf16, #pto.address_space<vec>>)
-      -> (!pto.vreg<128xf16>, !pto.vreg<128xf16>) {
+      -> (!pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>) {
     %c8 = arith.constant 8 : index
     %c64 = arith.constant 64 : index
     %value = pto.vmi.vload %src[%c8]
@@ -25,39 +25,16 @@ module {
           !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>>
         -> !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>,
            !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>
-    %p0 = "pto.vmi.unpack"(%lo)
-        : (!pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>) -> !pto.vreg<128xf16>
-    %p1 = "pto.vmi.unpack"(%hi)
-        : (!pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>) -> !pto.vreg<128xf16>
-    return %p0, %p1 : !pto.vreg<128xf16>, !pto.vreg<128xf16>
+    return %lo, %hi : !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>
   }
 
   func.func @vmi_to_vpto_store_deint2_f16_no_widen(
       %value: !pto.vmi.vreg<128xf16, #pto.vmi.layout<deinterleaved = 2>>,
       %dst: !pto.ptr<f16, ub>, %offset: index) {
-    %c64 = arith.constant 64 : index
-    %p0, %p1 = "pto.vmi.unpack"(%value)
-        : (!pto.vmi.vreg<128xf16, #pto.vmi.layout<deinterleaved = 2>>)
-        -> (!pto.vreg<128xf16>, !pto.vreg<128xf16>)
-    %lo = "pto.vmi.pack"(%p0)
-        : (!pto.vreg<128xf16>)
-        -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
-    %hi = "pto.vmi.pack"(%p1)
-        : (!pto.vreg<128xf16>)
-        -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
-    %mask = pto.vmi.create_mask %c64
-        : index -> !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous>>
-    %low, %high = pto.vmi.vintlv %lo, %hi, %mask
-        : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>,
-          !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>,
-          !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous>>
-        -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>,
-           !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
-    %part = "pto.vmi.unpack"(%low)
-        : (!pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>)
-        -> !pto.vreg<128xf16>
-    %dense = "pto.vmi.pack"(%part)
-        : (!pto.vreg<128xf16>)
+    // Convert the logical D2 vector directly. The old pack/unpack sequence
+    // exposed physical padding as logical data and bypassed assignment.
+    %dense = pto.vmi.ensure_layout %value
+        : !pto.vmi.vreg<128xf16, #pto.vmi.layout<deinterleaved = 2>>
         -> !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>
     pto.vmi.vstore %dense, %dst[%offset]
         : !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>, !pto.ptr<f16, ub>, index
@@ -66,6 +43,8 @@ module {
 
 }
 
+// Load exactly 128 f16 elements beginning at element 8 (end 136 <= 144).
+// The result mask zeros lanes 64..127 after the pure register deinterleave.
 // CHECK-LABEL: func.func @vmi_to_vpto_load_deint2_f16_no_widen(
 // CHECK-NOT: pto.vldsx2
 // CHECK: %[[LOAD:[^,]+]], %{{[^,]+}}, %{{[^ ]+}} = pto.vldus

@@ -1,0 +1,312 @@
+{
+ "cpp_surface": {
+  "remaining": {
+   "note": "fixed per policy kind; independent of rule count",
+   "symbols": [
+    {
+     "file": "lib/PTO/Transforms/VMIToVPTO/VMIRuleStepInterpreter.cpp",
+     "lines": 5,
+     "symbol": "derivation registry/dispatch"
+    }
+   ],
+   "total_lines": 5
+  },
+  "replaced": {
+   "symbols": [
+    {
+     "file": "lib/PTO/Transforms/VMIToVPTO/VMIToVPTOConversionInternals.cpp",
+     "lines": 1,
+     "symbol": "kSupportedPatVLLanes"
+    },
+    {
+     "file": "lib/PTO/Transforms/VMIToVPTO/VMIToVPTOConversionInternals.cpp",
+     "lines": 9,
+     "symbol": "getStaticPrefixPattern"
+    },
+    {
+     "file": "lib/PTO/Transforms/VMIToVPTO/VMIToVPTOConversionInternals.cpp",
+     "lines": 10,
+     "symbol": "getPrefixPattern"
+    },
+    {
+     "file": "lib/PTO/Transforms/VMIToVPTO/VMIToVPTOConversionInternals.cpp",
+     "lines": 18,
+     "symbol": "createPrefixMaskForActiveLanes"
+    },
+    {
+     "file": "lib/PTO/Transforms/VMIToVPTO/VMIRuleEmitter.cpp",
+     "lines": 3,
+     "symbol": "getGroupSlotTruncPrefixToken"
+    },
+    {
+     "file": "lib/PTO/Transforms/VMIToVPTO/VMIRuleEmitter.cpp",
+     "lines": 9,
+     "symbol": "vmiRuleNarrowSourceViewType"
+    },
+    {
+     "file": "lib/PTO/Transforms/VMIToVPTO/VMIRuleEmitter.cpp",
+     "lines": 33,
+     "symbol": "createRuleVcvtResult"
+    },
+    {
+     "file": "lib/PTO/Transforms/VMIToVPTO/VMIRuleEmitter.cpp",
+     "lines": 3,
+     "symbol": "activeLanes inline selection"
+    },
+    {
+     "file": "lib/PTO/IR/PTOTypeUtils.cpp",
+     "lines": 1,
+     "symbol": "isPTOBF16x2Type predicate"
+    }
+   ],
+   "total_lines": 87
+  }
+ },
+ "extensibility": {
+  "framework_digest_stable": true,
+  "ok": true,
+  "probes": [
+   {
+    "multiset": [
+     [
+      "pto.pset_b32",
+      ""
+     ],
+     [
+      "pto.vcvt",
+      "EVEN"
+     ],
+     [
+      "pto.vcvt",
+      "EVEN"
+     ],
+     [
+      "pto.vcvt",
+      "EVEN"
+     ],
+     [
+      "pto.vcvt",
+      "EVEN"
+     ]
+    ],
+    "nodes": 5,
+    "patterns": [
+     "PAT_VL8"
+    ],
+    "plan": "group_slot_trunc_elementwise",
+    "rule": "PROBE_GS_TRUNC_SLOTS8"
+   },
+   {
+    "multiset": [
+     [
+      "pto.pset_b16",
+      ""
+     ],
+     [
+      "pto.vcvt",
+      "EVEN"
+     ]
+    ],
+    "nodes": 2,
+    "patterns": [
+     "PAT_VL32"
+    ],
+    "plan": "group_slot_active_lanes",
+    "rule": "PROBE_GS_ACTIVE_LANES_32"
+   },
+   {
+    "multiset": [
+     [
+      "pto.pset_b16",
+      ""
+     ],
+     [
+      "pto.vbitcast",
+      ""
+     ],
+     [
+      "pto.vcvt",
+      "P0"
+     ]
+    ],
+    "nodes": 3,
+    "patterns": [
+     "PAT_ALL"
+    ],
+    "plan": "narrow_lane_stride_single",
+    "rule": "PROBE_PACKED_F16X2_SOURCE"
+   }
+  ]
+ },
+ "negative_control": {
+  "ok": true,
+  "packed_view_perturbation_rejected": true,
+  "policy_perturbation_rejected": true
+ },
+ "ok": true,
+ "policy_differential": {
+  "checks": 730,
+  "mismatches": [],
+  "ok": true
+ },
+ "ssa": {
+  "failures": [],
+  "ok": true,
+  "results": [
+   {
+    "emitted_nodes": 5,
+    "iso": true,
+    "multiset": [
+     [
+      "pto.pset_b32",
+      ""
+     ],
+     [
+      "pto.vcvt",
+      "EVEN"
+     ],
+     [
+      "pto.vcvt",
+      "EVEN"
+     ],
+     [
+      "pto.vcvt",
+      "EVEN"
+     ],
+     [
+      "pto.vcvt",
+      "EVEN"
+     ]
+    ],
+    "oracle_nodes": 5,
+    "plan": "group_slot_trunc_elementwise",
+    "rule": "R_TF_BF16_F32_GS_ELEM",
+    "trace_match": true
+   },
+   {
+    "emitted_nodes": 2,
+    "iso": true,
+    "multiset": [
+     [
+      "pto.pset_b16",
+      ""
+     ],
+     [
+      "pto.vcvt",
+      "EVEN"
+     ]
+    ],
+    "oracle_nodes": 2,
+    "plan": "group_slot_active_lanes",
+    "rule": "R_TI_16_8_GS_LANE",
+    "trace_match": true
+   },
+   {
+    "emitted_nodes": 3,
+    "iso": true,
+    "multiset": [
+     [
+      "pto.pset_b16",
+      ""
+     ],
+     [
+      "pto.vbitcast",
+      ""
+     ],
+     [
+      "pto.vcvt",
+      "P0"
+     ]
+    ],
+    "oracle_nodes": 3,
+    "plan": "narrow_lane_stride_single",
+    "rule": "R_TF_BF16X2_F4_C_LS4",
+    "trace_match": true
+   },
+   {
+    "emitted_nodes": 13,
+    "iso": true,
+    "multiset": [
+     [
+      "pto.pset_b16",
+      ""
+     ],
+     [
+      "pto.pset_b8",
+      ""
+     ],
+     [
+      "pto.vbitcast",
+      ""
+     ],
+     [
+      "pto.vbitcast",
+      ""
+     ],
+     [
+      "pto.vbitcast",
+      ""
+     ],
+     [
+      "pto.vbitcast",
+      ""
+     ],
+     [
+      "pto.vcvt",
+      "P0"
+     ],
+     [
+      "pto.vcvt",
+      "P1"
+     ],
+     [
+      "pto.vcvt",
+      "P2"
+     ],
+     [
+      "pto.vcvt",
+      "P3"
+     ],
+     [
+      "pto.vor",
+      ""
+     ],
+     [
+      "pto.vor",
+      ""
+     ],
+     [
+      "pto.vor",
+      ""
+     ]
+    ],
+    "oracle_nodes": 13,
+    "plan": "narrow_with_parts",
+    "rule": "R_TF_BF16X2_F4_D4_C",
+    "trace_match": true
+   },
+   {
+    "emitted_nodes": 3,
+    "iso": true,
+    "multiset": [
+     [
+      "pto.pset_b8",
+      ""
+     ],
+     [
+      "pto.vbitcast",
+      ""
+     ],
+     [
+      "pto.vcvt",
+      "P0"
+     ]
+    ],
+    "oracle_nodes": 3,
+    "plan": "packed_widen_lane_stride_single",
+    "rule": "R_XF_8_32_LS4_C_F4",
+    "trace_match": true
+   }
+  ]
+ }
+}

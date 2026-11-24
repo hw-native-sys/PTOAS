@@ -1,10 +1,12 @@
 // Copyright (c) 2026 Huawei Technologies Co., Ltd.
-// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
-// CANN Open Software License Agreement Version 2.0 (the "License").
-// Please refer to the License for details. You may not use this file except in compliance with the License.
-// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
-// See LICENSE in the root of the software repository for the full text of the License.
+// This program is free software, you can redistribute it and/or modify it under
+// the terms and conditions of CANN Open Software License Agreement Version 2.0
+// (the "License"). Please refer to the License for details. You may not use
+// this file except in compliance with the License. THIS SOFTWARE IS PROVIDED ON
+// AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS
+// FOR A PARTICULAR PURPOSE. See LICENSE in the root of the software repository
+// for the full text of the License.
 
 //===- ExpandTileOp.cpp ---------------------------------------------------===//
 //===----------------------------------------------------------------------===//
@@ -27,8 +29,15 @@
 //      operands directly (no type bridging needed).
 //
 
-#include <optional>
-#include <string>
+#include "ArgReductionTemplateUtils.h"
+#include "PTO/IR/PTO.h"
+#include "PTO/IR/PTOTypeUtils.h"
+#include "PTO/Support/CodeConstants.h"
+#include "PTO/Transforms/Passes.h"
+#include "PTO/Transforms/Tf32ModeSupport.h"
+#include "PTO/Transforms/TileLibService.h"
+#include "PTO/Transforms/TileOpExpansionUtils.h"
+#include "Utils.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
@@ -41,26 +50,19 @@
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Pass/Pass.h"
 #include "llvm/ADT/DenseMap.h"
-#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/StringMap.h"
-#include "llvm/ADT/StringSet.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
+#include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringRef.h"
+#include "llvm/ADT/StringSet.h"
 #include "llvm/Support/raw_ostream.h"
-#include "PTO/Support/CodeConstants.h"
-#include "PTO/IR/PTO.h"
-#include "PTO/IR/PTOTypeUtils.h"
-#include "PTO/Transforms/Tf32ModeSupport.h"
-#include "PTO/Transforms/Passes.h"
-#include "PTO/Transforms/TileLibService.h"
-#include "PTO/Transforms/TileOpExpansionUtils.h"
-#include "Utils.h"
-#include "ArgReductionTemplateUtils.h"
+#include <optional>
+#include <string>
 
 namespace mlir {
 namespace pto {
-  namespace func = ::mlir::func;
+namespace func = ::mlir::func;
 
 #define GEN_PASS_DEF_EXPANDTILEOP
 #include "PTO/Transforms/Passes.h.inc"
@@ -82,8 +84,8 @@ constexpr llvm::StringLiteral kCandidatesAttr = "candidates";
 //   View   — from MemRefType (lowered PartitionTensorViewType). The element
 //            dtype, shape, strides, memory space, and optional explicit layout
 //            participate in SpecKey. PTODSL templates compile ViewSpec metadata
-//            into helper bodies, so helpers with different view strides must not
-//            share one cached specialization.
+//            into helper bodies, so helpers with different view strides must
+//            not share one cached specialization.
 //   Vector — from builtin VectorType. The element dtype and vector shape
 //            participate in SpecKey so helper-side schema filtering can
 //            distinguish auxiliary vector operands such as tmrgsort's
@@ -99,7 +101,8 @@ struct OperandTypeInfo {
   // --- Tile-only (TileBufType) ---
   SmallVector<int64_t, mlir::pto::kValue2> tileShape;
   SmallVector<int64_t, mlir::pto::kValue2> tileValidShape;
-  std::string tileMemorySpace; // e.g. "ub", "gm", "mat", "left", "right", "acc", "bias"
+  std::string
+      tileMemorySpace; // e.g. "ub", "gm", "mat", "left", "right", "acc", "bias"
   int32_t blayout = 0;
   int32_t slayout = 0;
   int32_t fractal = 0;
@@ -126,10 +129,9 @@ struct OperandTypeInfo {
     if (kind == OperandKind::Tile) {
       return tileShape == rhs.tileShape &&
              tileValidShape == rhs.tileValidShape &&
-             tileMemorySpace == rhs.tileMemorySpace &&
-             blayout == rhs.blayout && slayout == rhs.slayout &&
-             fractal == rhs.fractal && pad == rhs.pad &&
-             compact == rhs.compact;
+             tileMemorySpace == rhs.tileMemorySpace && blayout == rhs.blayout &&
+             slayout == rhs.slayout && fractal == rhs.fractal &&
+             pad == rhs.pad && compact == rhs.compact;
     }
     if (kind == OperandKind::Vector) {
       return vectorShape == rhs.vectorShape;
@@ -137,8 +139,7 @@ struct OperandTypeInfo {
     if (kind == OperandKind::Scalar) {
       return scalarValue == rhs.scalarValue;
     }
-    return viewShape == rhs.viewShape &&
-           viewStrides == rhs.viewStrides &&
+    return viewShape == rhs.viewShape && viewStrides == rhs.viewStrides &&
            viewMemorySpace == rhs.viewMemorySpace &&
            viewLayout == rhs.viewLayout;
   }
@@ -151,7 +152,8 @@ struct SpecKey {
   std::string opName;
   std::string targetArch;
   SmallVector<OperandTypeInfo, mlir::pto::kValue4> operands;
-  SmallVector<std::pair<std::string, std::string>, mlir::pto::kValue4> contextAttrs;
+  SmallVector<std::pair<std::string, std::string>, mlir::pto::kValue4>
+      contextAttrs;
 
   bool operator==(const SpecKey &rhs) const {
     return opName == rhs.opName && targetArch == rhs.targetArch &&
@@ -169,8 +171,8 @@ struct SpecKeyInfo : public llvm::DenseMapInfo<SpecKey> {
     for (const auto &op : key.operands) {
       h = llvm::hash_combine(h, static_cast<int>(op.kind), op.dtype);
       if (op.kind == OperandKind::Tile) {
-        h = llvm::hash_combine(h, op.tileMemorySpace, op.blayout,
-                               op.slayout, op.fractal, op.pad, op.compact);
+        h = llvm::hash_combine(h, op.tileMemorySpace, op.blayout, op.slayout,
+                               op.fractal, op.pad, op.compact);
         for (int64_t d : op.tileShape) {
           h = llvm::hash_combine(h, d);
         }
@@ -323,7 +325,8 @@ static std::string getTargetArchString(Operation *op) {
   }
   for (ModuleOp current = op->getParentOfType<ModuleOp>(); current;
        current = current->getParentOfType<ModuleOp>()) {
-    if (auto targetAttr = current->getAttrOfType<StringAttr>("pto.target_arch")) {
+    if (auto targetAttr =
+            current->getAttrOfType<StringAttr>("pto.target_arch")) {
       return targetAttr.getValue().str();
     }
   }
@@ -427,7 +430,8 @@ static std::optional<pto::Layout> resolveViewLayout(Value value) {
   return std::nullopt;
 }
 
-static std::optional<std::string> getViewLayoutString(std::optional<pto::Layout> layout) {
+static std::optional<std::string>
+getViewLayoutString(std::optional<pto::Layout> layout) {
   if (!layout) {
     return std::nullopt;
   }
@@ -513,14 +517,8 @@ static StringRef getPrecisionTypeString(pto::SqrtPrecision precision) {
 // default behavior.
 static const llvm::StringSet<> &highPrecisionImplementedOps() {
   static const llvm::StringSet<> kImplementedOps{
-    "pto.tlog",
-    "pto.tdiv",
-    "pto.tdivs",
-    "pto.trecip",
-    "pto.trowexpanddiv",
-    "pto.tcolexpanddiv",
-    "pto.texp",
-    "pto.tsqrt",
+      "pto.tlog",          "pto.tdiv",          "pto.tdivs", "pto.trecip",
+      "pto.trowexpanddiv", "pto.tcolexpanddiv", "pto.texp",  "pto.tsqrt",
   };
   return kImplementedOps;
 }
@@ -552,13 +550,15 @@ static std::string getTRandomRoundsString(pto::TRandomOp op) {
 }
 
 // Appends the round_mode / sat_mode context attrs for a TCvt op.
-static void appendTCvtContextAttrs(pto::TCvtOp tcvt, SmallVectorImpl<std::pair<std::string, std::string>>& attrs)
-{
-    std::optional<std::string> roundMode = getTCvtRoundModeString(tcvt);
-    if (roundMode) {
-        attrs.emplace_back("round_mode", *roundMode);
-    }
-    attrs.emplace_back("sat_mode", stringifySaturationMode(tcvt.getSatMode()).str());
+static void appendTCvtContextAttrs(
+    pto::TCvtOp tcvt,
+    SmallVectorImpl<std::pair<std::string, std::string>> &attrs) {
+  std::optional<std::string> roundMode = getTCvtRoundModeString(tcvt);
+  if (roundMode) {
+    attrs.emplace_back("round_mode", *roundMode);
+  }
+  attrs.emplace_back("sat_mode",
+                     stringifySaturationMode(tcvt.getSatMode()).str());
 }
 
 // Returns the cmp_mode context attr for TCmpOp / TCmpSOp, when present.
@@ -589,9 +589,11 @@ constexpr unsigned kMaskAxisAttrInlineCapacity = 2;
 // Returns the mask_pattern / axis_value context attrs for TGatherOp /
 // TScatterOp.
 template <typename GatherScatterOpT>
-static SmallVector<std::pair<std::string, std::string>, kMaskAxisAttrInlineCapacity>
+static SmallVector<std::pair<std::string, std::string>,
+                   kMaskAxisAttrInlineCapacity>
 getMaskAxisContextAttrs(GatherScatterOpT op) {
-  SmallVector<std::pair<std::string, std::string>, kMaskAxisAttrInlineCapacity> maskAxisAttrs;
+  SmallVector<std::pair<std::string, std::string>, kMaskAxisAttrInlineCapacity>
+      maskAxisAttrs;
   if (auto maskPatternAttr = op.getMaskPatternAttr()) {
     maskAxisAttrs.emplace_back(
         "mask_pattern", stringifyMaskPattern(maskPatternAttr.getValue()).str());
@@ -697,7 +699,8 @@ static LogicalResult appendOpContextAttrs(
     }
   }
   if (auto ttri = dyn_cast<pto::TTriOp>(op)) {
-    attrs.emplace_back("upper_or_lower", std::to_string(ttri.getUpperOrLower()));
+    attrs.emplace_back("upper_or_lower",
+                       std::to_string(ttri.getUpperOrLower()));
   }
   if (auto thistogram = dyn_cast<pto::THistogramOp>(op)) {
     appendTHistogramAttrs(thistogram, attrs);
@@ -756,8 +759,9 @@ static void recordStaticSizes(ArrayRef<OpFoldResult> inputs,
   }
 }
 
-static SmallVector<int64_t> combineSubviewStrides(ArrayRef<int64_t> baseStrides,
-                                                  ArrayRef<OpFoldResult> steps) {
+static SmallVector<int64_t>
+combineSubviewStrides(ArrayRef<int64_t> baseStrides,
+                      ArrayRef<OpFoldResult> steps) {
   SmallVector<int64_t> result;
   result.reserve(baseStrides.size());
   for (auto [baseStride, step] : llvm::zip(baseStrides, steps)) {
@@ -772,9 +776,8 @@ static SmallVector<int64_t> combineSubviewStrides(ArrayRef<int64_t> baseStrides,
   return result;
 }
 
-
-static void recordStaticInts(ValueRange values,
-                             SmallVectorImpl<int64_t> &out, bool clear) {
+static void recordStaticInts(ValueRange values, SmallVectorImpl<int64_t> &out,
+                             bool clear) {
   if (clear) {
     out.clear();
   }
@@ -788,7 +791,9 @@ static void recordStaticInts(ValueRange values,
 static void populateViewShapeAndStrides(Value value,
                                         SmallVectorImpl<int64_t> &shape,
                                         SmallVectorImpl<int64_t> &strides) {
-  if (!value) { return; }
+  if (!value) {
+    return;
+  }
   if (auto partition = value.getDefiningOp<pto::PartitionViewOp>()) {
     populateViewShapeAndStrides(partition.getSource(), shape, strides);
     SmallVector<int64_t> partitionShape;
@@ -805,7 +810,9 @@ static void populateViewShapeAndStrides(Value value,
     populateViewShapeAndStrides(subview.getSource(), shape, strides);
     SmallVector<int64_t> subviewShape;
     recordStaticSizes(subview.getMixedSizes(), subviewShape);
-    if (!subviewShape.empty()) { shape = subviewShape; }
+    if (!subviewShape.empty()) {
+      shape = subviewShape;
+    }
     if (!strides.empty()) {
       strides = combineSubviewStrides(strides, subview.getMixedStrides());
     }
@@ -815,7 +822,9 @@ static void populateViewShapeAndStrides(Value value,
     if (shape.empty()) {
       SmallVector<int64_t> reinterpretShape;
       recordStaticSizes(reinterpret.getMixedSizes(), reinterpretShape);
-      if (!reinterpretShape.empty()) { shape = reinterpretShape; }
+      if (!reinterpretShape.empty()) {
+        shape = reinterpretShape;
+      }
     }
     if (strides.empty()) {
       recordStaticSizes(reinterpret.getMixedStrides(), strides);
@@ -838,8 +847,8 @@ static void populateViewShapeAndStrides(Value value,
   }
 }
 
-static std::optional<OperandTypeInfo> buildTileOperandTypeInfo(
-    pto::TileBufType tbTy) {
+static std::optional<OperandTypeInfo>
+buildTileOperandTypeInfo(pto::TileBufType tbTy) {
   // Tile operand — from TileBufType.
   OperandTypeInfo info;
   info.kind = OperandKind::Tile;
@@ -867,8 +876,8 @@ static std::optional<OperandTypeInfo> buildTileOperandTypeInfo(
   return info;
 }
 
-static std::optional<OperandTypeInfo> buildMemRefOperandTypeInfo(
-    Value value, MemRefType mrTy) {
+static std::optional<OperandTypeInfo>
+buildMemRefOperandTypeInfo(Value value, MemRefType mrTy) {
   // View operand — from MemRefType (lowered PartitionTensorViewType).
   OperandTypeInfo info;
   info.kind = OperandKind::View;
@@ -885,13 +894,15 @@ static std::optional<OperandTypeInfo> buildMemRefOperandTypeInfo(
   if (info.viewStrides.empty()) {
     int64_t offset = ShapedType::kDynamic;
     // strides populated — dynamic dims remain ShapedType::kDynamic.
-    (void)mlir::pto::getPTOMemRefStridesAndOffset(mrTy, info.viewStrides, offset);
+    (void)mlir::pto::getPTOMemRefStridesAndOffset(mrTy, info.viewStrides,
+                                                  offset);
   }
   return info;
 }
 
-static std::optional<OperandTypeInfo> buildPartitionViewOperandTypeInfo(
-    Value value, pto::PartitionTensorViewType viewTy) {
+static std::optional<OperandTypeInfo>
+buildPartitionViewOperandTypeInfo(Value value,
+                                  pto::PartitionTensorViewType viewTy) {
   OperandTypeInfo info;
   info.kind = OperandKind::View;
   info.dtype = getDtypeString(viewTy.getElementType());
@@ -910,8 +921,8 @@ static std::optional<OperandTypeInfo> buildPartitionViewOperandTypeInfo(
   return info;
 }
 
-static std::optional<OperandTypeInfo> buildVectorOperandTypeInfo(
-    VectorType vecTy) {
+static std::optional<OperandTypeInfo>
+buildVectorOperandTypeInfo(VectorType vecTy) {
   // Auxiliary vector operand — from builtin VectorType (e.g. vector<4xi16>).
   OperandTypeInfo info;
   info.kind = OperandKind::Vector;
@@ -956,9 +967,9 @@ static std::optional<OperandTypeInfo> buildOperandTypeInfo(Value value) {
   return buildScalarOperandTypeInfo(value, ty);
 }
 
-static SmallVector<Value, mlir::pto::kValue4> getTileLibOperands(Operation* op)
-{
-    return pto::detail::getArgReductionTemplateOperands(op);
+static SmallVector<Value, mlir::pto::kValue4>
+getTileLibOperands(Operation *op) {
+  return pto::detail::getArgReductionTemplateOperands(op);
 }
 
 static FailureOr<SpecKey> buildSpecKey(Operation *op) {
@@ -996,8 +1007,7 @@ struct ExpandState {
 
   func::FuncOp invokeTileLib(const SpecKey &key, Operation *tileOp,
                              ModuleOp mod, MLIRContext *ctx);
-  func::FuncOp invokeInProcessTileLib(const SpecKey &key,
-                                      StringRef candidateId,
+  func::FuncOp invokeInProcessTileLib(const SpecKey &key, StringRef candidateId,
                                       const std::string &uniqueName,
                                       ModuleOp mod, MLIRContext *ctx);
 
@@ -1144,12 +1154,13 @@ static std::string dimSuffix(int64_t dim) {
 }
 
 static std::string buildUniqueFunctionBaseName(const SpecKey &key) {
-  std::string uniqueName = "__pto_tilelang_" + key.targetArch + "_" + key.opName;
+  std::string uniqueName =
+      "__pto_tilelang_" + key.targetArch + "_" + key.opName;
   for (const auto &op : key.operands) {
-    uniqueName += op.kind == OperandKind::Tile   ? "_tile"
-                 : op.kind == OperandKind::View ? "_view"
-                 : op.kind == OperandKind::Vector ? "_vector"
-                                                  : "_scalar";
+    uniqueName += op.kind == OperandKind::Tile     ? "_tile"
+                  : op.kind == OperandKind::View   ? "_view"
+                  : op.kind == OperandKind::Vector ? "_vector"
+                                                   : "_scalar";
     uniqueName += "_" + op.dtype;
     if (op.kind == OperandKind::Tile) {
       for (int64_t d : op.tileShape) {
@@ -1236,14 +1247,15 @@ collectSourceFuncs(ModuleOp sourceModule) {
 }
 
 // Plan a collision-free unique target symbol for each source function.
-static LogicalResult planImportedSymbols(
-    ArrayRef<func::FuncOp> sourceFuncs, func::FuncOp sourceEntry,
-    const std::string &uniqueName, SymbolTable &targetSymTable,
-    llvm::StringMap<std::string> &plannedSymbols) {
+static LogicalResult
+planImportedSymbols(ArrayRef<func::FuncOp> sourceFuncs,
+                    func::FuncOp sourceEntry, const std::string &uniqueName,
+                    SymbolTable &targetSymTable,
+                    llvm::StringMap<std::string> &plannedSymbols) {
   for (func::FuncOp fn : sourceFuncs) {
-    std::string newName = fn == sourceEntry
-                              ? uniqueName
-                              : uniqueName + "__" + std::string(fn.getSymName());
+    std::string newName =
+        fn == sourceEntry ? uniqueName
+                          : uniqueName + "__" + std::string(fn.getSymName());
     if (targetSymTable.lookup(newName)) {
       llvm::errs() << "ExpandTileOp: imported PTODSL symbol collision at @"
                    << newName << "\n";
@@ -1277,17 +1289,17 @@ static void eraseClonedFuncs(SmallVectorImpl<func::FuncOp> &clonedFuncs) {
 
 // Rewrite symbol uses inside each clone from its original name to the planned
 // unique name. On failure, all clones are erased so the module is untouched.
-static LogicalResult rewriteImportedSymbolUses(
-    SmallVectorImpl<func::FuncOp> &clonedFuncs,
-    const llvm::StringMap<std::string> &plannedSymbols, MLIRContext *ctx) {
+static LogicalResult
+rewriteImportedSymbolUses(SmallVectorImpl<func::FuncOp> &clonedFuncs,
+                          const llvm::StringMap<std::string> &plannedSymbols,
+                          MLIRContext *ctx) {
   for (func::FuncOp fn : clonedFuncs) {
     for (const auto &renamed : plannedSymbols) {
       if (failed(SymbolTable::replaceAllSymbolUses(
               StringAttr::get(ctx, renamed.getKey()),
               StringAttr::get(ctx, renamed.getValue()), fn))) {
         llvm::errs() << "ExpandTileOp: failed to rewrite imported symbol @"
-                     << renamed.getKey() << " in @" << fn.getSymName()
-                     << "\n";
+                     << renamed.getKey() << " in @" << fn.getSymName() << "\n";
         eraseClonedFuncs(clonedFuncs);
         return failure();
       }
@@ -1381,9 +1393,8 @@ func::FuncOp ExpandState::invokeInProcessTileLib(const SpecKey &key,
 // ============================================================================
 // Invoke the selected TileLib backend to generate a specialized template.
 // ============================================================================
-func::FuncOp ExpandState::invokeTileLib(const SpecKey &key,
-                                        Operation *tileOp, ModuleOp mod,
-                                        MLIRContext *ctx) {
+func::FuncOp ExpandState::invokeTileLib(const SpecKey &key, Operation *tileOp,
+                                        ModuleOp mod, MLIRContext *ctx) {
   if (!tileLibService) {
     tileOp->emitError(
         "ExpandTileOp PTODSL backend requires an in-process service");
@@ -1447,8 +1458,8 @@ LogicalResult ExpandState::expandTileOpsInFunction(func::FuncOp func,
     func::FuncOp dslFn = invokeTileLib(*specKey, op, mod, ctx);
     if (!dslFn) {
       StringRef opName = getTileOpName(op);
-      op->emitError("ExpandTileOp: failed to instantiate TileLib template for " +
-                    opName);
+      op->emitError(
+          "ExpandTileOp: failed to instantiate TileLib template for " + opName);
       return failure();
     }
 
@@ -1462,8 +1473,8 @@ LogicalResult ExpandState::expandTileOpsInFunction(func::FuncOp func,
     for (unsigned i = 0; i < operands.size(); ++i) {
       Value operand = operands[i];
       if (i < fnArgTypes.size() && operand.getType() != fnArgTypes[i]) {
-        operand = bridgeOperandToType(builder, op->getLoc(), operand,
-                                      fnArgTypes[i]);
+        operand =
+            bridgeOperandToType(builder, op->getLoc(), operand, fnArgTypes[i]);
       }
       operands[i] = operand;
     }
@@ -1479,70 +1490,69 @@ LogicalResult ExpandState::expandTileOpsInFunction(func::FuncOp func,
 // ============================================================================
 
 // Per-operation HF32 rounding (`tf32_mode`) is lowered by the EmitC backend
-// only: the TileLib templates expanded here do not model it yet, and every other
-// op has no HF32 semantics at all. Reject both loudly instead of silently
+// only: the TileLib templates expanded here do not model it yet, and every
+// other op has no HF32 semantics at all. Reject both loudly instead of silently
 // dropping the precision request on the floor.
-static LogicalResult rejectUnsupportedTf32Mode(ModuleOp mod)
-{
-    WalkResult walk = mod.walk([](Operation *op) -> WalkResult {
+static LogicalResult rejectUnsupportedTf32Mode(ModuleOp mod) {
+  WalkResult walk =
+      mod.walk([](Operation *op) -> WalkResult {
         if (!op->hasAttr("tf32_mode")) {
-            return WalkResult::advance();
+          return WalkResult::advance();
         }
         if (isa<pto::TMatmulOp, pto::TMatmulAccOp, pto::TMatmulBiasOp>(op)) {
-            op->emitOpError()
-                << "tf32_mode is not supported by the vpto backend yet; "
-                << "use --pto-backend=emitc";
-            return WalkResult::interrupt();
+          op->emitOpError()
+              << "tf32_mode is not supported by the vpto backend yet; "
+              << "use --pto-backend=emitc";
+          return WalkResult::interrupt();
         }
         if (failed(pto::verifyTf32ModeSupported(op))) {
-            return WalkResult::interrupt();
+          return WalkResult::interrupt();
         }
         return WalkResult::advance();
-    });
-    return walk.wasInterrupted() ? failure() : success();
+      });
+  return walk.wasInterrupted() ? failure() : success();
 }
 
-void ExpandTileOpPass::runOnOperation()
-{
-    ModuleOp mod = getOperation();
-    MLIRContext *ctx = &getContext();
+void ExpandTileOpPass::runOnOperation() {
+  ModuleOp mod = getOperation();
+  MLIRContext *ctx = &getContext();
 
-    if (failed(rejectUnsupportedTf32Mode(mod))) {
-        signalPassFailure();
-        return;
+  if (failed(rejectUnsupportedTf32Mode(mod))) {
+    signalPassFailure();
+    return;
+  }
+
+  bool hasExpandableOps = false;
+  mod.walk([&hasExpandableOps](Operation *op) {
+    if (pto::isTileLibExpandableOp(op)) {
+      hasExpandableOps = true;
+      return WalkResult::interrupt();
     }
+    return WalkResult::advance();
+  });
+  if (!hasExpandableOps) {
+    return;
+  }
 
-    bool hasExpandableOps = false;
-    mod.walk([&hasExpandableOps](Operation *op) {
-        if (pto::isTileLibExpandableOp(op)) {
-            hasExpandableOps = true;
-            return WalkResult::interrupt();
-        }
-        return WalkResult::advance();
-    });
-    if (!hasExpandableOps) {
-        return;
+  std::shared_ptr<pto::TileLibService> tileLibService =
+      pto::TileLibRuntime::getService();
+  if (!tileLibService) {
+    mod.emitError("ExpandTileOp requires an initialized PTODSL runtime");
+    signalPassFailure();
+    return;
+  }
+
+  ExpandState state;
+  state.tileLibService = tileLibService;
+
+  for (auto func : mod.getOps<func::FuncOp>()) {
+    if (func.isExternal()) {
+      continue;
     }
-
-    std::shared_ptr<pto::TileLibService> tileLibService =
-        pto::TileLibRuntime::getService();
-    if (!tileLibService) {
-        mod.emitError("ExpandTileOp requires an initialized PTODSL runtime");
-        signalPassFailure();
-        return;
+    if (failed(state.expandTileOpsInFunction(func, mod, ctx))) {
+      return signalPassFailure();
     }
-
-    ExpandState state;
-    state.tileLibService = tileLibService;
-
-    for (auto func : mod.getOps<func::FuncOp>()) {
-        if (func.isExternal()) {
-            continue;
-        }
-        if (failed(state.expandTileOpsInFunction(func, mod, ctx))) {
-            return signalPassFailure();
-        }
-    }
+  }
 }
 
 } // namespace

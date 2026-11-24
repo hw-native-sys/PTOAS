@@ -1,0 +1,2 @@
+# E2 addition: one packed type record.  No framework file changes.
+type f16x2  kind=vreg elem=f16x2 elem_bits=32 lanes=64 packed=2 of=f16

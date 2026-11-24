@@ -1,0 +1,481 @@
+# Copyright (c) 2026 Huawei Technologies Co., Ltd.
+# This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+# CANN Open Software License Agreement Version 2.0 (the "License").
+# Please refer to the License for details. You may not use this file except in compliance with the License.
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+# See LICENSE in the root of the software repository for the full text of the License.
+
+"""Explicit bit-preserving layout conversions over the finite VReg domain.
+
+Each signature has one lowering. Use a gather only for mappings without
+a direct alias, interleave or pack implementation. Layout arithmetic reuses the generic storage-coordinate helpers;
+the root graph itself contains the actual selectors, merges, and return aliases.
+Every node declares its physical cost role: coordinate arithmetic and lane
+selection are ``layoutRearrangement``, payload joins are ``merge``, and the
+pack/interleave families keep their explicit ``pack``, ``unpack``,
+``interleave``, and ``deinterleave`` roles.
+"""
+
+from collections import defaultdict
+from arity_contract import parse_layout, physical_parts_vreg
+from patterns.lane_mapping import (Signature, _GenericEmitter, _flat_parts,
+                              _logical_to_physical, _log2, _shape, _slug,
+                              generic_layout_candidates, layout_reachable)
+from type_expansion import LEGAL_ELEMENT_COUNTS, STORAGE_BITS, physical_type
+from vmipat_framework import LAYOUT_REARRANGEMENT_ROLE, MERGE_ROLE, AttrLiteral, ODSOps
+
+
+def _supported_pair(count, bits, source, result):
+    """Conversion domain from the mainline ensure-layout table.
+
+    A realizable gather is not sufficient to introduce a solver conversion.
+    Keep the supported pairs explicit; emission alternatives share this domain.
+    """
+    left = parse_layout(source)
+    right = parse_layout(result)
+    if left == right:
+        return True
+    c = ("contiguous", 1, 1, 0)
+    d2 = ("deinterleaved", 2, 1, 0)
+    d4 = ("deinterleaved", 4, 1, 0)
+    ls2 = ("contiguous", 1, 2, 0)
+    ls4 = ("contiguous", 1, 4, 0)
+    pair = frozenset((left, right))
+    if pair == frozenset((c, d2)):
+        return bits in (16, 32) and count in (128, 256)
+    if pair == frozenset((c, d4)):
+        return (bits == 16 and count == 256 or
+                bits == 32 and count in (128, 256))
+    if left == d2 and right == d4:
+        # Native D2 -> D4 needs four full physical parts. The reverse has
+        # a separate compact N128 implementation; its domain is asymmetric.
+        return bits == 32 and count == 256
+    if left == d4 and right == d2:
+        return bits == 32 and count in (128, 256)
+    if pair == frozenset((c, ls2)):
+        return bits in (8, 16)
+    if pair in (frozenset((c, ls4)), frozenset((ls2, ls4))):
+        return bits == 8
+    if pair == frozenset((d2, ls2)):
+        return bits == 16 and count == 256
+    for dense, packet in ((left, right), (right, left)):
+        kind, groups, stride, slots = packet
+        if kind != "num_groups" or slots not in (1, 8):
+            continue
+        if groups <= slots and groups * stride <= 2048 // bits:
+            if stride == 1 and dense == c:
+                return True
+            if stride == 1 and dense == ls2 and bits in (8, 16):
+                return True
+            if stride == 1 and dense == ls4 and bits == 8:
+                return True
+            if stride == 2 and dense in (c, ls2) and bits in (8, 16):
+                return True
+            if stride == 4 and dense in (c, ls4) and bits == 8:
+                return True
+    if (left[0] == right[0] == "num_groups" and
+            left[1] == right[1] and left[3] == right[3] == 8):
+        strides = frozenset((left[2], right[2]))
+        return (bits in (8, 16) and strides == frozenset((1, 2)) or
+                bits == 8 and strides in (frozenset((1, 4)), frozenset((2, 4))))
+    return False
+
+
+def signatures():
+    for element in STORAGE_BITS:
+        for count in sorted(LEGAL_ELEMENT_COUNTS):
+            layouts = tuple(layout for layout in generic_layout_candidates(count)
+                            if layout_reachable(count, element, layout))
+            for source in layouts:
+                for result in layouts:
+                    if _supported_pair(count, STORAGE_BITS[element], source, result):
+                        yield Signature(count, count, element, source, result)
+
+
+def part_aliases(signature):
+    """Find complete physical-part aliases from active logical coordinates."""
+    source_flat = _flat_parts(signature.source_count, signature.element,
+                              signature.source_layout)
+    result_flat = _flat_parts(signature.result_count, signature.element,
+                              signature.result_layout)
+    aliases = {}
+    for logical in range(signature.source_count):
+        source = _logical_to_physical(signature.source_count, signature.element,
+                                      signature.source_layout, logical)
+        result = _logical_to_physical(signature.result_count, signature.element,
+                                      signature.result_layout, logical)
+        if source[2] != result[2]:
+            return None
+        if result[:2] in aliases and aliases[result[:2]] != source[:2]:
+            return None
+        aliases[result[:2]] = source[:2]
+    return tuple(source_flat.index(aliases[part]) for part in result_flat)
+
+
+def _logical_coordinates(emitter, part, chunk):
+    """Inverse destination mapping using constant power-of-two arithmetic."""
+    _, lanes, factor, block, stride, slots = _shape(
+        emitter.signature.result_count, emitter.signature.element,
+        emitter.signature.result_layout)
+    local = emitter.shift_right(emitter.lane_index, _log2(stride))
+    start = chunk * (slots if slots is not None else lanes // stride)
+    if start:
+        local = emitter.bit_or(local, emitter.vector_const(start))
+    if slots is not None or factor == 1:
+        return local
+    in_block = (emitter.bit_and(local, emitter.vector_const(block - 1))
+                if block > 1 else None)
+    block_index = emitter.shift_right(local, _log2(block))
+    logical = emitter.shift_left(block_index, _log2(factor))
+    if part:
+        logical = emitter.bit_or(logical, emitter.vector_const(part))
+    logical = emitter.shift_left(logical, _log2(block))
+    return emitter.bit_or(logical, in_block) if in_block is not None else logical
+
+
+def _source_coordinates(emitter, logical):
+    """Decode the source lane and source-part tag from logical coordinates."""
+    if emitter.source_group_slots is None:
+        block = emitter.source_block
+        factor = emitter.source_factor
+        block_index = emitter.shift_right(logical, _log2(block))
+        part_block = emitter.shift_right(block_index, _log2(factor))
+        index = emitter.shift_left(part_block, _log2(block))
+        if block > 1:
+            in_block = emitter.bit_and(logical, emitter.vector_const(block - 1))
+            index = emitter.bit_or(index, in_block)
+        positions = emitter.source_lanes // emitter.source_stride
+        lane = (index if emitter.full_mask(positions - 1) else
+                emitter.bit_and(index, emitter.vector_const(positions - 1)))
+        lane = emitter.shift_left(lane, _log2(emitter.source_stride))
+        if emitter.source_arity == 1:
+            return lane, None
+        tag = emitter.shift_right(index, _log2(positions))
+        if factor > 1:
+            part = emitter.bit_and(block_index, emitter.vector_const(factor - 1))
+            tag = emitter.bit_or(emitter.shift_left(part, emitter.tag_shift), tag)
+        return lane, tag
+    slots = emitter.source_group_slots
+    lane = (emitter.zero_vector if slots == 1 else
+            emitter.bit_and(logical, emitter.vector_const(slots - 1)))
+    lane = emitter.shift_left(lane, _log2(emitter.source_stride))
+    tag = (emitter.shift_right(logical, _log2(slots))
+           if emitter.source_arity > 1 else None)
+    return lane, tag
+
+
+def _register_mapping(pattern, VReg, pto, signature):
+    source_type = VReg[signature.source_count, signature.element, signature.source_layout]
+    result_type = VReg[signature.result_count, signature.element, signature.result_layout]
+    result_types = physical_parts_vreg(signature.result_count, signature.element,
+                                       signature.result_layout, STORAGE_BITS)
+    aliases = part_aliases(signature)
+    suffix = (f"{_slug(signature.element)}_{_slug(signature.source_layout)}_to_"
+              f"{_slug(signature.result_layout)}")
+    if aliases is not None:
+        @pattern("pto.vmi.ensure_layout", N=(signature.result_count,),
+                 name=f"ensure_layout_alias_{suffix}")
+        def alias(value: source_type) -> result_type:
+            return tuple(value[index] for index in aliases)
+        return
+
+    @pattern("pto.vmi.ensure_layout", N=(signature.result_count,),
+             name=f"ensure_layout_gather_{suffix}")
+    def gather(value: source_type) -> result_type:
+        arithmetic = _GenericEmitter(
+            signature, pto, coordinate_role=LAYOUT_REARRANGEMENT_ROLE)
+        source_flat = _flat_parts(signature.source_count, signature.element,
+                                  signature.source_layout)
+        result_flat = _flat_parts(signature.result_count, signature.element,
+                                  signature.result_layout)
+        sources = tuple(arithmetic.carrier_source(part) for part in value)
+        results = []
+        for (part, chunk), result in zip(result_flat, result_types):
+            logical = _logical_coordinates(arithmetic, part, chunk)
+            lane, tag = _source_coordinates(arithmetic, logical)
+            selected = pto.vselr(sources[0], lane, result=arithmetic.carrier,
+                                  role=LAYOUT_REARRANGEMENT_ROLE)
+            for index, (source_part, source_chunk) in enumerate(source_flat[1:], 1):
+                mask = pto.vcmps(tag,
+                    arithmetic.narrow(arithmetic.tag_value(source_part, source_chunk)),
+                    arithmetic.all_mask, cmp_mode="eq", result=arithmetic.mask_type,
+                    role=LAYOUT_REARRANGEMENT_ROLE)
+                candidate = pto.vselr(sources[index], lane, result=arithmetic.carrier,
+                                       role=LAYOUT_REARRANGEMENT_ROLE)
+                selected = pto.vsel(candidate, selected, mask,
+                                     result=arithmetic.carrier, role=MERGE_ROLE)
+            results.append(arithmetic.result_value(selected, result))
+        return tuple(results)
+
+
+def _register_interleave(pattern, VReg, pto, signature):
+    families = {"contiguous": 1, "deinterleaved = 2": 2, "deinterleaved = 4": 4}
+    before = families.get(signature.source_layout)
+    after = families.get(signature.result_layout)
+    if before is None or after is None or before == after:
+        return False
+    count = signature.source_count
+    if count < max(before, after):
+        return False
+    if (before == 1 and after == 4 and
+            count == 2 * (2048 // STORAGE_BITS[signature.element]) and
+            signature.element not in ("f16", "bf16", "f32", "i16", "si16",
+                                      "ui16", "i32", "si32", "ui32")):
+        # Native short C->D4 needs createZeroVector with scalar/vdup support.
+        # Packed custom carriers and tf32 cannot materialize this padding.
+        return False
+    source_type = VReg[count, signature.element, signature.source_layout]
+    result_type = VReg[count, signature.element, signature.result_layout]
+    suffix = f"{_slug(signature.element)}_d{before}_to_d{after}"
+
+    @pattern("pto.vmi.ensure_layout", N=(count,),
+             name=f"ensure_layout_interleave_{suffix}")
+    def interleave(value: source_type) -> result_type:
+        return _emit_interleave(pto, signature, value)
+
+    return True
+
+
+def _emit_interleave(pto, signature, value):
+    families = {"contiguous": 1, "deinterleaved = 2": 2, "deinterleaved = 4": 4}
+    before = families[signature.source_layout]
+    after = families[signature.result_layout]
+    count = signature.source_count
+    # Lane permutations accept the payload type directly, as in native lowering.
+    # Integer views are needed by index arithmetic, not by this network.
+    carrier = physical_type(signature.element)
+    lanes = 2048 // STORAGE_BITS[signature.element]
+    banks = defaultdict(list)
+    source_flat = _flat_parts(count, signature.element, signature.source_layout)
+    for (part, _), source in zip(source_flat, value):
+        banks[part].append(source)
+    # Native short C->D4 pads two carriers before the four-way network.
+    if before == 1 and after == 4 and len(value) == 2:
+        element = signature.element
+        arith = ODSOps(pto.graph, pto.schemas, "arith")
+        literal = "0.0" if element in ("f16", "bf16", "f32") else "0"
+        scalar_type = element[1:] if element.startswith(("si", "ui")) else element
+        zero = arith.constant(value=AttrLiteral(f"{literal} : {scalar_type}"),
+                              result=scalar_type, role="scalar")
+        if scalar_type != element:
+            builtin = ODSOps(pto.graph, pto.schemas, "builtin")
+            zero = builtin.unrealized_conversion_cast(
+                (zero,), outputs=(element,), role="scalar")
+        bits = STORAGE_BITS[element]
+        mask = getattr(pto, f"pset_b{bits}")(
+            pattern="PAT_ALL", result=f"!pto.mask<b{bits}>", role="predicateSetup")
+        padding = pto.vdup(zero, mask, result=carrier, role="semantic")
+        banks[0].extend((padding, padding))
+    factor = before
+    while factor < after:
+        split = defaultdict(list)
+        for part in range(factor):
+            sequence = banks[part]
+            for index in range(0, len(sequence), 2):
+                left = sequence[index]
+                right = sequence[index + 1] if index + 1 < len(sequence) else left
+                even, odd = pto.vdintlv(left, right, low=carrier,
+                                        high=carrier,
+                                        role="deinterleave")
+                split[part].append(even)
+                split[part + factor].append(odd)
+        banks = split
+        factor *= 2
+    while factor > after:
+        merged = defaultdict(list)
+        half = factor // 2
+        needed = (count // half + lanes - 1) // lanes
+        for part in range(half):
+            for left, right in zip(banks[part], banks[part + half]):
+                low, high = pto.vintlv(left, right, low=carrier,
+                                        high=carrier, role="interleave")
+                merged[part].extend((low, high))
+            merged[part] = merged[part][:needed]
+        banks = merged
+        factor = half
+    return tuple(value for part in range(after) for value in banks[part])
+
+
+def _register_pack(pattern, VReg, pto, signature):
+    source_kind, _, source_stride, source_slots = parse_layout(signature.source_layout)
+    result_kind, _, result_stride, result_slots = parse_layout(signature.result_layout)
+    compact_source = source_kind == "contiguous" or source_kind == "num_groups" and source_slots in (0, 8)
+    compact_result = result_kind == "contiguous" or result_kind == "num_groups" and result_slots in (0, 8)
+    # Group layouts without slots use compact data lanes regardless of the
+    # lane_stride spelling. Pack/unpack must follow physical placement.
+    if source_kind == "num_groups" and source_slots == 0:
+        source_stride = 1
+    if result_kind == "num_groups" and result_slots == 0:
+        result_stride = 1
+    bits = STORAGE_BITS[signature.element]
+    if not compact_source or not compact_result or source_stride == result_stride:
+        return False
+    if bits * max(source_stride, result_stride) > 32:
+        return False
+    if source_kind == result_kind == "contiguous" and min(source_stride, result_stride) > 1:
+        # Native LS2↔LS4 goes through the unit-stride carrier.
+        return False
+    source_type = VReg[signature.source_count, signature.element, signature.source_layout]
+    result_type = VReg[signature.result_count, signature.element, signature.result_layout]
+    suffix = (f"{_slug(signature.element)}_{_slug(signature.source_layout)}_to_"
+              f"{_slug(signature.result_layout)}")
+
+    @pattern("pto.vmi.ensure_layout", N=(signature.result_count,),
+             name=f"ensure_layout_pack_{suffix}")
+    def pack(value: source_type) -> result_type:
+        return _emit_pack(pto, signature, value)
+
+    return True
+
+
+def pack_dense_parts(pto, value, bits, stride, result_types):
+    """Pack each dense result independently, retaining native carrier order."""
+    results = []
+    carrier = physical_type(f"ui{bits * stride}")
+    for index, result in enumerate(result_types):
+        sources = value[index * stride:(index + 1) * stride]
+        level = [source if source.type == carrier else
+                 pto.vbitcast(source, result=carrier, role="view") for source in sources]
+        width = bits * stride
+        while width > bits:
+            width //= 2
+            narrow = physical_type(f"ui{width}")
+            packed = []
+            for part in range(0, len(level), 2):
+                low = pto.vpack(level[part], part="LOWER", result=narrow, role="pack")
+                if part + 1 < len(level):
+                    high = pto.vpack(level[part + 1], part="HIGHER", result=narrow, role="pack")
+                    mask = getattr(pto, f"pset_b{width}")(
+                        pattern="PAT_ALL", result=f"!pto.mask<b{width}>", role="predicateSetup")
+                    low = pto.vor(low, high, mask, result=narrow, role=MERGE_ROLE)
+                packed.append(low)
+            level = packed
+        current = level[0]
+        results.append(current if current.type == result else
+                       pto.vbitcast(current, result=result, role="view"))
+    return tuple(results)
+
+
+def _emit_pack(pto, signature, value):
+    source_kind, _, source_stride, source_slots = parse_layout(signature.source_layout)
+    result_kind, _, result_stride, result_slots = parse_layout(signature.result_layout)
+    if source_kind == "num_groups" and source_slots == 0:
+        source_stride = 1
+    if result_kind == "num_groups" and result_slots == 0:
+        result_stride = 1
+    bits = STORAGE_BITS[signature.element]
+    result_types = physical_parts_vreg(signature.result_count, signature.element,
+                                       signature.result_layout, STORAGE_BITS)
+    if source_kind == result_kind == "contiguous" and result_stride == 1:
+        return pack_dense_parts(pto, value, bits, source_stride, result_types)
+    arith = ODSOps(pto.graph, pto.schemas, "arith")
+    # Native dense expansion builds each result's carrier chain separately.
+    if source_kind == result_kind == "contiguous" and source_stride == 1:
+        results = []
+        carrier = physical_type(f"ui{bits}")
+        for index, result in enumerate(result_types):
+            source = value[index // result_stride]
+            current = source if source.type == carrier else pto.vbitcast(
+                source, result=carrier, role="view")
+            width = bits
+            divisor = result_stride
+            while divisor > 1:
+                divisor //= 2
+                half = (index % result_stride) // divisor % 2
+                selector = arith.constant(value=AttrLiteral(f"{half} : index"),
+                                          result="index", role="scalar")
+                width *= 2
+                current = pto.vzunpack(current, selector,
+                                      result=physical_type(f"ui{width}"), role="unpack")
+            results.append(current if current.type == result else
+                           pto.vbitcast(current, result=result, role="view"))
+        return tuple(results)
+    carrier = physical_type(f"ui{bits * source_stride}")
+    level = [part if part.type == carrier else
+             pto.vbitcast(part, result=carrier, role="view") for part in value]
+    width = bits * source_stride
+    # A short packet stays in one carrier. Change its stride directly,
+    # preserving the legacy one-step pack/unpack candidates.
+    if len(level) == 1 and len(result_types) == 1:
+        current = level[0]
+        while width > bits * result_stride:
+            width //= 2
+            current = pto.vpack(current, part="LOWER",
+                                result=physical_type(f"ui{width}"), role="pack")
+        while width < bits * result_stride:
+            half = arith.constant(value=AttrLiteral("0 : index"), result="index", role="scalar")
+            width *= 2
+            current = pto.vzunpack(current, half,
+                                  result=physical_type(f"ui{width}"), role="unpack")
+        result = result_types[0]
+        return (current if current.type == result else
+                pto.vbitcast(current, result=result, role="view"),)
+    while width > bits:
+        next_level = []
+        for index in range(0, len(level), 2):
+            narrow = physical_type(f"ui{width // 2}")
+            low = pto.vpack(level[index], part="LOWER", result=narrow, role="pack")
+            if index + 1 < len(level):
+                high = pto.vpack(level[index + 1], part="HIGHER", result=narrow, role="pack")
+                mask = getattr(pto, f"pset_b{width // 2}")(
+                    pattern="PAT_ALL", result=f"!pto.mask<b{width // 2}>", role="predicateSetup")
+                low = pto.vor(low, high, mask, result=narrow, role=MERGE_ROLE)
+            next_level.append(low)
+        level = next_level
+        width //= 2
+    while width < bits * result_stride:
+        next_level = []
+        wider = physical_type(f"ui{width * 2}")
+        needed = (signature.result_count * (width * 2 // bits) + 2048 // bits - 1) // (2048 // bits)
+        for source in level:
+            for half in (0, 1):
+                if len(next_level) == needed:
+                    break
+                part = arith.constant(value=AttrLiteral(f"{half} : index"), result="index", role="scalar")
+                next_level.append(pto.vzunpack(source, part, result=wider, role="unpack"))
+        level = next_level
+        width *= 2
+    return tuple(part if part.type == result else
+                 pto.vbitcast(part, result=result, role="view")
+                 for part, result in zip(level, result_types))
+
+
+def _register_composed(pattern, VReg, pto, signature):
+    pair = frozenset((signature.source_layout, signature.result_layout))
+    d2 = "deinterleaved = 2"
+    ls2 = "contiguous, lane_stride = 2"
+    ls4 = "contiguous, lane_stride = 4"
+    if pair not in (frozenset((d2, ls2)), frozenset((ls2, ls4))):
+        return False
+    first = Signature(signature.source_count, signature.result_count,
+                      signature.element, signature.source_layout, "contiguous")
+    second = Signature(signature.source_count, signature.result_count,
+                       signature.element, "contiguous", signature.result_layout)
+    source_type = VReg[signature.source_count, signature.element, signature.source_layout]
+    result_type = VReg[signature.result_count, signature.element, signature.result_layout]
+    suffix = f"{_slug(signature.element)}_{_slug(signature.source_layout)}_to_{_slug(signature.result_layout)}"
+
+    @pattern("pto.vmi.ensure_layout", N=(signature.result_count,),
+             name=f"ensure_layout_composed_{suffix}")
+    def composed(value: source_type) -> result_type:
+        dense = (_emit_interleave(pto, first, value) if first.source_layout == d2
+                 else _emit_pack(pto, first, value))
+        return (_emit_interleave(pto, second, dense) if second.result_layout == d2
+                else _emit_pack(pto, second, dense))
+
+    return True
+
+
+def register(pattern, VReg, N, pto):
+    del N
+    for signature in signatures():
+        # Native stride changes pack or unpack even when only lane zero is live.
+        # Their graphs also supply the materialization cost to layout assignment.
+        if _register_interleave(pattern, VReg, pto, signature):
+            continue
+        if _register_pack(pattern, VReg, pto, signature):
+            continue
+        if _register_composed(pattern, VReg, pto, signature):
+            continue
+        _register_mapping(pattern, VReg, pto, signature)

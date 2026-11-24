@@ -1,0 +1,91 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto > %t.default
+// RUN: FileCheck %s --check-prefix=SHAPE < %t.default
+
+module {
+  func.func @f16_4(%x: !pto.vmi.vreg<4xf16, #pto.vmi.layout<deinterleaved = 2>>)
+      -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<deinterleaved = 4>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<4xf16, #pto.vmi.layout<deinterleaved = 2>>
+        -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<deinterleaved = 4>>
+    return %y : !pto.vmi.vreg<4xf32, #pto.vmi.layout<deinterleaved = 4>>
+  }
+
+  func.func @bf16_4(%x: !pto.vmi.vreg<4xbf16, #pto.vmi.layout<deinterleaved = 2>>)
+      -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<deinterleaved = 4>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<4xbf16, #pto.vmi.layout<deinterleaved = 2>>
+        -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<deinterleaved = 4>>
+    return %y : !pto.vmi.vreg<4xf32, #pto.vmi.layout<deinterleaved = 4>>
+  }
+
+  func.func @f16_8(%x: !pto.vmi.vreg<8xf16, #pto.vmi.layout<deinterleaved = 2>>)
+      -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 4>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<8xf16, #pto.vmi.layout<deinterleaved = 2>>
+        -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 4>>
+    return %y : !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 4>>
+  }
+
+  func.func @bf16_8(%x: !pto.vmi.vreg<8xbf16, #pto.vmi.layout<deinterleaved = 2>>)
+      -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 4>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<8xbf16, #pto.vmi.layout<deinterleaved = 2>>
+        -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 4>>
+    return %y : !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 4>>
+  }
+
+  func.func @f16_64(%x: !pto.vmi.vreg<64xf16, #pto.vmi.layout<deinterleaved = 2>>)
+      -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 4>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<64xf16, #pto.vmi.layout<deinterleaved = 2>>
+        -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 4>>
+    return %y : !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 4>>
+  }
+
+  func.func @bf16_64(%x: !pto.vmi.vreg<64xbf16, #pto.vmi.layout<deinterleaved = 2>>)
+      -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 4>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<64xbf16, #pto.vmi.layout<deinterleaved = 2>>
+        -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 4>>
+    return %y : !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 4>>
+  }
+
+  func.func @f16_128(%x: !pto.vmi.vreg<128xf16, #pto.vmi.layout<deinterleaved = 2>>)
+      -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 4>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<128xf16, #pto.vmi.layout<deinterleaved = 2>>
+        -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 4>>
+    return %y : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 4>>
+  }
+
+  func.func @bf16_128(%x: !pto.vmi.vreg<128xbf16, #pto.vmi.layout<deinterleaved = 2>>)
+      -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 4>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<128xbf16, #pto.vmi.layout<deinterleaved = 2>>
+        -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 4>>
+    return %y : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 4>>
+  }
+
+  func.func @f16_256(%x: !pto.vmi.vreg<256xf16, #pto.vmi.layout<deinterleaved = 2>>)
+      -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<256xf16, #pto.vmi.layout<deinterleaved = 2>>
+        -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+    return %y : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+  }
+
+  func.func @bf16_256(%x: !pto.vmi.vreg<256xbf16, #pto.vmi.layout<deinterleaved = 2>>)
+      -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<256xbf16, #pto.vmi.layout<deinterleaved = 2>>
+        -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+    return %y : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+  }
+
+}
+
+
+// SHAPE-LABEL: func.func @f16_4(
+// SHAPE: pto.pset_b16 "PAT_ALL"
+// SHAPE: pto.vcvt %arg0, {{.*}} {part = "EVEN"}
+// SHAPE: pto.vcvt %arg1, {{.*}} {part = "EVEN"}
+// SHAPE: pto.vcvt %arg0, {{.*}} {part = "ODD"}
+// SHAPE: pto.vcvt %arg1, {{.*}} {part = "ODD"}

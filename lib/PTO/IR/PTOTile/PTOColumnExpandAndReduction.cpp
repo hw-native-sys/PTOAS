@@ -40,6 +40,14 @@
 
   return verifyTColExpandValidColumn(op, expandedTy, td);
 }
+
+// Defined later in the same PTO.cpp translation unit.  Column expand is
+// included before that definition, so declare the shared A5 division boundary
+// here instead of duplicating the selector table.
+static LogicalResult
+verifyA5TileDivPrecision(Operation *op, Type elem,
+                         mlir::pto::DivPrecision precision);
+
 LogicalResult pto::TColExpandMulOp::verify() {
   PTOArch arch = getTargetArch(getOperation());
   return verifyTColExpandBinaryLikeOp(getOperation(), getSrc0().getType(),
@@ -57,9 +65,18 @@ LogicalResult pto::TColExpandAddOp::verify() {
 LogicalResult pto::TColExpandDivOp::verify() {
     auto verifyByArch = [this](PTOArch targetArch) -> LogicalResult {
         bool allowIntegerTypes = (targetArch == PTOArch::A5);
-        return verifyTColExpandBinaryLikeOp(
-            getOperation(), getSrc0().getType(), getSrc1().getType(), getDst().getType(), targetArch, "tcolexpanddiv",
-            /*allowIntegerTypes=*/allowIntegerTypes);
+        if (failed(verifyTColExpandBinaryLikeOp(
+                getOperation(), getSrc0().getType(), getSrc1().getType(),
+                getDst().getType(), targetArch, "tcolexpanddiv",
+                /*allowIntegerTypes=*/allowIntegerTypes))) {
+            return failure();
+        }
+        if (targetArch != PTOArch::A5) {
+            return success();
+        }
+        return verifyA5TileDivPrecision(getOperation(),
+                                        getElemTy(getDst().getType()),
+                                        getPrecisionType());
     };
     auto verifyA2A3 = [&verifyByArch]() -> LogicalResult { return verifyByArch(PTOArch::A3); };
     auto verifyA5 = [&verifyByArch]() -> LogicalResult { return verifyByArch(PTOArch::A5); };

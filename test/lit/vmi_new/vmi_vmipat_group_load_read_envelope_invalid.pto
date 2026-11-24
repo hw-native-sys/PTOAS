@@ -1,0 +1,25 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: not pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s
+module {
+ func.func @group_read(%src: memref<8xf32, #pto.address_space<vec>>, %dst: !pto.ptr<f32, ub>) {
+  %zero = arith.constant 0 : index
+  %stride = arith.constant 8 : index
+  %x = "pto.vmi.group_load"(%src, %zero, %stride) {num_groups = 1 : i64} : (memref<8xf32, #pto.address_space<vec>>, index, index) -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>
+  pto.vmi.store %x, %dst[%zero] : !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+  return
+ }
+}
+// The logical eight-value read fits, but the mainline unit-stride graph reads
+// a full physical carrier. Error policy must reject that padded read instead
+// of synthesizing a scalar fallback outside the group-load contract.
+// CHECK: VMI generated physical read is not proven safe: physical read envelope exceeds static memref extent
+// RUN: %python -c "from pathlib import Path; print(Path(r'%s').read_text().replace('memref<8xf32', 'memref<7xf32'))" > %t.tight
+// RUN: not pto-test-opt %t.tight -vmi-layout-assignment -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=TIGHT
+// TIGHT: VMI generated physical read is not proven safe: physical read envelope exceeds static memref extent

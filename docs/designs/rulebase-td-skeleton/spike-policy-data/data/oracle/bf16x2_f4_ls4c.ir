@@ -1,0 +1,19 @@
+module {
+  func.func @bf16x2_to_f4x2_contiguous(%arg0: !pto.vreg<128xbf16>, %arg1: !pto.ptr<!pto.f4E1M2x2, ub>, %arg2: index) {
+    %c0_i32 = arith.constant 0 : i32
+    %c64_i32 = arith.constant 64 : i32
+    %0 = pto.vbitcast %arg0 : !pto.vreg<128xbf16> -> !pto.vreg<64x!pto.bf16x2>
+    %1 = pto.pset_b16 "PAT_ALL" : !pto.mask<b16>
+    %2 = pto.vbitcast %0 : !pto.vreg<64x!pto.bf16x2> -> !pto.vreg<128xbf16>
+    %3 = pto.vcvt %2, %1 {part = "P0", rnd = "R"} : !pto.vreg<128xbf16>, !pto.mask<b16> -> !pto.vreg<256x!pto.f4E1M2x2>
+    %4 = pto.vbitcast %3 : !pto.vreg<256x!pto.f4E1M2x2> -> !pto.vreg<64xui32>
+    %5 = pto.vpack %4, "LOWER" : !pto.vreg<64xui32> -> !pto.vreg<128xui16>
+    %6 = pto.vpack %5, "LOWER" : !pto.vreg<128xui16> -> !pto.vreg<256xui8>
+    %7 = pto.vbitcast %6 : !pto.vreg<256xui8> -> !pto.vreg<256x!pto.f4E1M2x2>
+    %8 = pto.addptr %arg1, %arg2 : <!pto.f4E1M2x2, ub> -> <!pto.f4E1M2x2, ub>
+    %9 = pto.init_align : !pto.align
+    %align_out, %base_out = pto.vstus %9, %c64_i32, %7, %8 : !pto.align, i32, !pto.vreg<256x!pto.f4E1M2x2>, !pto.ptr<!pto.f4E1M2x2, ub> -> !pto.align, !pto.ptr<!pto.f4E1M2x2, ub>
+    pto.vstas %align_out, %base_out, %c0_i32 : !pto.align, !pto.ptr<!pto.f4E1M2x2, ub>, i32
+    return
+  }
+}

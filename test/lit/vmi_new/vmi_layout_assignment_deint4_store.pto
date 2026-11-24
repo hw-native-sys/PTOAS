@@ -1,0 +1,147 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -canonicalize -cse -verify-each | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -canonicalize -cse -verify-each -vmi-to-vpto | FileCheck %s --check-prefix=LOWER --implicit-check-not="pto.vmi." --implicit-check-not="!pto.vmi."
+
+module {
+  func.func @vmi_assigned_store_deint4_direct(
+      %value: !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>,
+      %dst: !pto.ptr<f32, ub>,
+      %offset: index) {
+    %c8 = arith.constant 8 : index
+    %aligned_offset = arith.muli %offset, %c8 : index
+    pto.vmi.vstore %value, %dst[%aligned_offset]
+        : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>,
+          !pto.ptr<f32, ub>, index
+    return
+  }
+
+
+  func.func @vmi_assigned_store_deint4_explicit(
+      %value: !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>,
+      %dst: !pto.ptr<f32, ub>,
+      %offset: index) {
+    %c8 = arith.constant 8 : index
+    %aligned_offset = arith.muli %offset, %c8 : index
+    %value_c = pto.vmi.ensure_layout %value
+        : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+        -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+    pto.vmi.vstore %value_c, %dst[%aligned_offset]
+        : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>,
+          !pto.ptr<f32, ub>, index
+    return
+  }
+
+  func.func @vmi_assigned_masked_store_deint4_explicit(
+      %value: !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>,
+      %mask: !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 4>>,
+      %dst: !pto.ptr<f32, ub>,
+      %offset: index) {
+    %c8 = arith.constant 8 : index
+    %aligned_offset = arith.muli %offset, %c8 : index
+    %value_c = pto.vmi.ensure_layout %value
+        : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+        -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+    %mask_c = pto.vmi.ensure_mask_layout %mask
+        : !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 4>>
+        -> !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>
+    pto.vmi.vstore %value_c, %dst[%aligned_offset], %mask_c
+        : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>,
+          !pto.ptr<f32, ub>, index,
+          !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>
+    return
+  }
+}
+
+// D4 input converts to D2 for paired stores. Explicit contiguous conversion
+// remains contiguous; masked stores retain both data and predicate interleaves.
+// Bind every SSA edge and address without pinning generated pattern identifiers.
+
+// ASSIGN-LABEL: func.func @vmi_assigned_store_deint4_direct(
+// ASSIGN-SAME: %[[R0:[^ ,:]+]]: !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, %[[R1:[^ ,:]+]]: !pto.ptr<f32, ub>, %[[R2:[^ ,:]+]]: index) {
+// ASSIGN-NEXT: %[[R3:[^ ,:]+]] = arith.constant 8 : index
+// ASSIGN-NEXT: %[[R5:[^ ,:]+]] = arith.muli %[[R2]], %[[R3]] : index
+// ASSIGN-NEXT: %[[R4:[^ ,:]+]] = pto.vmi.ensure_layout %[[R0]] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>> -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>
+// ASSIGN-NEXT: pto.vmi.store %[[R4]], %[[R1]][%[[R5]]] {{.*}} : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f32, ub>, index
+// ASSIGN-NEXT: return
+// ASSIGN-LABEL: func.func @vmi_assigned_store_deint4_explicit(
+// ASSIGN-SAME: %[[R0:[^ ,:]+]]: !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, %[[R1:[^ ,:]+]]: !pto.ptr<f32, ub>, %[[R2:[^ ,:]+]]: index) {
+// ASSIGN-NEXT: %[[R3:[^ ,:]+]] = arith.constant 8 : index
+// ASSIGN-NEXT: %[[R4:[^ ,:]+]] = arith.muli %[[R2]], %[[R3]] : index
+// ASSIGN-NEXT: %[[R5:[^ ,:]+]] = pto.vmi.ensure_layout %[[R0]] {{.*}} : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>> -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: pto.vmi.store %[[R5]], %[[R1]][%[[R4]]] {{.*}} : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+// ASSIGN-NEXT: return
+// ASSIGN-LABEL: func.func @vmi_assigned_masked_store_deint4_explicit(
+// ASSIGN-SAME: %[[R0:[^ ,:]+]]: !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, %[[R1:[^ ,:]+]]: !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 4>>, %[[R2:[^ ,:]+]]: !pto.ptr<f32, ub>, %[[R3:[^ ,:]+]]: index) {
+// ASSIGN-NEXT: %[[R4:[^ ,:]+]] = arith.constant 8 : index
+// ASSIGN-NEXT: %[[R5:[^ ,:]+]] = arith.muli %[[R3]], %[[R4]] : index
+// ASSIGN-NEXT: %[[R6:[^ ,:]+]] = pto.vmi.ensure_layout %[[R0]] {{.*}} : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>> -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[R7:[^ ,:]+]] = pto.vmi.ensure_mask_layout %[[R1]] {{.*}} : !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 4>> -> !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: pto.vmi.masked_store %[[R6]], %[[R2]][%[[R5]]], %[[R7]] {{.*}} : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: return
+
+// LOWER-LABEL: func.func @vmi_assigned_store_deint4_direct(
+// LOWER-SAME: %[[R0:[^ ,:]+]]: !pto.vreg<64xf32>, %[[R1:[^ ,:]+]]: !pto.vreg<64xf32>, %[[R2:[^ ,:]+]]: !pto.vreg<64xf32>, %[[R3:[^ ,:]+]]: !pto.vreg<64xf32>, %[[R4:[^ ,:]+]]: !pto.ptr<f32, ub>, %[[R5:[^ ,:]+]]: index) {
+// LOWER-NEXT: %[[R6:[^ ,:]+]] = arith.constant 8 : index
+// LOWER-NEXT: %[[R19:[^ ,:]+]] = arith.muli %[[R5]], %[[R6]] : index
+// LOWER-NEXT: %[[R11:[^ ,:]+]], %[[R12:[^ ,:]+]] = pto.vintlv %[[R0]], %[[R2]] : !pto.vreg<64xf32>, !pto.vreg<64xf32> -> !pto.vreg<64xf32>, !pto.vreg<64xf32>
+// LOWER-NEXT: %[[R13:[^ ,:]+]], %[[R14:[^ ,:]+]] = pto.vintlv %[[R1]], %[[R3]] : !pto.vreg<64xf32>, !pto.vreg<64xf32> -> !pto.vreg<64xf32>, !pto.vreg<64xf32>
+// LOWER-NEXT: %[[R22:[^ ,:]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// LOWER-NEXT: pto.vstsx2 %[[R11]], %[[R13]], %[[R4]][%[[R19]]], "INTLV_B32", %[[R22]] : !pto.vreg<64xf32>, !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+// LOWER-DAG: %[[R23:[^ ,:]+]] = pto.constant 128 : index
+// LOWER-DAG: %[[R24:[^ ,:]+]] = pto.addi %[[R19]], %[[R23]] : index
+// LOWER-DAG: %[[R25:[^ ,:]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// LOWER-NEXT: pto.vstsx2 %[[R12]], %[[R14]], %[[R4]][%[[R24]]], "INTLV_B32", %[[R25]] : !pto.vreg<64xf32>, !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+// LOWER-NEXT: return
+// LOWER-LABEL: func.func @vmi_assigned_store_deint4_explicit(
+// LOWER-SAME: %[[R0:[^ ,:]+]]: !pto.vreg<64xf32>, %[[R1:[^ ,:]+]]: !pto.vreg<64xf32>, %[[R2:[^ ,:]+]]: !pto.vreg<64xf32>, %[[R3:[^ ,:]+]]: !pto.vreg<64xf32>, %[[R4:[^ ,:]+]]: !pto.ptr<f32, ub>, %[[R5:[^ ,:]+]]: index) {
+// LOWER-NEXT: %[[R6:[^ ,:]+]] = arith.constant 8 : index
+// LOWER-NEXT: %[[R7:[^ ,:]+]] = arith.muli %[[R5]], %[[R6]] : index
+// LOWER-NEXT: %[[R12:[^ ,:]+]], %[[R13:[^ ,:]+]] = pto.vintlv %[[R0]], %[[R2]] : !pto.vreg<64xf32>, !pto.vreg<64xf32> -> !pto.vreg<64xf32>, !pto.vreg<64xf32>
+// LOWER-NEXT: %[[R14:[^ ,:]+]], %[[R15:[^ ,:]+]] = pto.vintlv %[[R1]], %[[R3]] : !pto.vreg<64xf32>, !pto.vreg<64xf32> -> !pto.vreg<64xf32>, !pto.vreg<64xf32>
+// LOWER-NEXT: %[[R16:[^ ,:]+]], %[[R17:[^ ,:]+]] = pto.vintlv %[[R12]], %[[R14]] : !pto.vreg<64xf32>, !pto.vreg<64xf32> -> !pto.vreg<64xf32>, !pto.vreg<64xf32>
+// LOWER-NEXT: %[[R18:[^ ,:]+]], %[[R19:[^ ,:]+]] = pto.vintlv %[[R13]], %[[R15]] : !pto.vreg<64xf32>, !pto.vreg<64xf32> -> !pto.vreg<64xf32>, !pto.vreg<64xf32>
+// LOWER-NEXT: %[[R24:[^ ,:]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// LOWER-NEXT: pto.vsts %[[R16]], %[[R4]][%[[R7]]], %[[R24]] : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+// LOWER-NEXT: %[[R25:[^ ,:]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// LOWER-NEXT: %[[R26:[^ ,:]+]] = pto.constant 64 : index
+// LOWER-NEXT: %[[R27:[^ ,:]+]] = pto.addi %[[R7]], %[[R26]] : index
+// LOWER-NEXT: pto.vsts %[[R17]], %[[R4]][%[[R27]]], %[[R25]] : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+// LOWER-NEXT: %[[R28:[^ ,:]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// LOWER-NEXT: %[[R29:[^ ,:]+]] = pto.constant 128 : index
+// LOWER-NEXT: %[[R30:[^ ,:]+]] = pto.addi %[[R7]], %[[R29]] : index
+// LOWER-NEXT: pto.vsts %[[R18]], %[[R4]][%[[R30]]], %[[R28]] : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+// LOWER-NEXT: %[[R31:[^ ,:]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// LOWER-NEXT: %[[R32:[^ ,:]+]] = pto.constant 192 : index
+// LOWER-NEXT: %[[R33:[^ ,:]+]] = pto.addi %[[R7]], %[[R32]] : index
+// LOWER-NEXT: pto.vsts %[[R19]], %[[R4]][%[[R33]]], %[[R31]] : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+// LOWER-NEXT: return
+// LOWER-LABEL: func.func @vmi_assigned_masked_store_deint4_explicit(
+// LOWER-SAME: %[[R0:[^ ,:]+]]: !pto.vreg<64xf32>, %[[R1:[^ ,:]+]]: !pto.vreg<64xf32>, %[[R2:[^ ,:]+]]: !pto.vreg<64xf32>, %[[R3:[^ ,:]+]]: !pto.vreg<64xf32>, %[[R4:[^ ,:]+]]: !pto.mask<b32>, %[[R5:[^ ,:]+]]: !pto.mask<b32>, %[[R6:[^ ,:]+]]: !pto.mask<b32>, %[[R7:[^ ,:]+]]: !pto.mask<b32>, %[[R8:[^ ,:]+]]: !pto.ptr<f32, ub>, %[[R9:[^ ,:]+]]: index) {
+// LOWER-NEXT: %[[R10:[^ ,:]+]] = arith.constant 8 : index
+// LOWER-NEXT: %[[R11:[^ ,:]+]] = arith.muli %[[R9]], %[[R10]] : index
+// LOWER-NEXT: %[[R16:[^ ,:]+]], %[[R17:[^ ,:]+]] = pto.vintlv %[[R0]], %[[R2]] : !pto.vreg<64xf32>, !pto.vreg<64xf32> -> !pto.vreg<64xf32>, !pto.vreg<64xf32>
+// LOWER-NEXT: %[[R18:[^ ,:]+]], %[[R19:[^ ,:]+]] = pto.vintlv %[[R1]], %[[R3]] : !pto.vreg<64xf32>, !pto.vreg<64xf32> -> !pto.vreg<64xf32>, !pto.vreg<64xf32>
+// LOWER-NEXT: %[[R20:[^ ,:]+]], %[[R21:[^ ,:]+]] = pto.vintlv %[[R16]], %[[R18]] : !pto.vreg<64xf32>, !pto.vreg<64xf32> -> !pto.vreg<64xf32>, !pto.vreg<64xf32>
+// LOWER-NEXT: %[[R22:[^ ,:]+]], %[[R23:[^ ,:]+]] = pto.vintlv %[[R17]], %[[R19]] : !pto.vreg<64xf32>, !pto.vreg<64xf32> -> !pto.vreg<64xf32>, !pto.vreg<64xf32>
+// LOWER-NEXT: %[[R28:[^ ,:]+]], %[[R29:[^ ,:]+]] = pto.pintlv_b32 %[[R4]], %[[R6]] : !pto.mask<b32>, !pto.mask<b32> -> !pto.mask<b32>, !pto.mask<b32>
+// LOWER-NEXT: %[[R30:[^ ,:]+]], %[[R31:[^ ,:]+]] = pto.pintlv_b32 %[[R5]], %[[R7]] : !pto.mask<b32>, !pto.mask<b32> -> !pto.mask<b32>, !pto.mask<b32>
+// LOWER-NEXT: %[[R32:[^ ,:]+]], %[[R33:[^ ,:]+]] = pto.pintlv_b32 %[[R28]], %[[R30]] : !pto.mask<b32>, !pto.mask<b32> -> !pto.mask<b32>, !pto.mask<b32>
+// LOWER-NEXT: %[[R34:[^ ,:]+]], %[[R35:[^ ,:]+]] = pto.pintlv_b32 %[[R29]], %[[R31]] : !pto.mask<b32>, !pto.mask<b32> -> !pto.mask<b32>, !pto.mask<b32>
+// LOWER-NEXT: pto.vsts %[[R20]], %[[R8]][%[[R11]]], %[[R32]] : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+// LOWER-NEXT: %[[R42:[^ ,:]+]] = pto.constant 64 : index
+// LOWER-NEXT: %[[R43:[^ ,:]+]] = pto.addi %[[R11]], %[[R42]] : index
+// LOWER-NEXT: pto.vsts %[[R21]], %[[R8]][%[[R43]]], %[[R33]] : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+// LOWER-NEXT: %[[R47:[^ ,:]+]] = pto.constant 128 : index
+// LOWER-NEXT: %[[R48:[^ ,:]+]] = pto.addi %[[R11]], %[[R47]] : index
+// LOWER-NEXT: pto.vsts %[[R22]], %[[R8]][%[[R48]]], %[[R34]] : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+// LOWER-NEXT: %[[R52:[^ ,:]+]] = pto.constant 192 : index
+// LOWER-NEXT: %[[R53:[^ ,:]+]] = pto.addi %[[R11]], %[[R52]] : index
+// LOWER-NEXT: pto.vsts %[[R23]], %[[R8]][%[[R53]]], %[[R35]] : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+// LOWER-NEXT: return

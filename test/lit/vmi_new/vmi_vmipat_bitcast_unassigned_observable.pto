@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Both paths must retain observable results, including width-changing and custom types.
+// Inputs deliberately omit layout so assignment must discover the relation.
+// RUN: pto-test-opt %s -vmi-layout-assignment -pto-validate-vmi-layout-ir -vmi-to-vpto -verify-each | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
+// RUN: pto-test-opt %s -vmi-layout-assignment -pto-validate-vmi-layout-ir -vmi-to-vpto -verify-each | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
+
+// CHECK-LABEL: func.func @equal(
+// CHECK: %[[EQUAL:.*]] = pto.vbitcast
+// CHECK: return %[[EQUAL]] : !pto.vreg<128xbf16>
+
+// CHECK-LABEL: func.func @narrow(
+// CHECK: %[[NARROW:.*]] = pto.vbitcast
+// CHECK: return %[[NARROW]] : !pto.vreg<256xi8>
+
+// CHECK-LABEL: func.func @wide(
+// CHECK: %[[WIDE:.*]] = pto.vbitcast
+// CHECK: return %[[WIDE]] : !pto.vreg<64xi32>
+
+// CHECK-LABEL: func.func @custom(
+// CHECK: %[[CUSTOM:.*]] = pto.vbitcast
+// CHECK: return %[[CUSTOM]] : !pto.vreg<256xi8>
+
+module {
+func.func @equal(%x: !pto.vmi.vreg<128xf16>) -> !pto.vmi.vreg<128xbf16> {
+ %r = "pto.vmi.bitcast"(%x) : (!pto.vmi.vreg<128xf16>) -> !pto.vmi.vreg<128xbf16>
+ return %r : !pto.vmi.vreg<128xbf16>
+}
+func.func @narrow(%x: !pto.vmi.vreg<128xf16>) -> !pto.vmi.vreg<256xi8> {
+ %r = "pto.vmi.bitcast"(%x) : (!pto.vmi.vreg<128xf16>) -> !pto.vmi.vreg<256xi8>
+ return %r : !pto.vmi.vreg<256xi8>
+}
+func.func @wide(%x: !pto.vmi.vreg<128xf16>) -> !pto.vmi.vreg<64xi32> {
+ %r = "pto.vmi.bitcast"(%x) : (!pto.vmi.vreg<128xf16>) -> !pto.vmi.vreg<64xi32>
+ return %r : !pto.vmi.vreg<64xi32>
+}
+func.func @custom(%x: !pto.vmi.vreg<128x!pto.hif8>) -> !pto.vmi.vreg<128xi8> {
+ %r = "pto.vmi.bitcast"(%x) : (!pto.vmi.vreg<128x!pto.hif8>) -> !pto.vmi.vreg<128xi8>
+ return %r : !pto.vmi.vreg<128xi8>
+}
+}

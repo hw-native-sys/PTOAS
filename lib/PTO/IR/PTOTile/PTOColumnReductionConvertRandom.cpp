@@ -355,6 +355,25 @@ llvm::LogicalResult mlir::pto::TRandomOp::verify() {
   return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
 
+// All f32 selectors are implemented by the shared SoftOps dispatch. Only
+// f16 zero-ULP selectors lack an implementation; reject those before template
+// expansion. This boundary is shared by tdiv, tdivs, and tcolexpanddiv.
+static LogicalResult
+verifyA5TileDivPrecision(Operation *op, Type elem,
+                         mlir::pto::DivPrecision precision) {
+  if (elem.isF16()) {
+    if (precision == mlir::pto::DivPrecision::Precision0UlpFtzTrue ||
+        precision == mlir::pto::DivPrecision::Precision0UlpFtzFalse) {
+      return op->emitOpError()
+             << mlir::pto::getDivAlgoToken(precision)
+             << " is f32-only for A5 tile division; f16 supports "
+                "precision_1ulp_ftz_false, diff_compensation, high_precision, "
+                "or a native selector";
+    }
+  }
+  return success();
+}
+
 LogicalResult mlir::pto::TDivOp::verify() {
   auto verifyA2A3 = [this]() -> LogicalResult {
     FailureOr<Type> elemOr = verifyMatchingRowMajorBinaryTileOpCommon(
@@ -380,7 +399,8 @@ LogicalResult mlir::pto::TDivOp::verify() {
     if (!(elem0.isF16() || elem0.isF32() || elem0.isInteger(16) || elem0.isInteger(32))) {
       return emitOpError("expects A5 tdiv element type to be i32/i16/f16/f32");
     }
-    return success();
+    return verifyA5TileDivPrecision(getOperation(), elem0,
+                                    getPrecisionType());
   };
   return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }

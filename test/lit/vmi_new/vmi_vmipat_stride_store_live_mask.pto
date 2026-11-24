@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Independent graph and physical-fragment coverage for the stride-store
+// physical-mask forwarding and the unsigned block-stride field.  This checker
+// rebuilds the graphs from the Python pattern source and verifies the
+// resulting physical fragments with the real ODS verifier, so it does not
+// depend on the compiled catalog and can run before the parent rebuild.
+//
+// Within each carrier, the oracle zero-extends the raw i16 block_stride field.
+// It models stride 0 with the audited CA-model write order (not a public
+// overlap guarantee). Cross-part pointer advancement instead sign-extends i16
+// into the element offset type (index/i32/i64), matching native lowering.
+//
+// The focused generated assignment -> lowering check lives in
+// vmi_vmipat_stride_store_live_mask_lowering.pto. The domain check below
+// covers every registered pointer signature through
+// default lowering and rejects identity memrefs and non-identity subviews.
+//
+// RUN: %python %S/Inputs/check_vmipat_stride_store_live_mask.py pto-test-opt | FileCheck %s --check-prefix=GRAPH
+// RUN: %python %S/Inputs/check_vmipat_stride_store_domain.py pto-test-opt | FileCheck %s --check-prefix=DOMAIN
+// DOMAIN: STRIDE_STORE_DOMAIN signatures=525 ports=525ptr+0memref unassigned_selection=PASS
+// DOMAIN: STRIDE_STORE_DOMAIN identity_memrefs_rejected=483
+// DOMAIN: STRIDE_STORE_DOMAIN nonidentity_subview=rejected
+// DOMAIN: STRIDE_STORE_DOMAIN default=PASS physical_stores=615
+// GRAPH: STRIDE_STORE_LIVE_MASK rules=525 matrix=63 cases=5250 partial_rules=396 negative=1980 overlapping=525 physical=525 verifier=pass
+
+module {}

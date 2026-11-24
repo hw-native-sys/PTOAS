@@ -1,0 +1,520 @@
+{
+ "meta": {
+  "title": "G3 (d) flattening measurement: table size, generation/compile cost, dynamic-branch disposal",
+  "authority_worktree": "/home/mouliangyu/projects/github.com/mouliangyu/PTOAS-5/.work/upstream-port/workspaces/port-upgrade-recon",
+  "branch": "feature/vmi-layout-solver-cost-rework",
+  "head": "3107d2afabbc0d259bd47840dc4402255e86e694",
+  "head_note": "task named 4167e7bf9; the worktree advanced during this read-only session (a5b9a978e drop-8-fields, ed613761c G0-G2 resync, 3107d2afa G6 record). The trace inputs were re-verified unchanged after the resync (emission-inventory.json md5 b6b164c6bd797e8b9ab671c25192952a).",
+  "read_only": true,
+  "toolchain": {
+   "llvm_tblgen": "LLVM 19.1.7 (build-shared)",
+   "clang": "clang version 19.1.7 (git@github.com:vpto-dev/llvm-project.git fa2fd1f75d742fec91ecf40d98c9c7961647ec42)",
+   "pto_tblgen": "/home/mouliangyu/projects/github.com/mouliangyu/PTOAS-5/.work/upstream-port/workspaces/port-upgrade-recon/.work/build-recon/tools/pto-tblgen/pto-tblgen (LLVM 19.1.7)",
+   "machine_nproc": 64,
+   "os": "Linux-6.8.0-87-generic-x86_64-with-glibc2.39"
+  },
+  "inputs": [
+   "tools/vmi-rulegen/data/process/emission-inventory.json ([VMI-RE] trace) md5 b6b164c6bd797e8b9ab671c25192952a",
+   "tools/vmi-rulegen/data/process/evidence-classification.json (G1 branch disposition) md5 9e84508de9077d95e2ea35c4de9918ab",
+   "docs/designs/rulebase-td-skeleton/emission-inventory.json (executable counts)",
+   "build-recon/lib/PTO/Transforms/vmi-rule-tables/{VMIRuleTable,VMIRuleMemTable}.gen.inc (baseline products)"
+  ]
+ },
+ "record_counts": {
+  "universe": {
+   "cast": 122,
+   "memory": 69,
+   "total": 191,
+   "cast_td_defs": 127,
+   "noPlanCast": [
+    "R_XF_8_16_LS2_C_ANY",
+    "R_XF_8_16_D2_D4",
+    "R_FPI_WIDEN_FACTOR",
+    "R_FPI_NARROW_4X",
+    "R_SWC_IDENTITY"
+   ]
+  },
+  "cast": {
+   "traced_rules": 51,
+   "observed_flat_records": 482,
+   "observed_paths": 109,
+   "traced_flat": {
+    "max": 56,
+    "mean": 9.451,
+    "median": 6,
+    "p90": 19
+   },
+   "by_control_flow": {
+    "conditional": {
+     "flat_sum": 262,
+     "max": 56,
+     "mean": 10.92,
+     "rules": 24
+    },
+    "loop": {
+     "flat_sum": 165,
+     "max": 38,
+     "mean": 9.71,
+     "rules": 17
+    },
+    "straight-line": {
+     "flat_sum": 55,
+     "max": 14,
+     "mean": 5.5,
+     "rules": 10
+    }
+   },
+   "extrapolation": {
+    "method": "sum observed flat records of the 51 traced rules + for each untraced rule the control-flow-matched statistic of traced rules (loop/conditional/straight-line); step counts already include part/chunk loop expansion",
+    "central_mean": 1130.4,
+    "median": 902.5,
+    "p90": 1621,
+    "upper_max": 3114,
+    "declared_emit_crosscheck_total": 615.3,
+    "declared_emit_crosscheck_note": "only 14 of 71 untraced cast rules declare an emit list; mean expansion ratio 5.554 (declared emit is known under-specified, so this is a floor)"
+   }
+  },
+  "memory": {
+   "boundary_flat_records": 69,
+   "traced": 56,
+   "note": "every VMIMemoryRule trace is a single call/<procedure> boundary step; the procedure body is the escape and is not flattened",
+   "untraced": [
+    "R_LOAD_D4",
+    "R_LOAD_DENSE_FALLBACK",
+    "R_LOAD_LS2",
+    "R_LOAD_LS4",
+    "R_MLOAD_C",
+    "R_PACK_S",
+    "R_REDUCEADDF_S",
+    "R_REDUCEADDI_S",
+    "R_REDUCEMAXF_S",
+    "R_REDUCEMAXI_S",
+    "R_REDUCEMINF_S",
+    "R_REDUCEMINI_S",
+    "R_UNPACK_S"
+   ]
+  },
+  "total_flat_records": {
+   "central_mean": 1199.4,
+   "median": 971.5,
+   "p90": 1690,
+   "upper_max": 3183
+  },
+  "completeness_caveat": {
+   "trace_coverage": "51/122 cast rules reachable by the shadow trace; 109 observed paths total; memory trace is 1 boundary call per rule",
+   "element_count_domain": [
+    0,
+    2,
+    4,
+    8,
+    64,
+    128,
+    256
+   ],
+   "note": "the central figure is a floor for the observed bindings only. A generation-time complete expansion must enumerate every binding; per-rule binding spaces reach elementCount=256, so a complete flat table is plausibly 10^4-10^5 records (the 10k/50k stress points), not the 1.2k observed floor."
+  }
+ },
+ "extrapolation": {
+  "unit": "N = number of flat step records",
+  "formulas": {
+   "tblgen_ms(N)": "0.410 + 3.7876 * (N/1000)",
+   "tblgen_record_dump_bytes(N)": "432.0 + 190125.0 * (N/1000)",
+   "compile_ms(N)": "29.305 + 17.2817 * (N/1000)",
+   "generated_inc_bytes(N)": "0.0 + 54000.0 * (N/1000)",
+   "object_bytes(N)": "1568.0 + 145500.0 * (N/1000)"
+  },
+  "per_1000_records": {
+   "tblgen_ms": 3.788,
+   "tblgen_record_dump_kb": 185.7,
+   "compile_ms": 17.282,
+   "generated_inc_kb": 52.7,
+   "object_kb": 142.1
+  },
+  "fit_points": [
+   1200,
+   3200,
+   10000,
+   50000
+  ]
+ },
+ "tablegen_cost": {
+  "baseline_real": {
+   "pto_tblgen_cast_ms": 4.145,
+   "pto_tblgen_mem_ms": 2.916,
+   "pto_tblgen_cast_bytes": 13852,
+   "pto_tblgen_mem_bytes": 5849,
+   "llvm_tblgen_real_cast_ms": 5.284,
+   "llvm_tblgen_real_cast_dump_bytes": 141037,
+   "compile_real_table_ms": 36.459,
+   "compile_real_table_src_bytes": 19701,
+   "compile_real_table_obj_bytes": 37480,
+   "compile_real_table_rows": 191
+  },
+  "synthetic": [
+   {
+    "records": 1200,
+    "llvm_tblgen_ms": 6.288,
+    "record_dump_bytes": 228582,
+    "td_bytes": 15520
+   },
+   {
+    "records": 3200,
+    "llvm_tblgen_ms": 12.637,
+    "record_dump_bytes": 608832,
+    "td_bytes": 40770
+   },
+   {
+    "records": 10000,
+    "llvm_tblgen_ms": 36.535,
+    "record_dump_bytes": 1901682,
+    "td_bytes": 126620
+   },
+   {
+    "records": 50000,
+    "llvm_tblgen_ms": 190.099,
+    "record_dump_bytes": 9506682,
+    "td_bytes": 631620
+   }
+  ]
+ },
+ "compile_cost": {
+  "flags": "-std=c++17 -O2, clang 19.1.7, single TU",
+  "baseline_real": {
+   "rows": 191,
+   "src_bytes": 19701,
+   "compile_ms": 36.459,
+   "object_bytes": 37480
+  },
+  "synthetic": [
+   {
+    "records": 1200,
+    "inc_bytes": 64800,
+    "object_bytes": 176168,
+    "compile_ms": 49.907,
+    "reps": 5
+   },
+   {
+    "records": 3200,
+    "inc_bytes": 172800,
+    "object_bytes": 467168,
+    "compile_ms": 86.0,
+    "reps": 5
+   },
+   {
+    "records": 10000,
+    "inc_bytes": 540000,
+    "object_bytes": 1456568,
+    "compile_ms": 200.658,
+    "reps": 5
+   },
+   {
+    "records": 50000,
+    "inc_bytes": 2700000,
+    "object_bytes": 7276568,
+    "compile_ms": 893.599,
+    "reps": 3
+   }
+  ]
+ },
+ "full_table_projection": {
+  "central_observed_bindings": {
+   "records": 1199,
+   "tblgen_ms": 4.951,
+   "tblgen_record_dump_kb": 223.0,
+   "compile_ms": 50.026,
+   "inc_kb": 63.2,
+   "object_kb": 171.9
+  },
+  "upper_observed_bindings": {
+   "records": 3183,
+   "tblgen_ms": 12.466,
+   "tblgen_record_dump_kb": 591.4,
+   "compile_ms": 84.313,
+   "inc_kb": 167.9,
+   "object_kb": 453.8
+  },
+  "stress_10000": {
+   "records": 10000,
+   "tblgen_ms": 38.286,
+   "tblgen_record_dump_kb": 1857.1,
+   "compile_ms": 202.122,
+   "inc_kb": 527.3,
+   "object_kb": 1422.4
+  },
+  "stress_50000": {
+   "records": 50000,
+   "tblgen_ms": 189.788,
+   "tblgen_record_dump_kb": 9283.9,
+   "compile_ms": 893.392,
+   "inc_kb": 2636.7,
+   "object_kb": 7106.0
+  }
+ },
+ "dynamic_branches": {
+  "total": 488,
+  "if": 383,
+  "for": 105,
+  "by_condition_class": {
+   "count_guard": 52,
+   "dynamic_loop": 93,
+   "error_guard": 225,
+   "layout_dispatch": 6,
+   "shape_dispatch": 22,
+   "static_unroll": 12,
+   "validation_guard": 60,
+   "variant_flag": 18
+  },
+  "by_disposal": {
+   "escape": 99,
+   "guard": 337,
+   "static_expand": 34,
+   "variant_split": 18
+  },
+  "by_disposal_and_g1": {
+   "escape|detail": 6,
+   "escape|gap": 92,
+   "escape|requirement": 1,
+   "guard|detail": 35,
+   "guard|gap": 51,
+   "guard|requirement": 251,
+   "static_expand|detail": 5,
+   "static_expand|gap": 14,
+   "static_expand|requirement": 15,
+   "variant_split|requirement": 18
+  },
+  "by_g1_classification": {
+   "detail": 46,
+   "gap": 157,
+   "requirement": 285
+  },
+  "handlers": {
+   "cast|conditional": 12,
+   "cast|loop": 12,
+   "cast|straight-line": 4,
+   "memory|unknown": 57
+  },
+  "rule_level_by_disposal": {
+   "escape": 60,
+   "guard": 89,
+   "no_branches": 98,
+   "static_expand": 30,
+   "variant_split": 18
+  },
+  "list_summary": {
+   "variant_split_count": 18,
+   "variant_split": [
+    {
+     "rule": "R_TF_16_8_D4_D2",
+     "kind": "if",
+     "cond": "bindings.resultBits > 0 && bindings.resultBits * 2 == bindings.sourceBits"
+    },
+    {
+     "rule": "R_TF_32_16_D4_D2",
+     "kind": "if",
+     "cond": "bindings.resultBits > 0 && bindings.resultBits * 2 == bindings.sourceBits"
+    },
+    {
+     "rule": "R_TF_32_8_D2_LS2",
+     "kind": "if",
+     "cond": "bindings.resultBits > 0 && bindings.resultBits * 2 == bindings.sourceBits"
+    },
+    {
+     "rule": "R_TF_32_8_D4_C",
+     "kind": "if",
+     "cond": "bindings.resultBits > 0 && bindings.resultBits * 2 == bindings.sourceBits"
+    },
+    {
+     "rule": "R_TF_BF16X2_F4_D2_LS2",
+     "kind": "if",
+     "cond": "bindings.resultBits > 0 && bindings.resultBits * 2 == bindings.sourceBits"
+    },
+    {
+     "rule": "R_TF_BF16X2_F4_D4_C",
+     "kind": "if",
+     "cond": "bindings.resultBits > 0 && bindings.resultBits * 2 == bindings.sourceBits"
+    },
+    {
+     "rule": "R_TF_BF16_F32_CC",
+     "kind": "if",
+     "cond": "bindings.fastmathZNoSat"
+    },
+    {
+     "rule": "R_TF_BF16_F32_D2LS2_D2LS2",
+     "kind": "if",
+     "cond": "bindings.fastmathZNoSat"
+    },
+    {
+     "rule": "R_TF_BF16_F32_D2LS4_D2LS4",
+     "kind": "if",
+     "cond": "bindings.fastmathZNoSat"
+    },
+    {
+     "rule": "R_TF_BF16_F32_D2_D2",
+     "kind": "if",
+     "cond": "bindings.fastmathZNoSat"
+    },
+    {
+     "rule": "R_TF_BF16_F32_D4LS2_D4LS2",
+     "kind": "if",
+     "cond": "bindings.fastmathZNoSat"
+    },
+    {
+     "rule": "R_TF_BF16_F32_D4LS4_D4LS4",
+     "kind": "if",
+     "cond": "bindings.fastmathZNoSat"
+    },
+    {
+     "rule": "R_TF_BF16_F32_D4_D4",
+     "kind": "if",
+     "cond": "bindings.fastmathZNoSat"
+    },
+    {
+     "rule": "R_TF_BF16_F32_LS2_LS2",
+     "kind": "if",
+     "cond": "bindings.fastmathZNoSat"
+    },
+    {
+     "rule": "R_TF_BF16_F32_LS4_LS4",
+     "kind": "if",
+     "cond": "bindings.fastmathZNoSat"
+    },
+    {
+     "rule": "R_TI_16_8_GS",
+     "kind": "if",
+     "cond": "sourceBits == 16 && resultBits == 8 && satNosat"
+    },
+    {
+     "rule": "R_TI_32_16_GS",
+     "kind": "if",
+     "cond": "sourceBits == 16 && resultBits == 8 && satNosat"
+    },
+    {
+     "rule": "R_TI_32_8_GS",
+     "kind": "if",
+     "cond": "sourceBits == 16 && resultBits == 8 && satNosat"
+    }
+   ],
+   "escape_rule_count": 60,
+   "escape_by_rule": {
+    "R_TF_16_8_D4_D2": 4,
+    "R_TF_32_16_D4_D2": 4,
+    "R_TF_32_8_D2_LS2": 4,
+    "R_TF_32_8_D4_C": 4,
+    "R_TF_BF16X2_F4_D2_LS2": 4,
+    "R_TF_BF16X2_F4_D4_C": 4,
+    "R_XF_BF16_F32_CC": 3,
+    "R_XF_BF16_F32_D2LS2_D2LS2": 3,
+    "R_XF_BF16_F32_D2LS4_D2LS4": 3,
+    "R_XF_BF16_F32_D2_D2": 3,
+    "R_XF_BF16_F32_D4LS2_D4LS2": 3,
+    "R_XF_BF16_F32_D4LS4_D4LS4": 3,
+    "R_XF_BF16_F32_D4_D4": 3,
+    "R_XF_BF16_F32_GS": 3,
+    "R_XF_BF16_F32_LS2_LS2": 3,
+    "R_XF_BF16_F32_LS4_LS4": 3,
+    "R_TF_32_16_D4_C": 2,
+    "R_BC_EQWIDTH": 1,
+    "R_BC_WIDENING_C": 1,
+    "R_FPI_SAMEWIDTH": 1,
+    "R_FS_16_16_SAME": 1,
+    "R_FS_16_32_C_D2": 1,
+    "R_FS_16_32_D2_D4": 1,
+    "R_FS_16_8_D2_C": 1,
+    "R_FS_16_8_D4_D2": 1,
+    "R_FS_32_16_D2_C": 1,
+    "R_FS_32_16_D4_D2": 1,
+    "R_FS_32_32_SAME": 1,
+    "R_FU_16_8_D2_C": 1,
+    "R_FU_16_8_D4_D2": 1,
+    "R_SF_32_32_SAME": 1,
+    "R_SF_8_16_C_D2": 1,
+    "R_SF_8_16_D2_D4": 1,
+    "R_SF_8_16_GS": 1,
+    "R_SF_8_16_LS2_C": 1,
+    "R_TF_16_16_CC": 1,
+    "R_TF_16_8_D2_C": 1,
+    "R_TF_32_16_CC": 1,
+    "R_TF_32_16_D2_C": 1,
+    "R_TF_BF16_F32_GS": 1,
+    "R_XF_16_16_C_C": 1,
+    "R_XF_16_32_CC": 1,
+    "R_XF_16_32_C_D2": 1,
+    "R_XF_16_32_D2_D4": 1,
+    "R_XF_8_16_C_D2": 1,
+    "R_XF_8_32_LS4_C": 1,
+    "R_XF_8_32_LS4_C_ANY": 1,
+    "R_XF_8_32_LS4_C_F4": 1,
+    "R_XI_16_32_C_D2": 1,
+    "R_XI_16_32_D2_D4": 1,
+    "R_XI_8_16_C_D2": 1,
+    "R_XI_8_16_D2_D4": 1,
+    "R_XI_8_32_C_D4": 1,
+    "R_XI_8_32_LS2_D2": 1,
+    "R_XU_16_32_C_D2": 1,
+    "R_XU_16_32_D2_D4": 1,
+    "R_XU_8_16_C_D2": 1,
+    "R_XU_8_16_D2_D4": 1,
+    "R_XU_8_32_C_D4": 1,
+    "R_XU_8_32_LS2_D2": 1
+   },
+   "static_expand_distinct_conditions": {
+    "StringRef part : {\"EVEN\", \"ODD\"}": 10,
+    "sourceIsPacked": 8,
+    "denseShape": 6,
+    "directCarrier": 3,
+    "wideCarrier": 3,
+    "identityPart": 2,
+    "size_t part = 0; part < 2; ++part": 1,
+    "int64_t partIndex = 0; partIndex < 2; ++partIndex": 1
+   },
+   "guard_distinct_conditions": {
+    "failed(value)": 75,
+    "failed(mask)": 53,
+    "sourceCount == 0 || sourceCount != resultCount": 16,
+    "failed(sourceMask)": 16,
+    "failed(resultMask)": 16,
+    "badArity": 16,
+    "failed(result)": 13,
+    "failed(partList)": 12,
+    "failed(zero)": 11,
+    "resultCount != expected": 10,
+    "resultsPerSource != 1 && resultsPerSource != 2": 10,
+    "resultCount == 0 || sourceCount != 2 * resultCount": 9,
+    "emitFailed": 9,
+    "failed(view)": 8,
+    "!alias": 8,
+    "badStride": 6,
+    "!groupSlotLayouts || badArity || badRatio": 6,
+    "!legacyShape": 6,
+    "!pattern": 6,
+    "failed(carrier)": 4,
+    "!sourceType": 3,
+    "sourceCount != resultCount": 3,
+    "!sourceLayout || !sourceLayout.isGroupSlots()": 3,
+    "sourceCount == 0 || sourceCount != resultCount || !groupSlotLayouts": 3,
+    "invalidShape": 3,
+    "failed(lanes)": 3,
+    "failed(converted)": 3,
+    "sourceCount == 0 || sourceCount != bindings.resultTypes.size()": 3,
+    "sourceCount != 4 || resultCount == 0 || resultCount > 2": 1,
+    "failed(lanesPerPart)": 1,
+    "failed(results)": 1
+   }
+  }
+ },
+ "method": {
+  "scripts": {
+   "analyze_trace.py": "b8128a4079e3b14232f4b4a16c9a7859a187f806c3f4505583c4bbe0d4cd9a01",
+   "gen_flat.py": "8ac4d004449310a9f56976c96fdd1f2ab1892b6208b303c56b91a4761df412e2",
+   "measure.py": "c1c9fc6ba6533ce3da00bf80b0e86e0f5c3550fdc664612ba298a322affe85b1",
+   "baseline.cpp": "b32c7bbbd9fadfd3387501b8662ac3d5e7480f8881dcfc405b6abb00b3afc7fd",
+   "flat_TU.cpp": "d6557417033d8c0b455859076efb3f7c72e16b8af268302392e941b098cf7c2b"
+  },
+  "commands": {
+   "tblgen_baseline": "<pto-tblgen> -gen-vmi-rule-table -I <rules> <rules>/VMICastConvertRules.td -o /tmp/...",
+   "tblgen_synthetic": "<llvm-tblgen> -print-records /tmp/.../flat_N.td -o /tmp/.../flat_N.dump.txt",
+   "compile_baseline": "<clang++> -std=c++17 -O2 -I<build-recon/.../vmi-rule-tables> -c baseline.cpp -o baseline.o",
+   "compile_synthetic": "<clang++> -std=c++17 -O2 -DFLAT_INC=\"/tmp/.../flat_N.inc\" -c flat_TU.cpp -o flat_N.o"
+  }
+ }
+}

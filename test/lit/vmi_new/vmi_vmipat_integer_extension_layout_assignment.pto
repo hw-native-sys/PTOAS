@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-layout-assignment -verify-each | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-layout-assignment -pto-validate-vmi-layout-ir -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=LOWER
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=LOWER --implicit-check-not=[VMI-RE]
+
+module {
+  func.func @signed(%src: !pto.vmi.vreg<64xsi16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xsi32> {
+    %result = pto.vmi.extsi %src
+        : !pto.vmi.vreg<64xsi16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xsi32>
+    return %result : !pto.vmi.vreg<64xsi32>
+  }
+
+  func.func @unsigned(%src: !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>)
+      -> !pto.vmi.vreg<64xui16> {
+    %result = pto.vmi.extui %src
+        : !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
+        -> !pto.vmi.vreg<64xui16>
+    return %result : !pto.vmi.vreg<64xui16>
+  }
+}
+
+// ASSIGN-LABEL: func.func @signed(
+// ASSIGN-SAME: -> !pto.vmi.vreg<64xsi32, #pto.vmi.layout<deinterleaved = 2>>
+// ASSIGN: %[[EXT:[^ ]+]] = pto.vmi.extsi %arg0
+// ASSIGN-SAME: -> !pto.vmi.vreg<64xsi32, #pto.vmi.layout<deinterleaved = 2>>
+// ASSIGN-NEXT: return %[[EXT]]
+// LOWER-LABEL: func.func @signed(
+// LOWER-SAME: -> (!pto.vreg<64xsi32>, !pto.vreg<64xsi32>)
+// LOWER: %[[PRED:[^ ]+]] = pto.pset_b16 "PAT_ALL"
+// LOWER: %[[EVEN:[^ ]+]] = pto.vcvt %arg0, %[[PRED]] {part = "EVEN"}
+// LOWER: %[[ODD:[^ ]+]] = pto.vcvt %arg0, %[[PRED]] {part = "ODD"}
+// LOWER: return %[[EVEN]], %[[ODD]] : !pto.vreg<64xsi32>, !pto.vreg<64xsi32>
+// LOWER-NOT: pto.vmi.
+
+// ASSIGN-LABEL: func.func @unsigned(
+// ASSIGN-SAME: -> !pto.vmi.vreg<64xui16, #pto.vmi.layout<contiguous>>
+// ASSIGN: pto.vmi.extui %arg0
+// ASSIGN-SAME: -> !pto.vmi.vreg<64xui16, #pto.vmi.layout<contiguous>>
+// ASSIGN-NOT: pto.vmi.ensure_layout
+// LOWER-LABEL: func.func @unsigned(
+// LOWER: %[[MASK:.*]] = pto.pset_b8 "PAT_ALL"
+// LOWER: %[[VALUE:.*]] = pto.vcvt %arg0, %[[MASK]] {part = "EVEN"}
+// LOWER: return %[[VALUE]]
+// LOWER-NOT: pto.vmi.

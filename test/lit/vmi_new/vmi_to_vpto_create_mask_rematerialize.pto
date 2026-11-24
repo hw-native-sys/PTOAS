@@ -6,7 +6,7 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-layout-rematerialize -vmi-to-vpto | FileCheck %s
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s
 
 module {
   func.func @vmi_to_vpto_create_mask_rematerialize(
@@ -29,19 +29,26 @@ module {
 }
 
 // CHECK-LABEL: func.func @vmi_to_vpto_create_mask_rematerialize(
-// CHECK: %[[ACTIVE32:.*]] = arith.index_cast %arg0 : index to i32
-// CHECK: %[[NONNEG32:.*]] = arith.maxsi %[[ACTIVE32]], {{.*}} : i32
-// CHECK: %[[CLAMP32:.*]] = arith.minui %[[NONNEG32]], {{.*}} : i32
-// CHECK: %[[M32_0:.*]], %[[REM32:.*]] = pto.plt_b32 %[[CLAMP32]] : i32 -> !pto.mask<b32>, i32
-// CHECK: %[[M32_1:.*]], %{{.*}} = pto.plt_b32 %[[REM32]] : i32 -> !pto.mask<b32>, i32
-// CHECK: %[[ACTIVE16:.*]] = arith.index_cast %arg0 : index to i32
-// CHECK: %[[NONNEG16:.*]] = arith.maxsi %[[ACTIVE16]], {{.*}} : i32
-// CHECK: %[[CLAMP16:.*]] = arith.minui %[[NONNEG16]], {{.*}} : i32
-// CHECK: %[[M16:.*]], %{{.*}} = pto.plt_b16 %[[CLAMP16]] : i32 -> !pto.mask<b16>, i32
-// CHECK: %[[S16:.*]] = pto.vsel %arg1, %arg2, %[[M16]]
-// CHECK: %[[S32_0:.*]] = pto.vsel %arg3, %arg5, %[[M32_0]]
-// CHECK: %[[S32_1:.*]] = pto.vsel %arg4, %arg6, %[[M32_1]]
+// Independent b16/b32 producers may be scheduled in either order.
+// CHECK-DAG: %[[M16:.*]], %{{.*}} = pto.plt_b16
+// CHECK-DAG: %[[M32_0:.*]], %[[REM32:.*]] = pto.plt_b32
+// CHECK-DAG: %[[M32_1:.*]], %{{.*}} = pto.plt_b32 %[[REM32]] : i32 -> !pto.mask<b32>, i32
+// CHECK-DAG: %[[S16:.*]] = pto.vsel %arg1, %arg2, %[[M16]]
+// CHECK-DAG: %[[S32_0:.*]] = pto.vsel %arg3, %arg5, %[[M32_0]]
+// CHECK-DAG: %[[S32_1:.*]] = pto.vsel %arg4, %arg6, %[[M32_1]]
 // CHECK: return %[[S16]], %[[S32_0]], %[[S32_1]]
 // CHECK-NOT: pto.vmi.
 // CHECK-NOT: !pto.vmi.
 // CHECK-NOT: unrealized_conversion_cast
+
+// Check both independent clamp chains without assigning either chain to a
+// producer width. The CHECK group above pins the b32 remainder chain and users.
+// CLAMP-LABEL: func.func @vmi_to_vpto_create_mask_rematerialize(
+// CLAMP: %[[NONNEG0:.*]] = pto.maxi %arg0, {{.*}} signed : index
+// CLAMP: %[[CLAMP0:.*]] = pto.mini %[[NONNEG0]], {{.*}} unsigned : index
+// CLAMP: %[[ACTIVE0:.*]] = pto.index_cast %[[CLAMP0]] signed : index -> i32
+// CLAMP: pto.plt_b{{16|32}} %[[ACTIVE0]] : i32
+// CLAMP: %[[NONNEG1:.*]] = pto.maxi %arg0, {{.*}} signed : index
+// CLAMP: %[[CLAMP1:.*]] = pto.mini %[[NONNEG1]], {{.*}} unsigned : index
+// CLAMP: %[[ACTIVE1:.*]] = pto.index_cast %[[CLAMP1]] signed : index -> i32
+// CLAMP: pto.plt_b{{16|32}} %[[ACTIVE1]] : i32

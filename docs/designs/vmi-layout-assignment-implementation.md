@@ -1,5 +1,10 @@
 # VMI Layout Assignment Implementation Plan
 
+> 历史实现计划：下文 fold/rematerialize/sink 的方案不代表当前默认流水线。
+> 独立 `vmi-layout-fold` 已删除；往返 ensure 消除由 op folder 完成。
+> 当前 memory 优化候选由 VMIPAT 生成并交给 solver 平等选择，接线见
+> `vmi-introduction.md` 和 `tools/ptoas/ptoas_pipeline.cpp`。
+
 本文是 `vmi-layout-assignment` 和 `vmi-to-vpto` 的实现计划。它配套
 `vmi-layout-assignment-lowering-design.md`，并以
 `vmi-layout-lowering-cases.md` 为测试和验收来源。
@@ -2109,13 +2114,12 @@ runtime SIM:
   test/vpto/cases/vmi_new/widen-f16-to-f32-store-reduce
 ```
 
-Current checked-in lit coverage for the first `vmi-layout-fold`
-optimization is:
+Current coverage for VMIPAT store candidate selection and inverse ensure
+canonicalization is:
 
 ```text
-test/lit/vmi_new/vmi_layout_fold_store.pto
-test/lit/vmi_new/vmi_layout_fold_masked_store.pto
-test/lit/vmi_new/vmi_layout_fold_deint4.pto
+test/lit/vmi_new/vmi_layout_assignment_store_candidate.pto
+test/lit/vmi_new/vmi_ensure_layout_canonicalize.pto
 ```
 
 Current checked-in lit coverage for the first `vmi-layout-rematerialize`

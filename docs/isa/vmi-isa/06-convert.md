@@ -18,7 +18,8 @@
   dispatches to one of seven kinds:
 
   1. **FpWiden** — `fp → fp`, `|dst| > |src|` (e.g. `f16 → f32`,
-     `bf16 → f32`, `fp8_e4m3 → f16`, `f4x2 → bf16x2`).
+     `bf16 → f32`, `fp8_e4m3 → f32`, `f4x2 → bf16x2`). An 8-bit source
+     widens to `f16`/`bf16` through an f32 intermediate.
 
   2. **FpNarrow** — `fp → fp`, `|dst| < |src|` (e.g. `f32 → f16`,
      `f32 → bf16`, `f32 → fp8_e4m3`, `bf16x2 → f4x2`). Same-width `fp → fp`
@@ -31,8 +32,8 @@
   4. **FpToUi** — `fp → unsigned int`. Supported pairs follow the contract
      table `lookupVMIFpToUIContract`: currently `f16→u8`.
 
-  5. **SiToFp** — `signed int → fp`. The currently supported pairs are
-     `si32 → f32` and `si8 → f16` (see the conversion contract matrix below).
+  5. **SiToFp** — `signed int → fp`. The supported pairs are `si8→f16`
+     and `si32→f32` (see the conversion contract matrix below).
 
   6. **IntWiden** — `int → int`, `|dst| > |src|`.
 
@@ -68,7 +69,9 @@
   `{si32, si16, si8, i32, i16, i8, ui32, ui16, ui8}`. The explicitly signed
   `si*` types are required when an integer is converted to floating point
   (`SiToFp`). Signless `i*` and unsigned `ui*` types cannot be used as
-  `SiToFp` sources. Packed carrier types
+  `SiToFp` sources. Integer widening also requires an explicitly signed or
+  unsigned source: `i8` and `i16` do not specify whether widening should
+  sign-extend or zero-extend. Packed carrier types
   `{!pto.bf16x2, !pto.f4E1M2x2, !pto.f4E2M1x2}` are valid only for the
   bf16x2↔f4x2 fp-to-fp pair (see contract `lookupVMIFpToFpContract`).
   `bf16x2` is **conversion-only** — it may not appear as a compute element
@@ -88,9 +91,9 @@
 | FpToSi | `f32→si32`, `f32→si16`, `f16→si16`, `f16→si8`, `bf16→si32` | optional: `R`/`A`/`F`/`C`/`Z` | required: `SAT`/`NOSAT` |
 | FpToSi | `f16→si32` | optional: `R`/`A`/`F`/`C`/`Z` | forbidden |
 | FpToUi | `f16→ui8`  | optional: `R`/`A`/`F`/`C`/`Z` | required: `SAT`/`NOSAT` |
-| SiToFp | `si32→f32`, `si8→f16`  | forbidden | forbidden |
-| IntWiden | any `si8/si16/si32`, `ui8/ui16/ui32`, pair with a wider destination (e.g. `ui8→ui16`, `si16→si32`,); same-width is rejected | forbidden | forbidden |
-| IntNarrow | any `si8/si16/si32`, `ui8/ui16/ui32`, pair with a narrower destination (e.g. `ui32→ui8`, `si32→si16`) | forbidden | required: `SAT`/`NOSAT`; `si32→si8` accepts only `NOSAT` |
+| SiToFp | `si8→f16`, `si32→f32` | forbidden | forbidden |
+| IntWiden | any wider integer destination from explicitly signed or unsigned `si8/ui8/si16/ui16` source; signless `i8/i16` sources are rejected | forbidden | forbidden |
+| IntNarrow | any different-width pair from `si8/ui8/i8`, `si16/ui16/i16`, `si32/ui32/i32` with a narrower destination | forbidden | required: `SAT`/`NOSAT`; `si32→si8` accepts only `NOSAT` |
 
 
 - **lowering to `pto.mi`:**

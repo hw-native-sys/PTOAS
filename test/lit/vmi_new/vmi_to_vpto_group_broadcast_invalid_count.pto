@@ -1,0 +1,24 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software; you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// N=32 is outside the finite VMI element-count domain, so layout lowering must
+// not interpret it as a supported partial physical result shape.
+
+// RUN: not pto-test-opt %s -verify-diagnostics
+
+module {
+  func.func @group_broadcast_invalid_count(
+      %source: !pto.vmi.vreg<4xf32, #pto.vmi.layout<num_groups = 4, slots = 8>>)
+      -> !pto.vmi.vreg<32xf32, #pto.vmi.layout<contiguous>> {
+    // expected-error@+1 {{expected element count to be one of 1, 2, 4, 8, 64, 128, 256}}
+    %broadcast = pto.vmi.vbrc %source {group = 4 : i64}
+        : !pto.vmi.vreg<4xf32, #pto.vmi.layout<num_groups = 4, slots = 8>>
+        -> !pto.vmi.vreg<32xf32, #pto.vmi.layout<contiguous>>
+    return %broadcast : !pto.vmi.vreg<32xf32, #pto.vmi.layout<contiguous>>
+  }
+}

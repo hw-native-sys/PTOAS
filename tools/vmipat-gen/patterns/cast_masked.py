@@ -1,0 +1,547 @@
+# Copyright (c) 2026 Huawei Technologies Co., Ltd.
+# This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+# CANN Open Software License Agreement Version 2.0 (the "License").
+# Please refer to the License for details. You may not use this file except in compliance with the License.
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+# See LICENSE in the root of the software repository for the full text of the License.
+
+"""Predicated casts: source predicates follow the authored data flow.
+
+Direct widening is part-major. Same-layout BF16 widening interleaves data and
+predicate together and returns source-major halves. Keep these recipes separate.
+"""
+
+from arity_contract import physical_parts_vreg
+from type_expansion import STORAGE_BITS, physical_type
+from vmipat_framework import AttrLiteral, Mask, ODSOps
+
+COUNTS = (1, 2, 4, 8, 64, 128, 256)
+FP8 = ("f8E4M3", "f8E4M3FN", "f8E4M3FNUZ", "f8E4M3B11FNUZ",
+       "f8E5M2", "f8E5M2FNUZ")
+C = "contiguous"
+D2 = "deinterleaved = 2"
+D4 = "deinterleaved = 4"
+
+
+def _slug(text):
+    return text.replace("!pto.", "").replace(" = ", "_").replace(", ", "_")
+
+
+def _register_direct(pattern, VReg, N, pto, source, target,
+                     source_layout, result_layout, counts, parts):
+    bits = STORAGE_BITS[source]
+    mask_type = f"!pto.mask<b{bits}>"
+    converted = "bf16" if target == "!pto.bf16x2" else target
+
+    @pattern("pto.vmi.extf", N=counts,
+             name=f"masked_extf_{_slug(source)}_{_slug(source_layout)}_to_{_slug(result_layout)}")
+    def masked_widen(src: VReg[N, source, source_layout],
+                     pred: Mask[N, f"b{bits}", source_layout]
+                     ) -> VReg[N, target, result_layout]:
+        masks = tuple(pto.pbitcast(mask, result=mask_type, role="view")
+                      if mask.type != mask_type else mask for mask in pred)
+        results = []
+        for part in parts:
+            for value, mask in zip(src, masks):
+                result = pto.vcvt(value, mask, part=part,
+                                  result=physical_type(converted), role="compute")
+                if converted != target:
+                    result = pto.vbitcast(result, result=physical_type(target),
+                                          role="view")
+                results.append(result)
+        return tuple(results)
+
+
+def _register_pair(pattern, VReg, N, pto, layout, count):
+    source_arity = len(physical_parts_vreg(count, "bf16", layout, STORAGE_BITS))
+    result_arity = len(physical_parts_vreg(count, "f32", layout, STORAGE_BITS))
+    halves = result_arity // source_arity
+    if halves not in (1, 2) or result_arity % source_arity:
+        raise ValueError("BF16 predicate interleave requires one or two halves")
+
+    @pattern("pto.vmi.extf", N=(count,),
+             name=f"masked_extf_bf16_pair_{_slug(layout)}")
+    def masked_bf16_pair(src: VReg[N, "bf16", layout],
+                         pred: Mask[N, "b16", layout]
+                         ) -> VReg[N, "f32", layout]:
+        full = pto.pset_b16(pattern="PAT_ALL", result="!pto.mask<b16>",
+                            role="predicateSetup")
+        scalar = ODSOps(pto.graph, pto.schemas, "arith").constant(
+            value=AttrLiteral("0.0 : bf16"), result="bf16",
+                              role="scalar")
+        zero = pto.vdup(scalar, full, result=physical_type("bf16"), role="semantic")
+        interleaved = [pto.vintlv(zero, value, low=value.type, high=value.type,
+                                  role="rearrange") for value in src]
+        paired_masks = []
+        for mask in pred:
+            if mask.type != "!pto.mask<b16>":
+                mask = pto.pbitcast(mask, result="!pto.mask<b16>", role="view")
+            false = pto.pset_b16(pattern="PAT_ALLF", result="!pto.mask<b16>",
+                                 role="predicateSetup")
+            paired_masks.append(pto.pintlv_b16(
+                false, mask, low="!pto.mask<b16>", high="!pto.mask<b16>",
+                role="interleave"))
+        results = []
+        for data_pair, mask_pair in zip(interleaved, paired_masks):
+            for data, predicate in tuple(zip(data_pair, mask_pair))[:halves]:
+                results.append(pto.vcvt(data, predicate, part="ODD",
+                                        result=physical_type("f32"), role="compute"))
+        return tuple(results)
+
+
+def _register_same_width_sitofp(pattern, VReg, N, pto, layout, counts):
+    # Mainline lowerSameWidth consumes each source's own predicate, without
+    # prefix clipping. Strided masked carriers are not executable there.
+    @pattern("pto.vmi.sitofp", N=counts,
+             name=f"masked_sitofp_si32_to_f32_{_slug(layout)}")
+    def masked_sitofp(src: VReg[N, "si32", layout],
+                      pred: Mask[N, "b32", layout]
+                      ) -> VReg[N, "f32", layout]:
+        return tuple(pto.vcvt(value, mask, rnd="R",
+                              result=physical_type("f32"), role="semantic")
+                     for value, mask in zip(src, pred))
+
+
+def _register_same_width_fptosi(pattern, VReg, N, pto, bits, layout, counts):
+    source = VReg[N, f"f{bits}", layout]
+    predicate = Mask[N, f"b{bits}", layout]
+    result = VReg[N, f"si{bits}", layout]
+    mask_type = f"!pto.mask<b{bits}>"
+    name = f"masked_fptosi_f{bits}_si{bits}_{_slug(layout)}"
+
+    def convert(src, pred, rounding, saturate):
+        masks = tuple(pto.pbitcast(mask, result=mask_type, role="view")
+                      if mask.type != mask_type else mask for mask in pred)
+        return tuple(pto.vcvt(value, mask, rnd=rounding, sat=saturate,
+                              result=physical_type(f"si{bits}"), role="semantic")
+                     for value, mask in zip(src, masks))
+
+    @pattern("pto.vmi.fptosi", N=counts, name=f"{name}_default",
+             attrs={"saturate": ("SAT", "NOSAT")})
+    def default(src: source, pred: predicate, saturate) -> result:
+        return convert(src, pred, "R", saturate)
+
+    @pattern("pto.vmi.fptosi", N=counts, name=name,
+             attrs={"rounding": ("R", "A", "F", "C", "Z"),
+                    "saturate": ("SAT", "NOSAT")})
+    def rounded(src: source, pred: predicate, rounding, saturate) -> result:
+        return convert(src, pred, rounding, saturate)
+
+
+def _register_widen_fptosi(pattern, VReg, N, pto, element, source_layout,
+                           result_layout, counts, parts):
+    source = VReg[N, element, source_layout]
+    predicate = Mask[N, "b16", source_layout]
+    result = VReg[N, "si32", result_layout]
+    name = f"masked_fptosi_{element}_si32_{_slug(source_layout)}_to_{_slug(result_layout)}"
+
+    def convert(src, pred, rounding, controls):
+        masks = tuple(pto.pbitcast(mask, result="!pto.mask<b16>", role="view")
+                      if mask.type != "!pto.mask<b16>" else mask for mask in pred)
+        return tuple(pto.vcvt(value, mask, rnd=rounding, part=part,
+                              result=physical_type("si32"), role="semantic", **controls)
+                     for part in parts for value, mask in zip(src, masks))
+
+    if element == "f16":
+        @pattern("pto.vmi.fptosi", N=counts, name=f"{name}_default")
+        def default(src: source, pred: predicate) -> result:
+            return convert(src, pred, "R", {})
+
+        @pattern("pto.vmi.fptosi", N=counts, name=name,
+                 attrs={"rounding": ("R", "A", "F", "C", "Z")})
+        def rounded(src: source, pred: predicate, rounding) -> result:
+            return convert(src, pred, rounding, {})
+    else:
+        @pattern("pto.vmi.fptosi", N=counts, name=f"{name}_default",
+                 attrs={"saturate": ("SAT", "NOSAT")})
+        def default_sat(src: source, pred: predicate, saturate) -> result:
+            return convert(src, pred, "R", {"sat": saturate})
+
+        @pattern("pto.vmi.fptosi", N=counts, name=name,
+                 attrs={"rounding": ("R", "A", "F", "C", "Z"),
+                        "saturate": ("SAT", "NOSAT")})
+        def rounded_sat(src: source, pred: predicate, rounding, saturate) -> result:
+            return convert(src, pred, rounding, {"sat": saturate})
+
+
+def _register_narrow_fptoint(pattern, VReg, N, pto, root, element, target,
+                             source_layout, result_layout, counts, merge):
+    bits = STORAGE_BITS[element]
+    result_bits = STORAGE_BITS[target]
+    source = VReg[N, element, source_layout]
+    predicate = Mask[N, f"b{bits}", source_layout]
+    result = VReg[N, target, result_layout]
+    name = f"masked_{root}_{element}_{target}_{_slug(source_layout)}_to_{_slug(result_layout)}"
+
+    def convert(src, pred, rounding, saturate):
+        mask_type = f"!pto.mask<b{bits}>"
+        masks = tuple(pto.pbitcast(mask, result=mask_type, role="view")
+                      if mask.type != mask_type else mask for mask in pred)
+        if not merge:
+            return tuple(pto.vcvt(value, mask, part="EVEN", rnd=rounding,
+                                  sat=saturate, result=physical_type(target),
+                                  role="semantic") for value, mask in zip(src, masks))
+        full = getattr(pto, f"pset_b{result_bits}")(
+            pattern="PAT_ALL", result=f"!pto.mask<b{result_bits}>", role="predicateSetup")
+        arity = len(src) // 2
+        results = []
+        for index in range(arity):
+            even = pto.vcvt(src[index], masks[index], part="EVEN", rnd=rounding,
+                            sat=saturate, result=physical_type(target), role="semantic")
+            odd = pto.vcvt(src[index + arity], masks[index + arity], part="ODD",
+                           rnd=rounding, sat=saturate,
+                           result=physical_type(target), role="semantic")
+            results.append(pto.vor(even, odd, full, result=physical_type(target),
+                                   role="merge"))
+        return tuple(results)
+
+    @pattern(f"pto.vmi.{root}", N=counts, name=f"{name}_default",
+             attrs={"saturate": ("SAT", "NOSAT")})
+    def default(src: source, pred: predicate, saturate) -> result:
+        return convert(src, pred, "R", saturate)
+
+    @pattern(f"pto.vmi.{root}", N=counts, name=name,
+             attrs={"rounding": ("R", "A", "F", "C", "Z"),
+                    "saturate": ("SAT", "NOSAT")})
+    def rounded(src: source, pred: predicate, rounding, saturate) -> result:
+        return convert(src, pred, rounding, saturate)
+
+
+def _register_integer_widen(pattern, VReg, N, pto, root, source, target,
+                             source_layout, result_layout, counts, parts,
+                             active_slots=None):
+    bits = STORAGE_BITS[source]
+    result_bits = STORAGE_BITS[target]
+    signedness = "si" if root == "extsi" else "ui"
+    source_type = physical_type(f"{signedness}{bits}")
+    result_type = physical_type(f"{signedness}{result_bits}")
+    mask_type = f"!pto.mask<b{bits}>"
+    name = f"masked_{root}_{source}_{target}_{_slug(source_layout)}_to_{_slug(result_layout)}"
+
+    @pattern(f"pto.vmi.{root}", N=counts, name=name)
+    def extend(src: VReg[N, source, source_layout],
+               pred: Mask[N, f"b{bits}", source_layout]
+               ) -> VReg[N, target, result_layout]:
+        masks = tuple(pto.pbitcast(mask, result=mask_type, role="view")
+                      if mask.type != mask_type else mask for mask in pred)
+        if active_slots is not None:
+            prefix = getattr(pto, f"pset_b{bits}")(
+                pattern=f"PAT_VL{active_slots}", result=mask_type, role="predicateSetup")
+            full = getattr(pto, f"pset_b{bits}")(
+                pattern="PAT_ALL", result=mask_type, role="predicateSetup")
+            masks = tuple(pto.pand(mask, prefix, full, result=mask_type,
+                                   role="predicateSetup") for mask in masks)
+        values = tuple(pto.vbitcast(value, result=source_type, role="view")
+                       if value.type != source_type else value for value in src)
+        results = []
+        for part in parts:
+            for value, mask in zip(values, masks):
+                converted = pto.vcvt(value, mask, part=part,
+                                      result=result_type, role="compute")
+                if result_type != physical_type(target):
+                    converted = pto.vbitcast(converted, result=physical_type(target),
+                                             role="view")
+                results.append(converted)
+        return tuple(results)
+
+
+def _register_integer_narrow(pattern, VReg, N, pto, source, target,
+                              source_layout, result_layout, counts, parts,
+                              saturation, active_slots=None, adjacent=False,
+                              unsigned_view=False):
+    bits = STORAGE_BITS[source]
+    result_bits = STORAGE_BITS[target]
+    conversion_source = physical_type(f"ui{bits}" if unsigned_view else source)
+    conversion_result = physical_type(f"ui{result_bits}" if unsigned_view else target)
+    mask_type = f"!pto.mask<b{bits}>"
+    name = f"masked_trunci_{source}_{target}_{_slug(source_layout)}_to_{_slug(result_layout)}"
+
+    @pattern("pto.vmi.trunci", N=counts, name=name,
+             attrs={"saturate": saturation})
+    def narrow(src: VReg[N, source, source_layout],
+               pred: Mask[N, f"b{bits}", source_layout], saturate
+               ) -> VReg[N, target, result_layout]:
+        masks = tuple(pto.pbitcast(mask, result=mask_type, role="view")
+                      if mask.type != mask_type else mask for mask in pred)
+        values = tuple(pto.vbitcast(value, result=conversion_source, role="view")
+                       if value.type != conversion_source else value for value in src)
+        if active_slots is not None:
+            prefix = getattr(pto, f"pset_b{bits}")(
+                pattern=f"PAT_VL{active_slots}", result=mask_type, role="predicateSetup")
+            full = getattr(pto, f"pset_b{bits}")(
+                pattern="PAT_ALL", result=mask_type, role="predicateSetup")
+            masks = tuple(pto.pand(mask, prefix, full, result=mask_type,
+                                   role="predicateSetup") for mask in masks)
+        merge_mask = None
+        if len(parts) > 1:
+            merge_mask = getattr(pto, f"pset_b{result_bits}")(
+                pattern="PAT_ALL", result=f"!pto.mask<b{result_bits}>", role="predicateSetup")
+        arity = len(values) // len(parts)
+        results = []
+        for index in range(arity):
+            partials = []
+            for offset, part in enumerate(parts):
+                source_index = index * len(parts) + offset if adjacent else offset * arity + index
+                partials.append(pto.vcvt(values[source_index], masks[source_index],
+                                         part=part, sat=saturate,
+                                         result=conversion_result, role="semantic"))
+            merged = partials[0]
+            for partial in partials[1:]:
+                merged = pto.vor(merged, partial, merge_mask,
+                                  result=conversion_result, role="merge")
+            results.append(merged)
+        if unsigned_view:
+            return tuple(pto.vbitcast(value, result=physical_type(target), role="view")
+                         for value in results)
+        return tuple(results)
+
+
+def _narrow_single(pto, src, pred, rounding, saturate):
+    return tuple(pto.vcvt(value, mask, part="EVEN", rnd=rounding,
+                          sat=saturate, result=physical_type("f16"),
+                          role="semantic") for value, mask in zip(src, pred))
+
+
+def _narrow_pairs(pto, src, pred, rounding, saturate):
+    # Channels are part-major: output j combines source j and source j+arity.
+    arity = len(src) // 2
+    full = pto.pset_b16(pattern="PAT_ALL", result="!pto.mask<b16>",
+                        role="predicateSetup")
+    results = []
+    for index in range(arity):
+        even = pto.vcvt(src[index], pred[index], part="EVEN", rnd=rounding,
+                        sat=saturate, result=physical_type("f16"), role="semantic")
+        odd = pto.vcvt(src[index + arity], pred[index + arity], part="ODD",
+                       rnd=rounding, sat=saturate,
+                       result=physical_type("f16"), role="semantic")
+        results.append(pto.vor(even, odd, full, result=physical_type("f16"),
+                               role="merge"))
+    return tuple(results)
+
+
+def _narrow_group(pto, src, pred, rounding, saturate, slots):
+    prefix = pto.pset_b32(pattern=f"PAT_VL{slots}", result="!pto.mask<b32>",
+                          role="predicateSetup")
+    full = pto.pset_b32(pattern="PAT_ALL", result="!pto.mask<b32>",
+                        role="predicateSetup")
+    masks = tuple(pto.pand(mask, prefix, full, result="!pto.mask<b32>",
+                           role="predicateSetup") for mask in pred)
+    return _narrow_single(pto, src, masks, rounding, saturate)
+
+
+def _register_narrow_f16(pattern, VReg, N, pto, source_layout,
+                         result_layout, counts, emit):
+    source = VReg[N, "f32", source_layout]
+    predicate = Mask[N, "b32", source_layout]
+    result = VReg[N, "f16", result_layout]
+    name = f"masked_truncf_f32_f16_{_slug(source_layout)}_to_{_slug(result_layout)}"
+
+    @pattern("pto.vmi.truncf", N=counts, name=f"{name}_default",
+             attrs={"saturate": ("SAT", "NOSAT")})
+    def default(src: source, pred: predicate, saturate) -> result:
+        return emit(pto, src, pred, "R", saturate)
+
+    @pattern("pto.vmi.truncf", N=counts, name=name,
+             attrs={"rounding": ("R", "A", "Z"),
+                    "saturate": ("SAT", "NOSAT")})
+    def rounded(src: source, pred: predicate, rounding, saturate) -> result:
+        return emit(pto, src, pred, rounding, saturate)
+
+
+def _register_narrow_group_f16(pattern, VReg, N, pto, groups, slots):
+    source_layout = f"num_groups = {groups}, slots = {slots}"
+    result_layout = source_layout if slots == 1 else f"{source_layout}, lane_stride = 2"
+
+    def emit(pto, src, pred, rounding, saturate):
+        return _narrow_group(pto, src, pred, rounding, saturate, slots)
+
+    _register_narrow_f16(pattern, VReg, N, pto, source_layout,
+                         result_layout, (groups,), emit)
+
+
+def register(pattern, VReg, N, pto):
+    # The mask granularity equals the logical source width; strided carriers
+    # are viewed at that width before conversion, exactly as in native lowering.
+    elements = (("f16", "f32"), ("bf16", "f32")) + tuple(
+        (element, "f32") for element in FP8 + ("!pto.hif8",)
+    ) + (("!pto.f4E1M2x2", "!pto.bf16x2"),
+         ("!pto.f4E2M1x2", "!pto.bf16x2"))
+    for source, target in elements:
+        bits = STORAGE_BITS[source]
+        stride = 32 // bits
+        first = "EVEN" if bits == 16 else "P0"
+        rows = [(f"{C}, lane_stride = {stride}", C, COUNTS, (first,))]
+        if bits == 16:
+            rows += [(C, D2, COUNTS[1:], ("EVEN", "ODD")),
+                     (D2, D4, COUNTS[2:], ("EVEN", "ODD"))]
+        else:
+            rows += [(C, D4, COUNTS[2:], ("P0", "P1", "P2", "P3")),
+                     (f"{C}, lane_stride = 2", D2, COUNTS[1:], ("P0", "P2"))]
+        if source in ("f16", "bf16") + FP8:
+            rows += [(f"{layout}, lane_stride = {stride}", layout, counts, (first,))
+                     for layout, counts in ((D2, COUNTS[1:]), (D4, COUNTS[2:]))]
+        for groups in (1, 2, 4, 8):
+            compact = f"num_groups = {groups}, slots = 1"
+            packet = f"num_groups = {groups}, slots = 8"
+            rows += [(compact, compact, (groups,), (first,)),
+                     (f"{packet}, lane_stride = {stride}", packet, (groups,), (first,))]
+        for source_layout, result_layout, counts, parts in rows:
+            _register_direct(pattern, VReg, N, pto, source, target,
+                             source_layout, result_layout, counts, parts)
+
+    for layout in (C, D2, D4):
+        for stride in (1, 2):
+            spelling = layout if stride == 1 else f"{layout}, lane_stride = 2"
+            for count in COUNTS:
+                _register_pair(pattern, VReg, N, pto, spelling, count)
+    for groups in (2, 4, 8):
+        _register_pair(pattern, VReg, N, pto,
+                       f"num_groups = {groups}, slots = 8", groups)
+
+    for layout in (C, D2, D4, "block_deinterleaved = 2",
+                   "block_deinterleaved = 4"):
+        _register_same_width_sitofp(pattern, VReg, N, pto, layout, COUNTS)
+    for groups in (1, 2, 4, 8):
+        for suffix in ("", ", slots = 1", ", slots = 8"):
+            _register_same_width_sitofp(
+                pattern, VReg, N, pto, f"num_groups = {groups}{suffix}", (groups,))
+
+    for layout in (C, D2, D4):
+        _register_narrow_f16(pattern, VReg, N, pto, layout,
+                             f"{layout}, lane_stride = 2", COUNTS, _narrow_single)
+    for source_layout, result_layout, counts in (
+            (D2, C, COUNTS[1:]), (D4, D2, COUNTS[2:])):
+        _register_narrow_f16(pattern, VReg, N, pto, source_layout,
+                             result_layout, counts, _narrow_pairs)
+    for groups in (1, 2, 4, 8):
+        for slots in (1, 8):
+            _register_narrow_group_f16(pattern, VReg, N, pto, groups, slots)
+
+    # Same-width conversions preserve each chunk and its authored predicate.
+    # Mask carriers can represent b16 at stride 2, but not b32 at stride 2.
+    for bits in (16, 32):
+        for layout in (C, D2, D4, "block_deinterleaved = 2",
+                       "block_deinterleaved = 4"):
+            _register_same_width_fptosi(pattern, VReg, N, pto, bits,
+                                        layout, COUNTS)
+        if bits == 16:
+            for layout in (C, D2, D4):
+                _register_same_width_fptosi(
+                    pattern, VReg, N, pto, bits,
+                    f"{layout}, lane_stride = 2", COUNTS)
+        for groups in (1, 2, 4, 8):
+            for suffix in ("", ", slots = 1", ", slots = 8"):
+                layout = f"num_groups = {groups}{suffix}"
+                _register_same_width_fptosi(pattern, VReg, N, pto, bits,
+                                            layout, (groups,))
+                if bits == 16:
+                    _register_same_width_fptosi(
+                        pattern, VReg, N, pto, bits,
+                        f"{layout}, lane_stride = 2", (groups,))
+
+    for element in ("f16", "bf16"):
+        for source_layout, result_layout, counts, parts in (
+                (f"{C}, lane_stride = 2", C, COUNTS, ("EVEN",)),
+                (C, D2, COUNTS[1:], ("EVEN", "ODD")),
+                (D2, D4, COUNTS[2:], ("EVEN", "ODD"))):
+            _register_widen_fptosi(pattern, VReg, N, pto, element,
+                                   source_layout, result_layout, counts, parts)
+        for groups in (1, 2, 4, 8):
+            compact = f"num_groups = {groups}, slots = 1"
+            packet = f"num_groups = {groups}, slots = 8"
+            _register_widen_fptosi(pattern, VReg, N, pto, element,
+                                   compact, compact, (groups,), ("EVEN",))
+            _register_widen_fptosi(pattern, VReg, N, pto, element,
+                                   f"{packet}, lane_stride = 2", packet,
+                                   (groups,), ("EVEN",))
+
+    for root, element, target in (("fptosi", "f32", "si16"),
+                                  ("fptosi", "f16", "si8"),
+                                  ("fptoui", "f16", "ui8"),
+                                  ("fptoui", "f16", "i8")):
+        for source_layout, result_layout, counts, merge in (
+                (C, f"{C}, lane_stride = 2", COUNTS, False),
+                (D2, C, COUNTS[1:], True),
+                (D4, D2, COUNTS[2:], True)):
+            _register_narrow_fptoint(pattern, VReg, N, pto, root, element, target,
+                                     source_layout, result_layout, counts, merge)
+        for groups in (1, 2, 4, 8):
+            compact = f"num_groups = {groups}, slots = 1"
+            packet = f"num_groups = {groups}, slots = 8"
+            _register_narrow_fptoint(pattern, VReg, N, pto, root, element, target,
+                                     compact, compact, (groups,), False)
+            _register_narrow_fptoint(pattern, VReg, N, pto, root, element, target,
+                                     packet, f"{packet}, lane_stride = 2",
+                                     (groups,), False)
+
+    for source_bits, result_bits in ((8, 16), (8, 32), (16, 32)):
+        ratio = result_bits // source_bits
+        first = "EVEN" if ratio == 2 else "P0"
+        rows = [(f"{C}, lane_stride = {ratio}", C, COUNTS, (first,))]
+        if ratio == 2:
+            rows += [(C, D2, COUNTS[1:], ("EVEN", "ODD")),
+                     (D2, D4, COUNTS[2:], ("EVEN", "ODD"))]
+        else:
+            rows += [(C, D4, COUNTS[2:], ("P0", "P1", "P2", "P3")),
+                     (f"{C}, lane_stride = 2", D2, COUNTS[1:], ("P0", "P2"))]
+        spellings = [("extsi", "si", "si")] + [
+            ("extui", src, dst) for src in ("ui", "i") for dst in ("ui", "i")]
+        for root, src_prefix, dst_prefix in spellings:
+            source, target = f"{src_prefix}{source_bits}", f"{dst_prefix}{result_bits}"
+            for source_layout, result_layout, counts, parts in rows:
+                _register_integer_widen(pattern, VReg, N, pto, root, source, target,
+                                         source_layout, result_layout, counts, parts)
+            for groups in (1, 2, 4, 8):
+                compact = f"num_groups = {groups}, slots = 1"
+                packet = f"num_groups = {groups}, slots = 8"
+                _register_integer_widen(pattern, VReg, N, pto, root, source, target,
+                                         compact, compact, (groups,), (first,), 1)
+                _register_integer_widen(
+                    pattern, VReg, N, pto, root, source, target,
+                    f"{packet}, lane_stride = {ratio}", packet, (groups,),
+                    (first,), 8 * ratio)
+
+    # Native signedness pairs and the signed NOSAT byte-view route are
+    # distinct contracts. Forwarding NOSAT routes cannot carry a mask.
+    for source_bits, result_bits in ((16, 8), (32, 8), (32, 16)):
+        ratio = source_bits // result_bits
+        parts = ("EVEN", "ODD") if ratio == 2 else ("P0", "P1", "P2", "P3")
+        spellings = [("si", "si", ("NOSAT",), True)] if result_bits == 8 else []
+        if result_bits == 8:
+            spellings += [(prefix, "ui", ("SAT", "NOSAT"), False)
+                          for prefix in ("si", "ui", "i")]
+        else:
+            spellings += [(src, dst, ("SAT", "NOSAT"), False)
+                          for src in ("si", "ui", "i") for dst in ("si", "ui", "i")]
+        for src_prefix, dst_prefix, saturation, alias in spellings:
+            source, target = f"{src_prefix}{source_bits}", f"{dst_prefix}{result_bits}"
+            rows = [(D2, C, COUNTS[1:], parts, False),
+                    (D4, D2, COUNTS[2:], parts, True)] if ratio == 2 else [
+                        (D4, C, COUNTS[2:], parts, False),
+                        (D2, f"{C}, lane_stride = 2", COUNTS[1:], ("P0", "P2"), False)]
+            for src_layout, dst_layout, counts, selectors, adjacent in rows:
+                _register_integer_narrow(
+                    pattern, VReg, N, pto, source, target, src_layout, dst_layout,
+                    counts, selectors, saturation, adjacent=adjacent, unsigned_view=alias)
+            if alias:
+                continue
+            _register_integer_narrow(pattern, VReg, N, pto, source, target,
+                                      C, f"{C}, lane_stride = {ratio}", COUNTS,
+                                      (parts[0],), ("SAT",))
+            group_saturation = ("SAT",) if source_bits == 16 else saturation
+            for groups in (1, 2, 4, 8):
+                compact = f"num_groups = {groups}, slots = 1"
+                packet = f"num_groups = {groups}, slots = 8"
+                _register_integer_narrow(pattern, VReg, N, pto, source, target,
+                                          compact, compact, (groups,), (parts[0],),
+                                          group_saturation, active_slots=1)
+                _register_integer_narrow(
+                    pattern, VReg, N, pto, source, target, packet,
+                    f"{packet}, lane_stride = {ratio}", (groups,), (parts[0],),
+                    group_saturation, active_slots=8)
+                if source_bits == 16:
+                    _register_integer_narrow(
+                        pattern, VReg, N, pto, source, target,
+                        f"{packet}, lane_stride = 2", f"{packet}, lane_stride = 4",
+                        (groups,), ("EVEN",), ("SAT",), active_slots=16)

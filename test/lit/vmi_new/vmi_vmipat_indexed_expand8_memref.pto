@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Runtime-mask expand requires a pointer source on the native path. This
+// original non-identity memref input must fail both assignment and lowering.
+// Static all-active memref reads have a separate contract and tests.
+// RUN: not pto-test-opt %s -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=SUBVIEW
+// RUN: not pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=SUBVIEW
+// SUBVIEW: error: VMI-UNSUPPORTED{{:}}
+// SUBVIEW: "pto.vmi.expand_load"
+// SUBVIEW-SAME: memref<64xf16, strided<[1], offset: 8>
+
+module {
+  func.func @expand_load_memref_subview_offset_f16_64(
+      %src: memref<512xf16, #pto.address_space<vec>>,
+      %offset: index,
+      %mask: !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous>>,
+      %passthru: !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>> {
+    %view = memref.subview %src[8] [64] [1]
+        : memref<512xf16, #pto.address_space<vec>>
+          to memref<64xf16, strided<[1], offset: 8>, #pto.address_space<vec>>
+    %0 = pto.vmi.expand_load %view[%offset], %mask, %passthru
+        : memref<64xf16, strided<[1], offset: 8>, #pto.address_space<vec>>, index,
+          !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+    return %0 : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+  }
+}

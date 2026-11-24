@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: not pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// Integer 6 denotes UB, but runtime-mask expand_load requires a pointer source
+// and one full 32-bit chunk. Native lowering rejects this short memref input.
+// CHECK: error: VMI-UN{{SUPPORTED}}:
+// CHECK: "pto.vmi.expand_load"
+module { func.func @probe(%p: memref<8192xi32, 6>, %i: index, %m: !pto.vmi.mask<4xb32>, %v: !pto.vmi.vreg<4xi32>) -> !pto.vmi.vreg<4xi32> {
+ %r = pto.vmi.expand_load %p[%i], %m, %v : memref<8192xi32, 6>, index, !pto.vmi.mask<4xb32>, !pto.vmi.vreg<4xi32> -> !pto.vmi.vreg<4xi32>
+ return %r : !pto.vmi.vreg<4xi32>
+} }

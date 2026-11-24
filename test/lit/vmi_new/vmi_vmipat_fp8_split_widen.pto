@@ -1,0 +1,21 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s
+func.func @f8E4M3FN_256(%x: !pto.vmi.vreg<256xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 2>>) -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>> {
+ %r = pto.vmi.vcvt %x : !pto.vmi.vreg<256xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 2>> -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>
+ return %r : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>
+}
+// CHECK-LABEL: func.func @f8E4M3FN_256(
+// CHECK-SAME: %[[A:arg[0-9]+]]: !pto.vreg<256xf8E4M3FN>, %[[B:arg[0-9]+]]: !pto.vreg<256xf8E4M3FN>
+// CHECK: %[[E0:.*]] = pto.vcvt %[[A]], {{.*}} {part = "P0"}
+// CHECK: %[[E1:.*]] = pto.vcvt %[[B]], {{.*}} {part = "P0"}
+// CHECK: %[[O0:.*]] = pto.vcvt %[[A]], {{.*}} {part = "P2"}
+// CHECK: %[[O1:.*]] = pto.vcvt %[[B]], {{.*}} {part = "P2"}
+// CHECK: return %[[E0]], %[[E1]], %[[O0]], %[[O1]]

@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment | FileCheck %s --check-prefix=SELECT
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+
+module {
+  func.func @vdiv_f32(%lhs: !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
+                      %rhs: !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>> {
+    %result = pto.vmi.vdiv %lhs, %rhs
+        : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+    return %result : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @vand_i16(%lhs: !pto.vmi.vreg<256xsi16, #pto.vmi.layout<contiguous>>,
+                      %rhs: !pto.vmi.vreg<256xsi16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<256xsi16, #pto.vmi.layout<contiguous>> {
+    %result = pto.vmi.vand %lhs, %rhs
+        : !pto.vmi.vreg<256xsi16, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.vreg<256xsi16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<256xsi16, #pto.vmi.layout<contiguous>>
+    return %result : !pto.vmi.vreg<256xsi16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @vshr_ui16(%value: !pto.vmi.vreg<256xui16, #pto.vmi.layout<contiguous>>,
+                       %amount: !pto.vmi.vreg<256xui16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<256xui16, #pto.vmi.layout<contiguous>> {
+    %result = pto.vmi.vshr %value, %amount
+        : !pto.vmi.vreg<256xui16, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.vreg<256xui16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<256xui16, #pto.vmi.layout<contiguous>>
+    return %result : !pto.vmi.vreg<256xui16, #pto.vmi.layout<contiguous>>
+  }
+}
+
+// SELECT-LABEL: func.func @vdiv_f32(
+// SELECT: pto.vmi.vdiv
+// SELECT-LABEL: func.func @vand_i16(
+// SELECT: pto.vmi.andi
+// SELECT-LABEL: func.func @vshr_ui16(
+// SELECT: pto.vmi.vshr
+
+// LOWER-LABEL: func.func @vdiv_f32(
+// LOWER: pto.vdiv {{.*}} : !pto.vreg<64xf32>, !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>
+// LOWER-LABEL: func.func @vand_i16(
+// LOWER: pto.vand {{.*}} : !pto.vreg<128xsi16>, !pto.vreg<128xsi16>, !pto.mask<b16> -> !pto.vreg<128xsi16>
+// LOWER-LABEL: func.func @vshr_ui16(
+// LOWER: pto.vbitcast {{.*}} : !pto.vreg<128xui16> -> !pto.vreg<128xsi16>
+// LOWER: pto.vshr {{.*}} : !pto.vreg<128xui16>, !pto.vreg<128xsi16>, !pto.mask<b16> -> !pto.vreg<128xui16>

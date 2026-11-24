@@ -1,15 +1,19 @@
 // Copyright (c) 2026 Huawei Technologies Co., Ltd.
-// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
-// CANN Open Software License Agreement Version 2.0 (the "License").
-// Please refer to the License for details. You may not use this file except in compliance with the License.
-// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
-// See LICENSE in the root of the software repository for the full text of the License.
+// This program is free software, you can redistribute it and/or modify it under
+// the terms and conditions of CANN Open Software License Agreement Version 2.0
+// (the "License"). Please refer to the License for details. You may not use
+// this file except in compliance with the License. THIS SOFTWARE IS PROVIDED ON
+// AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS
+// FOR A PARTICULAR PURPOSE. See LICENSE in the root of the software repository
+// for the full text of the License.
 
-// Please refer to the License for details. You may not use this file except in compliance with the License.
-// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
-// See LICENSE in the root of the software repository for the full text of the License.
+// Please refer to the License for details. You may not use this file except in
+// compliance with the License. THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS,
+// WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT
+// LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR
+// PURPOSE. See LICENSE in the root of the software repository for the full text
+// of the License.
 
 //===- PTO.cpp - C API for PTO dialect -----------------------------------===//
 //
@@ -30,8 +34,9 @@
 #include "mlir/CAPI/Support.h"
 #include "llvm/ADT/SmallVector.h"
 
-// IMPORTANT: include the C++ dialect header that declares PtrType/TensorViewType.
-// This header should itself include the generated PTOTypeDefs.h.inc.
+// IMPORTANT: include the C++ dialect header that declares
+// PtrType/TensorViewType. This header should itself include the generated
+// PTOTypeDefs.h.inc.
 #include "PTO/IR/PTO.h"
 
 // C mirror enums consumed by the online-buildable Python bindings. This is the
@@ -40,9 +45,9 @@
 #include "pto-c/Dialect/PTOEnums.h"
 
 namespace {
-#define PTO_ENUM_MIRROR_EQ(CppEnum, CppVal, CMirror)                            \
-  static_assert(static_cast<uint32_t>(mlir::pto::CppEnum::CppVal) ==            \
-                    static_cast<uint32_t>(CMirror),                             \
+#define PTO_ENUM_MIRROR_EQ(CppEnum, CppVal, CMirror)                           \
+  static_assert(static_cast<uint32_t>(mlir::pto::CppEnum::CppVal) ==           \
+                    static_cast<uint32_t>(CMirror),                            \
                 "PTOEnums.h mirror drifted from mlir::pto::" #CppEnum)
 
 PTO_ENUM_MIRROR_EQ(AddressSpace, Zero, MlirPTOAddressSpace::Zero);
@@ -59,10 +64,8 @@ PTO_ENUM_MIRROR_EQ(FenceScope, LocalMemory, MlirPTOFenceScope::LocalMemory);
 PTO_ENUM_MIRROR_EQ(FenceScope, GM, MlirPTOFenceScope::GM);
 PTO_ENUM_MIRROR_EQ(FenceScope, All, MlirPTOFenceScope::All);
 
-PTO_ENUM_MIRROR_EQ(LoadCachePolicy, Default,
-                   MlirPTOLoadCachePolicy::Default);
-PTO_ENUM_MIRROR_EQ(LoadCachePolicy, L2Bypass,
-                   MlirPTOLoadCachePolicy::L2Bypass);
+PTO_ENUM_MIRROR_EQ(LoadCachePolicy, Default, MlirPTOLoadCachePolicy::Default);
+PTO_ENUM_MIRROR_EQ(LoadCachePolicy, L2Bypass, MlirPTOLoadCachePolicy::L2Bypass);
 PTO_ENUM_MIRROR_EQ(LoadL2Hint, NormalFirstVictim,
                    MlirPTOLoadL2Hint::NormalFirstVictim);
 PTO_ENUM_MIRROR_EQ(LoadL2Hint, NormalLastVictim,
@@ -78,7 +81,8 @@ PTO_ENUM_MIRROR_EQ(StoreL2Hint, NormalLastVictim,
                    MlirPTOStoreL2Hint::NormalLastVictim);
 PTO_ENUM_MIRROR_EQ(StoreL2Hint, NormalPersistent,
                    MlirPTOStoreL2Hint::NormalPersistent);
-PTO_ENUM_MIRROR_EQ(StoreL2Hint, NotAllocClean, MlirPTOStoreL2Hint::NotAllocClean);
+PTO_ENUM_MIRROR_EQ(StoreL2Hint, NotAllocClean,
+                   MlirPTOStoreL2Hint::NotAllocClean);
 
 PTO_ENUM_MIRROR_EQ(BLayout, RowMajor, MlirPTOBLayout::RowMajor);
 PTO_ENUM_MIRROR_EQ(BLayout, ColMajor, MlirPTOBLayout::ColMajor);
@@ -106,33 +110,49 @@ PTO_ENUM_MIRROR_EQ(RoundMode, ODD, MlirPTORoundMode::ODD);
 PTO_ENUM_MIRROR_EQ(RoundMode, CAST_RINT, MlirPTORoundMode::CAST_RINT);
 
 PTO_ENUM_MIRROR_EQ(DivPrecision, Intrinsic, MlirPTODivPrecision::Intrinsic);
-PTO_ENUM_MIRROR_EQ(DivPrecision, DiffCompensation, MlirPTODivPrecision::DiffCompensation);
-PTO_ENUM_MIRROR_EQ(DivPrecision, Precision1UlpFtzTrue, MlirPTODivPrecision::Precision1UlpFtzTrue);
-PTO_ENUM_MIRROR_EQ(DivPrecision, Precision0UlpFtzTrue, MlirPTODivPrecision::Precision0UlpFtzTrue);
-PTO_ENUM_MIRROR_EQ(DivPrecision, Precision0UlpFtzFalse, MlirPTODivPrecision::Precision0UlpFtzFalse);
-PTO_ENUM_MIRROR_EQ(DivPrecision, Precision1UlpFtzFalse, MlirPTODivPrecision::Precision1UlpFtzFalse);
+PTO_ENUM_MIRROR_EQ(DivPrecision, DiffCompensation,
+                   MlirPTODivPrecision::DiffCompensation);
+PTO_ENUM_MIRROR_EQ(DivPrecision, Precision1UlpFtzTrue,
+                   MlirPTODivPrecision::Precision1UlpFtzTrue);
+PTO_ENUM_MIRROR_EQ(DivPrecision, Precision0UlpFtzTrue,
+                   MlirPTODivPrecision::Precision0UlpFtzTrue);
+PTO_ENUM_MIRROR_EQ(DivPrecision, Precision0UlpFtzFalse,
+                   MlirPTODivPrecision::Precision0UlpFtzFalse);
+PTO_ENUM_MIRROR_EQ(DivPrecision, Precision1UlpFtzFalse,
+                   MlirPTODivPrecision::Precision1UlpFtzFalse);
 PTO_ENUM_MIRROR_EQ(ExpPrecision, Default, MlirPTOExpPrecision::Default);
-PTO_ENUM_MIRROR_EQ(ExpPrecision, HighPrecision, MlirPTOExpPrecision::HighPrecision);
+PTO_ENUM_MIRROR_EQ(ExpPrecision, HighPrecision,
+                   MlirPTOExpPrecision::HighPrecision);
 PTO_ENUM_MIRROR_EQ(LogPrecision, Default, MlirPTOLogPrecision::Default);
-PTO_ENUM_MIRROR_EQ(LogPrecision, HighPrecision, MlirPTOLogPrecision::HighPrecision);
+PTO_ENUM_MIRROR_EQ(LogPrecision, HighPrecision,
+                   MlirPTOLogPrecision::HighPrecision);
 PTO_ENUM_MIRROR_EQ(RecipPrecision, Default, MlirPTORecipPrecision::Default);
-PTO_ENUM_MIRROR_EQ(RecipPrecision, HighPrecision, MlirPTORecipPrecision::HighPrecision);
+PTO_ENUM_MIRROR_EQ(RecipPrecision, HighPrecision,
+                   MlirPTORecipPrecision::HighPrecision);
 PTO_ENUM_MIRROR_EQ(RemPrecision, Default, MlirPTORemPrecision::Default);
-PTO_ENUM_MIRROR_EQ(RemPrecision, HighPrecision, MlirPTORemPrecision::HighPrecision);
+PTO_ENUM_MIRROR_EQ(RemPrecision, HighPrecision,
+                   MlirPTORemPrecision::HighPrecision);
 PTO_ENUM_MIRROR_EQ(RsqrtPrecision, Default, MlirPTORsqrtPrecision::Default);
-PTO_ENUM_MIRROR_EQ(RsqrtPrecision, HighPrecision, MlirPTORsqrtPrecision::HighPrecision);
+PTO_ENUM_MIRROR_EQ(RsqrtPrecision, HighPrecision,
+                   MlirPTORsqrtPrecision::HighPrecision);
 PTO_ENUM_MIRROR_EQ(SqrtPrecision, Default, MlirPTOSqrtPrecision::Default);
-PTO_ENUM_MIRROR_EQ(SqrtPrecision, HighPrecision, MlirPTOSqrtPrecision::HighPrecision);
+PTO_ENUM_MIRROR_EQ(SqrtPrecision, HighPrecision,
+                   MlirPTOSqrtPrecision::HighPrecision);
 PTO_ENUM_MIRROR_EQ(FmodPrecision, Default, MlirPTOFmodPrecision::Default);
-PTO_ENUM_MIRROR_EQ(FmodPrecision, HighPrecision, MlirPTOFmodPrecision::HighPrecision);
+PTO_ENUM_MIRROR_EQ(FmodPrecision, HighPrecision,
+                   MlirPTOFmodPrecision::HighPrecision);
 
 PTO_ENUM_MIRROR_EQ(SaturationMode, ON, MlirPTOSaturationMode::ON);
 PTO_ENUM_MIRROR_EQ(SaturationMode, OFF, MlirPTOSaturationMode::OFF);
 
-PTO_ENUM_MIRROR_EQ(FmatrixMode, FMATRIX_A_AUTO, MlirPTOFmatrixMode::FMATRIX_A_AUTO);
-PTO_ENUM_MIRROR_EQ(FmatrixMode, FMATRIX_B_AUTO, MlirPTOFmatrixMode::FMATRIX_B_AUTO);
-PTO_ENUM_MIRROR_EQ(FmatrixMode, FMATRIX_A_MANUAL, MlirPTOFmatrixMode::FMATRIX_A_MANUAL);
-PTO_ENUM_MIRROR_EQ(FmatrixMode, FMATRIX_B_MANUAL, MlirPTOFmatrixMode::FMATRIX_B_MANUAL);
+PTO_ENUM_MIRROR_EQ(FmatrixMode, FMATRIX_A_AUTO,
+                   MlirPTOFmatrixMode::FMATRIX_A_AUTO);
+PTO_ENUM_MIRROR_EQ(FmatrixMode, FMATRIX_B_AUTO,
+                   MlirPTOFmatrixMode::FMATRIX_B_AUTO);
+PTO_ENUM_MIRROR_EQ(FmatrixMode, FMATRIX_A_MANUAL,
+                   MlirPTOFmatrixMode::FMATRIX_A_MANUAL);
+PTO_ENUM_MIRROR_EQ(FmatrixMode, FMATRIX_B_MANUAL,
+                   MlirPTOFmatrixMode::FMATRIX_B_MANUAL);
 
 PTO_ENUM_MIRROR_EQ(PIPE, PIPE_S, MlirPTOPIPE::PIPE_S);
 PTO_ENUM_MIRROR_EQ(PIPE, PIPE_V, MlirPTOPIPE::PIPE_V);
@@ -145,8 +165,10 @@ PTO_ENUM_MIRROR_EQ(PIPE, PIPE_MTE4, MlirPTOPIPE::PIPE_MTE4);
 PTO_ENUM_MIRROR_EQ(PIPE, PIPE_MTE5, MlirPTOPIPE::PIPE_MTE5);
 PTO_ENUM_MIRROR_EQ(PIPE, PIPE_V2, MlirPTOPIPE::PIPE_V2);
 PTO_ENUM_MIRROR_EQ(PIPE, PIPE_FIX, MlirPTOPIPE::PIPE_FIX);
-PTO_ENUM_MIRROR_EQ(PIPE, VIRTUAL_PIPE_MTE2_L1A, MlirPTOPIPE::VIRTUAL_PIPE_MTE2_L1A);
-PTO_ENUM_MIRROR_EQ(PIPE, VIRTUAL_PIPE_MTE2_L1B, MlirPTOPIPE::VIRTUAL_PIPE_MTE2_L1B);
+PTO_ENUM_MIRROR_EQ(PIPE, VIRTUAL_PIPE_MTE2_L1A,
+                   MlirPTOPIPE::VIRTUAL_PIPE_MTE2_L1A);
+PTO_ENUM_MIRROR_EQ(PIPE, VIRTUAL_PIPE_MTE2_L1B,
+                   MlirPTOPIPE::VIRTUAL_PIPE_MTE2_L1B);
 PTO_ENUM_MIRROR_EQ(PIPE, PIPE_NUM, MlirPTOPIPE::PIPE_NUM);
 PTO_ENUM_MIRROR_EQ(PIPE, PIPE_UNASSIGNED, MlirPTOPIPE::PIPE_UNASSIGNED);
 
@@ -170,10 +192,14 @@ PTO_ENUM_MIRROR_EQ(ConvLayout, GNCHW, MlirPTOConvLayout::GNCHW);
 PTO_ENUM_MIRROR_EQ(ConvLayout, GNC1HWC0, MlirPTOConvLayout::GNC1HWC0);
 PTO_ENUM_MIRROR_EQ(ConvLayout, NCDHW, MlirPTOConvLayout::NCDHW);
 
-PTO_ENUM_MIRROR_EQ(AccToVecMode, SingleModeVec0, MlirPTOAccToVecMode::SingleModeVec0);
-PTO_ENUM_MIRROR_EQ(AccToVecMode, SingleModeVec1, MlirPTOAccToVecMode::SingleModeVec1);
-PTO_ENUM_MIRROR_EQ(AccToVecMode, DualModeSplitM, MlirPTOAccToVecMode::DualModeSplitM);
-PTO_ENUM_MIRROR_EQ(AccToVecMode, DualModeSplitN, MlirPTOAccToVecMode::DualModeSplitN);
+PTO_ENUM_MIRROR_EQ(AccToVecMode, SingleModeVec0,
+                   MlirPTOAccToVecMode::SingleModeVec0);
+PTO_ENUM_MIRROR_EQ(AccToVecMode, SingleModeVec1,
+                   MlirPTOAccToVecMode::SingleModeVec1);
+PTO_ENUM_MIRROR_EQ(AccToVecMode, DualModeSplitM,
+                   MlirPTOAccToVecMode::DualModeSplitM);
+PTO_ENUM_MIRROR_EQ(AccToVecMode, DualModeSplitN,
+                   MlirPTOAccToVecMode::DualModeSplitN);
 
 PTO_ENUM_MIRROR_EQ(TInsertMode, SPLIT2, MlirPTOTInsertMode::SPLIT2);
 PTO_ENUM_MIRROR_EQ(TInsertMode, SPLIT4, MlirPTOTInsertMode::SPLIT4);
@@ -211,7 +237,8 @@ PTO_ENUM_MIRROR_EQ(SyncOpType, TMOV_M2V, MlirPTOSyncOpType::TMOV_M2V);
 PTO_ENUM_MIRROR_EQ(SyncOpType, TMOV_V2M, MlirPTOSyncOpType::TMOV_V2M);
 PTO_ENUM_MIRROR_EQ(SyncOpType, TMATMUL, MlirPTOSyncOpType::TMATMUL);
 PTO_ENUM_MIRROR_EQ(SyncOpType, TVEC, MlirPTOSyncOpType::TVEC);
-PTO_ENUM_MIRROR_EQ(SyncOpType, TVECWAIT_EVENT, MlirPTOSyncOpType::TVECWAIT_EVENT);
+PTO_ENUM_MIRROR_EQ(SyncOpType, TVECWAIT_EVENT,
+                   MlirPTOSyncOpType::TVECWAIT_EVENT);
 
 PTO_ENUM_MIRROR_EQ(EVENT, EVENT_ID0, MlirPTOEVENT::EVENT_ID0);
 PTO_ENUM_MIRROR_EQ(EVENT, EVENT_ID1, MlirPTOEVENT::EVENT_ID1);
@@ -275,7 +302,8 @@ MLIR_DEFINE_CAPI_DIALECT_REGISTRATION(PTO, pto, mlir::pto::PTODialect)
 //===----------------------------------------------------------------------===//
 
 bool mlirPTOTypeIsAPtrType(MlirType type) {
-  return isa<mlir::pto::PtrType>(unwrap(type));;
+  return isa<mlir::pto::PtrType>(unwrap(type));
+  ;
 }
 
 MlirType mlirPTOPtrTypeGet(MlirContext ctx, MlirType elementType) {
@@ -293,7 +321,8 @@ MlirType mlirPTOPtrTypeGetWithMemorySpace(MlirContext ctx, MlirType elementType,
 }
 
 MlirType mlirPTOPtrTypeGetElementType(MlirType type) {
-  auto t = cast<mlir::pto::PtrType>(unwrap(type));;
+  auto t = cast<mlir::pto::PtrType>(unwrap(type));
+  ;
   return wrap(t.getElementType());
 }
 
@@ -306,29 +335,35 @@ MlirType mlirPTOAsyncSessionTypeGet(MlirContext ctx) {
 }
 
 MlirType mlirPTOAsyncSessionTypeGetUrma(MlirContext ctx) {
-  return wrap(mlir::pto::AsyncSessionType::get(unwrap(ctx), mlir::pto::DmaEngine::Urma));
+  return wrap(mlir::pto::AsyncSessionType::get(unwrap(ctx),
+                                               mlir::pto::DmaEngine::Urma));
 }
 
-bool mlirPTOTypeIsADmaSessionType(MlirType type) { return isa<mlir::pto::DmaSessionType>(unwrap(type)); }
-
-MlirType mlirPTODmaSessionTypeGet(MlirContext ctx, MlirPTODmaEngine engine)
-{
-    return wrap(mlir::pto::DmaSessionType::get(unwrap(ctx), static_cast<mlir::pto::DmaEngine>(engine)));
+bool mlirPTOTypeIsADmaSessionType(MlirType type) {
+  return isa<mlir::pto::DmaSessionType>(unwrap(type));
 }
 
-MlirPTODmaEngine mlirPTODmaSessionTypeGetEngine(MlirType type)
-{
-    return static_cast<MlirPTODmaEngine>(cast<mlir::pto::DmaSessionType>(unwrap(type)).getEngine());
+MlirType mlirPTODmaSessionTypeGet(MlirContext ctx, MlirPTODmaEngine engine) {
+  return wrap(mlir::pto::DmaSessionType::get(
+      unwrap(ctx), static_cast<mlir::pto::DmaEngine>(engine)));
 }
 
-bool mlirPTOTypeIsAAsyncEventType(MlirType type) { return isa<mlir::pto::AsyncEventType>(unwrap(type)); }
+MlirPTODmaEngine mlirPTODmaSessionTypeGetEngine(MlirType type) {
+  return static_cast<MlirPTODmaEngine>(
+      cast<mlir::pto::DmaSessionType>(unwrap(type)).getEngine());
+}
+
+bool mlirPTOTypeIsAAsyncEventType(MlirType type) {
+  return isa<mlir::pto::AsyncEventType>(unwrap(type));
+}
 
 MlirType mlirPTOAsyncEventTypeGet(MlirContext ctx) {
   return wrap(mlir::pto::AsyncEventType::get(unwrap(ctx)));
 }
 
 MlirType mlirPTOAsyncEventTypeGetUrma(MlirContext ctx) {
-  return wrap(mlir::pto::AsyncEventType::get(unwrap(ctx), mlir::pto::DmaEngine::Urma));
+  return wrap(
+      mlir::pto::AsyncEventType::get(unwrap(ctx), mlir::pto::DmaEngine::Urma));
 }
 
 bool mlirPTOTypeIsAPrefetchAsyncContextType(MlirType type) {
@@ -525,7 +560,8 @@ MlirType mlirPTOTensorViewTypeGetElementType(MlirType type) {
   return wrap(t.getElementType());
 }
 
-const int64_t *mlirPTOTensorViewTypeGetShape(MlirType type, intptr_t *numDimsOut) {
+const int64_t *mlirPTOTensorViewTypeGetShape(MlirType type,
+                                             intptr_t *numDimsOut) {
   auto t = cast<mlir::pto::TensorViewType>(unwrap(type));
   auto shape = t.getShape();
   *numDimsOut = static_cast<intptr_t>(shape.size());
@@ -541,7 +577,8 @@ bool mlirPTOTypeIsAPartitionTensorViewType(MlirType type) {
 }
 
 MlirType mlirPTOPartitionTensorViewTypeGet(MlirContext ctx, intptr_t rank,
-                                const int64_t *shape, MlirType elementType) {
+                                           const int64_t *shape,
+                                           MlirType elementType) {
   auto c = unwrap(ctx);
   auto elem = unwrap(elementType);
   llvm::ArrayRef<int64_t> shp(shape, static_cast<size_t>(rank));
@@ -558,7 +595,8 @@ MlirType mlirPTOPartitionTensorViewTypeGetElementType(MlirType type) {
   return wrap(t.getElementType());
 }
 
-const int64_t *mlirPTOPartitionTensorViewTypeGetShape(MlirType type, intptr_t *numDimsOut) {
+const int64_t *mlirPTOPartitionTensorViewTypeGetShape(MlirType type,
+                                                      intptr_t *numDimsOut) {
   auto t = cast<mlir::pto::PartitionTensorViewType>(unwrap(type));
   auto shape = t.getShape();
   *numDimsOut = static_cast<intptr_t>(shape.size());
@@ -608,59 +646,59 @@ MlirType mlirPTOTileBufTypeGet(MlirContext ctx, intptr_t rank,
   MLIRContext *c = unwrap(ctx);
   auto shp = llvm::ArrayRef<int64_t>(shape, rank);
   auto cfg = mlir::pto::TileBufConfigAttr::getDefault(c);
-  auto canonicalValidShape = canonicalizeTileBufValidShape(llvm::ArrayRef<int64_t>{});
+  auto canonicalValidShape =
+      canonicalizeTileBufValidShape(llvm::ArrayRef<int64_t>{});
   auto ty = mlir::pto::TileBufType::get(c, shp, unwrap(elementType),
-                                        unwrap(memorySpace), canonicalValidShape, cfg);
+                                        unwrap(memorySpace),
+                                        canonicalValidShape, cfg);
   return wrap(ty);
 }
 
 MlirType mlirPTOTileBufTypeGetWithConfig(MlirContext ctx, intptr_t rank,
-                                         const int64_t *shape, MlirType elementType,
-                                         MlirAttribute memorySpace, MlirAttribute config) {
+                                         const int64_t *shape,
+                                         MlirType elementType,
+                                         MlirAttribute memorySpace,
+                                         MlirAttribute config) {
   MLIRContext *c = unwrap(ctx);
   auto shp = llvm::ArrayRef<int64_t>(shape, rank);
-  auto cfg = mlir::dyn_cast_or_null<mlir::pto::TileBufConfigAttr>(unwrap(config));
+  auto cfg =
+      mlir::dyn_cast_or_null<mlir::pto::TileBufConfigAttr>(unwrap(config));
   if (!cfg) {
     cfg = mlir::pto::TileBufConfigAttr::getDefault(c);
   }
-  auto ty = mlir::pto::TileBufType::get(c, shp, unwrap(elementType), unwrap(memorySpace), cfg);
+  auto ty = mlir::pto::TileBufType::get(c, shp, unwrap(elementType),
+                                        unwrap(memorySpace), cfg);
   return wrap(ty);
 }
 
-MlirType mlirPTOTileBufTypeGetWithValidShape(MlirContext ctx,
-                                             intptr_t rank,
-                                             const int64_t *shape,
-                                             MlirType elementType,
-                                             MlirAttribute memorySpace,
-                                             intptr_t validRank,
-                                             const int64_t *validShape) {
+MlirType mlirPTOTileBufTypeGetWithValidShape(
+    MlirContext ctx, intptr_t rank, const int64_t *shape, MlirType elementType,
+    MlirAttribute memorySpace, intptr_t validRank, const int64_t *validShape) {
   MLIRContext *c = unwrap(ctx);
   auto shp = llvm::ArrayRef<int64_t>(shape, rank);
-  auto vs  = llvm::ArrayRef<int64_t>(validShape, validRank);
+  auto vs = llvm::ArrayRef<int64_t>(validShape, validRank);
   auto cfg = mlir::pto::TileBufConfigAttr::getDefault(c);
   auto canonicalValidShape = canonicalizeTileBufValidShape(vs);
 
   auto ty = mlir::pto::TileBufType::get(c, shp, unwrap(elementType),
-                                       unwrap(memorySpace), canonicalValidShape, cfg);
+                                        unwrap(memorySpace),
+                                        canonicalValidShape, cfg);
   return wrap(ty);
 }
 
-MlirType mlirPTOTileBufTypeGetWithValidShapeAndConfig(MlirContext ctx,
-                                                      intptr_t rank,
-                                                      const int64_t *shape,
-                                                      MlirType elementType,
-                                                      MlirAttribute memorySpace,
-                                                      intptr_t validRank,
-                                                      const int64_t *validShape,
-                                                      MlirAttribute config) {
+MlirType mlirPTOTileBufTypeGetWithValidShapeAndConfig(
+    MlirContext ctx, intptr_t rank, const int64_t *shape, MlirType elementType,
+    MlirAttribute memorySpace, intptr_t validRank, const int64_t *validShape,
+    MlirAttribute config) {
   MLIRContext *c = unwrap(ctx);
   auto shp = llvm::ArrayRef<int64_t>(shape, rank);
-  auto vs  = llvm::ArrayRef<int64_t>(validShape, validRank);
+  auto vs = llvm::ArrayRef<int64_t>(validShape, validRank);
   auto cfg = mlir::cast<mlir::pto::TileBufConfigAttr>(unwrap(config));
   auto canonicalValidShape = canonicalizeTileBufValidShape(vs);
 
   auto ty = mlir::pto::TileBufType::get(c, shp, unwrap(elementType),
-                                       unwrap(memorySpace), canonicalValidShape, cfg);
+                                        unwrap(memorySpace),
+                                        canonicalValidShape, cfg);
   return wrap(ty);
 }
 
@@ -669,88 +707,92 @@ bool mlirPTOTypeIsAConvTileBufType(MlirType type) {
 }
 
 MlirType mlirPTOConvTileBufTypeGet(MlirContext ctx, intptr_t rank,
-                                const int64_t *shape, MlirType elementType,
-                                MlirAttribute bufferSize,
-                                MlirAttribute memorySpace,
-                                MlirAttribute layout) {
-    // Zero-length valid shape means "valid == declared".
-    return mlirPTOConvTileBufTypeGetWithValid(
-        ctx, rank, shape, elementType, bufferSize, memorySpace, layout, 0, nullptr);
+                                   const int64_t *shape, MlirType elementType,
+                                   MlirAttribute bufferSize,
+                                   MlirAttribute memorySpace,
+                                   MlirAttribute layout) {
+  // Zero-length valid shape means "valid == declared".
+  return mlirPTOConvTileBufTypeGetWithValid(ctx, rank, shape, elementType,
+                                            bufferSize, memorySpace, layout, 0,
+                                            nullptr);
 }
 
 MlirType mlirPTOConvTileBufTypeGetWithValid(
-    MlirContext ctx, intptr_t rank, const int64_t* shape, MlirType elementType, MlirAttribute bufferSize,
-    MlirAttribute memorySpace, MlirAttribute layout, intptr_t validRank, const int64_t* validShape)
-{
-    MLIRContext* c = unwrap(ctx);
-    auto shp = llvm::ArrayRef<int64_t>(shape, rank);
-    auto vshp = llvm::ArrayRef<int64_t>(validShape, validRank);
-    auto bufferSizeAttr = mlir::dyn_cast<mlir::IntegerAttr>(unwrap(bufferSize));
-    auto memorySpaceAttr = mlir::dyn_cast<mlir::pto::AddressSpaceAttr>(unwrap(memorySpace));
-    auto layoutAttr = mlir::dyn_cast<mlir::pto::ConvLayoutAttr>(unwrap(layout));
-    if (!bufferSizeAttr || !memorySpaceAttr || !layoutAttr) {
-        return MlirType{nullptr};
-    }
-    // Canonicalize like the parser does: a valid shape equal to the declared
-    // shape is stored as "unspecified", so the API and the textual path build
-    // the identical type instead of the API one failing verification.
-    if (vshp == shp) {
-        vshp = llvm::ArrayRef<int64_t>();
-    }
+    MlirContext ctx, intptr_t rank, const int64_t *shape, MlirType elementType,
+    MlirAttribute bufferSize, MlirAttribute memorySpace, MlirAttribute layout,
+    intptr_t validRank, const int64_t *validShape) {
+  MLIRContext *c = unwrap(ctx);
+  auto shp = llvm::ArrayRef<int64_t>(shape, rank);
+  auto vshp = llvm::ArrayRef<int64_t>(validShape, validRank);
+  auto bufferSizeAttr = mlir::dyn_cast<mlir::IntegerAttr>(unwrap(bufferSize));
+  auto memorySpaceAttr =
+      mlir::dyn_cast<mlir::pto::AddressSpaceAttr>(unwrap(memorySpace));
+  auto layoutAttr = mlir::dyn_cast<mlir::pto::ConvLayoutAttr>(unwrap(layout));
+  if (!bufferSizeAttr || !memorySpaceAttr || !layoutAttr) {
+    return MlirType{nullptr};
+  }
+  // Canonicalize like the parser does: a valid shape equal to the declared
+  // shape is stored as "unspecified", so the API and the textual path build
+  // the identical type instead of the API one failing verification.
+  if (vshp == shp) {
+    vshp = llvm::ArrayRef<int64_t>();
+  }
 
-    // getChecked runs ConvTileBufType::verify, so rank/layout/memory-space
-    // consistency holds for CAPI and Python-built types too; on failure the
-    // diagnostics go to the UnknownLoc and the returned type is null. The
-    // conv geometry config is not part of the type; it rides on the
-    // allocating op.
-    auto ty = mlir::pto::ConvTileBufType::getChecked(
-        [c]() { return mlir::emitError(mlir::UnknownLoc::get(c)); }, c, shp, unwrap(elementType), bufferSizeAttr,
-        memorySpaceAttr, layoutAttr, vshp);
-    return wrap(ty);
+  // getChecked runs ConvTileBufType::verify, so rank/layout/memory-space
+  // consistency holds for CAPI and Python-built types too; on failure the
+  // diagnostics go to the UnknownLoc and the returned type is null. The
+  // conv geometry config is not part of the type; it rides on the
+  // allocating op.
+  auto ty = mlir::pto::ConvTileBufType::getChecked(
+      [c]() { return mlir::emitError(mlir::UnknownLoc::get(c)); }, c, shp,
+      unwrap(elementType), bufferSizeAttr, memorySpaceAttr, layoutAttr, vshp);
+  return wrap(ty);
 }
 
 intptr_t mlirPTOConvTileBufTypeGetRank(MlirType type) {
   return mlir::cast<mlir::pto::ConvTileBufType>(unwrap(type)).getRank();
 }
 
-MlirType mlirPTOConvTileBufTypeGetElementType(MlirType type)
-{
-    return wrap(mlir::cast<mlir::pto::ConvTileBufType>(unwrap(type)).getElementType());
+MlirType mlirPTOConvTileBufTypeGetElementType(MlirType type) {
+  return wrap(
+      mlir::cast<mlir::pto::ConvTileBufType>(unwrap(type)).getElementType());
 }
 
-const int64_t* mlirPTOConvTileBufTypeGetShape(MlirType type, intptr_t* numDimsOut)
-{
-    static thread_local llvm::SmallVector<int64_t, mlir::pto::kValue8> shape;
-    auto dims = mlir::cast<mlir::pto::ConvTileBufType>(unwrap(type)).getShape();
-    shape.assign(dims.begin(), dims.end());
-    *numDimsOut = static_cast<intptr_t>(shape.size());
-    return shape.data();
+const int64_t *mlirPTOConvTileBufTypeGetShape(MlirType type,
+                                              intptr_t *numDimsOut) {
+  static thread_local llvm::SmallVector<int64_t, mlir::pto::kValue8> shape;
+  auto dims = mlir::cast<mlir::pto::ConvTileBufType>(unwrap(type)).getShape();
+  shape.assign(dims.begin(), dims.end());
+  *numDimsOut = static_cast<intptr_t>(shape.size());
+  return shape.data();
 }
 
 MlirAttribute mlirPTOConvTileBufTypeGetLayout(MlirType type) {
   return wrap(mlir::cast<mlir::pto::ConvTileBufType>(unwrap(type)).getLayout());
 }
 
-const int64_t* mlirPTOConvTileBufTypeGetValidShape(MlirType type, intptr_t* numDimsOut)
-{
-    static thread_local llvm::SmallVector<int64_t, mlir::pto::kValue8> shape;
-    auto dims = mlir::cast<mlir::pto::ConvTileBufType>(unwrap(type)).getValidShape();
-    if (dims.empty()) {
-        *numDimsOut = 0;
-        return nullptr;
-    }
-    shape.assign(dims.begin(), dims.end());
-    *numDimsOut = static_cast<intptr_t>(shape.size());
-    return shape.data();
+const int64_t *mlirPTOConvTileBufTypeGetValidShape(MlirType type,
+                                                   intptr_t *numDimsOut) {
+  static thread_local llvm::SmallVector<int64_t, mlir::pto::kValue8> shape;
+  auto dims =
+      mlir::cast<mlir::pto::ConvTileBufType>(unwrap(type)).getValidShape();
+  if (dims.empty()) {
+    *numDimsOut = 0;
+    return nullptr;
+  }
+  shape.assign(dims.begin(), dims.end());
+  *numDimsOut = static_cast<intptr_t>(shape.size());
+  return shape.data();
 }
 
-bool mlirPTOAttrIsABLayoutAttr(MlirAttribute attr) { return mlir::isa<mlir::pto::BLayoutAttr>(unwrap(attr)); }
+bool mlirPTOAttrIsABLayoutAttr(MlirAttribute attr) {
+  return mlir::isa<mlir::pto::BLayoutAttr>(unwrap(attr));
+}
 
-MlirAttribute mlirPTOBLayoutAttrGet(MlirContext ctx, int32_t value)
-{
-    auto* c = unwrap(ctx);
-    auto v = static_cast<mlir::pto::BLayout>(value);
-    return wrap(mlir::pto::BLayoutAttr::get(c, v));
+MlirAttribute mlirPTOBLayoutAttrGet(MlirContext ctx, int32_t value) {
+  auto *c = unwrap(ctx);
+  auto v = static_cast<mlir::pto::BLayout>(value);
+  return wrap(mlir::pto::BLayoutAttr::get(c, v));
 }
 
 int32_t mlirPTOBLayoutAttrGetValue(MlirAttribute attr) {
@@ -1055,7 +1097,8 @@ MlirAttribute mlirPTOMaskPatternAttrGet(MlirContext ctx, int32_t value) {
   return wrap(mlir::pto::MaskPatternAttr::get(c, *v));
 }
 
-MlirAttribute mlirPTOMaskPatternAttrGetLegacyRaw(MlirContext ctx, int32_t value) {
+MlirAttribute mlirPTOMaskPatternAttrGetLegacyRaw(MlirContext ctx,
+                                                 int32_t value) {
   auto *c = unwrap(ctx);
   std::optional<mlir::pto::MaskPattern> v = maskPatternFromLegacyRaw(value);
   if (!v) {
@@ -1128,30 +1171,36 @@ MlirAttribute mlirPTOTileBufConfigAttrGetDefault(MlirContext ctx) {
   return wrap(mlir::pto::TileBufConfigAttr::getDefault(c));
 }
 
-static mlir::pto::BLayoutAttr toBLayoutAttr(mlir::MLIRContext *c, mlir::Attribute a) {
+static mlir::pto::BLayoutAttr toBLayoutAttr(mlir::MLIRContext *c,
+                                            mlir::Attribute a) {
   if (auto bl = mlir::dyn_cast<mlir::pto::BLayoutAttr>(a)) {
     return bl;
   }
   if (auto ia = mlir::dyn_cast<mlir::IntegerAttr>(a)) {
-    return mlir::pto::BLayoutAttr::get(c, static_cast<mlir::pto::BLayout>(ia.getInt()));
+    return mlir::pto::BLayoutAttr::get(
+        c, static_cast<mlir::pto::BLayout>(ia.getInt()));
   }
   return {};
 }
-static mlir::pto::SLayoutAttr toSLayoutAttr(mlir::MLIRContext *c, mlir::Attribute a) {
+static mlir::pto::SLayoutAttr toSLayoutAttr(mlir::MLIRContext *c,
+                                            mlir::Attribute a) {
   if (auto sl = mlir::dyn_cast<mlir::pto::SLayoutAttr>(a)) {
     return sl;
   }
   if (auto ia = mlir::dyn_cast<mlir::IntegerAttr>(a)) {
-    return mlir::pto::SLayoutAttr::get(c, static_cast<mlir::pto::SLayout>(ia.getInt()));
+    return mlir::pto::SLayoutAttr::get(
+        c, static_cast<mlir::pto::SLayout>(ia.getInt()));
   }
   return {};
 }
-static mlir::pto::PadValueAttr toPadValueAttr(mlir::MLIRContext *c, mlir::Attribute a) {
+static mlir::pto::PadValueAttr toPadValueAttr(mlir::MLIRContext *c,
+                                              mlir::Attribute a) {
   if (auto pv = mlir::dyn_cast<mlir::pto::PadValueAttr>(a)) {
     return pv;
   }
   if (auto ia = mlir::dyn_cast<mlir::IntegerAttr>(a)) {
-    return mlir::pto::PadValueAttr::get(c, static_cast<mlir::pto::PadValue>(ia.getInt()));
+    return mlir::pto::PadValueAttr::get(
+        c, static_cast<mlir::pto::PadValue>(ia.getInt()));
   }
   return {};
 }
@@ -1256,8 +1305,8 @@ bool mlirPTOAttrIsANotifyOpAttr(MlirAttribute attr) {
 
 MlirAttribute mlirPTONotifyOpAttrGet(MlirContext ctx, int32_t value) {
   auto *c = unwrap(ctx);
-  return wrap(mlir::pto::NotifyOpAttr::get(
-      c, static_cast<mlir::pto::NotifyOp>(value)));
+  return wrap(
+      mlir::pto::NotifyOpAttr::get(c, static_cast<mlir::pto::NotifyOp>(value)));
 }
 
 int32_t mlirPTONotifyOpAttrGetValue(MlirAttribute attr) {
@@ -1271,8 +1320,8 @@ bool mlirPTOAttrIsAWaitCmpAttr(MlirAttribute attr) {
 
 MlirAttribute mlirPTOWaitCmpAttrGet(MlirContext ctx, int32_t value) {
   auto *c = unwrap(ctx);
-  return wrap(mlir::pto::WaitCmpAttr::get(
-      c, static_cast<mlir::pto::WaitCmp>(value)));
+  return wrap(
+      mlir::pto::WaitCmpAttr::get(c, static_cast<mlir::pto::WaitCmp>(value)));
 }
 
 int32_t mlirPTOWaitCmpAttrGetValue(MlirAttribute attr) {
@@ -1286,8 +1335,8 @@ bool mlirPTOAttrIsAReduceOpAttr(MlirAttribute attr) {
 
 MlirAttribute mlirPTOReduceOpAttrGet(MlirContext ctx, int32_t value) {
   auto *c = unwrap(ctx);
-  return wrap(mlir::pto::ReduceOpAttr::get(
-      c, static_cast<mlir::pto::ReduceOp>(value)));
+  return wrap(
+      mlir::pto::ReduceOpAttr::get(c, static_cast<mlir::pto::ReduceOp>(value)));
 }
 
 int32_t mlirPTOReduceOpAttrGetValue(MlirAttribute attr) {
@@ -1391,11 +1440,12 @@ MlirType mlirPTOGMTypeGet(MlirContext ctx, intptr_t rank, const int64_t *shape,
   llvm::SmallVector<int64_t, kGMTypeStrideInlineCapacity> strides(
       static_cast<size_t>(rank), ShapedType::kDynamic);
   if (rank > 0) {
-      strides[static_cast<size_t>(rank) - 1] = 1;
-    }
-  auto layout =
-      StridedLayoutAttr::get(c, ShapedType::kDynamic, llvm::ArrayRef<int64_t>(strides));
-  auto memSpace = mlir::pto::AddressSpaceAttr::get(c, mlir::pto::AddressSpace::GM);
+    strides[static_cast<size_t>(rank) - 1] = 1;
+  }
+  auto layout = StridedLayoutAttr::get(c, ShapedType::kDynamic,
+                                       llvm::ArrayRef<int64_t>(strides));
+  auto memSpace =
+      mlir::pto::AddressSpaceAttr::get(c, mlir::pto::AddressSpace::GM);
 
   return wrap(MemRefType::get(shp, elemTy, layout, memSpace));
 }
@@ -1410,8 +1460,8 @@ bool mlirPTOTypeIsAVRegType(MlirType type) {
 
 MlirType mlirPTOVRegTypeGet(MlirContext ctx, int64_t elementCount,
                             MlirType elementType) {
-  return wrap(mlir::pto::VRegType::get(unwrap(ctx), elementCount,
-                                       unwrap(elementType)));
+  return wrap(
+      mlir::pto::VRegType::get(unwrap(ctx), elementCount, unwrap(elementType)));
 }
 
 int64_t mlirPTOVRegTypeGetElementCount(MlirType type) {
@@ -1448,8 +1498,10 @@ bool mlirPTOTypeIsAVMIVRegType(MlirType type) {
 
 MlirType mlirPTOVMIVRegTypeGet(MlirContext ctx, int64_t elementCount,
                                MlirType elementType, MlirAttribute layout) {
-  return wrap(mlir::pto::VMIVRegType::get(unwrap(ctx), elementCount,
-                                          unwrap(elementType), unwrap(layout)));
+  MLIRContext *context = unwrap(ctx);
+  return wrap(mlir::pto::VMIVRegType::getChecked(
+      [context]() { return mlir::emitError(mlir::UnknownLoc::get(context)); },
+      context, elementCount, unwrap(elementType), unwrap(layout)));
 }
 
 int64_t mlirPTOVMIVRegTypeGetElementCount(MlirType type) {
@@ -1473,9 +1525,12 @@ bool mlirPTOTypeIsAVMIMaskType(MlirType type) {
 }
 
 MlirType mlirPTOVMIMaskTypeGet(MlirContext ctx, int64_t elementCount,
-                               MlirStringRef granularity, MlirAttribute layout) {
-  return wrap(mlir::pto::VMIMaskType::get(unwrap(ctx), elementCount,
-                                          unwrap(granularity), unwrap(layout)));
+                               MlirStringRef granularity,
+                               MlirAttribute layout) {
+  MLIRContext *context = unwrap(ctx);
+  return wrap(mlir::pto::VMIMaskType::getChecked(
+      [context]() { return mlir::emitError(mlir::UnknownLoc::get(context)); },
+      context, elementCount, unwrap(granularity), unwrap(layout)));
 }
 
 int64_t mlirPTOVMIMaskTypeGetElementCount(MlirType type) {

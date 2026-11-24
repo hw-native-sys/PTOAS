@@ -1,5 +1,13 @@
 # VMI Lane-Stride Layout Generalization Implementation Plan
 
+> Status: the cast-assignment preference described in this document
+> (`getPreferredCastLayoutFact`, `-vmi-prefer-lane-stride-narrowing`, and the
+> preferred/high-priority/lane-stride cast tables) has been retired. Layout
+> assignment, propagation, rematerialization and lowering now read the
+> generated VMIPAT cast relation catalog; legal compact and lane-stride
+> relations are equal candidates and the costed solver decides. The sections
+> below are the historical design record, not a current API contract.
+
 本文给出 `lane_stride` 泛化的实现路径。设计目标是把 lane-strided dense
 layout 作为一等 layout fact 固化、传播、rematerialize 和 lower，而不是在
 `vmi-to-vpto` 中识别单个 `64xf16 -> 64xf32` pattern。
@@ -43,8 +51,8 @@ Current stage status:
 | Dense layout attrs | Supported | Dense contiguous/deinterleaved and group-slot layouts carry `lane_stride`; all data parts keep the logical element carrier. |
 | Direct compact load/store | Supported for selected phase-zero maps | LS=2 b8/b16/b32 through `UNPK_B8/B16/B32` and `PK_B16/B32/B64`; LS=4 b8 through `UNPK4` and `PK4_B32`. |
 | Load/store layout folds | Supported with one-load/one-store preservation | `load -> ensure_layout(lane_stride)` rewrites the original load layout when all uses agree; `ensure_layout(lane_stride -> contiguous) -> store` lets the VMI store consume the lane-stride value. |
-| Dense widening ext | Supported | `getPreferredCastLayoutFact` chooses the arity-reducing source `lane_stride=W` / result contiguous relation when it beats the natural deinterleaved result; otherwise it keeps the natural relation. |
-| Dense narrowing trunc | Supported for dense natural paths | `getPreferredCastLayoutFact` uses the same arity rule in the inverse direction, so trunc keeps the natural deinterleaved-source / contiguous-result relation unless a compact relation actually reduces arity. |
+| Dense widening ext | Supported | The generated cast catalog enumerates the arity-reducing source `lane_stride=W` / result contiguous relation together with the natural deinterleaved result; the costed solver picks between them. There is no helper-level preferred table. |
+| Dense narrowing trunc | Supported for dense natural paths | The generated cast catalog enumerates both the natural deinterleaved-source / contiguous-result relation and the compact lane-stride alternatives; assignment prices them as equal candidates and does not force an order. |
 | Masked compact store | Partially supported | Legal only when value and mask have the same lane map and the mask can be compacted for the selected store dist. |
 | Masked trunc tail | Not optimized yet | Keep the existing legal path until mask lane-stride assignment/materialization is available. |
 | Register fallback | Partially supported | Only same-physical-arity contiguous `<->` lane_stride paths with legal pack/unpack carriers.  Arity-changing fallback is not in scope for this stage. |
@@ -55,7 +63,7 @@ limited to these areas:
 
 | Area | Work to settle | Required proof before enabling |
 |---|---|---|
-| Cast assignment | Keep `getPreferredCastLayoutFact` as the single op-local preferred relation helper, but make it shape-aware: compute the natural relation, compute the compact lane-stride relation, and select compact only when physical arity improves. | `64xf16 -> 64xf32` chooses source `lane_stride=2` and result contiguous; `128/256xf16 -> f32` keep natural `deinterleaved=2`; dense trunc keeps the natural relation unless compact arity wins. |
+| Cast assignment | Historical design: a preferred helper would choose compact only when physical arity improves. The implemented policy is generated candidate enumeration with equal candidates; the solver's cost/tie-break decides and no legacy preferred order is injected. | `64xf16 -> 64xf32` and `128/256xf16 -> f32` both expose generated compact and natural relations; either may win on cost. |
 | Masked store | Let `masked_store` request the same lane map for value and mask, or keep the existing legal path when the mask cannot be assigned/rematerialized into that lane map. | No path may lower a lane-stride value with a stale contiguous user mask; lowering must compact the assigned mask into the packed-store predicate. |
 | Group broadcast load | Keep `group_broadcast_load` as a VMI logical operation and make E2B only one support/lowering strategy selected by shape, element width, stride, and assigned result layout. | A failed E2B match must mean "this lowering strategy is unavailable", not "the VMI op is invalid" unless no fallback strategy is registered. |
 
@@ -216,9 +224,9 @@ VMIMaskedStoreOp keeps the existing conservative request:
   requestMaskUse(mask, contiguous, elementGranularity)
 
 trunc assignment does not inspect masked_store users and does not preserve a
-special masked-store guard.  It records the source/result relation returned by
-getPreferredCastLayoutFact.  If that conflicts with a masked_store contiguous
-request, normal assignment conflict handling inserts the required
+special masked-store guard.  It records the generated source/result relation
+selected from the VMIPAT cast catalog.  If that conflicts with a masked_store
+contiguous request, normal assignment conflict handling inserts the required
 ensure_layout.
 ```
 
@@ -503,7 +511,8 @@ lib/PTO/Transforms/VMI/LayoutSupport/VMILayoutSupport.cpp
     ContiguousToLaneStrideViaUnpack
     LaneStrideToContiguousViaPack
     LaneStrideToLaneStrideViaContiguous, only if needed
-  update getPreferredCastLayoutFact:
+  update the generated cast relation enumeration (the old
+  getPreferredCastLayoutFact helper is retired):
     keep an internal baseline natural relation for dense widening/narrowing
     compute the compact lane-stride relation from the same conversion ratio
     select compact only when source/result physical arities match and the
@@ -955,12 +964,12 @@ store:
 Assignment should still insert `ensure_layout` for incompatible use-local
 requests. Rematerialization/fold can later remove it.
 
-### 4.1 Cast Relation Helper Shape
+### 4.1 Cast Relation Helper Shape (historical)
 
-Keep `getPreferredCastLayoutFact` as the assignment entry point for dense
-widening and narrowing casts, but make the helper return the actual preferred
-source/result relation for the current shape.  Internally it first builds the
-natural relation:
+The implemented entry point is generated cast candidate enumeration, not
+`getPreferredCastLayoutFact`; that helper and the preferred tables are retired.
+The historical helper shape below is kept only to explain the old preference
+model.  It builds the natural relation:
 
 ```text
 widen:

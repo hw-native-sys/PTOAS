@@ -1,0 +1,890 @@
+{
+  "scope": "Current Python registration and explicit root gates only; not full-domain or end-to-end completion evidence. Per-pattern gates are additional and not counted as whole-root ownership.",
+  "root_count": 126,
+  "registered_root_count": 98,
+  "registered_signatures": 227643,
+  "roots": [
+    {
+      "root": "pto.vmi.active_prefix_index",
+      "registered_signatures": 216,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.andi",
+      "registered_signatures": 1557,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.bitcast",
+      "registered_signatures": 25949,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.broadcast",
+      "registered_signatures": 21816,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.channel_merge",
+      "registered_signatures": 224,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.channel_split",
+      "registered_signatures": 224,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.cmpf",
+      "registered_signatures": 2244,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.cmpi",
+      "registered_signatures": 6480,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.compress",
+      "registered_signatures": 13,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.compress_store",
+      "registered_signatures": 13,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.constant",
+      "registered_signatures": 2525,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.constant_mask",
+      "registered_signatures": 216,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.create_group_mask",
+      "registered_signatures": 648,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.create_mask",
+      "registered_signatures": 11724,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.deinterleave_load",
+      "registered_signatures": 172,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.ensure_layout",
+      "registered_signatures": 0,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.ensure_mask_granularity",
+      "registered_signatures": 434,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.ensure_mask_layout",
+      "registered_signatures": 258,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.expand_load",
+      "registered_signatures": 5,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.extf",
+      "registered_signatures": 150,
+      "default_root": false,
+      "default_relation_root": true,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.extsi",
+      "registered_signatures": 54,
+      "default_root": false,
+      "default_relation_root": true,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.extui",
+      "registered_signatures": 54,
+      "default_root": false,
+      "default_relation_root": true,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.fptosi",
+      "registered_signatures": 3516,
+      "default_root": false,
+      "default_relation_root": true,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.fptoui",
+      "registered_signatures": 624,
+      "default_root": false,
+      "default_relation_root": true,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.gather",
+      "registered_signatures": 100,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.group_broadcast",
+      "registered_signatures": 36300,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.group_broadcast_load",
+      "registered_signatures": 0,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.group_iota",
+      "registered_signatures": 810,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.group_load",
+      "registered_signatures": 704,
+      "default_root": false,
+      "default_relation_root": true,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.group_reduce_addf",
+      "registered_signatures": 1716,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.group_reduce_addi",
+      "registered_signatures": 5148,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.group_reduce_maxf",
+      "registered_signatures": 1716,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.group_reduce_maxi",
+      "registered_signatures": 5148,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.group_reduce_minf",
+      "registered_signatures": 1716,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.group_reduce_mini",
+      "registered_signatures": 5148,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.group_slot_load",
+      "registered_signatures": 400,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.group_store",
+      "registered_signatures": 1364,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.interleave_store",
+      "registered_signatures": 172,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.iota",
+      "registered_signatures": 6426,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.load",
+      "registered_signatures": 1843,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.mask_and",
+      "registered_signatures": 216,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.mask_not",
+      "registered_signatures": 216,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.mask_or",
+      "registered_signatures": 216,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.mask_xor",
+      "registered_signatures": 216,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.masked_load",
+      "registered_signatures": 700,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.masked_store",
+      "registered_signatures": 350,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.not",
+      "registered_signatures": 1557,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.ori",
+      "registered_signatures": 1557,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.pack",
+      "registered_signatures": 0,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.pge",
+      "registered_signatures": 0,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.plt",
+      "registered_signatures": 0,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.pset",
+      "registered_signatures": 0,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.reduce_addf",
+      "registered_signatures": 1955,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.reduce_addi",
+      "registered_signatures": 5865,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.reduce_maxf",
+      "registered_signatures": 1955,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.reduce_maxi",
+      "registered_signatures": 5865,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.reduce_minf",
+      "registered_signatures": 1955,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.reduce_mini",
+      "registered_signatures": 5865,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.scatter",
+      "registered_signatures": 350,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.select",
+      "registered_signatures": 835,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.shuffle",
+      "registered_signatures": 0,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.sitofp",
+      "registered_signatures": 112,
+      "default_root": false,
+      "default_relation_root": true,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.store",
+      "registered_signatures": 1265,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.stride_load",
+      "registered_signatures": 175,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.stride_store",
+      "registered_signatures": 175,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.truncf",
+      "registered_signatures": 1020,
+      "default_root": false,
+      "default_relation_root": true,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.trunci",
+      "registered_signatures": 935,
+      "default_root": false,
+      "default_relation_root": true,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.unpack",
+      "registered_signatures": 0,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.vabs",
+      "registered_signatures": 1009,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vadd",
+      "registered_signatures": 2047,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vaddc",
+      "registered_signatures": 129,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vaddcs",
+      "registered_signatures": 129,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vadds",
+      "registered_signatures": 835,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vand",
+      "registered_signatures": 0,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.vaxpy",
+      "registered_signatures": 115,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vbrc",
+      "registered_signatures": 0,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.vcadd",
+      "registered_signatures": 0,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.vchist",
+      "registered_signatures": 112,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.vci",
+      "registered_signatures": 0,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.vcmax",
+      "registered_signatures": 0,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.vcmin",
+      "registered_signatures": 0,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.vcmp",
+      "registered_signatures": 0,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.vcmps",
+      "registered_signatures": 0,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.vcvt",
+      "registered_signatures": 0,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.vdhist",
+      "registered_signatures": 112,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.vdintlv",
+      "registered_signatures": 354,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.vdiv",
+      "registered_signatures": 317,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vexp",
+      "registered_signatures": 317,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vexpdif",
+      "registered_signatures": 41,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.vgather",
+      "registered_signatures": 0,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.vgatherb",
+      "registered_signatures": 0,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.vinterpret_cast",
+      "registered_signatures": 0,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.vintlv",
+      "registered_signatures": 354,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.vln",
+      "registered_signatures": 317,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vload",
+      "registered_signatures": 0,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.vlrelu",
+      "registered_signatures": 115,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vmax",
+      "registered_signatures": 2047,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vmaxs",
+      "registered_signatures": 835,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vmin",
+      "registered_signatures": 2047,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vmins",
+      "registered_signatures": 835,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vmul",
+      "registered_signatures": 1441,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vmula",
+      "registered_signatures": 1441,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vmull",
+      "registered_signatures": 18,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.vmuls",
+      "registered_signatures": 460,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vneg",
+      "registered_signatures": 1874,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vnot",
+      "registered_signatures": 0,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.vor",
+      "registered_signatures": 0,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.vprelu",
+      "registered_signatures": 115,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vrelu",
+      "registered_signatures": 461,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vscatter",
+      "registered_signatures": 0,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.vsel",
+      "registered_signatures": 0,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.vselr",
+      "registered_signatures": 159,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vshl",
+      "registered_signatures": 1557,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vshls",
+      "registered_signatures": 648,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vshr",
+      "registered_signatures": 1557,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vshrs",
+      "registered_signatures": 648,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vsqrt",
+      "registered_signatures": 317,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vsstb",
+      "registered_signatures": 0,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.vstore",
+      "registered_signatures": 0,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.vsub",
+      "registered_signatures": 2047,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vsubc",
+      "registered_signatures": 129,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vsubcs",
+      "registered_signatures": 129,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vunzip",
+      "registered_signatures": 9918,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.vxor",
+      "registered_signatures": 0,
+      "default_root": false,
+      "default_relation_root": false,
+      "owned_root": false
+    },
+    {
+      "root": "pto.vmi.vzip",
+      "registered_signatures": 9918,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    },
+    {
+      "root": "pto.vmi.xori",
+      "registered_signatures": 1557,
+      "default_root": true,
+      "default_relation_root": true,
+      "owned_root": true
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+# E3 addition: exactly one primitive registration for the new ISA instruction.
+prim Vadd builder=value results=1 op=pto.vadd typerule=result_slot
+  operand lhs  value
+  operand rhs  value
+  operand mask mask

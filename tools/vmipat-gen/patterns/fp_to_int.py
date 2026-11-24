@@ -1,0 +1,257 @@
+# Copyright (c) 2026 Huawei Technologies Co., Ltd.
+# This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+# CANN Open Software License Agreement Version 2.0 (the "License").
+# Please refer to the License for details. You may not use this file except in compliance with the License.
+# THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+# INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+# See LICENSE in the root of the software repository for the full text of the License.
+
+"""Floating-to-integer physical graphs for verified VMI conversion signatures."""
+
+
+COUNTS = (1, 2, 4, 8, 64, 128, 256)
+ROUNDING = ("R", "A", "F", "C", "Z")
+FROM_TWO = COUNTS[1:]
+FROM_FOUR = COUNTS[2:]
+WIDEN_LAYOUTS = (
+    ("c_d2", "contiguous", "deinterleaved = 2", FROM_TWO, ("EVEN", "ODD")),
+    ("d2_d4", "deinterleaved = 2", "deinterleaved = 4", FROM_FOUR, ("EVEN", "ODD")),
+    ("ls2_c", "contiguous, lane_stride = 2", "contiguous", COUNTS, ("EVEN",)),
+)
+MERGED_NARROW_LAYOUTS = (
+    ("d2_c", "deinterleaved = 2", "contiguous", FROM_TWO),
+    ("d4_d2", "deinterleaved = 4", "deinterleaved = 2", FROM_FOUR),
+)
+GROUPS = (1, 2, 4, 8)
+SAME_WIDTH_LAYOUTS = (
+    ("ls2", "contiguous, lane_stride = 2"),
+    ("ls4", "contiguous, lane_stride = 4"),
+    ("d2", "deinterleaved = 2"),
+    ("d4", "deinterleaved = 4"),
+    ("d2ls2", "deinterleaved = 2, lane_stride = 2"),
+    ("d2ls4", "deinterleaved = 2, lane_stride = 4"),
+    ("d4ls2", "deinterleaved = 4, lane_stride = 2"),
+    ("d4ls4", "deinterleaved = 4, lane_stride = 4"),
+    ("bd2", "block_deinterleaved = 2"),
+    ("bd4", "block_deinterleaved = 4"),
+)
+GROUP_SLOT_PAIRS = (
+    ("pto.vmi.fptosi", "f16", "si32"),
+    ("pto.vmi.fptosi", "bf16", "si32"),
+    ("pto.vmi.fptosi", "f32", "si16"),
+    ("pto.vmi.fptosi", "f16", "si8"),
+    ("pto.vmi.fptoui", "f16", "ui8"),
+)
+
+
+def _register_same_width(pattern, VReg, N, pto, physical_type, source, target,
+                         layout="contiguous", layout_name="c_c", counts=COUNTS):
+    bits = 32 if source == "f32" else 16
+    source_spec = VReg[N, source, layout]
+    result_spec = VReg[N, target, layout]
+    name = f"fptosi_{source}_to_{target}_{layout_name}"
+
+    def emit(src, rounding, saturate):
+        predicate = getattr(pto, f"pset_b{bits}")(
+            pattern="PAT_ALL", result=f"!pto.mask<b{bits}>",
+            role="predicateSetup")
+        return tuple(pto.vcvt(
+            chunk, predicate, result=physical_type(target),
+            rnd=rounding, sat=saturate, role="semantic") for chunk in src)
+
+    @pattern("pto.vmi.fptosi", N=counts,
+             attrs={"saturate": ("SAT", "NOSAT")}, name=name + "_default")
+    def default(src: source_spec, saturate) -> result_spec:
+        return emit(src, "R", saturate)
+
+    @pattern("pto.vmi.fptosi", N=counts,
+             attrs={"rounding": ROUNDING, "saturate": ("SAT", "NOSAT")}, name=name)
+    def rounded(src: source_spec, rounding, saturate) -> result_spec:
+        return emit(src, rounding, saturate)
+
+
+def _register_widen(pattern, VReg, N, pto, physical_type, source, layout):
+    layout_name, source_layout, result_layout, counts, selectors = layout
+    source_spec = VReg[N, source, source_layout]
+    result_spec = VReg[N, "si32", result_layout]
+    name = f"fptosi_{source}_to_si32_{layout_name}"
+    requires_sat = source == "bf16"
+
+    def emit(src, rounding, saturate):
+        predicate = pto.pset_b16(pattern="PAT_ALL", result="!pto.mask<b16>",
+                                 role="predicateSetup")
+        attrs = {"rnd": rounding}
+        if requires_sat:
+            attrs["sat"] = saturate
+        return tuple(pto.vcvt(
+            chunk, predicate, result=physical_type("si32"), part=part,
+            role="semantic", **attrs) for part in selectors for chunk in src)
+
+    sat_domain = {"saturate": ("SAT", "NOSAT")} if requires_sat else {}
+    rounded_domain = {"rounding": ROUNDING, **sat_domain}
+
+    if requires_sat:
+        @pattern("pto.vmi.fptosi", N=counts, attrs=sat_domain, name=name + "_default")
+        def default_sat(src: source_spec, saturate) -> result_spec:
+            return emit(src, "R", saturate)
+
+        @pattern("pto.vmi.fptosi", N=counts, attrs=rounded_domain, name=name)
+        def rounded_sat(src: source_spec, rounding, saturate) -> result_spec:
+            return emit(src, rounding, saturate)
+    else:
+        @pattern("pto.vmi.fptosi", N=counts, name=name + "_default")
+        def default(src: source_spec) -> result_spec:
+            return emit(src, "R", None)
+
+        @pattern("pto.vmi.fptosi", N=counts, attrs=rounded_domain, name=name)
+        def rounded(src: source_spec, rounding) -> result_spec:
+            return emit(src, rounding, None)
+
+
+def _register_narrow_dense(pattern, VReg, N, pto, physical_type, root, source, target):
+    bits = 32 if source == "f32" else 16
+    source_spec = VReg[N, source, "contiguous"]
+    result_spec = VReg[N, target, "contiguous, lane_stride = 2"]
+    name = f"{root.rsplit('.', 1)[-1]}_{source}_to_{target}_c_ls2"
+
+    def emit(src, rounding, saturate):
+        predicate = getattr(pto, f"pset_b{bits}")(
+            pattern="PAT_ALL", result=f"!pto.mask<b{bits}>",
+            role="predicateSetup")
+        return tuple(pto.vcvt(
+            chunk, predicate, result=physical_type(target),
+            part="EVEN", rnd=rounding, sat=saturate,
+            role="semantic") for chunk in src)
+
+    @pattern(root, N=COUNTS, attrs={"saturate": ("SAT", "NOSAT")},
+             name=name + "_default")
+    def default(src: source_spec, saturate) -> result_spec:
+        return emit(src, "R", saturate)
+
+    @pattern(root, N=COUNTS,
+             attrs={"rounding": ROUNDING, "saturate": ("SAT", "NOSAT")}, name=name)
+    def rounded(src: source_spec, rounding, saturate) -> result_spec:
+        return emit(src, rounding, saturate)
+
+
+def _register_narrow_merged(pattern, VReg, N, pto, physical_type,
+                            root, source, target, layout):
+    layout_name, source_layout, result_layout, counts = layout
+    source_bits = 32 if source == "f32" else 16
+    result_bits = 16 if target.endswith("16") else 8
+    source_spec = VReg[N, source, source_layout]
+    result_spec = VReg[N, target, result_layout]
+    result_type = physical_type(target)
+    name = f"{root.rsplit('.', 1)[-1]}_{source}_to_{target}_{layout_name}"
+
+    def emit(src, rounding, saturate):
+        source_mask = getattr(pto, f"pset_b{source_bits}")(
+            pattern="PAT_ALL", result=f"!pto.mask<b{source_bits}>",
+            role="predicateSetup")
+        half = len(src) // 2
+        results = []
+        for index in range(half):
+            result_mask = getattr(pto, f"pset_b{result_bits}")(
+                pattern="PAT_ALL", result=f"!pto.mask<b{result_bits}>",
+                role="predicateSetup")
+            even = pto.vcvt(src[index], source_mask, result=result_type,
+                            part="EVEN", rnd=rounding, sat=saturate,
+                            role="semantic")
+            odd = pto.vcvt(src[index + half], source_mask, result=result_type,
+                           part="ODD", rnd=rounding, sat=saturate,
+                           role="semantic")
+            results.append(pto.vor(even, odd, result_mask,
+                                   result=result_type, role="merge"))
+        return tuple(results)
+
+    @pattern(root, N=counts, attrs={"saturate": ("SAT", "NOSAT")},
+             name=name + "_default")
+    def default(src: source_spec, saturate) -> result_spec:
+        return emit(src, "R", saturate)
+
+    @pattern(root, N=counts,
+             attrs={"rounding": ROUNDING, "saturate": ("SAT", "NOSAT")}, name=name)
+    def rounded(src: source_spec, rounding, saturate) -> result_spec:
+        return emit(src, rounding, saturate)
+
+
+def _register_group_slot(pattern, VReg, N, pto, physical_type,
+                         root, source, target, groups, slots):
+    widen = target.endswith("32")
+    source_layout = f"num_groups = {groups}, slots = {slots}"
+    result_layout = source_layout
+    if slots == 8:
+        if widen:
+            source_layout += ", lane_stride = 2"
+        else:
+            result_layout += ", lane_stride = 2"
+    source_spec = VReg[N, source, source_layout]
+    result_spec = VReg[N, target, result_layout]
+    source_bits = 32 if source == "f32" else 16
+    requires_sat = (source, target) != ("f16", "si32")
+    name = f"{root.rsplit('.', 1)[-1]}_{source}_to_{target}_g{groups}s{slots}"
+
+    def emit(src, rounding, saturate):
+        predicate = getattr(pto, f"pset_b{source_bits}")(
+            pattern="PAT_ALL", result=f"!pto.mask<b{source_bits}>",
+            role="predicateSetup")
+        attrs = {"part": "EVEN", "rnd": rounding}
+        if requires_sat:
+            attrs["sat"] = saturate
+        return tuple(pto.vcvt(chunk, predicate, result=physical_type(target),
+                              role="semantic", **attrs) for chunk in src)
+
+    sat_domain = {"saturate": ("SAT", "NOSAT")} if requires_sat else {}
+    rounded_domain = {"rounding": ROUNDING, **sat_domain}
+    if requires_sat:
+        @pattern(root, N=(groups,), attrs=sat_domain, name=name + "_default")
+        def default_sat(src: source_spec, saturate) -> result_spec:
+            return emit(src, "R", saturate)
+
+        @pattern(root, N=(groups,), attrs=rounded_domain, name=name)
+        def rounded_sat(src: source_spec, rounding, saturate) -> result_spec:
+            return emit(src, rounding, saturate)
+    else:
+        @pattern(root, N=(groups,), name=name + "_default")
+        def default(src: source_spec) -> result_spec:
+            return emit(src, "R", None)
+
+        @pattern(root, N=(groups,), attrs=rounded_domain, name=name)
+        def rounded(src: source_spec, rounding) -> result_spec:
+            return emit(src, rounding, None)
+
+
+def register(pattern, VReg, N, pto, physical_type):
+    """Register direct conversion graphs over verified type and layout cells."""
+    for source, target in (("f32", "si32"), ("f16", "si16")):
+        _register_same_width(pattern, VReg, N, pto, physical_type, source, target)
+        for layout_name, layout in SAME_WIDTH_LAYOUTS:
+            _register_same_width(pattern, VReg, N, pto, physical_type,
+                                 source, target, layout, layout_name, COUNTS)
+        for groups in GROUPS:
+            for slots in (1, 8):
+                for stride in (1, 2, 4):
+                    layout = f"num_groups = {groups}, slots = {slots}"
+                    if stride != 1:
+                        layout += f", lane_stride = {stride}"
+                    suffix = f"g{groups}s{slots}" + (f"_ls{stride}" if stride != 1 else "")
+                    _register_same_width(pattern, VReg, N, pto, physical_type,
+                                         source, target, layout, suffix, (groups,))
+    for source in ("f16", "bf16"):
+        for layout in WIDEN_LAYOUTS:
+            _register_widen(pattern, VReg, N, pto, physical_type, source, layout)
+    for root, source, target in (("pto.vmi.fptosi", "f32", "si16"),
+                                 ("pto.vmi.fptosi", "f16", "si8"),
+                                 ("pto.vmi.fptoui", "f16", "ui8"),
+                                 ("pto.vmi.fptoui", "f16", "i8")):
+        _register_narrow_dense(pattern, VReg, N, pto, physical_type,
+                               root, source, target)
+        for layout in MERGED_NARROW_LAYOUTS:
+            _register_narrow_merged(pattern, VReg, N, pto, physical_type,
+                                    root, source, target, layout)
+    for root, source, target in (*GROUP_SLOT_PAIRS,
+                                 ("pto.vmi.fptoui", "f16", "i8")):
+        for groups in GROUPS:
+            for slots in (1, 8):
+                _register_group_slot(pattern, VReg, N, pto, physical_type,
+                                     root, source, target, groups, slots)

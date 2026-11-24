@@ -223,11 +223,11 @@ module {
   func.func @wrapping_addptr_arithmetic(%base: !pto.ptr<ui8, ub>) {
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
-    %c2 = arith.constant 2 : index
+    %c3 = arith.constant 3 : index
     %cmax = arith.constant 9223372036854775807 : index
     %cmin = arith.constant -9223372036854775808 : index
     pto.vecscope {
-      scf.for %iv = %c0 to %c2 step %c1 {
+      scf.for %iv = %c0 to %c3 step %c1 {
         %wrapping_add = arith.addi %iv, %cmax : index
         %add_address = pto.addptr %base, %wrapping_add
             : !pto.ptr<ui8, ub>, index -> !pto.ptr<ui8, ub>

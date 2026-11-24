@@ -1,0 +1,89 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: pto-test-opt %t/positive.pto -vmi-layout-assignment=load-safety=policy -vmi-to-vpto=load-safety=policy -verify-each | FileCheck %s --check-prefixes=POLICY,COMMON --implicit-check-not=pto.vmi.
+// RUN: not pto-test-opt %t/insufficient.pto -vmi-layout-assignment=load-safety=policy -vmi-to-vpto=load-safety=policy -verify-each 2>&1 | FileCheck %s --check-prefix=INSUFFICIENT
+// RUN: pto-test-opt %t/positive.pto -vmi-layout-assignment=load-safety=warn -vmi-to-vpto=load-safety=warn -verify-each | FileCheck %s --check-prefixes=POLICY,COMMON --implicit-check-not=pto.vmi.
+// RUN: not pto-test-opt %t/insufficient.pto -vmi-layout-assignment=load-safety=warn -vmi-to-vpto=load-safety=warn -verify-each 2>&1 | FileCheck %s --check-prefix=INSUFFICIENT
+// RUN: pto-test-opt %t/positive.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each | FileCheck %s --check-prefixes=ERROR,COMMON --implicit-check-not=pto.vmi.
+// RUN: not pto-test-opt %t/insufficient.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=INSUFFICIENT
+// RUN: pto-read-envelope-test | FileCheck %s --check-prefix=NATIVE
+// NATIVE: READ_ENVELOPE_UNSIGNED_NATIVE OK
+
+// Pointer multi-block reads use a full carrier in policy/warn and exact
+// blocks in error mode. Padded memrefs read full carriers in all modes.
+// The original insufficient memref is retained as an independent rejection.
+// POLICY-LABEL: func.func @f16_pointer(
+// POLICY: %[[F16:.*]] = pto.v{{(lds|sldb)}} {{.*}} -> !pto.vreg<128xf16>
+// POLICY-NEXT: return %[[F16]] : !pto.vreg<128xf16>
+// ERROR-LABEL: func.func @f16_pointer(
+// ERROR: %[[MASK16:.*]] = pto.pset_b16 "PAT_VL64"
+// ERROR: %[[F16:.*]] = pto.vsldb {{.*}}, %[[MASK16]] : {{.*}} -> !pto.vreg<128xf16>
+// ERROR-NEXT: return %[[F16]] : !pto.vreg<128xf16>
+
+// POLICY-LABEL: func.func @bf16_padded(
+// POLICY: %[[BF16:.*]] = pto.v{{(lds|sldb)}} {{.*}} -> !pto.vreg<128xbf16>
+// POLICY-NEXT: return %[[BF16]] : !pto.vreg<128xbf16>
+// ERROR-LABEL: func.func @bf16_padded(
+// ERROR: %[[BF16:.*]] = pto.vlds {{.*}} -> !pto.vreg<128xbf16>
+// ERROR-NEXT: return %[[BF16]] : !pto.vreg<128xbf16>
+
+// COMMON-LABEL: func.func @ui8_block(
+// COMMON-NOT: pto.vlds
+// COMMON: %[[U8:.*]] = pto.vsldb {{.*}} -> !pto.vreg<256xui8>
+// COMMON-NEXT: return %[[U8]] : !pto.vreg<256xui8>
+// COMMON-LABEL: func.func @f32_single_block(
+// COMMON-NOT: pto.vlds
+// COMMON: %[[F32:.*]] = pto.vsldb {{.*}} -> !pto.vreg<64xf32>
+// COMMON-NEXT: return %[[F32]] : !pto.vreg<64xf32>
+
+// INSUFFICIENT: physical read envelope exceeds static memref extent
+
+//--- positive.pto
+module {
+  func.func @f16_pointer(%src: !pto.ptr<f16, ub>)
+      -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>> {
+    %zero = arith.constant 0 : index
+    %v = pto.vmi.load %src[%zero] : !pto.ptr<f16, ub>, index
+        -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+    return %v : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+  }
+  func.func @bf16_padded(%src: memref<128xbf16, #pto.address_space<vec>>)
+      -> !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>> {
+    %zero = arith.constant 0 : index
+    %v = pto.vmi.load %src[%zero] : memref<128xbf16, #pto.address_space<vec>>, index
+        -> !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>>
+    return %v : !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>>
+  }
+  func.func @ui8_block(%src: !pto.ptr<ui8, ub>)
+      -> !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>> {
+    %zero = arith.constant 0 : index
+    %v = pto.vmi.load %src[%zero] : !pto.ptr<ui8, ub>, index
+        -> !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>
+    return %v : !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>
+  }
+  func.func @f32_single_block(%src: !pto.ptr<f32, ub>)
+      -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>> {
+    %zero = arith.constant 0 : index
+    %v = pto.vmi.load %src[%zero] : !pto.ptr<f32, ub>, index
+        -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>
+    return %v : !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>
+  }
+}
+
+//--- insufficient.pto
+module {
+  func.func @i16_exact_allocation(%src: memref<64xi16, #pto.address_space<vec>>)
+      -> !pto.vmi.vreg<64xi16, #pto.vmi.layout<contiguous>> {
+    %zero = arith.constant 0 : index
+    %v = pto.vmi.load %src[%zero] : memref<64xi16, #pto.address_space<vec>>, index
+        -> !pto.vmi.vreg<64xi16, #pto.vmi.layout<contiguous>>
+    return %v : !pto.vmi.vreg<64xi16, #pto.vmi.layout<contiguous>>
+  }
+}

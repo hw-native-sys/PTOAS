@@ -1,0 +1,366 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=SHAPE
+
+module {
+  func.func @t0_n1(%x: !pto.vmi.vreg<1xf8E4M3, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<1xf8E4M3, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t0_n2(%x: !pto.vmi.vreg<2xf8E4M3, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<2xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<2xf8E4M3, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<2xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<2xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t0_n4(%x: !pto.vmi.vreg<4xf8E4M3, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<4xf8E4M3, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<4xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t0_n8(%x: !pto.vmi.vreg<8xf8E4M3, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<8xf8E4M3, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t0_n64(%x: !pto.vmi.vreg<64xf8E4M3, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<64xf8E4M3, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t0_n128(%x: !pto.vmi.vreg<128xf8E4M3, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<128xf8E4M3, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t0_n256(%x: !pto.vmi.vreg<256xf8E4M3, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<256xf8E4M3, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t1_n1(%x: !pto.vmi.vreg<1xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<1xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t1_n2(%x: !pto.vmi.vreg<2xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<2xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<2xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<2xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<2xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t1_n4(%x: !pto.vmi.vreg<4xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<4xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<4xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t1_n8(%x: !pto.vmi.vreg<8xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<8xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t1_n64(%x: !pto.vmi.vreg<64xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<64xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t1_n128(%x: !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t1_n256(%x: !pto.vmi.vreg<256xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<256xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t2_n1(%x: !pto.vmi.vreg<1xf8E4M3FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<1xf8E4M3FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t2_n2(%x: !pto.vmi.vreg<2xf8E4M3FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<2xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<2xf8E4M3FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<2xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<2xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t2_n4(%x: !pto.vmi.vreg<4xf8E4M3FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<4xf8E4M3FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<4xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t2_n8(%x: !pto.vmi.vreg<8xf8E4M3FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<8xf8E4M3FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t2_n64(%x: !pto.vmi.vreg<64xf8E4M3FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<64xf8E4M3FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t2_n128(%x: !pto.vmi.vreg<128xf8E4M3FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<128xf8E4M3FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t2_n256(%x: !pto.vmi.vreg<256xf8E4M3FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<256xf8E4M3FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t3_n1(%x: !pto.vmi.vreg<1xf8E4M3B11FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<1xf8E4M3B11FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t3_n2(%x: !pto.vmi.vreg<2xf8E4M3B11FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<2xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<2xf8E4M3B11FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<2xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<2xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t3_n4(%x: !pto.vmi.vreg<4xf8E4M3B11FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<4xf8E4M3B11FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<4xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t3_n8(%x: !pto.vmi.vreg<8xf8E4M3B11FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<8xf8E4M3B11FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t3_n64(%x: !pto.vmi.vreg<64xf8E4M3B11FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<64xf8E4M3B11FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t3_n128(%x: !pto.vmi.vreg<128xf8E4M3B11FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<128xf8E4M3B11FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t3_n256(%x: !pto.vmi.vreg<256xf8E4M3B11FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<256xf8E4M3B11FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t4_n1(%x: !pto.vmi.vreg<1xf8E5M2, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<1xf8E5M2, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t4_n2(%x: !pto.vmi.vreg<2xf8E5M2, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<2xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<2xf8E5M2, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<2xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<2xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t4_n4(%x: !pto.vmi.vreg<4xf8E5M2, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<4xf8E5M2, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<4xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t4_n8(%x: !pto.vmi.vreg<8xf8E5M2, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<8xf8E5M2, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t4_n64(%x: !pto.vmi.vreg<64xf8E5M2, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<64xf8E5M2, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t4_n128(%x: !pto.vmi.vreg<128xf8E5M2, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<128xf8E5M2, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t4_n256(%x: !pto.vmi.vreg<256xf8E5M2, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<256xf8E5M2, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t5_n1(%x: !pto.vmi.vreg<1xf8E5M2FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<1xf8E5M2FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t5_n2(%x: !pto.vmi.vreg<2xf8E5M2FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<2xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<2xf8E5M2FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<2xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<2xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t5_n4(%x: !pto.vmi.vreg<4xf8E5M2FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<4xf8E5M2FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<4xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t5_n8(%x: !pto.vmi.vreg<8xf8E5M2FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<8xf8E5M2FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t5_n64(%x: !pto.vmi.vreg<64xf8E5M2FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<64xf8E5M2FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t5_n128(%x: !pto.vmi.vreg<128xf8E5M2FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<128xf8E5M2FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t5_n256(%x: !pto.vmi.vreg<256xf8E5M2FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<256xf8E5M2FNUZ, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t6_n1(%x: !pto.vmi.vreg<1x!pto.hif8, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<1x!pto.hif8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t6_n2(%x: !pto.vmi.vreg<2x!pto.hif8, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<2xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<2x!pto.hif8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<2xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<2xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t6_n4(%x: !pto.vmi.vreg<4x!pto.hif8, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<4x!pto.hif8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<4xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t6_n8(%x: !pto.vmi.vreg<8x!pto.hif8, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<8x!pto.hif8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t6_n64(%x: !pto.vmi.vreg<64x!pto.hif8, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<64x!pto.hif8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t6_n128(%x: !pto.vmi.vreg<128x!pto.hif8, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<128x!pto.hif8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @t6_n256(%x: !pto.vmi.vreg<256x!pto.hif8, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>> {
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<256x!pto.hif8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+    return %y : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+  }
+
+}
+// SHAPE-LABEL: func.func @t0_n1(
+// SHAPE: pto.pset_b8 "PAT_ALL"
+// SHAPE: pto.vcvt %arg0, {{.*}} {part = "P0"}
+// SHAPE-LABEL: func.func @t0_n128(
+// SHAPE: pto.vcvt %arg0, {{.*}} {part = "P0"}
+// SHAPE: pto.vcvt %arg1, {{.*}} {part = "P0"}
+// SHAPE-LABEL: func.func @t0_n256(
+// SHAPE: pto.vcvt %arg0, {{.*}} {part = "P0"}
+// SHAPE: pto.vcvt %arg1, {{.*}} {part = "P0"}
+// SHAPE: pto.vcvt %arg2, {{.*}} {part = "P0"}
+// SHAPE: pto.vcvt %arg3, {{.*}} {part = "P0"}

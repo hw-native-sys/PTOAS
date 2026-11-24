@@ -81,6 +81,63 @@ add_llvm_executable(pto-bisheng-scheduler-test
 
 target_link_libraries(pto-bisheng-scheduler-test PRIVATE PTOASBishengScheduler)
 
+
+add_llvm_executable(pto-read-envelope-test
+  pto-read-envelope-test.cpp
+  PARTIAL_SOURCES_INTENDED
+)
+target_include_directories(pto-read-envelope-test PRIVATE
+  "${PROJECT_BINARY_DIR}/vmipat"
+)
+target_link_libraries(pto-read-envelope-test PRIVATE
+  PTOTransforms
+  PTOAnalysis
+  PTOIR
+  MLIRArithDialect
+  MLIRFuncDialect
+  MLIRMemRefDialect
+  MLIRParser
+  MLIRSupport
+)
+add_dependencies(pto-read-envelope-test PTOOpsIncGen PTO_VMIArtifactsGen)
+
+add_llvm_executable(pto-vmi-mask-cost-test
+  pto-vmi-mask-cost-test.cpp
+  PARTIAL_SOURCES_INTENDED
+)
+target_include_directories(pto-vmi-mask-cost-test PRIVATE
+  "${PROJECT_BINARY_DIR}/vmipat"
+)
+target_link_libraries(pto-vmi-mask-cost-test PRIVATE
+  PTOTransforms
+  PTOIR
+  MLIRArithDialect
+  MLIRFuncDialect
+  MLIRIR
+  MLIRParser
+  MLIRSupport
+)
+add_dependencies(pto-vmi-mask-cost-test PTOOpsIncGen PTO_VMIArtifactsGen)
+
+add_llvm_executable(pto-vmi-data-cost-test
+  pto-vmi-data-cost-test.cpp
+  PARTIAL_SOURCES_INTENDED
+)
+target_include_directories(pto-vmi-data-cost-test PRIVATE
+  "${PROJECT_BINARY_DIR}/vmipat"
+)
+target_link_libraries(pto-vmi-data-cost-test PRIVATE
+  PTOTransforms
+  PTOIR
+  MLIRArithDialect
+  MLIRControlFlowDialect
+  MLIRFuncDialect
+  MLIRIR
+  MLIRParser
+  MLIRSupport
+)
+add_dependencies(pto-vmi-data-cost-test PTOOpsIncGen PTO_VMIArtifactsGen)
+
 add_llvm_executable(pto-uf-token-model-test
   pto-uf-token-model-test.cpp
   PARTIAL_SOURCES_INTENDED

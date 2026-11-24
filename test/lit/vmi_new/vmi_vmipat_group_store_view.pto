@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: not pto-test-opt %t/same_element_view.pto -vmi-layout-assignment -vmi-to-vpto -vpto-ptr-normalize -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/packed_byte_view.pto -vmi-layout-assignment -vmi-to-vpto -vpto-ptr-normalize -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/nested_view.pto -vmi-layout-assignment -vmi-to-vpto -vpto-ptr-normalize -verify-each 2>&1 | FileCheck %s
+
+// Native group_store rejects non-identity destination memref layouts.
+// CHECK: error: VMI-UN{{SUPPORTED}}:
+// CHECK: "pto.vmi.group_store"
+
+//--- same_element_view.pto
+module {
+  func.func @same_element_view(%v: !pto.vmi.vreg<1xi32>, %dst: memref<128xi32, #pto.address_space<vec>>) {
+    %view = memref.subview %dst[3] [8] [1] : memref<128xi32, #pto.address_space<vec>> to memref<8xi32, strided<[1], offset: 3>, #pto.address_space<vec>>
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %view[%zero], %one {num_groups = 1 : i64} : !pto.vmi.vreg<1xi32>, memref<8xi32, strided<[1], offset: 3>, #pto.address_space<vec>>, index
+    return
+  }
+}
+
+//--- packed_byte_view.pto
+module {
+  func.func @packed_byte_view(%v: !pto.vmi.vreg<1xi32>, %dst: memref<8xi8, strided<[1], offset: 5>, #pto.address_space<vec>>) {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%zero], %one {num_groups = 1 : i64} : !pto.vmi.vreg<1xi32>, memref<8xi8, strided<[1], offset: 5>, #pto.address_space<vec>>, index
+    return
+  }
+}
+
+//--- nested_view.pto
+module {
+  func.func @nested_view(%v: !pto.vmi.vreg<1xi32>, %dst: memref<128xi32, #pto.address_space<vec>>) {
+    %outer = memref.subview %dst[3] [64] [1] : memref<128xi32, #pto.address_space<vec>> to memref<64xi32, strided<[1], offset: 3>, #pto.address_space<vec>>
+    %view = memref.subview %outer[5] [8] [1] : memref<64xi32, strided<[1], offset: 3>, #pto.address_space<vec>> to memref<8xi32, strided<[1], offset: 8>, #pto.address_space<vec>>
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %view[%zero], %one {num_groups = 1 : i64} : !pto.vmi.vreg<1xi32>, memref<8xi32, strided<[1], offset: 8>, #pto.address_space<vec>>, index
+    return
+  }
+}

@@ -25,3 +25,33 @@ module attributes {pto.target_arch = "a5"} {
     return %q : f32
   }
 }
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @invalid_0ulp_f16(%a: f16, %b: f16) -> f16 {
+    // expected-error @+1 {{precision_0ulp_ftz_true requires scalar f32 operands}}
+    %q = pto.divf %a, %b {precisionType = #pto<div_precision precision_0ulp_ftz_true>} : f16
+    return %q : f16
+  }
+}
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @invalid_0ulp_fastmath(%a: f32, %b: f32) -> f32 {
+    // expected-error @+1 {{precision_0ulp_ftz_true does not allow fastmath flags}}
+    %q = pto.divf %a, %b {precisionType = #pto<div_precision precision_0ulp_ftz_true>, fastmath = #pto.fastmath<fast>} : f32
+    return %q : f32
+  }
+}
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @invalid_vector_only_selector(%a: f32, %b: f32) -> f32 {
+    // expected-error @+1 {{precision_1ulp_ftz_false is not supported for scalar division; use intrinsic or precision_0ulp_ftz_true}}
+    %q = pto.divf %a, %b {precisionType = #pto<div_precision precision_1ulp_ftz_false>} : f32
+    return %q : f32
+  }
+}

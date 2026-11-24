@@ -1,0 +1,11 @@
+# E3 probe: a rule that uses the newly registered Vadd.  With the base
+# registry the interpreter reports an unregistered primitive; with the one
+# Vadd record it emits.  No framework file changes either way.
+
+rule R_E3_VADD_PROBE
+  key op=pto.vmi.e3probe src_bits=32 dst_bits=32
+  let %m = Pset(bits=32)
+  foreach ResultChunks %c
+    let %v = Vcvt(part=EVEN, input=%src[%c], mask=%m, type=$result[%c])
+    let %out[%c] = Vadd(lhs=%v, rhs=%v, mask=%m)
+  endfor

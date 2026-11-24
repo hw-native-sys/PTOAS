@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
+
+// Logical ABI and producer/consumer chains physicalize without input helpers.
+// Pack/unpack materializations belong exclusively to OneToN conversion.
+module {
+  func.func @packed_add(%a: !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>,
+                        %b: !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>)
+      -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>> {
+    %sum = pto.vmi.vadd %a, %b
+        : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>,
+          !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
+        -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
+    %out = pto.vmi.vadd %sum, %a
+        : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>,
+          !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
+        -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
+    return %out : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
+  }
+  func.func @packed_mask_not(%mask: !pto.vmi.mask<128xb16, #pto.vmi.layout<deinterleaved = 2>>)
+      -> !pto.vmi.mask<128xb16, #pto.vmi.layout<deinterleaved = 2>> {
+    %inverted = pto.vmi.mask_not %mask
+        : !pto.vmi.mask<128xb16, #pto.vmi.layout<deinterleaved = 2>>
+        -> !pto.vmi.mask<128xb16, #pto.vmi.layout<deinterleaved = 2>>
+    %again = pto.vmi.mask_not %inverted
+        : !pto.vmi.mask<128xb16, #pto.vmi.layout<deinterleaved = 2>>
+        -> !pto.vmi.mask<128xb16, #pto.vmi.layout<deinterleaved = 2>>
+    return %again : !pto.vmi.mask<128xb16, #pto.vmi.layout<deinterleaved = 2>>
+  }
+}
+// CHECK-LABEL: func.func @packed_add(
+// CHECK: %[[R0:.*]] = pto.vadd %arg0, %arg2,
+// CHECK: %[[R1:.*]] = pto.vadd %arg1, %arg3,
+// CHECK: %[[S0:.*]] = pto.vadd %[[R0]], %arg0,
+// CHECK: %[[S1:.*]] = pto.vadd %[[R1]], %arg1,
+// CHECK: return %[[S0]], %[[S1]] : !pto.vreg<64xf32>, !pto.vreg<64xf32>
+// CHECK-LABEL: func.func @packed_mask_not(
+// CHECK: %[[M0:.*]] = pto.pnot %arg0
+// CHECK: %[[M1:.*]] = pto.pnot %arg1
+// CHECK: %[[N0:.*]] = pto.pnot %[[M0]]
+// CHECK: %[[N1:.*]] = pto.pnot %[[M1]]
+// CHECK: return %[[N0]], %[[N1]] : !pto.mask<b16>, !pto.mask<b16>

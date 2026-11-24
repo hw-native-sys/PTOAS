@@ -1,0 +1,29 @@
+module {
+  func.func @vmi_layout_assignment_group_slot_trunci_lane_stride(%arg0: !pto.vreg<64xi32>, %arg1: index) {
+    %c32 = arith.constant 32 : index
+    %c102400_i64 = arith.constant 102400 : i64
+    %0 = pto.castptr %c102400_i64 : i64 -> !pto.ptr<ui8, ub>
+    %1 = arith.muli %arg1, %c32 : index
+    %2 = pto.pset_b32 "PAT_VL8" : !pto.mask<b32>
+    %3 = pto.vcvt %arg0, %2 {part = "P0", sat = "SAT"} : !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<256xui8>
+    %4 = pto.vbitcast %3 : !pto.vreg<256xui8> -> !pto.vreg<64xui32>
+    %5 = pto.vpack %4, "LOWER" : !pto.vreg<64xui32> -> !pto.vreg<128xui16>
+    %6 = pto.vpack %5, "LOWER" : !pto.vreg<128xui16> -> !pto.vreg<256xui8>
+    %7 = pto.pset_b8 "PAT_VL8" : !pto.mask<b8>
+    pto.vsts %6, %0[%1], %7 {dist = "NORM_B8"} : !pto.vreg<256xui8>, !pto.ptr<ui8, ub>, !pto.mask<b8>
+    return
+  }
+  func.func @vmi_layout_assignment_group_slot_trunci_lane_stride2(%arg0: !pto.vreg<128xui16>, %arg1: index) {
+    %c32 = arith.constant 32 : index
+    %c102400_i64 = arith.constant 102400 : i64
+    %0 = pto.castptr %c102400_i64 : i64 -> !pto.ptr<ui8, ub>
+    %1 = arith.muli %arg1, %c32 : index
+    %2 = pto.pset_b16 "PAT_VL8" : !pto.mask<b16>
+    %3 = pto.vcvt %arg0, %2 {part = "EVEN", sat = "SAT"} : !pto.vreg<128xui16>, !pto.mask<b16> -> !pto.vreg<256xui8>
+    %4 = pto.vbitcast %3 : !pto.vreg<256xui8> -> !pto.vreg<128xui16>
+    %5 = pto.vpack %4, "LOWER" : !pto.vreg<128xui16> -> !pto.vreg<256xui8>
+    %6 = pto.pset_b8 "PAT_VL8" : !pto.mask<b8>
+    pto.vsts %5, %0[%1], %6 {dist = "NORM_B8"} : !pto.vreg<256xui8>, !pto.ptr<ui8, ub>, !pto.mask<b8>
+    return
+  }
+}

@@ -1,0 +1,39 @@
+module {
+  func.func @bf16x2_d4_to_f4x2_packed4(%arg0: !pto.vreg<64x!pto.bf16x2>, %arg1: !pto.vreg<64x!pto.bf16x2>, %arg2: !pto.vreg<64x!pto.bf16x2>, %arg3: !pto.vreg<64x!pto.bf16x2>, %arg4: !pto.ptr<!pto.f4E1M2x2, ub>, %arg5: index) {
+    %c0_i32 = arith.constant 0 : i32
+    %c256_i32 = arith.constant 256 : i32
+    %c1 = arith.constant 1 : index
+    %c0 = arith.constant 0 : index
+    %0 = pto.pset_b16 "PAT_ALL" : !pto.mask<b16>
+    %1 = pto.pset_b8 "PAT_ALL" : !pto.mask<b8>
+    %2 = pto.vbitcast %arg0 : !pto.vreg<64x!pto.bf16x2> -> !pto.vreg<128xbf16>
+    %3 = pto.vcvt %2, %0 {part = "P0", rnd = "R"} : !pto.vreg<128xbf16>, !pto.mask<b16> -> !pto.vreg<256x!pto.f4E1M2x2>
+    %4 = pto.vbitcast %arg1 : !pto.vreg<64x!pto.bf16x2> -> !pto.vreg<128xbf16>
+    %5 = pto.vcvt %4, %0 {part = "P1", rnd = "R"} : !pto.vreg<128xbf16>, !pto.mask<b16> -> !pto.vreg<256x!pto.f4E1M2x2>
+    %6 = pto.vbitcast %arg2 : !pto.vreg<64x!pto.bf16x2> -> !pto.vreg<128xbf16>
+    %7 = pto.vcvt %6, %0 {part = "P2", rnd = "R"} : !pto.vreg<128xbf16>, !pto.mask<b16> -> !pto.vreg<256x!pto.f4E1M2x2>
+    %8 = pto.vbitcast %arg3 : !pto.vreg<64x!pto.bf16x2> -> !pto.vreg<128xbf16>
+    %9 = pto.vcvt %8, %0 {part = "P3", rnd = "R"} : !pto.vreg<128xbf16>, !pto.mask<b16> -> !pto.vreg<256x!pto.f4E1M2x2>
+    %10 = pto.vor %3, %5, %1 : !pto.vreg<256x!pto.f4E1M2x2>, !pto.vreg<256x!pto.f4E1M2x2>, !pto.mask<b8> -> !pto.vreg<256x!pto.f4E1M2x2>
+    %11 = pto.vor %10, %7, %1 : !pto.vreg<256x!pto.f4E1M2x2>, !pto.vreg<256x!pto.f4E1M2x2>, !pto.mask<b8> -> !pto.vreg<256x!pto.f4E1M2x2>
+    %12 = pto.vor %11, %9, %1 : !pto.vreg<256x!pto.f4E1M2x2>, !pto.vreg<256x!pto.f4E1M2x2>, !pto.mask<b8> -> !pto.vreg<256x!pto.f4E1M2x2>
+    %13 = pto.vbitcast %12 : !pto.vreg<256x!pto.f4E1M2x2> -> !pto.vreg<256xui8>
+    %14 = pto.vzunpack %13, %c0 : !pto.vreg<256xui8> -> !pto.vreg<128xui16>
+    %15 = pto.vbitcast %14 : !pto.vreg<128xui16> -> !pto.vreg<256x!pto.f4E1M2x2>
+    %16 = pto.vbitcast %12 : !pto.vreg<256x!pto.f4E1M2x2> -> !pto.vreg<256xui8>
+    %17 = pto.vzunpack %16, %c1 : !pto.vreg<256xui8> -> !pto.vreg<128xui16>
+    %18 = pto.vbitcast %17 : !pto.vreg<128xui16> -> !pto.vreg<256x!pto.f4E1M2x2>
+    %19 = pto.vbitcast %15 : !pto.vreg<256x!pto.f4E1M2x2> -> !pto.vreg<128xui16>
+    %20 = pto.vbitcast %18 : !pto.vreg<256x!pto.f4E1M2x2> -> !pto.vreg<128xui16>
+    %21 = pto.vpack %19, "LOWER" : !pto.vreg<128xui16> -> !pto.vreg<256xui8>
+    %22 = pto.vpack %20, "HIGHER" : !pto.vreg<128xui16> -> !pto.vreg<256xui8>
+    %23 = pto.pset_b8 "PAT_ALL" : !pto.mask<b8>
+    %24 = pto.vor %21, %22, %23 : !pto.vreg<256xui8>, !pto.vreg<256xui8>, !pto.mask<b8> -> !pto.vreg<256xui8>
+    %25 = pto.vbitcast %24 : !pto.vreg<256xui8> -> !pto.vreg<256x!pto.f4E1M2x2>
+    %26 = pto.addptr %arg4, %arg5 : <!pto.f4E1M2x2, ub> -> <!pto.f4E1M2x2, ub>
+    %27 = pto.init_align : !pto.align
+    %align_out, %base_out = pto.vstus %27, %c256_i32, %25, %26 : !pto.align, i32, !pto.vreg<256x!pto.f4E1M2x2>, !pto.ptr<!pto.f4E1M2x2, ub> -> !pto.align, !pto.ptr<!pto.f4E1M2x2, ub>
+    pto.vstas %align_out, %base_out, %c0_i32 : !pto.align, !pto.ptr<!pto.f4E1M2x2, ub>, i32
+    return
+  }
+}

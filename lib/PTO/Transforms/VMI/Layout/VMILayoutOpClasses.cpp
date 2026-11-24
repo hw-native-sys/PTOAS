@@ -8,20 +8,55 @@
 //
 //===- VMILayoutOpClasses.cpp - VMI layout op classification --------------===//
 //
-// Operation-class predicates the costed layout solver needs.  They live in
-// their own unit because the cost model calls isVMILayoutCastOp and therefore
-// drags the definition into any full link: keeping it next to the propagator's
-// isVMISameLayoutOp keeps the two classifications side by side, and the planner
-// that consumes them must not define them again.
+// Generated representation metadata is the only root classification authority.
+// Cast predicates follow source lanes and may use proven mask-layout ensures.
+// Other concrete non-plain mask contracts remain hard at every caller.
 //
 //===----------------------------------------------------------------------===//
 
 #include "PTO/IR/PTO.h"
 #include "PTO/Transforms/VMILayoutPlanner.h"
+#include "PTO/Transforms/VMIPATRepresentationMetadata.h"
+#include "PTO/Transforms/VMIPATPatterns.h"
 
 using namespace mlir;
 
-bool mlir::pto::isVMILayoutCastOp(Operation* op)
-{
-    return isa<VMIExtFOp, VMIExtSIOp, VMIExtUIOp, VMITruncFOp, VMITruncIOp, VMIFPToSIOp, VMIFPToUIOp, VMISIToFPOp>(op);
+bool mlir::pto::isVMILayoutRepresentationOp(Operation *op) {
+  if (!op) {
+    return false;
+  }
+  bool representationOnly =
+      isVMIPATRepresentationBoundaryRoot(getVMIPATSemanticRoot(op));
+  if (!representationOnly) {
+    return false;
+  }
+  // Mainline cast relations reconcile both the source data and its optional
+  // predicate through independent ensure queries. A concrete predicate layout
+  // must not disable that composition; the planner checks reachability and
+  // pins explicit result layouts separately. Keep the whole normalized cast
+  // family together rather than admitting individual shape signatures.
+  if (isa<VMIExtFOp, VMITruncFOp, VMIFPToSIOp, VMIFPToUIOp, VMISIToFPOp,
+          VMIExtSIOp, VMIExtUIOp, VMITruncIOp>(op)) {
+    return true;
+  }
+  // A non-plain mask layout is a predicate-granularity / physical-mask
+  // contract, not a value representation.  Keep it hard so e.g. a b32
+  // lane_stride=2 carry op is still rejected instead of being rewritten as a
+  // contiguous op plus mask ensures.
+  auto hasHardMaskLayout = [](Type type) {
+    auto mask = dyn_cast<VMIMaskType>(type);
+    if (!mask) {
+      return false;
+    }
+    VMILayoutAttr layout = mask.getLayoutAttr();
+    return layout && (!layout.isContiguous() || layout.getLaneStride() != 1);
+  };
+  bool hardMaskOperand =
+      llvm::any_of(op->getOperandTypes(), hasHardMaskLayout);
+  bool hardMaskResult =
+      llvm::any_of(op->getResultTypes(), hasHardMaskLayout);
+  if (hardMaskOperand || hardMaskResult) {
+    return false;
+  }
+  return true;
 }

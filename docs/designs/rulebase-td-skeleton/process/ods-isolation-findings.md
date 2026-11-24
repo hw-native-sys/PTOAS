@@ -1,0 +1,12 @@
+<!-- Copyright (c) 2026 Huawei Technologies Co., Ltd. -->
+# ODS 与 VMI TD 隔离调查（commit `7a3a68763e7e6fb0d05a0f31a859a9df246ad382`）
+1. **TD 线**：ODS 以 `include/PTO/IR/PTOOps.td` 聚合 `VPTOOps.td`/`PTOTypeDefs.td`/`VMITypeDefs.td`，由 `mlir_tablegen` 生成 dialect/op/type/attr/enums（`include/PTO/IR/CMakeLists.txt:12-53`）；VMI 规则以 `lib/PTO/Transforms/VMI/rules/*.td` 输入 `pto-tblgen`，生成 8 类 `.gen.inc` 并由 `ptoas-vmi-rule-tables` 接入（`lib/PTO/Transforms/CMakeLists.txt:389-405,458-575`，`CMakeLists.txt:240-245`）。
+2. `pto-tblgen` 是 LLVM TableGen 驱动（`tools/pto-tblgen/pto-tblgen.cpp:13-53`），当前仅链 `LLVMTableGen;LLVMSupport`（`tools/pto-tblgen/CMakeLists.txt:30-45`），故不能直接构造 `mlir::tblgen::Operator`；独立复核：报告所述 `mlir-tblgen --gen-op-defs PTOOps.td` 成功、MLIRTableGen 可用（`ods-primitive-derivation-feasibility.md:23-60`），但 backend 未实现。
+3. **重叠审计**：`VMIType(elem/storageBits/lanes/packedOf/elementOf/viewOf)`：ODS 仅有 `VReg(elementCount,elementType)`/`Mask(granularity)`（`VPTOTypeDefs.td:23-45`）及标量/packed 类型定义（`PTOTypeDefs.td:381-440`）；elem/部分 storageBits 可投影，lanes 与三种关系不可直接投影，布局事实仍属 VMI。
+4. `VMIPrimitive.emittedName` 可由 ODS mnemonic（如 `vcvt/vbitcast/vor`，`VPTOOps.td:2649,2869-2910`）投影；operands/results/attrs 也在 ODS（`VPTOOps.td:2870-2877`），但 `builder`、`typeRule`、EDL role/slot 语义不在 ODS（`ods-primitive-derivation-feasibility.md:67-73`）。
+5. `VMIFact`（activeLanes/lanesPerPart/slots/bits/packed）不是 ODS schema，而是运行时/规则事实（`vmi-emission-plan-language-design.md:87-102`；`VMIDerivationPolicy.cpp:91-137`）；`Node/NRef`、DAG、Plan/slot 约束是计划语言自有（同文:75-85,103-130），ODS 无对应记录。
+6. **结论：部分是**：隔离解释了 primitive 元数据、类型投影和桥接缺失，促成附录 A 重造；但 builder/typeRule、布局/发射结构、事实与 DAG 本来就超出 ODS，不能仅靠复用 ODS 消除。
+7. **风险/实例**：两处权威会漂移；例如 ODS `PTO_VcvtOp` 的 operands/attrs 改动（`VPTOOps.td:2869-2881`）不会自动更新手写 registry（`VMIPrimitiveRegistry.cpp:67-115`），而 `Vdup` 已有 ODS 三参数签名（`VPTOOps.td:1784-1796`）但 registry 仍 `Unsupported` 且无 operands（同文件:106-107），形成校验缺口。
+8. **修正路径**：A) 给 `pto-tblgen` 加 `MLIRTableGen`/`MLIR_INCLUDE_DIRS` 并迭代 `Operator`（成本/风险：MLIR 依赖、standalone 配置、命名映射；报告:52-81）；B) 消费 `mlir-tblgen` 输出/JSON（当前 MLIR 19 无 JSON，需桥接解析）；C) 生成 ODS↔VMI 交叉校验表（成本低、只能发现漂移）。
+9. 仍需本层保留 builder 策略、typeRule 映射、布局/发射语义及 VMIFact；迁移可先让 4 kind/`VMIDerivation`/`VMIPrimitiveRegistry` 保持 ABI，新增 ODS 投影表仅校验 name/signature/results/attrs，再逐步把 registry 元数据改为生成引用。
+10. **最小重复面**：允许重复 `OpId/发射名`（若命名约定固定）及 builder/typeRule/布局事实；禁止重复 operand/result/attr schema。构建期对 ODS 与 registry 做 name、arity、类型约束、结果数、属性集合交叉校验，缺项/多项即失败。

@@ -28,6 +28,10 @@ set(PTOIR_TEST_DEPENDS
   ptoas_runtime_deps
   pto-test-opt
   pto-uf-token-model-test
+  pto-vmi-pattern-probe
+  pto-read-envelope-test
+  pto-vmi-mask-cost-test
+  pto-vmi-data-cost-test
   pto-vpto-scheduler-tracker-test
   pto-bisheng-scheduler-test
   pto-slot-sync-dedup-test

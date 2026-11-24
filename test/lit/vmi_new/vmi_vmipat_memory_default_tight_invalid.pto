@@ -1,0 +1,45 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Tight read-safety negatives for the default memory gate.  The first case uses
+// the ordinary pipeline: the pinned group layout must select the generated
+// graph and then reject the one-row-short source.  The second case keeps the
+// independent group_load op groups. Native mainline and VMIPAT reject its
+// unsupported layout relation before checking the read envelope.
+//
+// RUN: not pto-test-opt %s -split-input-file -vmi-layout-assignment -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s
+
+module {
+  func.func @tight_group_layout(%src: memref<8xf32, #pto.address_space<vec>>)
+      -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>> {
+    %off = arith.constant 8 : index
+    %value = pto.vmi.load %src[%off]
+        : memref<8xf32, #pto.address_space<vec>>, index
+          -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>
+    return %value : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>
+  }
+}
+// CHECK: VMI generated physical read is not proven safe: physical read envelope exceeds static memref extent
+
+// -----
+module {
+  func.func @tight_group_load(%src: memref<16xf32, #pto.address_space<vec>>,
+      %dst: !pto.ptr<f32, ub>) {
+    %zero = arith.constant 0 : index
+    %stride = arith.constant 16 : index
+    %value = pto.vmi.group_load %src[%zero], %stride {num_groups = 8 : i64}
+        : memref<16xf32, #pto.address_space<vec>>, index
+          -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>
+    pto.vmi.store %value, %dst[%zero]
+        : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>,
+          !pto.ptr<f32, ub>, index
+    return
+  }
+}
+// CHECK: VMI-UNSUPPORTED{{:}} VMIPAT-only root has no generated layout relation
+// CHECK: %value = pto.vmi.group_load

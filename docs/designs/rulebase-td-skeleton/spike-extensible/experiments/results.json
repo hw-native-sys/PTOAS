@@ -1,0 +1,99 @@
+{
+  "interpreter_leaf_names": [],
+  "base": {
+    "R_XF_16_32_LS2_C": {
+      "isomorphic": true,
+      "diff": "",
+      "nodes": 2,
+      "slots": 1
+    },
+    "R_TI_32_16_D2_C": {
+      "isomorphic": true,
+      "diff": "",
+      "nodes": 8,
+      "slots": 2
+    },
+    "R_BC_EQWIDTH": {
+      "isomorphic": true,
+      "diff": "",
+      "nodes": 1,
+      "slots": 1
+    },
+    "R_BC_EQWIDTH:identity": {
+      "isomorphic": true,
+      "diff": "",
+      "nodes": 0,
+      "slots": 1
+    }
+  },
+  "base_all_isomorphic": true,
+  "e1": {
+    "rule": "R_XI_16_32_LS2_C",
+    "isomorphic": true,
+    "diff": "",
+    "nodes": 2,
+    "slots": 1,
+    "framework_stable": true,
+    "data_diff": [
+      "--- data/rules.edl",
+      "+++ data/rules.edl",
+      "@@ -23,3 +23,13 @@",
+      "   foreach ResultChunks %c",
+      "     let %out[%c] = Vbitcast(input=%src[%c])",
+      "   endfor",
+      "+# E1 addition: one more same-shape rule.  R_XI_16_32_LS2_C has the same body",
+      "+# as R_XF_16_32_LS2_C (one EVEN Vcvt per result chunk); only the match key and",
+      "+# the bound types differ.  Adding it changes no framework file.",
+      "+",
+      "+rule R_XI_16_32_LS2_C",
+      "+  key op=pto.vmi.extsi src_bits=16 dst_bits=32 src_layout=LS<2> dst_layout=C",
+      "+  let %m = Pset(bits=16)",
+      "+  foreach ResultChunks %c",
+      "+    let %out[%c] = Vcvt(part=EVEN, input=%src[%c], mask=%m)",
+      "+  endfor"
+    ]
+  },
+  "e2": {
+    "type": "f16x2",
+    "base_error": "unknown type 'f16x2'",
+    "emits_after_addition": true,
+    "nodes": 3,
+    "framework_stable": true,
+    "data_diff": [
+      "--- data/types.edl",
+      "+++ data/types.edl",
+      "@@ -8,3 +8,5 @@",
+      " type mask8  kind=mask gran=b8  bits=8",
+      " type mask16 kind=mask gran=b16 bits=16",
+      " type mask32 kind=mask gran=b32 bits=32",
+      "+# E2 addition: one packed type record.  No framework file changes.",
+      "+type f16x2  kind=vreg elem=f16x2 elem_bits=32 lanes=64 packed=2 of=f16"
+    ]
+  },
+  "e3": {
+    "primitive": "Vadd",
+    "base_error": "rule R_E3_VADD_PROBE: leaf 'Vadd' is not a registered primitive",
+    "emits_after_addition": true,
+    "nodes": 3,
+    "slots": 1,
+    "framework_stable": true,
+    "data_diff": [
+      "--- data/primitives.edl",
+      "+++ data/primitives.edl",
+      "@@ -18,3 +18,8 @@",
+      " ",
+      " prim Vbitcast builder=bitcast results=1 op=pto.vbitcast typerule=same_as_src",
+      "   operand input value",
+      "+# E3 addition: exactly one primitive registration for the new ISA instruction.",
+      "+prim Vadd builder=value results=1 op=pto.vadd typerule=result_slot",
+      "+  operand lhs  value",
+      "+  operand rhs  value",
+      "+  operand mask mask"
+    ]
+  },
+  "negative_control": {
+    "wrong_part_rejected": true,
+    "wrong_width_rejected": true,
+    "swapped_slot_rejected": true
+  }
+}

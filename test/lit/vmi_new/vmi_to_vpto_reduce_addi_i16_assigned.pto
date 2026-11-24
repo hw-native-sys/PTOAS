@@ -1,0 +1,88 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under
+// the terms and conditions of CANN Open Software License Agreement Version 2.0
+// (the "License"). Please refer to the License for details. You may not use
+// this file except in compliance with the License. THIS SOFTWARE IS PROVIDED ON
+// AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS
+// FOR A PARTICULAR PURPOSE. See LICENSE in the root of the software repository
+// for the full text of the License.
+
+// Ordinary narrow integer add is rejected; grouped i16 widening is separate.
+// RUN: split-file %s %t
+// RUN: not pto-test-opt %t/si16_add_assigned_1.pto -vmi-lower-unified-to-legacy 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/si16_add_assigned_8.pto -vmi-lower-unified-to-legacy 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/si16_add_assigned_128.pto -vmi-lower-unified-to-legacy 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/ui16_add_assigned_256.pto -vmi-lower-unified-to-legacy 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/i16_add_assigned_256.pto -vmi-lower-unified-to-legacy 2>&1 | FileCheck %s
+// CHECK: requires 32-bit integer source element type
+
+//--- si16_add_assigned_1.pto
+module {
+  func.func @si16_add_assigned_1(
+      %source: !pto.vmi.vreg<1xsi16, #pto.vmi.layout<contiguous>>,
+      %mask: !pto.vmi.mask<1xb16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<1xsi16, #pto.vmi.layout<contiguous>> {
+    %r = pto.vmi.vcadd %source, %mask
+        : !pto.vmi.vreg<1xsi16, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.mask<1xb16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<1xsi16, #pto.vmi.layout<contiguous>>
+    return %r : !pto.vmi.vreg<1xsi16, #pto.vmi.layout<contiguous>>
+  }
+}
+
+//--- si16_add_assigned_8.pto
+module {
+  func.func @si16_add_assigned_8(
+      %source: !pto.vmi.vreg<8xsi16, #pto.vmi.layout<contiguous>>,
+      %mask: !pto.vmi.mask<8xb16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<1xsi16, #pto.vmi.layout<contiguous>> {
+    %r = pto.vmi.vcadd %source, %mask
+        : !pto.vmi.vreg<8xsi16, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.mask<8xb16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<1xsi16, #pto.vmi.layout<contiguous>>
+    return %r : !pto.vmi.vreg<1xsi16, #pto.vmi.layout<contiguous>>
+  }
+}
+
+//--- si16_add_assigned_128.pto
+module {
+  func.func @si16_add_assigned_128(
+      %source: !pto.vmi.vreg<128xsi16, #pto.vmi.layout<contiguous>>,
+      %mask: !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<1xsi16, #pto.vmi.layout<contiguous>> {
+    %r = pto.vmi.vcadd %source, %mask
+        : !pto.vmi.vreg<128xsi16, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<1xsi16, #pto.vmi.layout<contiguous>>
+    return %r : !pto.vmi.vreg<1xsi16, #pto.vmi.layout<contiguous>>
+  }
+}
+
+//--- ui16_add_assigned_256.pto
+module {
+  func.func @ui16_add_assigned_256(
+      %source: !pto.vmi.vreg<256xui16, #pto.vmi.layout<contiguous>>,
+      %mask: !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<1xui16, #pto.vmi.layout<contiguous>> {
+    %r = pto.vmi.vcadd %source, %mask
+        : !pto.vmi.vreg<256xui16, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<1xui16, #pto.vmi.layout<contiguous>>
+    return %r : !pto.vmi.vreg<1xui16, #pto.vmi.layout<contiguous>>
+  }
+}
+
+//--- i16_add_assigned_256.pto
+module {
+  func.func @i16_add_assigned_256(
+      %source: !pto.vmi.vreg<256xi16, #pto.vmi.layout<contiguous>>,
+      %mask: !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<1xi16, #pto.vmi.layout<contiguous>> {
+    %r = pto.vmi.vcadd %source, %mask
+        : !pto.vmi.vreg<256xi16, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<1xi16, #pto.vmi.layout<contiguous>>
+    return %r : !pto.vmi.vreg<1xi16, #pto.vmi.layout<contiguous>>
+  }
+}

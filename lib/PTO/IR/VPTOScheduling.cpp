@@ -399,13 +399,6 @@ mlir::pto::getDefaultVPTOSchedulingSemantics(Operation *op) {
   if (auto sprsts = dyn_cast<SprstsOp>(op))
     effects.push_back(
         {VPTOSchedulingEffectKind::ImplicitRead, sprsts.getSpr(), Value()});
-  // SQZN is written only by VSQZ and consumed by VSTUR, whose store length is
-  // not an SSA operand. Without this dependency the scheduler may hoist a later
-  // VSQZ above the VSTUR that still has to read the previous SQZN value, which
-  // drops a stored squeeze (issue 1779). The AR register is a read-modify-write
-  // counter: VSTUR advances it, VSTAR drains it, and SPRCLR "AR" resets it.
-  // Modeling the AR effects on VSTUR/VSTAR keeps a later clear after the VSTAR
-  // that must flush the previous AR state.
   collectCtrlStateEffects(op, effects);
 
   collectMemoryAccesses(op, semantics);

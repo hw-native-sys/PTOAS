@@ -1,0 +1,46 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// The group-slot packet places logical lane i at
+// {part 0, chunk i / slots, lane (i % slots) * lane_stride}
+// (include/PTO/Transforms/VMILayoutSupport.h).  These runs observe the real
+// PTOIR mapLogicalLaneToPhysical / mapPhysicalLaneToLogical / isPaddingLane
+// helpers through pto-vmi-pattern-probe, not a Python mirror.
+//
+// A concrete mask folds lane_stride into its physical granularity
+// (granularity bits * lane_stride), so its predicate lanes stay contiguous:
+// logical lane i is predicate lane i, not predicate lane i * stride.
+
+// RUN: pto-vmi-pattern-probe --lane-map '!pto.vmi.vreg<8xi8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>' | FileCheck %s --check-prefix=DATA-LS2 --match-full-lines
+// DATA-LS2: LANE_MAP logical_count=8 lanes_per_part=256 physical_scope=0:0 physical_lane_limit=16
+// DATA-LS2-NEXT: LOGICAL_TO_PHYSICAL 0:0:0 0:0:2 0:0:4 0:0:6 0:0:8 0:0:10 0:0:12 0:0:14
+// DATA-LS2-NEXT: PHYSICAL_TO_LOGICAL 0 - 1 - 2 - 3 - 4 - 5 - 6 - 7 -
+// DATA-LS2-NEXT: PADDING 0 1 0 1 0 1 0 1 0 1 0 1 0 1 0 1
+
+// RUN: pto-vmi-pattern-probe --lane-map '!pto.vmi.vreg<8xi8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 4>>' | FileCheck %s --check-prefix=DATA-LS4 --match-full-lines
+// DATA-LS4: LANE_MAP logical_count=8 lanes_per_part=256 physical_scope=0:0 physical_lane_limit=32
+// DATA-LS4-NEXT: LOGICAL_TO_PHYSICAL 0:0:0 0:0:4 0:0:8 0:0:12 0:0:16 0:0:20 0:0:24 0:0:28
+// DATA-LS4-NEXT: PHYSICAL_TO_LOGICAL 0 - - - 1 - - - 2 - - - 3 - - - 4 - - - 5 - - - 6 - - - 7 - - -
+// DATA-LS4-NEXT: PADDING 0 1 1 1 0 1 1 1 0 1 1 1 0 1 1 1 0 1 1 1 0 1 1 1 0 1 1 1 0 1 1 1
+
+// RUN: pto-vmi-pattern-probe --lane-map '!pto.vmi.mask<8xb8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>' | FileCheck %s --check-prefix=MASK-LS2 --match-full-lines
+// MASK-LS2: LANE_MAP logical_count=8 lanes_per_part=128 physical_scope=0:0 physical_lane_limit=16
+// MASK-LS2-NEXT: LOGICAL_TO_PHYSICAL 0:0:0 0:0:1 0:0:2 0:0:3 0:0:4 0:0:5 0:0:6 0:0:7
+// MASK-LS2-NEXT: PHYSICAL_TO_LOGICAL 0 1 2 3 4 5 6 7 - - - - - - - -
+// MASK-LS2-NEXT: PADDING 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1
+
+// RUN: pto-vmi-pattern-probe --lane-map '!pto.vmi.mask<8xb8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 4>>' | FileCheck %s --check-prefix=MASK-LS4 --match-full-lines
+// MASK-LS4: LANE_MAP logical_count=8 lanes_per_part=64 physical_scope=0:0 physical_lane_limit=32
+// MASK-LS4-NEXT: LOGICAL_TO_PHYSICAL 0:0:0 0:0:1 0:0:2 0:0:3 0:0:4 0:0:5 0:0:6 0:0:7
+// MASK-LS4-NEXT: PHYSICAL_TO_LOGICAL 0 1 2 3 4 5 6 7 - - - - - - - - - - - - - - - - - - - - - - - -
+// MASK-LS4-NEXT: PADDING 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1
+
+// The --lane-map flag is additive; --verify-module and the existing type /
+// arity JSON output are unchanged.
+module {
+}

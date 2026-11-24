@@ -1,0 +1,64 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. See LICENSE in the root of the software repository.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment | FileCheck %s --check-prefix=SELECT
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment | FileCheck %s --check-prefix=DEFAULT
+
+module {
+  func.func @cmpf(%a: !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, %b: !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>) -> !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>> {
+    %m = pto.vmi.cmpf "eq", %a, %b : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>> -> !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
+    return %m : !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
+  }
+  func.func @cmpi(%a: !pto.vmi.vreg<128xi32, #pto.vmi.layout<contiguous>>, %b: !pto.vmi.vreg<128xi32, #pto.vmi.layout<contiguous>>) -> !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>> {
+    %m = pto.vmi.cmpi "eq", %a, %b : !pto.vmi.vreg<128xi32, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<128xi32, #pto.vmi.layout<contiguous>> -> !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
+    return %m : !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
+  }
+  func.func @select(%m: !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>, %yes: !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, %no: !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>) -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>> {
+    %r = pto.vmi.select %m, %yes, %no : !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+    return %r : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+  }
+  func.func @cmpf_ne(%a: !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, %b: !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>) -> !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>> {
+    %m = pto.vmi.cmpf "ne", %a, %b : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>> -> !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
+    return %m : !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
+  }
+}
+
+// SELECT-LABEL: func.func @cmpf(
+// SELECT: pto.vmi.cmpf "eq"
+// SELECT-LABEL: func.func @cmpi(
+// SELECT: pto.vmi.cmpi "eq"
+// SELECT-LABEL: func.func @select(
+// SELECT: pto.vmi.select
+// SELECT-LABEL: func.func @cmpf_ne(
+// SELECT: pto.vmi.cmpf "ne"
+
+// DEFAULT-LABEL: func.func @cmpf(
+// DEFAULT: pto.vmi.cmpf
+// DEFAULT-LABEL: func.func @cmpi(
+// DEFAULT: pto.vmi.cmpi
+// DEFAULT-LABEL: func.func @select(
+// DEFAULT: pto.vmi.select
+// DEFAULT-LABEL: func.func @cmpf_ne(
+// DEFAULT: pto.vmi.cmpf
+
+// LOWER-LABEL: func.func @cmpf(
+// LOWER: pto.pset_b32 "PAT_ALL"
+// LOWER: pto.vcmp
+// LOWER: pto.pset_b32 "PAT_ALL"
+// LOWER: pto.vcmp
+// LOWER-LABEL: func.func @cmpi(
+// LOWER: pto.pset_b32 "PAT_ALL"
+// LOWER: pto.vcmp
+// LOWER: pto.pset_b32 "PAT_ALL"
+// LOWER: pto.vcmp
+// LOWER-LABEL: func.func @select(
+// LOWER-COUNT-2: pto.vsel
+// LOWER-LABEL: func.func @cmpf_ne(
+// LOWER-COUNT-2: pto.vcmp
+// LOWER-NOT: pto.vmi.

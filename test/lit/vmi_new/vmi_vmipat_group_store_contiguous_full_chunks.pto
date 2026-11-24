@@ -1,0 +1,143 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: %python %S/Inputs/check_vmipat_group_full_stores.py pto-test-opt
+// RUN: pto-test-opt %s -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+
+module {
+  func.func @single_i32(%value: !pto.vmi.vreg<64xi32, #pto.vmi.layout<contiguous>>,
+                         %dst: !pto.ptr<i32, ub>, %off: index, %stride: index) {
+    pto.vmi.group_store %value, %dst[%off], %stride {num_groups = 1 : i64}
+        : !pto.vmi.vreg<64xi32, #pto.vmi.layout<contiguous>>, !pto.ptr<i32, ub>, index
+    return
+  }
+
+  func.func @single_si32(%value: !pto.vmi.vreg<64xsi32, #pto.vmi.layout<contiguous>>,
+                         %dst: !pto.ptr<si32, ub>, %off: index, %stride: index) {
+    pto.vmi.group_store %value, %dst[%off], %stride {num_groups = 1 : i64}
+        : !pto.vmi.vreg<64xsi32, #pto.vmi.layout<contiguous>>, !pto.ptr<si32, ub>, index
+    return
+  }
+
+  func.func @single_ui32(%value: !pto.vmi.vreg<64xui32, #pto.vmi.layout<contiguous>>,
+                         %dst: !pto.ptr<ui32, ub>, %off: index, %stride: index) {
+    pto.vmi.group_store %value, %dst[%off], %stride {num_groups = 1 : i64}
+        : !pto.vmi.vreg<64xui32, #pto.vmi.layout<contiguous>>, !pto.ptr<ui32, ub>, index
+    return
+  }
+
+  func.func @single_f32(%value: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+                         %dst: !pto.ptr<f32, ub>, %off: index, %stride: index) {
+    pto.vmi.group_store %value, %dst[%off], %stride {num_groups = 1 : i64}
+        : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    return
+  }
+
+  func.func @four_groups(%value: !pto.vmi.vreg<256xi32, #pto.vmi.layout<contiguous>>,
+                         %dst: !pto.ptr<i32, ub>, %off: index, %stride: index) {
+    pto.vmi.group_store %value, %dst[%off], %stride {num_groups = 4 : i64}
+        : !pto.vmi.vreg<256xi32, #pto.vmi.layout<contiguous>>, !pto.ptr<i32, ub>, index
+    return
+  }
+
+  func.func @two_groups_two_chunks(%value: !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>,
+                                   %dst: !pto.ptr<f32, ub>, %off: index, %stride: index) {
+    pto.vmi.group_store %value, %dst[%off], %stride {num_groups = 2 : i64}
+        : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    return
+  }
+
+  func.func @half_two_groups(%value: !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous>>,
+                             %dst: !pto.ptr<f16, ub>, %off: index, %stride: index) {
+    pto.vmi.group_store %value, %dst[%off], %stride {num_groups = 2 : i64}
+        : !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous>>, !pto.ptr<f16, ub>, index
+    return
+  }
+}
+
+// ASSIGN-LABEL: func.func @four_groups(
+// ASSIGN: pto.vmi.group_store
+// ASSIGN-SAME: !pto.vmi.vreg<256xi32, #pto.vmi.layout<contiguous>>
+// ASSIGN-LABEL: func.func @two_groups_two_chunks(
+// ASSIGN: pto.vmi.group_store
+// ASSIGN-SAME: !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+// ASSIGN-LABEL: func.func @half_two_groups(
+// ASSIGN: pto.vmi.group_store
+// ASSIGN-SAME: !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous>>
+
+// LOWER-LABEL: func.func @single_i32(
+// LOWER: %[[V1:[^ ,:]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// LOWER: pto.vsts %arg0, %arg1[%arg2], %[[V1]] : !pto.vreg<64xi32>, !pto.ptr<i32, ub>, index, !pto.mask<b32>
+// LOWER: return
+
+// LOWER-LABEL: func.func @single_si32(
+// LOWER: %[[V1:[^ ,:]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// LOWER: pto.vsts %arg0, %arg1[%arg2], %[[V1]] : !pto.vreg<64xsi32>, !pto.ptr<si32, ub>, index, !pto.mask<b32>
+// LOWER: return
+
+// LOWER-LABEL: func.func @single_ui32(
+// LOWER: %[[V1:[^ ,:]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// LOWER: pto.vsts %arg0, %arg1[%arg2], %[[V1]] : !pto.vreg<64xui32>, !pto.ptr<ui32, ub>, index, !pto.mask<b32>
+// LOWER: return
+
+// LOWER-LABEL: func.func @single_f32(
+// LOWER: %[[V1:[^ ,:]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// LOWER: pto.vsts %arg0, %arg1[%arg2], %[[V1]] : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+// LOWER: return
+
+// LOWER-LABEL: func.func @four_groups(
+// LOWER: %[[V0:[^ ,:]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// LOWER: pto.vsts %arg0, %arg4[%arg5], %[[V0]] : !pto.vreg<64xi32>, !pto.ptr<i32, ub>, index, !pto.mask<b32>
+// LOWER: %[[V1:[^ ,:]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// LOWER: %[[V2:[^ ,:]+]] = pto.constant 1 : index
+// LOWER: %[[V3:[^ ,:]+]] = pto.muli %arg6, %[[V2]] : index
+// LOWER: %[[V4:[^ ,:]+]] = pto.addi %arg5, %[[V3]] : index
+// LOWER: pto.vsts %arg1, %arg4[%[[V4]]], %[[V1]] : !pto.vreg<64xi32>, !pto.ptr<i32, ub>, index, !pto.mask<b32>
+// LOWER: %[[V5:[^ ,:]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// LOWER: %[[V6:[^ ,:]+]] = pto.constant 2 : index
+// LOWER: %[[V7:[^ ,:]+]] = pto.muli %arg6, %[[V6]] : index
+// LOWER: %[[V8:[^ ,:]+]] = pto.addi %arg5, %[[V7]] : index
+// LOWER: pto.vsts %arg2, %arg4[%[[V8]]], %[[V5]] : !pto.vreg<64xi32>, !pto.ptr<i32, ub>, index, !pto.mask<b32>
+// LOWER: %[[V9:[^ ,:]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// LOWER: %[[V10:[^ ,:]+]] = pto.constant 3 : index
+// LOWER: %[[V11:[^ ,:]+]] = pto.muli %arg6, %[[V10]] : index
+// LOWER: %[[V12:[^ ,:]+]] = pto.addi %arg5, %[[V11]] : index
+// LOWER: pto.vsts %arg3, %arg4[%[[V12]]], %[[V9]] : !pto.vreg<64xi32>, !pto.ptr<i32, ub>, index, !pto.mask<b32>
+// LOWER: return
+
+// LOWER-LABEL: func.func @two_groups_two_chunks(
+// LOWER: %[[V0:[^ ,:]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// LOWER: pto.vsts %arg0, %arg4[%arg5], %[[V0]] : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+// LOWER: %[[V1:[^ ,:]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// LOWER: %[[V2:[^ ,:]+]] = pto.constant 64 : index
+// LOWER: %[[V3:[^ ,:]+]] = pto.addi %arg5, %[[V2]] : index
+// LOWER: pto.vsts %arg1, %arg4[%[[V3]]], %[[V1]] : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+// LOWER: %[[V4:[^ ,:]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// LOWER: %[[V5:[^ ,:]+]] = pto.constant 1 : index
+// LOWER: %[[V6:[^ ,:]+]] = pto.muli %arg6, %[[V5]] : index
+// LOWER: %[[V7:[^ ,:]+]] = pto.addi %arg5, %[[V6]] : index
+// LOWER: pto.vsts %arg2, %arg4[%[[V7]]], %[[V4]] : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+// LOWER: %[[V8:[^ ,:]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// LOWER: %[[V9:[^ ,:]+]] = pto.constant 1 : index
+// LOWER: %[[V10:[^ ,:]+]] = pto.muli %arg6, %[[V9]] : index
+// LOWER: %[[V11:[^ ,:]+]] = pto.addi %arg5, %[[V10]] : index
+// LOWER: %[[V12:[^ ,:]+]] = pto.constant 64 : index
+// LOWER: %[[V13:[^ ,:]+]] = pto.addi %[[V11]], %[[V12]] : index
+// LOWER: pto.vsts %arg3, %arg4[%[[V13]]], %[[V8]] : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+// LOWER: return
+
+// LOWER-LABEL: func.func @half_two_groups(
+// LOWER: %[[V0:[^ ,:]+]] = pto.pset_b16 "PAT_ALL" : !pto.mask<b16>
+// LOWER: pto.vsts %arg0, %arg2[%arg3], %[[V0]] : !pto.vreg<128xf16>, !pto.ptr<f16, ub>, index, !pto.mask<b16>
+// LOWER: %[[V1:[^ ,:]+]] = pto.pset_b16 "PAT_ALL" : !pto.mask<b16>
+// LOWER: %[[V2:[^ ,:]+]] = pto.constant 1 : index
+// LOWER: %[[V3:[^ ,:]+]] = pto.muli %arg4, %[[V2]] : index
+// LOWER: %[[V4:[^ ,:]+]] = pto.addi %arg3, %[[V3]] : index
+// LOWER: pto.vsts %arg1, %arg2[%[[V4]]], %[[V1]] : !pto.vreg<128xf16>, !pto.ptr<f16, ub>, index, !pto.mask<b16>
+// LOWER: return

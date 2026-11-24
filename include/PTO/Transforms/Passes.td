@@ -1263,22 +1263,6 @@ def VMIPreAssignmentCombine
                            "mlir::pto::PTODialect"];
 }
 
-def VMILayoutAssignment : Pass<"vmi-layout-assignment", "ModuleOp"> {
-  let summary = "Assign concrete VMI layouts";
-  let description = [{
-    Solves VMI layout constraints and materializes the chosen layout into VMI
-    types. Mask granularity is assigned by vmi-mask-granularity-assignment
-    before this pass, so this pass only propagates and materializes mask
-    layouts.
-  }];
-  let constructor = "mlir::pto::createVMILayoutAssignmentPass()";
-  let dependentDialects = ["mlir::cf::ControlFlowDialect",
-                           "mlir::func::FuncDialect",
-                           "mlir::pto::PTODialect",
-                           "mlir::memref::MemRefDialect",
-                           "mlir::scf::SCFDialect"];
-}
-
 def VMISetFastmathState : Pass<"vmi-set-fastmath", "ModuleOp"> {
   let summary = "Record the VMI fastmath pipeline state on the module";
   let description = [{
@@ -1303,6 +1287,44 @@ def VMISetFastmathState : Pass<"vmi-set-fastmath", "ModuleOp"> {
            "pipelines should pass the value they mean explicitly.">,
   ];
 }
+
+def VMILayoutAssignment : Pass<"vmi-layout-assignment", "ModuleOp"> {
+  let summary = "Assign concrete VMI layouts";
+  let description = [{
+    Solves VMI layout constraints and materializes the chosen layout into VMI
+    types. Mask granularity is assigned by vmi-mask-granularity-assignment
+    before this pass, so this pass only propagates and materializes mask
+    layouts.
+
+    The load-safety option controls generated-read graph enumeration.  It must
+    match the vmi-to-vpto load-safety option when both passes are run directly;
+    otherwise relation enumeration and lowering can disagree about an Unknown
+    envelope.  Disproven graphs are never enumerated under any policy, and
+    'error' enumerates only Proven reads so a same-signature exact fallback can
+    be selected before lowering.
+  }];
+  let constructor = "mlir::pto::createVMILayoutAssignmentPass()";
+  let options = [
+    Option<"maxFrontierEntries", "max-frontier-entries", "unsigned", "288",
+           "Maximum layout search frontier entries per component (positive)">,
+    Option<"maxTransitions", "max-transitions", "unsigned", "16384",
+           "Maximum layout search transitions per component (positive)">,
+    Option<"loadSafety", "load-safety", "std::string",
+           /*default=*/"\"policy\"",
+           "Physical read safety policy for VMIPAT graph selection. 'policy' "
+           "(default) keeps Unknown-envelope candidates and reports them as a "
+           "remark at lowering, 'warn' keeps them and reports a warning, "
+           "'error' enumerates only Proven reads. Disproven reads are never "
+           "candidates. Set the same value on vmi-to-vpto in direct pass "
+           "pipelines; ptoas exposes --vmi-load-safety and applies it to both.">
+  ];
+  let dependentDialects = ["mlir::cf::ControlFlowDialect",
+                           "mlir::func::FuncDialect",
+                           "mlir::pto::PTODialect",
+                           "mlir::memref::MemRefDialect",
+                           "mlir::scf::SCFDialect"];
+}
+
 
 def VMILayoutRematerializeWeakProducers
     : Pass<"vmi-layout-rematerialize-weak-producers", "ModuleOp"> {
@@ -1333,23 +1355,6 @@ def VMIMaskGranularityAssignment
     pto.vmi.ensure_mask_granularity.
   }];
   let constructor = "mlir::pto::createVMIMaskGranularityAssignmentPass()";
-  let dependentDialects = ["mlir::cf::ControlFlowDialect",
-                           "mlir::func::FuncDialect",
-                           "mlir::pto::PTODialect",
-                           "mlir::memref::MemRefDialect",
-                           "mlir::scf::SCFDialect"];
-}
-
-def VMILayoutFold : Pass<"vmi-layout-fold", "ModuleOp"> {
-  let summary = "Fold VMI layout materializations";
-  let description = [{
-    Optimizes legal layout-assigned VMI IR by folding selected ensure_layout
-    helpers into layout-aware producers or consumers while preserving the same
-    logical effect. The pass does not choose layouts by inspecting arbitrary
-    producer/user context for vmi-to-vpto; it only rewrites explicit helper IR
-    into equivalent local forms.
-  }];
-  let constructor = "mlir::pto::createVMILayoutFoldPass()";
   let dependentDialects = ["mlir::cf::ControlFlowDialect",
                            "mlir::func::FuncDialect",
                            "mlir::pto::PTODialect",
@@ -1434,45 +1439,27 @@ def VMINormalizeSignlessIntToUnsigned :
 def VMILowerUnifiedToLegacy : Pass<"vmi-lower-unified-to-legacy", "ModuleOp"> {
   let summary = "Lower unified VMI ops to legacy equivalents before layout assignment";
   let description = [{
-    Expands most unified v-prefixed VMI ops into their legacy (mask-less)
-    equivalents so downstream layout and VMIToVPTO passes only see legacy ops.
+    Normalizes unified VMI spellings before layout assignment. The default
+    driver runs this pass before mask granularity and layout assignment;
+    VMIPAT supplies the physical lowering of the resulting semantic roots.
 
-    Ops lowered (Category A–C6):
-      A:  vci, vinterpret_cast, vsel, vbrc  →  iota, bitcast, select, broadcast/group_broadcast
-      B:  vadd/vsub/vmul/vdiv/vmin/vmax/vand/vor/vxor/vshl/vshr (masked binary)
-          vneg/vabs/vsqrt/vexp/vln/vrelu/vnot (masked unary)
-          →  binary ops discard mask/pmode; unary ops preserve zero mode with select;
-             vshr selects shrui for explicit unsigned elements and shrsi otherwise
-      C1: vcmp/vcmps  →  legacy cmp + select
-      C2: vcvt        →  legacy extf/truncf/fptosi/sitofp/extsi/extui/trunci
-      C3: vload/vstore  →  legacy load/store variants
-      C4: pset/pge    →  create_mask/create_group_mask
-      C6: vcadd/vcmax/vcmin  →  legacy reduce variants
+    Normalized operations:
+      vci, vinterpret_cast, vsel, vbrc -> iota/group_iota, bitcast,
+          select, broadcast/group_broadcast
+      vand/vor/vxor/vnot -> mask or vreg bitwise roots, preserving the
+          governed predicate for vreg operations
+      vcmp/vcmps -> comparison roots with optional mask_and
+      vcvt -> typed cast roots
+      vload/vstore/vsstb -> load/store variants
+      pset/pge/plt -> create_mask/create_group_mask and scalar remainder work
+      vcadd/vcmax/vcmin -> reduction/group-reduction roots
+      vgather/vscatter -> gather/scatter
 
-    Ops NOT lowered (no legacy equivalent — require direct VMIToVPTO 1:N patterns):
-      plt, vadds, vmuls, vmaxs, vmins, vshls, vshrs, vhist, standalone vintlv/vdintlv, vselr,
-      vgather, vgatherb, vscatter,
-      vexpdif, vaxpy, vlrelu, vprelu, vmull, vmula
+    Other supported unified roots remain for generated VMIPAT lowering.
+    VMI vgatherb is unsupported; this pass does not provide a fallback for it.
   }];
   let constructor = "mlir::pto::createVMILowerUnifiedToLegacyPass()";
   let dependentDialects = ["mlir::pto::PTODialect"];
-}
-
-def VMIExpandImplicitEnsureLayouts
-    : Pass<"vmi-expand-implicit-ensure-layouts", "ModuleOp"> {
-  let summary = "Expand implicit E2B group_broadcast_load layout conversions";
-  let description = [{
-    Rewrites each group_broadcast_load whose materialized result layout is
-    contiguous but that direct E2B lowering can serve with a deinterleaved
-    (d2/d4) result layout. The load result vreg is retyped to the E2B
-    deinterleaved layout and an ensure_layout d2/d4 -> contiguous is inserted
-    immediately after the load, so vmi-to-vpto lowers the broadcast as a
-    single E2B packet per part and converts to contiguous internally instead
-    of failing or falling back to the slower vselr broadcast path.
-  }];
-  let constructor = "mlir::pto::createVMIExpandImplicitEnsureLayoutsPass()";
-  let dependentDialects = ["mlir::func::FuncDialect",
-                           "mlir::pto::PTODialect"];
 }
 
 def VMIToVPTO : Pass<"vmi-to-vpto", "ModuleOp"> {
@@ -1493,17 +1480,16 @@ def VMIToVPTO : Pass<"vmi-to-vpto", "ModuleOp"> {
            "removes. Passing it is an error: use --vmi-fastmath on the driver, "
            "or record the state with "
            "-vmi-set-fastmath=vmi-fastmath=<bool> before the VMI passes.">,
-    Option<"enableStableGatherMaskedLoad",
-           "enable-stable-gather-masked-load", "bool",
-           /*default=*/"false",
-           "Reserve the stable VGATHER-based lowering path for VMI masked "
-           "loads; currently emits a TODO diagnostic when used.">,
     Option<"loadSafety", "load-safety", "std::string",
            /*default=*/"\"policy\"",
            "Physical read safety policy for VMI loads. 'policy' (default) "
            "accepts an unproven full-chunk read and reports it as a remark, "
            "'warn' reports it as a warning, 'error' requires the safety proof "
-           "to succeed.">
+           "to succeed. Disproven reads always fail, and a recorded selection "
+           "that is ineligible under this policy fails instead of switching "
+           "implementations. Keep vmi-layout-assignment's load-safety in sync "
+           "when running the passes directly; ptoas exposes --vmi-load-safety "
+           "and applies it to both.">
   ];
   let dependentDialects = ["mlir::cf::ControlFlowDialect",
                            "mlir::func::FuncDialect",
@@ -1848,12 +1834,16 @@ def VPTOPtrNormalize
 
 def VPTOPtrCastCleanup
     : Pass<"vpto-ptr-cast-cleanup", "ModuleOp"> {
-  let summary = "Collapse transient ptr-memref-ptr bridge casts after VPTO ptr normalization";
+  let summary = "Collapse bridge and identity pointer casts after VPTO ptr normalization";
   let description = [{
     Eliminates bridge chains such as
     `!pto.ptr -> builtin.unrealized_conversion_cast -> memref.cast ->
      builtin.unrealized_conversion_cast -> !pto.ptr`
-    when the outer ptr types already match.
+    when the outer ptr types already match, and folds same-type
+    `pto.castptr` operations (`!pto.ptr<T, space> -> !pto.ptr<T, space>`)
+    to their input so no residual identity scaffold reaches the
+    emission-stage VPTO legality check. A same-type cast changes neither the
+    element type nor the memory space nor the element offset.
   }];
   let constructor = "mlir::pto::createVPTOPtrCastCleanupPass()";
   let dependentDialects = ["mlir::pto::PTODialect",

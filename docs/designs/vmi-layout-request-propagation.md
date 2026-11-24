@@ -558,9 +558,11 @@ VMIBitcast:
 
 Widen cast transfer (VMIExtF/ExtSI/ExtUI):
   Existing code:
-    ExtF uses getPreferredCastLayoutFact(...) for dense widening.
+    ExtF enumerates the generated VMIPAT cast relations for dense widening;
+    the old getPreferredCastLayoutFact helper and its lane-stride preference
+    flag are retired, so compact and lane-stride rows are equal candidates.
     ExtSI/ExtUI have a source group_slots slots=8 branch.
-    getPreferredCastLayoutFact(...)
+    Generated cast relation enumeration drives the dense and group relations.
 
   Transfer rules:
     These three ops are the same widening transfer relation at the layout
@@ -582,7 +584,8 @@ Widen cast transfer (VMIExtF/ExtSI/ExtUI):
 
 VMITruncF:
   Existing code:
-    VMILayoutSupport::getPreferredCastLayoutFact(...)
+    Generated VMIPAT cast relation enumeration (the old
+    getPreferredCastLayoutFact helper is retired).
     TruncF source group_slots slots=1 case
 
   Transfer rules:
@@ -601,7 +604,8 @@ VMITruncF:
 
 VMITruncI:
   Existing code:
-    VMILayoutSupport::getPreferredCastLayoutFact(...)
+    Generated VMIPAT cast relation enumeration (the old
+    getPreferredCastLayoutFact helper is retired).
     TruncI source group_slots slots=1/8 branch
 
   Transfer rules:

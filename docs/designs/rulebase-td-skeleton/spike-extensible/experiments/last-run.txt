@@ -1,0 +1,68 @@
+== E0: interpreter has no leaf-specific branch ==
+   leaf names found in eel/interpreter.py: none
+
+== Base: data-driven SSA vs legacy procedure, order-insensitive ==
+   R_XF_16_32_LS2_C             ISOMORPHIC   nodes=2 slots=1
+   R_TI_32_16_D2_C              ISOMORPHIC   nodes=8 slots=2
+   R_BC_EQWIDTH                 ISOMORPHIC   nodes=1 slots=1
+   R_BC_EQWIDTH:identity        ISOMORPHIC   nodes=0 slots=1
+
+== E1: fourth same-shape rule (data only) ==
+   R_XI_16_32_LS2_C: isomorphic=True nodes=2 slots=1
+   framework digest stable: True
+   data added lines: 10
+   diff:
+      --- data/rules.edl
+      +++ data/rules.edl
+      @@ -23,3 +23,13 @@
+         foreach ResultChunks %c
+           let %out[%c] = Vbitcast(input=%src[%c])
+         endfor
+      +# E1 addition: one more same-shape rule.  R_XI_16_32_LS2_C has the same body
+      +# as R_XF_16_32_LS2_C (one EVEN Vcvt per result chunk); only the match key and
+      +# the bound types differ.  Adding it changes no framework file.
+      +
+      +rule R_XI_16_32_LS2_C
+      +  key op=pto.vmi.extsi src_bits=16 dst_bits=32 src_layout=LS<2> dst_layout=C
+      +  let %m = Pset(bits=16)
+      +  foreach ResultChunks %c
+      +    let %out[%c] = Vcvt(part=EVEN, input=%src[%c], mask=%m)
+      +  endfor
+
+== E2: new packed type f16x2 (type table + data) ==
+   base error: unknown type 'f16x2'
+   emits after addition: True
+   framework digest stable: True
+   data added lines: 2
+      --- data/types.edl
+      +++ data/types.edl
+      @@ -8,3 +8,5 @@
+       type mask8  kind=mask gran=b8  bits=8
+       type mask16 kind=mask gran=b16 bits=16
+       type mask32 kind=mask gran=b32 bits=32
+      +# E2 addition: one packed type record.  No framework file changes.
+      +type f16x2  kind=vreg elem=f16x2 elem_bits=32 lanes=64 packed=2 of=f16
+
+== E3: new ISA instruction Vadd (one registration record) ==
+   base error: rule R_E3_VADD_PROBE: leaf 'Vadd' is not a registered primitive
+   emits after addition: True (nodes=3 slots=1)
+   framework digest stable: True
+   registration added lines: 5
+      --- data/primitives.edl
+      +++ data/primitives.edl
+      @@ -18,3 +18,8 @@
+
+       prim Vbitcast builder=bitcast results=1 op=pto.vbitcast typerule=same_as_src
+         operand input value
+      +# E3 addition: exactly one primitive registration for the new ISA instruction.
+      +prim Vadd builder=value results=1 op=pto.vadd typerule=result_slot
+      +  operand lhs  value
+      +  operand rhs  value
+      +  operand mask mask
+
+== Negative control: the isomorphism check rejects perturbations ==
+   wrong_part_rejected: True
+   wrong_width_rejected: True
+   swapped_slot_rejected: True
+
+results.json written; base_all_isomorphic=True

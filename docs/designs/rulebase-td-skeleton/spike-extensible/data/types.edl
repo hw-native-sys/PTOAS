@@ -1,0 +1,10 @@
+# Type system: one record per type.  Storage widths and packing live here, not
+# in the rule framework.  A new type is a new record (E2).
+type f16    kind=vreg elem=f16    elem_bits=16 lanes=128
+type f32    kind=vreg elem=f32    elem_bits=32 lanes=64
+type s16    kind=vreg elem=si16   elem_bits=16 lanes=128
+type s32    kind=vreg elem=si32   elem_bits=32 lanes=64
+type bf16   kind=vreg elem=bf16   elem_bits=16 lanes=128
+type mask8  kind=mask gran=b8  bits=8
+type mask16 kind=mask gran=b16 bits=16
+type mask32 kind=mask gran=b32 bits=32

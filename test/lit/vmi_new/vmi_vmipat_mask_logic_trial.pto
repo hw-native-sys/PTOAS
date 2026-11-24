@@ -1,0 +1,34 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. See LICENSE in the root of the software repository.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment | FileCheck %s --check-prefix=SELECT
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+
+module {
+  func.func @mask_not(%m: !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous>>) -> !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous>> {
+    %r = pto.vmi.mask_not %m : !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous>> -> !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous>>
+    return %r : !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @mask_and(%lhs: !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous>>, %rhs: !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous>>) -> !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous>> {
+    %r = pto.vmi.mask_and %lhs, %rhs : !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous>> -> !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous>>
+    return %r : !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous>>
+  }
+}
+
+// SELECT-LABEL: func.func @mask_not(
+// SELECT: pto.vmi.mask_not
+// SELECT-LABEL: func.func @mask_and(
+// SELECT: pto.vmi.mask_and
+// LOWER-LABEL: func.func @mask_not(
+// LOWER: pto.pset_b8 "PAT_ALL"
+// LOWER: pto.pnot
+// LOWER-LABEL: func.func @mask_and(
+// LOWER: pto.pset_b16 "PAT_ALL"
+// LOWER-COUNT-2: pto.pand
+// LOWER-NOT: pto.vmi.

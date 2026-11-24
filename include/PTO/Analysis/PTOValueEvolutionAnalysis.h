@@ -1,10 +1,12 @@
 // Copyright (c) 2026 Huawei Technologies Co., Ltd.
-// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
-// CANN Open Software License Agreement Version 2.0 (the "License").
-// Please refer to the License for details. You may not use this file except in compliance with the License.
-// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
-// See LICENSE in the root of the software repository for the full text of the License.
+// This program is free software, you can redistribute it and/or modify it under
+// the terms and conditions of CANN Open Software License Agreement Version 2.0
+// (the "License"). Please refer to the License for details. You may not use
+// this file except in compliance with the License. THIS SOFTWARE IS PROVIDED ON
+// AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS
+// FOR A PARTICULAR PURPOSE. See LICENSE in the root of the software repository
+// for the full text of the License.
 
 //===- PTOValueEvolutionAnalysis.h - Typed scalar evolution ----*- C++ -*-===//
 //
@@ -50,11 +52,10 @@ enum class PTOAnalysisUnknownReason {
   TypeMismatch,
 };
 
-llvm::StringRef stringifyPTOAnalysisUnknownReason(
-    PTOAnalysisUnknownReason reason);
+llvm::StringRef
+stringifyPTOAnalysisUnknownReason(PTOAnalysisUnknownReason reason);
 
-template <typename T>
-struct PTOAnalysisResult {
+template <typename T> struct PTOAnalysisResult {
   std::optional<T> value;
   PTOAnalysisUnknownReason reason = PTOAnalysisUnknownReason::None;
 
@@ -126,10 +127,9 @@ PTOTypedExprRef makePTOCastExpr(PTOCastKind kind, PTOTypedExprRef input,
                                 Value sourceValue = {});
 
 std::optional<int64_t> foldPTOConstant(const PTOTypedExprRef &expr);
-std::optional<PTOLinearExpr> normalizePTOLinearExpr(
-    const PTOTypedExprRef &expr);
-bool equalPTOLinearExprs(const PTOLinearExpr &lhs,
-                         const PTOLinearExpr &rhs);
+std::optional<PTOLinearExpr>
+normalizePTOLinearExpr(const PTOTypedExprRef &expr);
+bool equalPTOLinearExprs(const PTOLinearExpr &lhs, const PTOLinearExpr &rhs);
 bool dividePTOLinearExprExact(PTOLinearExpr &expr, int64_t divisor);
 bool isZeroPTOLinearExpr(const PTOLinearExpr &expr);
 PTOTypedExprRef buildPTOTypedExpr(const PTOLinearExpr &linear, Type type = {});
@@ -151,6 +151,9 @@ struct PTOLoopEvolution {
   /// is evaluated in the current loop iteration.
   PTOTypedExprRef step;
   uint64_t tripCount = 0;
+  /// Conservative range of the value observed within the loop body.
+  /// Some recurrence proofs also include the final yielded update; callers
+  /// must not assume that this range describes the loop result after exit.
   PTOFiniteRange range;
   bool rangeKnown = false;
   bool noWrap = false;
@@ -192,7 +195,8 @@ public:
 
   /// Point algebra with source-backed casts retained as opaque boundaries.
   /// Used when a consumer must retain its existing cast-proof domain.
-  PTOTypedExprRef getConservativePointExpression(const PTOTypedExprRef& expression) const;
+  PTOTypedExprRef
+  getConservativePointExpression(const PTOTypedExprRef &expression) const;
 
   /// Exact typed loop evolution range. Unsupported evolutions stay unknown;
   /// this does not use contextual guards or arbitrary InferIntRangeInterface
@@ -201,10 +205,10 @@ public:
   /// Bounds valid at this program point, including dominating branch guards.
   /// Unlike getEvolution, this does not claim an exact trip count or stride.
   PTOAnalysisResult<PTOFiniteRange> getRangeAt(Value value, Operation *context);
-  PTOAnalysisResult<bool> preservesValueAt(Operation *castOp, Operation *context);
+  PTOAnalysisResult<bool> preservesValueAt(Operation *castOp,
+                                           Operation *context);
 
-  PTOAnalysisResult<bool> preservesValue(Operation *castOp,
-                                         scf::ForOp loop);
+  PTOAnalysisResult<bool> preservesValue(Operation *castOp, scf::ForOp loop);
   PTOAnalysisResult<bool> doesNotWrap(Value value, scf::ForOp loop);
 
 private:
@@ -218,32 +222,29 @@ private:
   // Fills initial/step/negate for affine values; returns a result to forward
   // directly when the value dispatches to a synthetic/dynamic sub-analysis.
   std::optional<PTOAnalysisResult<PTOLoopEvolution>>
-  resolveAffineTerms(Value value, scf::ForOp loop, Interpretation interpretation,
-                     uint64_t tripCount, Value &initialValue, Value &stepValue,
-                     bool &negateStep);
+  resolveAffineTerms(Value value, scf::ForOp loop,
+                     Interpretation interpretation, uint64_t tripCount,
+                     Value &initialValue, Value &stepValue, bool &negateStep);
   PTOAnalysisResult<PTOLoopEvolution>
   buildAffineEvolution(Value value, Value initialValue, Value stepValue,
                        bool negateStep, uint64_t tripCount,
                        Interpretation interpretation);
   PTOAnalysisResult<PTOLoopEvolution>
-  getSyntheticEvolutionImpl(const PTOTypedExprRef &expression,
-                            scf::ForOp loop,
+  getSyntheticEvolutionImpl(const PTOTypedExprRef &expression, scf::ForOp loop,
                             Interpretation interpretation,
                             bool sourceProvesNoWrap = false);
   // getSyntheticEvolutionImpl() per-kind helpers.
   PTOAnalysisResult<PTOLoopEvolution>
   getSyntheticCastEvolution(const PTOTypedExprRef &expression, scf::ForOp loop,
                             unsigned width);
-  PTOAnalysisResult<PTOLoopEvolution>
-  getSyntheticAddSubEvolution(const PTOTypedExprRef &expression,
-                              bool sourceProvesNoWrap, bool isUnsigned,
-                              const PTOAnalysisResult<PTOLoopEvolution> &lhs,
-                              const PTOAnalysisResult<PTOLoopEvolution> &rhs) const;
-  PTOAnalysisResult<PTOLoopEvolution>
-  getSyntheticMulEvolution(const PTOTypedExprRef &expression,
-                           bool sourceProvesNoWrap, bool isUnsigned,
-                           const PTOAnalysisResult<PTOLoopEvolution> &lhs,
-                           const PTOAnalysisResult<PTOLoopEvolution> &rhs) const;
+  PTOAnalysisResult<PTOLoopEvolution> getSyntheticAddSubEvolution(
+      const PTOTypedExprRef &expression, bool sourceProvesNoWrap,
+      bool isUnsigned, const PTOAnalysisResult<PTOLoopEvolution> &lhs,
+      const PTOAnalysisResult<PTOLoopEvolution> &rhs) const;
+  PTOAnalysisResult<PTOLoopEvolution> getSyntheticMulEvolution(
+      const PTOTypedExprRef &expression, bool sourceProvesNoWrap,
+      bool isUnsigned, const PTOAnalysisResult<PTOLoopEvolution> &lhs,
+      const PTOAnalysisResult<PTOLoopEvolution> &rhs) const;
   PTOAnalysisResult<PTOTypedExprRef>
   getPointExpressionImpl(const PTOTypedExprRef &expression) const;
 

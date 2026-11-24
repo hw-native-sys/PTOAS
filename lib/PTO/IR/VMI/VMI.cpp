@@ -101,56 +101,7 @@ FailureOr<int64_t> mlir::pto::getMaskLanesPerPart(StringRef granularity) {
   return failure();
 }
 
-FailureOr<int64_t> mlir::pto::getVMILayoutBlockElems(Type type) {
-  FailureOr<VMILayoutAttr> layout = getAssignedVMILayout(type);
-  if (failed(layout)) {
-    return failure();
-  }
-  if (!(*layout).isBlockDeinterleaved()) {
-    return 1;
-  }
-
-  FailureOr<int64_t> lanesPerPart = getPhysicalLanesPerPart(type);
-  constexpr int64_t kVCGBlocksPerPart = mlir::pto::kValue8;
-  if (failed(lanesPerPart) || *lanesPerPart <= 0 ||
-      *lanesPerPart % kVCGBlocksPerPart != 0) {
-    return failure();
-  }
-  return *lanesPerPart / kVCGBlocksPerPart;
-}
-
-FailureOr<int64_t> mlir::pto::getVMIPhysicalArity(Type type) {
-  FailureOr<int64_t> elementCount = getVMIElementCount(type);
-  FailureOr<int64_t> lanesPerPart = getPhysicalLanesPerPart(type);
-  FailureOr<VMILayoutAttr> layout = getAssignedVMILayout(type);
-  if (failed(elementCount) || failed(lanesPerPart) || failed(layout)) {
-    return failure();
-  }
-
-  if ((*layout).isGroupSlots() && (*layout).getSlots() > 0) {
-    return divideCeilNonNegative((*layout).getNumGroups(),
-                                 (*layout).getSlots());
-  }
-
-  int64_t factor = (*layout).isDenseSplit() ? (*layout).getFactor() : 1;
-  FailureOr<int64_t> blockElems = getVMILayoutBlockElems(type);
-  if (failed(blockElems)) {
-    return failure();
-  }
-  int64_t laneStride =
-      isa<VMIMaskType>(type) ? 1
-                             : ((*layout).isDense() ? (*layout).getLaneStride()
-                                                    : 1);
-  int64_t arity = 0;
-  for (int64_t part = 0; part < factor; ++part) {
-    int64_t lanesInPart =
-        getDenseLogicalLanesInPart(*elementCount, factor, *blockElems, part);
-    int64_t requiredPhysicalLanes =
-        lanesInPart == 0 ? 0 : (lanesInPart - 1) * laneStride + 1;
-    arity += divideCeilNonNegative(requiredPhysicalLanes, *lanesPerPart);
-  }
-  return arity;
-}
+#include "VMIPhysicalArity.gen.inc"
 
 namespace {
 
@@ -173,6 +124,16 @@ FailureOr<VMILayoutDims> getVMILayoutDims(Type type) {
                        *lanesPerPart};
 }
 
+// Mask carrier width folds in the supported stride; remaining holes use the
+// residual stride generated from the shared Python arity contract.
+int64_t getGroupSlotLaneStride(Type type, VMILayoutAttr layout) {
+  if (auto mask = dyn_cast<VMIMaskType>(type)) {
+    FailureOr<int64_t> residual = getVMIMaskResidualLaneStride(mask);
+    return succeeded(residual) ? *residual : 0;
+  }
+  return layout.getLaneStride();
+}
+
 } // namespace
 
 FailureOr<VMIPhysicalLane>
@@ -191,11 +152,19 @@ mlir::pto::mapLogicalLaneToPhysical(Type type, int64_t logicalLane) {
   if (succeeded(layout) && (*layout).isGroupSlots() &&
       (*layout).getSlots() > 0) {
     int64_t slots = (*layout).getSlots();
-    int64_t lane = logicalLane % slots;
-    if (lane >= lanesPerPart) {
+    int64_t groupLaneStride = getGroupSlotLaneStride(type, *layout);
+    // A group packet places logical lane i at (i % slots) * lane_stride, so
+    // the stride widens the packet footprint inside the carrier.  Express the
+    // capacity check as a division: the verifier keeps the stride positive
+    // but leaves slots/stride otherwise unbounded, and an overflowing product
+    // would be undefined behavior before the old lane check could reject it.
+    int64_t slot = logicalLane % slots;
+    if (groupLaneStride <= 0 || lanesPerPart <= 0 ||
+        slot > (lanesPerPart - 1) / groupLaneStride) {
       return failure();
     }
-    return VMIPhysicalLane{/*part=*/0, logicalLane / slots, lane};
+    return VMIPhysicalLane{/*part=*/0, logicalLane / slots,
+                           slot * groupLaneStride};
   }
 
   int64_t part = 0;
@@ -227,14 +196,19 @@ FailureOr<int64_t> mlir::pto::mapPhysicalLaneToLogical(Type type, int64_t part,
   if (succeeded(layout) && (*layout).isGroupSlots() &&
       (*layout).getSlots() > 0) {
     int64_t slots = (*layout).getSlots();
-    if (part != 0 || lane >= slots) {
+    int64_t groupLaneStride = getGroupSlotLaneStride(type, *layout);
+    if (part != 0 || groupLaneStride <= 0 ||
+        lane % groupLaneStride != 0 || lane / groupLaneStride >= slots) {
       return failure();
     }
-    int64_t logicalLane = chunk * slots + lane;
-    if (logicalLane >= elementCount) {
+    // Bound chunk before multiplying: callers can query arbitrary physical
+    // coordinates, including chunks beyond the logical packet.
+    int64_t slot = lane / groupLaneStride;
+    if (elementCount <= 0 || slot >= elementCount ||
+        chunk > (elementCount - 1 - slot) / slots) {
       return failure();
     }
-    return logicalLane;
+    return chunk * slots + slot;
   }
 
   int64_t physicalIndexInPart = chunk * lanesPerPart + lane;
@@ -270,13 +244,14 @@ FailureOr<bool> mlir::pto::isPaddingLane(Type type, int64_t part, int64_t chunk,
   if (succeeded(layout) && (*layout).isGroupSlots() &&
       (*layout).getSlots() > 0) {
     int64_t slots = (*layout).getSlots();
-    if (part != 0) {
+    int64_t groupLaneStride = getGroupSlotLaneStride(type, *layout);
+    if (part != 0 || groupLaneStride <= 0 ||
+        lane % groupLaneStride != 0 || lane / groupLaneStride >= slots) {
       return true;
     }
-    if (lane >= slots) {
-      return true;
-    }
-    return chunk * slots + lane >= *elementCount;
+    int64_t slot = lane / groupLaneStride;
+    return *elementCount <= 0 || slot >= *elementCount ||
+           chunk > (*elementCount - 1 - slot) / slots;
   }
 
   int64_t lanesInPart =

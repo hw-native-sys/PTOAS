@@ -1,0 +1,25 @@
+# Three real rules, expressed in the Emission Data Language.  The bodies are
+# data: the interpreter has no branch for any of them.
+
+rule R_XF_16_32_LS2_C
+  key op=pto.vmi.extf src_bits=16 dst_bits=32 src_layout=LS<2> dst_layout=C
+  let %m = Pset(bits=16)
+  foreach ResultChunks %c
+    let %out[%c] = Vcvt(part=EVEN, input=%src[%c], mask=%m)
+  endfor
+
+rule R_TI_32_16_D2_C
+  key op=pto.vmi.trunci src_bits=32 dst_bits=16 src_layout=D<2> dst_layout=C
+  let %m1 = Pset(bits=32)
+  let %m2 = Pset(bits=16)
+  foreach ResultChunks %c
+    let %e = Vcvt(part=EVEN, input=%src[%c], mask=%m1, type=$result[%c])
+    let %o = Vcvt(part=ODD, input=%src[%c + Size(ResultChunks)], mask=%m1, type=$result[%c])
+    let %out[%c] = Vor(lhs=%e, rhs=%o, mask=%m2)
+  endfor
+
+rule R_BC_EQWIDTH
+  key op=pto.vmi.bitcast src_layout=AnyLayout dst_layout=SameAsSrc
+  foreach ResultChunks %c
+    let %out[%c] = Vbitcast(input=%src[%c])
+  endfor

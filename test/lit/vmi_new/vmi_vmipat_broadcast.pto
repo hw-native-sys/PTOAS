@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. See LICENSE in the root of the software repository.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s
+
+func.func @scalar(%x: f32) -> !pto.vmi.vreg<256xf32> {
+  %r = pto.vmi.vbrc %x : f32 -> !pto.vmi.vreg<256xf32>
+  return %r : !pto.vmi.vreg<256xf32>
+}
+// CHECK-LABEL: func.func @scalar(
+// CHECK-SAME: %[[S:.*]]: f32
+// CHECK: %[[M0:.*]] = pto.pset_b32 "PAT_ALL"
+// CHECK: pto.vdup %[[S]], %[[M0]]
+// CHECK: %[[M1:.*]] = pto.pset_b32 "PAT_ALL"
+// CHECK: pto.vdup %[[S]], %[[M1]]
+// CHECK: %[[M2:.*]] = pto.pset_b32 "PAT_ALL"
+// CHECK: pto.vdup %[[S]], %[[M2]]
+// CHECK: %[[M3:.*]] = pto.pset_b32 "PAT_ALL"
+// CHECK: pto.vdup %[[S]], %[[M3]]
+// CHECK-NOT: pto.vmi.
+// CHECK: return
+
+func.func @lane(%x: !pto.vmi.vreg<1xf16, #pto.vmi.layout<num_groups = 1, slots = 8>>)
+    -> !pto.vmi.vreg<256xf16, #pto.vmi.layout<deinterleaved = 2>> {
+  %r = pto.vmi.vbrc %x : !pto.vmi.vreg<1xf16, #pto.vmi.layout<num_groups = 1, slots = 8>>
+    -> !pto.vmi.vreg<256xf16, #pto.vmi.layout<deinterleaved = 2>>
+  return %r : !pto.vmi.vreg<256xf16, #pto.vmi.layout<deinterleaved = 2>>
+}
+// CHECK-LABEL: func.func @lane(
+// CHECK-SAME: %[[V:.*]]: !pto.vreg<128xf16>
+// CHECK: %[[P:.*]] = pto.pset_b16 "PAT_ALL"
+// CHECK: pto.vdup %[[V]], %[[P]]
+// CHECK-SAME: LOWEST
+// CHECK: %[[P1:.*]] = pto.pset_b16 "PAT_ALL"
+// CHECK: pto.vdup %[[V]], %[[P1]]
+// CHECK-SAME: LOWEST
+// CHECK-NOT: pto.vmi.
+// CHECK: return

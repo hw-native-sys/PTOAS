@@ -1,0 +1,9 @@
+{
+ "f16x2": {
+  "kind": "vreg",
+  "elem": "f16",
+  "elem_bits": 16,
+  "packed": 2,
+  "of": "f16"
+ }
+}

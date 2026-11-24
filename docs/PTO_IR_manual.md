@@ -2773,6 +2773,12 @@ pto.tdiv ins(<src0>, <src1> : <src0_type>, <src1_type>)
   - Tile must use row-major layout (`blayout=row_major`).
   - Valid bounds: `valid row <= rows` and `valid column <= cols`.
   - Runtime: `src0`, `src1` and `dst` tiles should have the same `validRow/validCol`.
+  - `precisionType` supports `default`, `intrinsic`, `precision_1ulp_ftz_true`,
+    `diff_compensation`, `precision_0ulp_ftz_true`, and the frozen legacy
+    `high_precision` on f32; f16 additionally accepts
+    `precision_1ulp_ftz_false`.  f32 `precision_0ulp_ftz_false` /
+    `precision_1ulp_ftz_false` and f16 0-ULP selectors are rejected by the
+    verifier because the A5 tile template has no implementation for them.
 - **Division-by-zero**:
   - Behavior is target-defined.
 
@@ -3772,6 +3778,11 @@ pto.tdivs ins(<scalar>, <src> : <scalar_type>, <src_type>)
   - Tile must use `loc=vec`.
   - Valid bounds: `valid row <= rows` and `valid column <= cols`.
   - Runtime: `src valid row == dst valid row` and `src valid column == dst valid column`.
+  - `precisionType` follows the same A5 table as `pto.tdiv`: f32 supports
+    `default`, `intrinsic`, `precision_1ulp_ftz_true`, `diff_compensation`,
+    `precision_0ulp_ftz_true`, and legacy `high_precision`; f16 additionally
+    supports `precision_1ulp_ftz_false`.  The unimplemented f32 FTZ-false and
+    f16 0-ULP combinations are rejected by the verifier.
 - **Division-by-zero**:
   - Behavior is target-defined; on A5 the tile/scalar form maps to multiply-by-reciprocal and uses `1/0 -> +inf` for `scalar == 0`.
 

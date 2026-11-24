@@ -1,0 +1,147 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -vmi-to-vpto | FileCheck %s
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment | FileCheck %s --check-prefix=SELECT
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=DEFAULT
+
+module {
+  func.func @c_d2_64(%src: !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>> {
+    %wide = pto.vmi.vcvt %src
+        : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>
+    return %wide : !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>
+  }
+
+  func.func @ls2_c_64(%src: !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous, lane_stride = 2>>)
+      -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>> {
+    %wide = pto.vmi.vcvt %src
+        : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+        -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+    return %wide : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @c_d2_128(%src: !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>> {
+    %wide = pto.vmi.vcvt %src
+        : !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
+    return %wide : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
+  }
+
+  func.func @ls2_c_128(%src: !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous, lane_stride = 2>>)
+      -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>> {
+    %wide = pto.vmi.vcvt %src
+        : !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+        -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+    return %wide : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @select_64(%src: !pto.vmi.vreg<64xf16>)
+      -> !pto.vmi.vreg<64xf32> {
+    %wide = pto.vmi.vcvt %src
+        : !pto.vmi.vreg<64xf16> -> !pto.vmi.vreg<64xf32>
+    return %wide : !pto.vmi.vreg<64xf32>
+  }
+
+  func.func @bf16_d2_d4_4(%src: !pto.vmi.vreg<4xbf16, #pto.vmi.layout<deinterleaved = 2>>)
+      -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<deinterleaved = 4>> {
+    %wide = pto.vmi.vcvt %src
+        : !pto.vmi.vreg<4xbf16, #pto.vmi.layout<deinterleaved = 2>>
+        -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<deinterleaved = 4>>
+    return %wide : !pto.vmi.vreg<4xf32, #pto.vmi.layout<deinterleaved = 4>>
+  }
+
+  func.func @same_default(%src: !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>> {
+    %cast = pto.vmi.vcvt %src
+        : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>>
+    return %cast : !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @same_r(%src: !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>> {
+    %cast = pto.vmi.vcvt %src {rounding = "R"}
+        : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>>
+    return %cast : !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @same_a(%src: !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>> {
+    %cast = pto.vmi.vcvt %src {rounding = "A"}
+        : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>>
+    return %cast : !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>>
+  }
+}
+
+// CHECK-LABEL: func.func @c_d2_64(
+// CHECK: %[[MASK:.*]] = pto.pset_b16 "PAT_ALL"
+// CHECK: %[[EVEN:.*]] = pto.vcvt {{.*}}%[[MASK]] {part = "EVEN"}
+// CHECK: %[[ODD:.*]] = pto.vcvt {{.*}}%[[MASK]] {part = "ODD"}
+// CHECK: return %[[EVEN]], %[[ODD]]
+// CHECK-LABEL: func.func @ls2_c_64(
+// CHECK: %[[MASK2:.*]] = pto.pset_b16 "PAT_ALL"
+// CHECK: %[[RESULT:.*]] = pto.vcvt {{.*}}%[[MASK2]] {part = "EVEN"}
+// CHECK: return %[[RESULT]]
+// CHECK-LABEL: func.func @c_d2_128(
+// CHECK: %[[MASK3:.*]] = pto.pset_b16 "PAT_ALL"
+// CHECK: %[[EVEN3:.*]] = pto.vcvt {{.*}}%[[MASK3]] {part = "EVEN"}
+// CHECK: %[[ODD3:.*]] = pto.vcvt {{.*}}%[[MASK3]] {part = "ODD"}
+// CHECK: return %[[EVEN3]], %[[ODD3]]
+// CHECK-LABEL: func.func @ls2_c_128(
+// CHECK-SAME: %arg0: !pto.vreg<128xf16>, %arg1: !pto.vreg<128xf16>
+// CHECK: %[[MASK4:.*]] = pto.pset_b16 "PAT_ALL"
+// CHECK: %[[EVEN4:.*]] = pto.vcvt %arg0, %[[MASK4]] {part = "EVEN"}
+// CHECK: %[[ODD4:.*]] = pto.vcvt %arg1, %[[MASK4]] {part = "EVEN"}
+// CHECK: return %[[EVEN4]], %[[ODD4]]
+// CHECK-LABEL: func.func @select_64(
+// CHECK: %[[MASK5:.*]] = pto.pset_b16 "PAT_ALL"
+// CHECK: %[[EVEN5:.*]] = pto.vcvt {{.*}}%[[MASK5]] {part = "EVEN"}
+// CHECK: return %[[EVEN5]]
+// CHECK-LABEL: func.func @bf16_d2_d4_4(
+// CHECK: %[[MASK6:.*]] = pto.pset_b16 "PAT_ALL"
+// CHECK: pto.vcvt {{.*}}%[[MASK6]] {part = "EVEN"}
+// CHECK: pto.vcvt {{.*}}%[[MASK6]] {part = "ODD"}
+// CHECK-LABEL: func.func @same_default(
+// CHECK: pto.vcvt {{.*}}{rnd = "R"}
+// CHECK-LABEL: func.func @same_r(
+// CHECK: pto.vcvt {{.*}}{rnd = "R"}
+// CHECK-LABEL: func.func @same_a(
+// CHECK: pto.vcvt {{.*}}{rnd = "A"}
+// CHECK-NOT: pto.vmi.
+
+// SELECT-LABEL: func.func @c_d2_64(
+// SELECT: pto.vmi.extf
+// SELECT-LABEL: func.func @ls2_c_64(
+// SELECT: pto.vmi.extf
+// SELECT-LABEL: func.func @c_d2_128(
+// SELECT: pto.vmi.extf
+// SELECT-LABEL: func.func @ls2_c_128(
+// SELECT: pto.vmi.extf
+// SELECT-LABEL: func.func @select_64(
+// SELECT: pto.vmi.extf
+// SELECT-SAME: -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>
+// SELECT-LABEL: func.func @bf16_d2_d4_4(
+// SELECT: pto.vmi.extf
+// SELECT-LABEL: func.func @same_default(
+// SELECT: pto.vmi.truncf
+// SELECT-LABEL: func.func @same_r(
+// SELECT: pto.vmi.truncf
+// SELECT-LABEL: func.func @same_a(
+// SELECT: pto.vmi.truncf
+
+// The selected D2 result keeps even/odd lanes in two ordered carriers.
+// DEFAULT-LABEL: func.func @select_64(
+// DEFAULT: %[[SM:.*]] = pto.pset_b16 "PAT_ALL"
+// DEFAULT: %[[SE:.*]] = pto.vcvt %arg0, %[[SM]] {part = "EVEN"}
+// DEFAULT: %[[SO:.*]] = pto.vcvt %arg0, %[[SM]] {part = "ODD"}
+// DEFAULT: return %[[SE]], %[[SO]]

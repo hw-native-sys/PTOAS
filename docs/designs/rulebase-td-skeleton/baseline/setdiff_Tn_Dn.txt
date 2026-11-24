@@ -1,0 +1,22 @@
+# set-diff Tn -> Dn   NEW(fail in Dn, pass in Tn)=13   FIXED(pass in Dn, fail in Tn)=4
+
+## NEW
+  opt/blockquant_bf16_group4_scale_expand_vmi_opt.pto
+  vmi_group_sparse_compare.pto
+  vmi_layout_assignment_cmp_mask_granularity.pto
+  vmi_layout_assignment_dense_f16_f32_store.pto
+  vmi_layout_assignment_f8_compute_f8.pto
+  vmi_layout_assignment_fp8_ls4_to_contiguous.pto
+  vmi_layout_assignment_group_reduce_half_block.pto
+  vmi_layout_assignment_group_slot_load_dual_layout.pto
+  vmi_to_vpto_group_broadcast_slots1_four_block.pto
+  vmi_to_vpto_iota_group_deint_assign.pto
+  vmi_to_vpto_reduce_addf_store.pto
+  vmi_to_vpto_truncf_bf16x2_d2_dynamic_mask.pto
+  vmi_vcg_integer_native_layout.pto
+
+## FIXED
+  opt/compute_y1_to_fp8_fp16_vmi_opt.pto
+  vmi_to_vpto_group_store_dense_alias.pto
+  vmi_to_vpto_iota_group_subvl.pto
+  vmi_to_vpto_vector_scalar_ops.pto

@@ -1,0 +1,153 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -mlir-disable-threading -pto-print-address-analysis 2>&1 | FileCheck %s
+
+// The inclusive loop-body range ends at the last executed iteration.  With a
+// positive constant step this is lower + ((upper - lower - 1) / step) * step,
+// not the rounded exclusive endpoint.  The post-update backedge must still fit
+// the value type, so overflow-adjacent loops stay unknown.
+
+// CHECK-LABEL: address-analysis @divisible_upper_bound
+// CHECK: type=index evolution=initial=0 step=2 trip-count=4 range=signed[0,6] no-wrap=true
+// CHECK: type=index evolution=initial=2 step=2 trip-count=4 range=signed[2,8] no-wrap=true
+// CHECK-LABEL: address-analysis @nondivisible_upper_bound
+// CHECK: type=index evolution=initial=64 step=8 trip-count=3 range=signed[64,80] no-wrap=true
+// CHECK: type=index evolution=initial=72 step=8 trip-count=3 range=signed[72,88] no-wrap=true
+// CHECK-LABEL: address-analysis @single_iteration
+// CHECK: type=index evolution=initial=5 step=4 trip-count=1 range=signed[5,5] no-wrap=true
+// CHECK-LABEL: address-analysis @post_increment_fits
+// CHECK: type=index evolution=initial=9223372036854775803 step=4 trip-count=1
+// CHECK-SAME: range=signed[9223372036854775803,9223372036854775803] no-wrap=true
+// CHECK-LABEL: address-analysis @post_increment_overflow
+// CHECK: type=index evolution=unknown(possible-wrap)
+// CHECK-LABEL: address-analysis @trip_count_at_limit
+// CHECK: type=index evolution=initial=0 step=1 trip-count=9223372036854775807
+// CHECK-SAME: range=signed[0,9223372036854775806] no-wrap=true
+// CHECK-LABEL: address-analysis @trip_count_overflow
+// CHECK: type=index evolution=unknown(unknown-loop-domain)
+// CHECK-LABEL: address-analysis @zero_trip
+// CHECK: type=index evolution=initial=8 step=2 trip-count=0 range=signed[8,8] no-wrap=true
+// CHECK-LABEL: address-analysis @negative_constant_step
+// CHECK: type=i8 evolution=initial=-1 step=-1 trip-count=3 range=signed[-4,-1] no-wrap=true
+// CHECK-LABEL: address-analysis @affine_memory_chain
+// CHECK: type=index evolution=initial=64 step=8 trip-count=3 range=signed[64,80] no-wrap=true
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @divisible_upper_bound() {
+    %c0 = arith.constant 0 : index
+    %c2 = arith.constant 2 : index
+    %c8 = arith.constant 8 : index
+    scf.for %iv = %c0 to %c8 step %c2 {
+      %biased = arith.addi %iv, %c2 : index
+    }
+    return
+  }
+
+  func.func @nondivisible_upper_bound() {
+    %c64 = arith.constant 64 : index
+    %c81 = arith.constant 81 : index
+    %c8 = arith.constant 8 : index
+    scf.for %iv = %c64 to %c81 step %c8 {
+      %biased = arith.addi %iv, %c8 : index
+    }
+    return
+  }
+
+  func.func @single_iteration() {
+    %c5 = arith.constant 5 : index
+    %c6 = arith.constant 6 : index
+    %c4 = arith.constant 4 : index
+    scf.for %iv = %c5 to %c6 step %c4 {
+      %biased = arith.addi %iv, %c4 : index
+    }
+    return
+  }
+
+  func.func @post_increment_fits() {
+    %lower = arith.constant 9223372036854775803 : index
+    %upper = arith.constant 9223372036854775805 : index
+    %step = arith.constant 4 : index
+    scf.for %iv = %lower to %upper step %step {
+      %biased = arith.addi %iv, %step : index
+    }
+    return
+  }
+
+  func.func @post_increment_overflow() {
+    %lower = arith.constant 9223372036854775804 : index
+    %upper = arith.constant 9223372036854775807 : index
+    %step = arith.constant 4 : index
+    scf.for %iv = %lower to %upper step %step {
+      %biased = arith.addi %iv, %step : index
+    }
+    return
+  }
+
+  func.func @trip_count_at_limit() {
+    %lower = arith.constant 0 : index
+    %upper = arith.constant 9223372036854775807 : index
+    %step = arith.constant 1 : index
+    scf.for %iv = %lower to %upper step %step {
+      %biased = arith.addi %iv, %step : index
+    }
+    return
+  }
+
+  func.func @trip_count_overflow() {
+    %lower = arith.constant -9223372036854775808 : index
+    %upper = arith.constant 9223372036854775807 : index
+    %step = arith.constant 1 : index
+    scf.for %iv = %lower to %upper step %step {
+      %biased = arith.addi %iv, %step : index
+    }
+    return
+  }
+
+  func.func @zero_trip() {
+    %c8 = arith.constant 8 : index
+    %c2 = arith.constant 2 : index
+    scf.for %iv = %c8 to %c8 step %c2 {
+      %biased = arith.addi %iv, %c2 : index
+    }
+    return
+  }
+
+  func.func @negative_constant_step() {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c3 = arith.constant 3 : index
+    %c1_i8 = arith.constant 1 : i8
+    %cm1_i8 = arith.constant -1 : i8
+    scf.for %iv = %c0 to %c3 step %c1 iter_args(%offset = %cm1_i8) -> (i8) {
+      %next = arith.subi %offset, %c1_i8 : i8
+      scf.yield %next : i8
+    }
+    return
+  }
+
+  // The exact chain from vmi_vmipat_group_load_affine.pto: rows 64, 72, 80
+  // read [row_stride, row_stride + 64), so the last executed row is 80 and the
+  // exact exclusive end is 2 * 80 + 64 = 224.
+  func.func @affine_memory_chain(
+      %src: memref<224xf32, #pto.address_space<vec>>,
+      %dst: !pto.ptr<f32, ub>) {
+    %zero = arith.constant 0 : index
+    %lower = arith.constant 64 : index
+    %upper = arith.constant 81 : index
+    %step = arith.constant 8 : index
+    scf.for %row_stride = %lower to %upper step %step {
+      %value = "pto.vmi.group_load"(%src, %row_stride, %row_stride)
+          {num_groups = 2 : i64}
+          : (memref<224xf32, #pto.address_space<vec>>, index, index)
+            -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+      pto.vmi.store %value, %dst[%zero] : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    }
+    return
+  }
+}

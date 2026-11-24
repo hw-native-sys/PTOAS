@@ -1,0 +1,11 @@
+# E2 probe: a rule that names the new packed type f16x2.  With the base type
+# table the interpreter reports an unknown type; with the E2 one-line addition
+# it emits.  No framework file changes either way.
+
+rule R_E2_F16X2_PROBE
+  key op=pto.vmi.e2probe src_bits=32 dst_bits=32
+  let %m = Pset(bits=32)
+  foreach ResultChunks %c
+    let %v = Vbitcast(input=%src[%c], type=f16x2)
+    let %out[%c] = Vcvt(part=EVEN, input=%v, mask=%m, type=$result[%c])
+  endfor

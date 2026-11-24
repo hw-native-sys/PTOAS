@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: pto-test-opt %t/compact.pto -vmi-layout-assignment | FileCheck %s --check-prefix=SELECT
+// RUN: pto-test-opt %t/compact.pto -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
+// RUN: not pto-test-opt %t/runtime_stride.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=REJECT
+
+// Native slots=8 stores require constant unit row_stride. The compact graph
+// matches native lowering; the runtime-stride point recipe is outside its domain.
+// SELECT-LABEL: func.func @compact
+// REJECT: error: VMI-UN{{SUPPORTED}}:
+// REJECT: "pto.vmi.group_store"
+// LOWER-LABEL: func.func @compact(
+// LOWER-NOT: pto.vselr
+// LOWER-NOT: pto.vdup
+// LOWER: %[[CSRC:.*]] = pto.vbitcast %arg0 : !pto.vreg<256xui8> -> !pto.vreg<128xui16>
+// LOWER: %[[CPACK:.*]] = pto.vpack %[[CSRC]], "LOWER" : !pto.vreg<128xui16> -> !pto.vreg<256xui8>
+// LOWER: %[[CMASK:.*]] = pto.pset_b8 "PAT_VL8" : !pto.mask<b8>
+// LOWER: pto.vsts %[[CPACK]], %arg1[%c0], %[[CMASK]] {dist = "NORM_B8"}
+// LOWER-NOT: pto.vsts
+// LOWER: return
+
+//--- compact.pto
+module {
+  func.func @compact(%value: !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>,
+                     %dst: !pto.ptr<ui8, ub>) {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %value, %dst[%zero], %one {num_groups = 8 : i64}
+        : !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>, !pto.ptr<ui8, ub>, index
+    return
+  }
+}
+
+//--- runtime_stride.pto
+module {
+  func.func @runtime_stride(%value: !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>,
+                            %dst: !pto.ptr<ui8, ub>, %stride: index) {
+    %zero = arith.constant 0 : index
+    pto.vmi.group_store %value, %dst[%zero], %stride {num_groups = 8 : i64}
+        : !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>, !pto.ptr<ui8, ub>, index
+    return
+  }
+}

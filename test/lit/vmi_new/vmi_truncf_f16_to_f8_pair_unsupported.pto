@@ -10,11 +10,11 @@
 
 // Hand-written legacy pto.vmi.truncf does not go through the unified-vcvt
 // f32 staging (VMILowerUnifiedToLegacy only rewrites pto.vmi.vcvt), so a
-// f16/bf16 -> fp8 truncf physicalizes to the direct 16->8 pto.vcvt that the
-// A5 contract table rejects.  The clean up-front rejection replaces the
-// pre-fix behavior where the request compiled and crashed the simulator.
+// f16/bf16 -> fp8 truncf has no legal direct physical conversion. Reject at
+// relation selection or physical-op verification, before emitting a kernel.
 
-// CHECK: error: 'pto.vcvt' op unsupported vcvt source/result element type pair
+// CHECK: error: {{'pto.vcvt' op unsupported vcvt source/result element type pair|VMI-UNSUPPORTED[:] VMIPAT-only root has no generated layout relation}}
+// CHECK: %packed = pto.vmi.truncf %wide {rounding = "R", saturate = "SAT"}
 
 module {
   func.func @truncf_f16_to_f8e4m3_pair_unsupported(

@@ -378,10 +378,15 @@ bool isMadE5M2ElementType(Type type);
 ArrayRef<MadCalleeContract> getMadCalleeContracts();
 FailureOr<StringRef> buildMadTypedCalleeName(MLIRContext *context, Type lhsElem, Type rhsElem, Type dstElem);
 FailureOr<StringRef> buildLaneTypedCallee(MLIRContext *context, Type resultType, StringRef stem, StringRef suffix);
+FailureOr<StringRef> buildLaneStorageTypedCallee(MLIRContext *context, Type resultType, StringRef stem,
+                                                 StringRef suffix);
 std::string getCANN900VectorElementFragment(Type type);
 std::string getCANN900VectorTypeFragment(Type vectorType);
+std::string getCANN900StorageVectorTypeFragment(Type vectorType);
 std::string getCANN900SignednessFragment(Type elemType);
 FailureOr<StringRef> buildCANN900ModeTypedCallee(MLIRContext *context, Type vectorType, StringRef stem, StringRef mode);
+FailureOr<StringRef> buildCANN900StorageModeTypedCallee(MLIRContext *context, Type vectorType, StringRef stem,
+                                                        StringRef mode);
 FailureOr<StringRef> buildCANN900SignedModeTypedCallee(MLIRContext *context, Type vectorType, StringRef stem,
                                                        StringRef mode);
 FailureOr<StringRef> buildCANN900WideningReductionCallee(MLIRContext *context, Type inputType, Type resultType,

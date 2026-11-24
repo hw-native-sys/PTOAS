@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
+module {
+func.func @ui8_s2() {
+ %addr = arith.constant 102400 : i64
+ %ptr = pto.castptr %addr : i64 -> !pto.ptr<ui8, ub>
+ %off = arith.constant 0 : index
+ %x = pto.vmi.load %ptr[%off] : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
+ pto.vmi.store %x, %ptr[%off] : !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>, !pto.ptr<ui8, ub>, index
+ return
+}
+func.func @f16_s2() {
+ %addr = arith.constant 102400 : i64
+ %ptr = pto.castptr %addr : i64 -> !pto.ptr<f16, ub>
+ %off = arith.constant 0 : index
+ %x = pto.vmi.load %ptr[%off] : !pto.ptr<f16, ub>, index -> !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+ pto.vmi.store %x, %ptr[%off] : !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous, lane_stride = 2>>, !pto.ptr<f16, ub>, index
+ return
+}
+func.func @f32_s2() {
+ %addr = arith.constant 102400 : i64
+ %ptr = pto.castptr %addr : i64 -> !pto.ptr<f32, ub>
+ %off = arith.constant 0 : index
+ %x = pto.vmi.load %ptr[%off] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous, lane_stride = 2>>
+ pto.vmi.store %x, %ptr[%off] : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous, lane_stride = 2>>, !pto.ptr<f32, ub>, index
+ return
+}
+func.func @ui8_s4() {
+ %addr = arith.constant 102400 : i64
+ %ptr = pto.castptr %addr : i64 -> !pto.ptr<ui8, ub>
+ %off = arith.constant 0 : index
+ %x = pto.vmi.load %ptr[%off] : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<128xui8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+ pto.vmi.store %x, %ptr[%off] : !pto.vmi.vreg<128xui8, #pto.vmi.layout<contiguous, lane_stride = 4>>, !pto.ptr<ui8, ub>, index
+ return
+}
+}
+// CHECK-LABEL: func.func @ui8_s2
+// CHECK-COUNT-2: pto.vlds {{.*}}UNPK_B8
+// CHECK-COUNT-2: pto.vsts {{.*}}PK_B16
+// CHECK: return
+// CHECK-LABEL: func.func @f16_s2
+// CHECK-COUNT-2: pto.vlds {{.*}}UNPK_B16
+// CHECK-COUNT-2: pto.vsts {{.*}}PK_B32
+// CHECK: return
+// CHECK-LABEL: func.func @f32_s2
+// CHECK-COUNT-2: pto.vlds {{.*}}UNPK_B32
+// CHECK-COUNT-2: pto.vsts {{.*}}PK_B64
+// CHECK: return
+// CHECK-LABEL: func.func @ui8_s4
+// CHECK-COUNT-2: pto.vlds {{.*}}UNPK4
+// CHECK-COUNT-2: pto.vsts {{.*}}PK4_B32
+// CHECK: return
