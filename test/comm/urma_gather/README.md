@@ -15,7 +15,8 @@ functions on rank 0, and verifies both compacted Gather writes and Scatter
 reads into non-contiguous destinations. It uses the PTO-ISA URMA workspace
 manager and MPI helper.
 
-The A5 nightly discovers this case as `Urma/a5_urma`. To run only this case,
+The standalone build and the A5 nightly both use `test/samples/Urma/a5_urma-pto.pto`.
+The nightly discovers this case as `Urma/a5_urma`. To run only this case,
 set `run_only_cases` to `Urma/a5_urma` in A5 Nightly Board. The board runner
 builds the scalar path, reserves two devices through TaskQueue and runs two MPI
 ranks. A passing result requires both Gather and Scatter data checks.

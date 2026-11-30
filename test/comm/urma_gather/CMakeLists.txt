@@ -31,7 +31,7 @@ else()
   if(NOT EXISTS "${PTOAS_BIN}")
     message(FATAL_ERROR "Set PTOAS_BIN to the built PTOAS CLI")
   endif()
-  set(ir "${CMAKE_CURRENT_SOURCE_DIR}/kernels.pto")
+  set(ir "${CMAKE_CURRENT_SOURCE_DIR}/../../samples/Urma/a5_urma-pto.pto")
   add_custom_command(
     OUTPUT "${generated}"
     COMMAND "${PTOAS_BIN}" --pto-arch=a5 "${ir}" -o "${generated}"
