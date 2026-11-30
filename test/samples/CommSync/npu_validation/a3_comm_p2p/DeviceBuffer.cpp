@@ -23,11 +23,25 @@
 
 namespace {
 
-// Match the PTO transfer width. Each allocation holds a source, a destination,
-// and a guard region.
+// Separate the result regions with guard rows so later transfers cannot hide
+// an earlier write beyond the result. Gather and scatter use contiguous rows.
 constexpr int32_t kCount = 128;
 constexpr int32_t kGuard = -7;
-using Buffer = std::array<int32_t, 3 * kCount>;
+enum class Region : size_t {
+    Source,
+    PointToPoint, PointToPointGuard,
+    Broadcast, BroadcastGuard,
+    Gather, GatherPeer, GatherGuard,
+    ScatterInput, ScatterInputPeer, ScatterInputGuard,
+    ScatterOutput, ScatterOutputGuard,
+    Reduce, ReduceGuard,
+    Signal, SignalCheck, Guard, Count
+};
+
+template <Region region>
+constexpr size_t kOffset = static_cast<size_t>(region) * kCount;
+
+using Buffer = std::array<int32_t, kOffset<Region::Count>>;
 constexpr size_t kBytes = sizeof(Buffer);
 
 } // namespace
@@ -35,7 +49,24 @@ constexpr size_t kBytes = sizeof(Buffer);
 __global__ __aicore__ void LaunchA3CommP2P(__gm__ int32_t *local, __gm__ int32_t *peer)
 {
 #if defined(__CCE_AICORE__)
-    a3_comm_p2p(local, local + kCount, peer, peer + kCount);
+    a3_comm_p2p(local, local + kOffset<Region::PointToPoint>, peer, peer + kOffset<Region::PointToPoint>);
+#endif
+}
+
+__global__ __aicore__ void LaunchA3CommCollectives(__gm__ int32_t *local, __gm__ int32_t *peer)
+{
+#if defined(__CCE_AICORE__)
+    a3_comm_collectives(local, peer, local + kOffset<Region::Broadcast>, peer + kOffset<Region::Broadcast>,
+                        local + kOffset<Region::Gather>, local + kOffset<Region::ScatterInput>,
+                        local + kOffset<Region::ScatterOutput>, peer + kOffset<Region::ScatterOutput>,
+                        local + kOffset<Region::Reduce>, peer + kOffset<Region::Signal>);
+#endif
+}
+
+__global__ __aicore__ void LaunchA3CommSignalCheck(__gm__ int32_t *peer)
+{
+#if defined(__CCE_AICORE__)
+    a3_comm_signal_check(peer + kOffset<Region::Signal>, peer + kOffset<Region::SignalCheck>);
 #endif
 }
 
@@ -191,20 +222,44 @@ Buffer MakeInput(int32_t base)
     values.fill(kGuard);
     for (int32_t i = 0; i < kCount; ++i) {
         values[i] = base + i;
+        values[kOffset<Region::ScatterInput> + i] = base + 2 * kCount + i;
+        values[kOffset<Region::ScatterInputPeer> + i] = base + 4 * kCount + i;
     }
     return values;
 }
 
-bool Verify(const Buffer &actual, const Buffer &source, const Buffer &received, const char *operation)
+bool Verify(const Buffer &actual, const Buffer &expected, const char *device)
 {
-    for (int32_t i = 0; i < kCount; ++i) {
-        if (actual[i] != source[i] || actual[kCount + i] != received[i] || actual[2 * kCount + i] != kGuard) {
-            std::fprintf(stderr, "%s mismatch at %d: src=%d (expected %d), dst=%d (expected %d), guard=%d\n",
-                         operation, i, actual[i], source[i], actual[kCount + i], received[i], actual[2 * kCount + i]);
+    for (size_t i = 0; i < actual.size(); ++i) {
+        if (actual[i] != expected[i]) {
+            std::fprintf(stderr, "%s mismatch in row %zu at column %zu: got %d, expected %d\n",
+                         device, i / kCount, i % kCount, actual[i], expected[i]);
             return false;
         }
     }
     return true;
+}
+
+bool VerifyTransfers(const Buffer &local, const Buffer &peer, const Buffer &localInput, const Buffer &peerInput)
+{
+    Buffer expectedLocal = localInput;
+    Buffer expectedPeer = peerInput;
+    for (size_t i = 0; i < kCount; ++i) {
+        expectedLocal[kOffset<Region::PointToPoint> + i] = peerInput[i];
+        expectedPeer[kOffset<Region::PointToPoint> + i] = localInput[i];
+        expectedLocal[kOffset<Region::Broadcast> + i] = localInput[i];
+        expectedPeer[kOffset<Region::Broadcast> + i] = localInput[i];
+        expectedLocal[kOffset<Region::Gather> + i] = localInput[i];
+        expectedLocal[kOffset<Region::GatherPeer> + i] = peerInput[i];
+        expectedLocal[kOffset<Region::ScatterOutput> + i] = localInput[kOffset<Region::ScatterInput> + i];
+        expectedPeer[kOffset<Region::ScatterOutput> + i] = localInput[kOffset<Region::ScatterInputPeer> + i];
+        expectedLocal[kOffset<Region::Reduce> + i] = localInput[i] + peerInput[i];
+    }
+    expectedPeer[kOffset<Region::Signal>] = 17;
+    expectedPeer[kOffset<Region::SignalCheck>] = 1;
+    expectedPeer[kOffset<Region::SignalCheck> + 1] = 0;
+    expectedPeer[kOffset<Region::SignalCheck> + 2] = 1;
+    return Verify(local, expectedLocal, "local device") && Verify(peer, expectedPeer, "peer device");
 }
 
 bool Run(int32_t localId, int32_t peerId)
@@ -235,16 +290,23 @@ bool Run(int32_t localId, int32_t peerId)
     }
 
     std::printf("Launching A3 P2P on device %d with peer device %d\n", localId, peerId);
-    LaunchA3CommP2P<<<1, nullptr, local.stream>>>(static_cast<int32_t *>(local.data),
-                                                 static_cast<int32_t *>(peer.data));
-    if (!CheckAcl(aclrtSynchronizeStream(local.stream), "aclrtSynchronizeStream")) {
+    auto *localData = static_cast<int32_t *>(local.data);
+    auto *peerData = static_cast<int32_t *>(peer.data);
+    LaunchA3CommP2P<<<1, nullptr, local.stream>>>(localData, peerData);
+    LaunchA3CommCollectives<<<1, nullptr, local.stream>>>(localData, peerData);
+    if (!CheckAcl(aclrtSynchronizeStream(local.stream), "aclrtSynchronizeStream local") || !peer.MakeCurrent() ||
+        !CheckAcl(aclrtCreateStream(&peer.stream), "aclrtCreateStream peer")) {
+        return false;
+    }
+    LaunchA3CommSignalCheck<<<1, nullptr, peer.stream>>>(peerData);
+    if (!CheckAcl(aclrtSynchronizeStream(peer.stream), "aclrtSynchronizeStream peer")) {
         return false;
     }
 
     Buffer localResult{};
     Buffer peerResult{};
-    return local.Read(localResult) && peer.Read(peerResult) && Verify(peerResult, peerInput, localInput, "TPUT") &&
-           Verify(localResult, localInput, peerInput, "TGET");
+    return local.Read(localResult) && peer.Read(peerResult) &&
+           VerifyTransfers(localResult, peerResult, localInput, peerInput);
 }
 
 } // namespace
@@ -274,5 +336,6 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
     std::puts("A3 P2P TPUT/TGET verification passed");
+    std::puts("A3 synchronous communication verification passed");
     return EXIT_SUCCESS;
 }

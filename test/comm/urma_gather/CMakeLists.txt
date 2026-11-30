@@ -12,25 +12,33 @@ project(ptoas_urma_gather LANGUAGES CXX)
 set(CMAKE_LINK_DEPENDS_USE_LINKER FALSE)
 
 set(PTOAS_BIN "" CACHE FILEPATH "Built PTOAS CLI")
+set(PTO_URMA_GENERATED_CPP "" CACHE FILEPATH "PTOAS output supplied by the board test runner")
 set(PTO_ISA_ROOT "$ENV{PTO_ISA_ROOT}" CACHE PATH "PTO-ISA checkout with A5 URMA Gather")
 set(ASCEND_HOME_PATH "$ENV{ASCEND_HOME_PATH}" CACHE PATH "CANN toolkit root")
 set(PTO_URMA_GATHER_PATH "auto" CACHE STRING "Device fill path (auto, scalar or simt)")
 set_property(CACHE PTO_URMA_GATHER_PATH PROPERTY STRINGS auto scalar simt)
-if(NOT EXISTS "${PTOAS_BIN}" OR NOT EXISTS "${PTO_ISA_ROOT}/include/pto/comm/async/urma/urma_gather_async.hpp")
-  message(FATAL_ERROR "Set PTOAS_BIN and PTO_ISA_ROOT to a Gather-capable build and checkout")
+if(NOT EXISTS "${PTO_ISA_ROOT}/include/pto/comm/async/urma/urma_gather_async.hpp")
+  message(FATAL_ERROR "Set PTO_ISA_ROOT to a URMA-capable PTO-ISA checkout")
 endif()
 if(NOT IS_DIRECTORY "${ASCEND_HOME_PATH}/include")
   message(FATAL_ERROR "Set ASCEND_HOME_PATH by sourcing the CANN environment")
 endif()
 
 set(generated "${CMAKE_CURRENT_BINARY_DIR}/generated_urma_gather.hpp")
-set(ir "${CMAKE_CURRENT_SOURCE_DIR}/kernels.pto")
-add_custom_command(
-  OUTPUT "${generated}"
-  COMMAND "${PTOAS_BIN}" --pto-arch=a5 "${ir}" -o "${generated}"
-  DEPENDS "${PTOAS_BIN}" "${ir}"
-  VERBATIM
-)
+if(PTO_URMA_GENERATED_CPP)
+  configure_file("${PTO_URMA_GENERATED_CPP}" "${generated}" COPYONLY)
+else()
+  if(NOT EXISTS "${PTOAS_BIN}")
+    message(FATAL_ERROR "Set PTOAS_BIN to the built PTOAS CLI")
+  endif()
+  set(ir "${CMAKE_CURRENT_SOURCE_DIR}/kernels.pto")
+  add_custom_command(
+    OUTPUT "${generated}"
+    COMMAND "${PTOAS_BIN}" --pto-arch=a5 "${ir}" -o "${generated}"
+    DEPENDS "${PTOAS_BIN}" "${ir}"
+    VERBATIM
+  )
+endif()
 add_custom_target(urma_gather_emitc DEPENDS "${generated}")
 add_executable(urma_gather urma_gather.cpp "${generated}")
 target_compile_features(urma_gather PRIVATE cxx_std_17)

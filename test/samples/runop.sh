@@ -47,7 +47,7 @@ for model_path in "${BASE_DIR}"/Qwen* "${BASE_DIR}"/Deepseek*; do
       ;;
   esac
 done
-PTO_PTO_DIRS="${PTO_PTO_DIRS:-Sync${MODEL_PTO_DIRS} CommSync Img2col ConvPipeline \
+PTO_PTO_DIRS="${PTO_PTO_DIRS:-Sync${MODEL_PTO_DIRS} CommSync AsyncComm Urma Img2col ConvPipeline \
 Prelu Rem Rems Gemvmx MatmulMxLowPrecision MatmulMxScaleExtract TquantMx TquantMxDn Movfp \
 Interleave DeInterleave PairReduceSum}"
 ENABLE_BC=0
@@ -97,7 +97,7 @@ sample_dir_arch() {
     TPipe|TAxpy|TColArgMax|TColArgMin|TConcatIdx|\
       TRowArgMax|TRowArgMin|Qwen*A3|Deepseek*A3) printf 'a3\n' ;;
     Qwen*A5|Deepseek*A5|MatmulMxScaleExtract|Img2col|ConvPipeline|TquantMx|TquantMxDn|Interleave|DeInterleave|\
-      PairReduceSum|Histogram|Random) printf 'a5\n' ;;
+      PairReduceSum|Histogram|Random|Urma) printf 'a5\n' ;;
   esac
 }
 
@@ -191,7 +191,12 @@ copy_validation_assets() {
       mkdir -p "${out_sample_dir}/$(dirname "${rel}")"
       cp -f "$asset" "${out_sample_dir}/${rel}"
     done < <(find "${sample_dir}/npu_validation" -type f \( \
-      -name 'golden.py' -o -name 'compare.py' -o -name 'board_run.sh' -o -name 'DeviceBuffer.cpp' \) -print0)
+      -name 'golden.py' -o -name 'compare.py' -o -name 'board_run.sh' -o -name 'DeviceBuffer.cpp' -o -name 'SdmaSmoke.cpp' \
+      \) -print0)
+  fi
+  if [[ "${sample_dir}" == "${BASE_DIR}/Urma" ]]; then
+    cp "${BASE_DIR}/../comm/urma_gather/"{CMakeLists.txt,urma_gather.cpp} \
+      "${out_sample_dir}/npu_validation/a5_urma/"
   fi
 }
 
@@ -1427,7 +1432,8 @@ PY
 
       # TODO(ptobc): Keep ptoas regression coverage for patterns that are not
       # yet supported by ptobc roundtrip; re-enable once ptobc catches up.
-      if [[ "$base" == "prelu-pto" || \
+      # URMA uses scf.for with loop-carried values outside the v0 encoding.
+      if [[ "$base" == "a5_urma-pto" || "$base" == "prelu-pto" || \
             "$base" == "gemvmx-pto" || \
             "$base" == "matmul_mx_low_precision-pto" || \
             "$base" == "movfp_fixpipe_reuse-pto" || \

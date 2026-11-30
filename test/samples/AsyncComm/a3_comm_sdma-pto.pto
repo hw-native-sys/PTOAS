@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+module {
+  func.func @a3_comm_sdma(%put_dst: !pto.ptr<i32>, %put_src: !pto.ptr<i32>, %get_dst: !pto.ptr<i32>,
+                          %get_src: !pto.ptr<i32>, %workspace: !pto.ptr<i8>, %status: !pto.ptr<i32>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %width = arith.constant 128 : index
+    %put_dst_view = pto.make_tensor_view %put_dst, shape = [%width], strides = [%one] : !pto.tensor_view<128xi32>
+    %put_src_view = pto.make_tensor_view %put_src, shape = [%width], strides = [%one] : !pto.tensor_view<128xi32>
+    %get_dst_view = pto.make_tensor_view %get_dst, shape = [%width], strides = [%one] : !pto.tensor_view<128xi32>
+    %get_src_view = pto.make_tensor_view %get_src, shape = [%width], strides = [%one] : !pto.tensor_view<128xi32>
+    %out0 = pto.partition_view %put_dst_view, offsets = [%zero], sizes = [%width] : !pto.tensor_view<128xi32>
+    %in0 = pto.partition_view %put_src_view, offsets = [%zero], sizes = [%width] : !pto.tensor_view<128xi32>
+    %out1 = pto.partition_view %get_dst_view, offsets = [%zero], sizes = [%width] : !pto.tensor_view<128xi32>
+    %in1 = pto.partition_view %get_src_view, offsets = [%zero], sizes = [%width] : !pto.tensor_view<128xi32>
+    %scratch = pto.alloc_tile : !pto.tile_buf<vec, 1x256xi8>
+    %session = pto.comm.build_async_session(%scratch, %workspace : !pto.tile_buf<vec, 1x256xi8>, !pto.ptr<i8>)
+        {sync_id = 0 : i32} -> !pto.async_session
+    %put = pto.comm.tput_async(%out0, %in0, %session : !pto.partition_tensor_view<128xi32>,
+        !pto.partition_tensor_view<128xi32>, !pto.async_session) -> !pto.async_event
+    %waited = pto.comm.wait_async_event(%put, %session : !pto.async_event, !pto.async_session) -> i1
+    %ready = pto.comm.test_async_event(%put, %session : !pto.async_event, !pto.async_session) -> i1
+    %put_done = arith.andi %waited, %ready : i1
+    %put_status = arith.extui %put_done : i1 to i32
+    pto.store %put_status, %status[%zero] : !pto.ptr<i32>, index, i32
+    scf.if %put_done {
+      %get = pto.comm.tget_async(%out1, %in1, %session : !pto.partition_tensor_view<128xi32>,
+          !pto.partition_tensor_view<128xi32>, !pto.async_session) -> !pto.async_event
+      %done = pto.comm.wait_async_event(%get, %session : !pto.async_event, !pto.async_session) -> i1
+      %get_status = arith.extui %done : i1 to i32
+      pto.store %get_status, %status[%one] : !pto.ptr<i32>, index, i32
+    }
+    pto.fence.barrier_all #pto.fence_scope<gm>
+    return
+  }
+}

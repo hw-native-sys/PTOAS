@@ -28,4 +28,77 @@ module {
     pto.fence.barrier_all #pto.fence_scope<gm>
     return
   }
+
+  func.func @a3_comm_collectives(%local_src: !pto.ptr<i32>, %peer_src: !pto.ptr<i32>,
+                                 %local_broadcast: !pto.ptr<i32>, %peer_broadcast: !pto.ptr<i32>,
+                                 %gather_out: !pto.ptr<i32>, %scatter_in: !pto.ptr<i32>,
+                                 %local_scatter: !pto.ptr<i32>, %peer_scatter: !pto.ptr<i32>,
+                                 %reduce_out: !pto.ptr<i32>, %peer_signal: !pto.ptr<i32>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %two = arith.constant 2 : index
+    %width = arith.constant 128 : index
+    %seven = arith.constant 7 : i32
+    %ten = arith.constant 10 : i32
+    %local_view = pto.make_tensor_view %local_src, shape = [%one, %width], strides = [%width, %one] : !pto.tensor_view<1x128xi32>
+    %local = pto.partition_view %local_view, offsets = [%zero, %zero], sizes = [%one, %width] : !pto.tensor_view<1x128xi32>
+    %peer_view = pto.make_tensor_view %peer_src, shape = [%one, %width], strides = [%width, %one] : !pto.tensor_view<1x128xi32>
+    %peer = pto.partition_view %peer_view, offsets = [%zero, %zero], sizes = [%one, %width] : !pto.tensor_view<1x128xi32>
+    %broadcast_local_view = pto.make_tensor_view %local_broadcast, shape = [%one, %width], strides = [%width, %one] : !pto.tensor_view<1x128xi32>
+    %broadcast_local = pto.partition_view %broadcast_local_view, offsets = [%zero, %zero], sizes = [%one, %width] : !pto.tensor_view<1x128xi32>
+    %broadcast_peer_view = pto.make_tensor_view %peer_broadcast, shape = [%one, %width], strides = [%width, %one] : !pto.tensor_view<1x128xi32>
+    %broadcast_peer = pto.partition_view %broadcast_peer_view, offsets = [%zero, %zero], sizes = [%one, %width] : !pto.tensor_view<1x128xi32>
+    %gather_view = pto.make_tensor_view %gather_out, shape = [%two, %width], strides = [%width, %one] : !pto.tensor_view<2x128xi32>
+    %gather = pto.partition_view %gather_view, offsets = [%zero, %zero], sizes = [%two, %width] : !pto.tensor_view<2x128xi32>
+    %scatter_view = pto.make_tensor_view %scatter_in, shape = [%two, %width], strides = [%width, %one] : !pto.tensor_view<2x128xi32>
+    %scatter = pto.partition_view %scatter_view, offsets = [%zero, %zero], sizes = [%two, %width] : !pto.tensor_view<2x128xi32>
+    %scatter_local_view = pto.make_tensor_view %local_scatter, shape = [%one, %width], strides = [%width, %one] : !pto.tensor_view<1x128xi32>
+    %scatter_local = pto.partition_view %scatter_local_view, offsets = [%zero, %zero], sizes = [%one, %width] : !pto.tensor_view<1x128xi32>
+    %scatter_peer_view = pto.make_tensor_view %peer_scatter, shape = [%one, %width], strides = [%width, %one] : !pto.tensor_view<1x128xi32>
+    %scatter_peer = pto.partition_view %scatter_peer_view, offsets = [%zero, %zero], sizes = [%one, %width] : !pto.tensor_view<1x128xi32>
+    %reduce_view = pto.make_tensor_view %reduce_out, shape = [%one, %width], strides = [%width, %one] : !pto.tensor_view<1x128xi32>
+    %reduce = pto.partition_view %reduce_view, offsets = [%zero, %zero], sizes = [%one, %width] : !pto.tensor_view<1x128xi32>
+    %signal_view = pto.make_tensor_view %peer_signal, shape = [%one], strides = [%one] : !pto.tensor_view<1xi32>
+    %signal = pto.partition_view %signal_view, offsets = [%zero], sizes = [%one] : !pto.tensor_view<1xi32>
+    %scratch = pto.alloc_tile : !pto.tile_buf<vec, 1x128xi32>
+    %acc = pto.alloc_tile : !pto.tile_buf<vec, 1x128xi32>
+    pto.comm.tbroadcast(%local, recv(%scratch), group(%broadcast_local, %broadcast_peer) : !pto.partition_tensor_view<1x128xi32>, !pto.tile_buf<vec, 1x128xi32>, !pto.partition_tensor_view<1x128xi32>, !pto.partition_tensor_view<1x128xi32>) {root = 0 : i32}
+    pto.fence.barrier_all #pto.fence_scope<gm>
+    pto.comm.tgather(%gather, recv(%scratch), group(%local, %peer) : !pto.partition_tensor_view<2x128xi32>, !pto.tile_buf<vec, 1x128xi32>, !pto.partition_tensor_view<1x128xi32>, !pto.partition_tensor_view<1x128xi32>) {root = 0 : i32}
+    pto.fence.barrier_all #pto.fence_scope<gm>
+    pto.comm.tscatter(%scatter, recv(%scratch), group(%scatter_local, %scatter_peer) : !pto.partition_tensor_view<2x128xi32>, !pto.tile_buf<vec, 1x128xi32>, !pto.partition_tensor_view<1x128xi32>, !pto.partition_tensor_view<1x128xi32>) {root = 0 : i32}
+    pto.fence.barrier_all #pto.fence_scope<gm>
+    pto.comm.treduce(%reduce, %acc, recv(%scratch), group(%local, %peer) : !pto.partition_tensor_view<1x128xi32>, !pto.tile_buf<vec, 1x128xi32>, !pto.tile_buf<vec, 1x128xi32>, !pto.partition_tensor_view<1x128xi32>, !pto.partition_tensor_view<1x128xi32>) {reduceOp = #pto<reduce_op sum>, root = 0 : i32}
+    pto.fence.barrier_all #pto.fence_scope<gm>
+    pto.comm.tnotify(%signal, %seven : !pto.partition_tensor_view<1xi32>, i32) {notifyOp = #pto<notify_op set>}
+    pto.comm.tnotify(%signal, %ten : !pto.partition_tensor_view<1xi32>, i32) {notifyOp = #pto<notify_op atomic_add>}
+    pto.fence.barrier_all #pto.fence_scope<gm>
+    return
+  }
+
+  func.func @a3_comm_signal_check(%signal_ptr: !pto.ptr<i32>, %result: !pto.ptr<i32>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %expected = arith.constant 17 : i32
+    %unexpected = arith.constant 18 : i32
+    %view = pto.make_tensor_view %signal_ptr, shape = [%one], strides = [%one] : !pto.tensor_view<1xi32>
+    %signal = pto.partition_view %view, offsets = [%zero], sizes = [%one] : !pto.tensor_view<1xi32>
+    %match = pto.comm.ttest(%signal, %expected : !pto.partition_tensor_view<1xi32>, i32) {cmp = #pto<wait_cmp eq>} -> i1
+    %mismatch = pto.comm.ttest(%signal, %unexpected : !pto.partition_tensor_view<1xi32>, i32) {cmp = #pto<wait_cmp eq>} -> i1
+    %correct = arith.extui %match : i1 to i32
+    %incorrect = arith.extui %mismatch : i1 to i32
+    pto.store %correct, %result[%zero] : !pto.ptr<i32>, index, i32
+    pto.store %incorrect, %result[%one] : !pto.ptr<i32>, index, i32
+    // A failed notification or test must fail the host check without a device spin.
+    scf.if %match {
+      pto.comm.twait(%signal, %expected : !pto.partition_tensor_view<1xi32>, i32) {cmp = #pto<wait_cmp eq>}
+      %ready = arith.constant 1 : i32
+      %wait_result = arith.constant 2 : index
+      pto.store %ready, %result[%wait_result] : !pto.ptr<i32>, index, i32
+    }
+    pto.fence.barrier_all #pto.fence_scope<gm>
+    return
+  }
 }

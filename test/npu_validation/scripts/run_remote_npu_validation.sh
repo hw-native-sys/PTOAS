@@ -788,20 +788,26 @@ while IFS= read -r -d '' cpp; do
     log "SKIP: ${testcase} (TPRINT is debug-only in pto-isa)"
     continue
   fi
-  if [[ "${case_id}" == "CommSync/a3_comm_p2p" ]]; then
-    # A3 Nightly sets Ascend910 even on hosts where npu-smi omits the chip name.
-    if [[ "${RUN_MODE}" != npu || "${PTOAS_BOARD_IS_A5}" == 1 || "${SOC_VERSION,,}" != ascend910* ]]; then
+  if [[ "${case_id}" == CommSync/a3_comm_p2p || "${case_id}" == AsyncComm/a3_comm_sdma ||
+        "${case_id}" == Urma/a5_urma ]]; then
+    required_board=A3
+    [[ "${case_id}" != Urma/a5_urma ]] || required_board=A5
+    # A3 Nightly sets Ascend910 even when npu-smi omits the chip name.
+    if [[ "${RUN_MODE}" != npu ||
+          ( "${required_board}" == A5 && "${PTOAS_BOARD_IS_A5}" != 1 ) ||
+          ( "${required_board}" == A3 && ( "${PTOAS_BOARD_IS_A5}" == 1 || "${SOC_VERSION,,}" != ascend910* ) ) ]]; then
       skip_count=$((skip_count + 1))
-      printf "%s\tSKIP\t%s\trequires A3 board\n" "${case_id}" "${STAGE}" >> "${RESULTS_TSV}"
-      log "SKIP: ${case_id} (requires A3 board)"
-    elif [[ "${STAGE}" == run && -n "${TASKQUEUE_INSIDE:-}" && "${TASK_DEVICE:-}" != *,* ]]; then
+      printf "%s\tSKIP\t%s\trequires %s board\n" "${case_id}" "${STAGE}" "${required_board}" >> "${RESULTS_TSV}"
+      log "SKIP: ${case_id} (requires ${required_board} board)"
+    elif [[ "${case_id}" == CommSync/a3_comm_p2p && "${STAGE}" == run &&
+            -n "${TASKQUEUE_INSIDE:-}" && "${TASK_DEVICE:-}" != *,* ]]; then
       skip_count=$((skip_count + 1))
       printf "%s\tSKIP\t%s\trequires two reserved devices\n" "${case_id}" "${STAGE}" >> "${RESULTS_TSV}"
       log "SKIP: ${case_id} (requires two reserved devices)"
-    elif bash "${case_dir}/npu_validation/${testcase}/board_run.sh" \
+    elif DEVICE_ID="${DEVICE_ID}" bash "${case_dir}/npu_validation/${testcase}/board_run.sh" \
         "${cpp}" "${OUTPUT_ROOT}/${case_id}" "${PTO_ISA_ROOT}" "${STAGE}"; then
       ok_count=$((ok_count + 1))
-      printf "%s\tOK\t%s\tA3 P2P TPUT/TGET\n" "${case_id}" "${STAGE}" >> "${RESULTS_TSV}"
+      printf "%s\tOK\t%s\t%s communication\n" "${case_id}" "${STAGE}" "${required_board}" >> "${RESULTS_TSV}"
       log "OK: ${case_id}"
     else
       case_rc=$?

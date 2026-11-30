@@ -57,8 +57,8 @@ if [[ "${stage}" == run ]]; then
     done
     task-submit --device auto --device-num 2 --timeout 180 --max-time 120 "${task_env[@]}" --run "${command}" \
         2>&1 | tee "${output_dir}/task.log"
-    if ! grep -Fxq "A3 P2P TPUT/TGET verification passed" "${output_dir}/task.log"; then
-        echo "A3 P2P validation result missing from task output" >&2
+    if ! grep -Fxq "A3 synchronous communication verification passed" "${output_dir}/task.log"; then
+        echo "A3 synchronous communication validation result missing from task output" >&2
         exit 1
     fi
 fi

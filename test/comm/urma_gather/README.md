@@ -8,17 +8,26 @@ INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A
 See LICENSE in the root of the software repository for the full text of the License.
 -->
 
-# A5 URMA Gather
+# A5 URMA Gather and Scatter
 
-This standalone test compiles PTO IR with PTOAS, launches the generated device
-functions on rank 0, and verifies the compacted data and trailing canary on each
-receiving rank. It uses the PTO-ISA URMA workspace manager and MPI helper.
+This test compiles PTO IR with PTOAS, launches the generated device
+functions on rank 0, and verifies both compacted Gather writes and Scatter
+reads into non-contiguous destinations. It uses the PTO-ISA URMA workspace
+manager and MPI helper.
+
+The A5 nightly discovers this case as `Urma/a5_urma`. To run only this case,
+set `run_only_cases` to `Urma/a5_urma` in A5 Nightly Board. The board runner
+builds the scalar path, reserves two devices through TaskQueue and runs two MPI
+ranks. A passing result requires both Gather and Scatter data checks.
 
 Use CANN Toolkit 9.1.0 or newer with A5 (3510) vector and URMA support, MPICH,
 and at least two visible NPU devices on one machine. Source the CANN environment
 before building. If multiple MPI libraries are installed, set `MPI_LIB_PATH` to
 the MPICH library used by `mpirun`.
-Use the default GitCode PTO-ISA revision from CI or a compatible newer revision.
+Use the default GitCode PTO-ISA revision from CI or a compatible newer revision
+with URMA Scatter descriptors. On a shared board, start the MPI ranks through
+`task-submit` with one reserved device per rank and set
+`ASCEND_RT_VISIBLE_DEVICES` to `TASK_DEVICE` within the reservation.
 
 ```sh
 cmake -S test/comm/urma_gather -B /tmp/ptoas-urma-scalar \
@@ -41,3 +50,7 @@ one session, rejection of a dynamic zero-count payload, deferred `OneCqe`
 polling and completion, and a subsequent default-policy submission. The
 `NoCqe` prefix, deferred `OneCqe`, and default immediate transfer use separate
 receive regions. The test checks the payload and canary in each region.
+
+The Scatter case reads a distinct contiguous payload from each peer into two
+local segments of different sizes. It checks the bytes and the canaries between
+segments and after the final segment.
