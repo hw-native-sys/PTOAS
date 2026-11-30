@@ -1,0 +1,66 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// The FP8 store_kv quantization consumes a num_groups = 4 broadcast of four
+// f32 scale lanes into 128 f32 lanes in a split layout: the four groups are 32
+// lanes wide, so a deinterleaved = 4 (or block_deinterleaved = 4) result keeps
+// 32 logical lanes in each 64-lane physical chunk and the other 32 lanes are
+// padding.  A contiguous 128-lane result is also a legal row for this
+// broadcast; the split layout is chosen by the consumer.  Padding lanes are
+// not logical lanes: the lowering skips them and verifies every mapped lane
+// against the selected ramp, so one selector ramp per physical result chunk is
+// enough and the result must not be rejected for lacking padding-free chunks.
+// The ramp period is vcgBlockElems = 8 for f32, i.e. the selector shifts the
+// identity ramp right by 3.
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-to-vpto | FileCheck %s
+
+module {
+  func.func @group_broadcast_deinterleaved_result(
+      %source: !pto.vmi.vreg<4xf32, #pto.vmi.layout<num_groups = 4, slots = 8>>)
+      -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 4>> {
+    %broadcast = pto.vmi.vbrc %source {group = 4 : i64}
+        : !pto.vmi.vreg<4xf32, #pto.vmi.layout<num_groups = 4, slots = 8>>
+        -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 4>>
+    return %broadcast : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 4>>
+  }
+
+  func.func @group_broadcast_block_deinterleaved_result(
+      %source: !pto.vmi.vreg<4xf32, #pto.vmi.layout<num_groups = 4, slots = 8>>)
+      -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 4>> {
+    %broadcast = pto.vmi.vbrc %source {group = 4 : i64}
+        : !pto.vmi.vreg<4xf32, #pto.vmi.layout<num_groups = 4, slots = 8>>
+        -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 4>>
+    return %broadcast : !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 4>>
+  }
+}
+
+// One selector ramp per physical result chunk; no group duplication chain.
+// The checked shift is the ramp period: the verifier consumes the same period,
+// so a wrong period would otherwise stay self-consistent.
+// CHECK-LABEL: func.func @group_broadcast_deinterleaved_result(
+// CHECK-SAME: %[[SRC:arg[0-9]+]]: !pto.vreg<64xf32>
+// CHECK: %[[C3:.*]] = arith.constant 3 : i16
+// CHECK: %[[IOTA:.*]] = pto.vci %{{.*}} -> !pto.vreg<64xui32>
+// CHECK: %[[RAMP:.*]] = pto.vshrs %[[IOTA]], %[[C3]]
+// CHECK-COUNT-4: pto.vselr %[[SRC]], %[[RAMP]]
+// CHECK-NOT: pto.vsel {{.*}}
+// CHECK-NOT: pto.vdup
+// CHECK-NOT: pto.vmi.
+// CHECK-NOT: unrealized_conversion_cast
+
+// CHECK-LABEL: func.func @group_broadcast_block_deinterleaved_result(
+// CHECK-SAME: %[[BSRC:arg[0-9]+]]: !pto.vreg<64xf32>
+// CHECK: %[[BC3:.*]] = arith.constant 3 : i16
+// CHECK: %[[BIOTA:.*]] = pto.vci %{{.*}} -> !pto.vreg<64xui32>
+// CHECK: %[[BRAMP:.*]] = pto.vshrs %[[BIOTA]], %[[BC3]]
+// CHECK-COUNT-4: pto.vselr %[[BSRC]], %[[BRAMP]]
+// CHECK-NOT: pto.vsel {{.*}}
+// CHECK-NOT: pto.vdup
+// CHECK-NOT: pto.vmi.
+// CHECK-NOT: unrealized_conversion_cast

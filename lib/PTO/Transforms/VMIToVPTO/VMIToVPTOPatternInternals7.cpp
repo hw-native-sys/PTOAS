@@ -1774,16 +1774,6 @@ static LogicalResult checkGroupBroadcastResultShape(
   };
   bool laneStridedDense =
       resultLayout.isDense() && resultLayout.getLaneStride() > 1;
-  if (!laneStridedDense && !compact) {
-    std::string fullChunkReason;
-    if (failed(checkFullDataPhysicalChunks(resultType, &fullChunkReason))) {
-      return fail(Twine("requires full result physical chunks; ") +
-                  fullChunkReason);
-    }
-  }
-  if (resultFactor == 1) {
-    return success();
-  }
   FailureOr<int64_t> resultBlockElems =
       getVMILayoutBlockElems(resultType);
   bool blockFragmentSmallGroup =
@@ -1794,7 +1784,27 @@ static LogicalResult checkGroupBroadcastResultShape(
       groupSize < lanesPerPart && groupSize >= resultFactor &&
       groupSize % resultFactor == 0 &&
       lanesPerPart % (groupSize / resultFactor) == 0;
-  if (blockFragmentSmallGroup || deinterleavedSmallGroup) {
+  // These predicates decide whether a chunk-local selector ramp exists; the
+  // lowering builds that ramp in chooseGroupBroadcastSelectorPlan()
+  // (VMIToVPTOPatternInternals1.cpp), which needs the layout fact and a
+  // rewriter, so the acceptance predicate is kept here in sync with it.
+  // A small-group split result can leave padding lanes in a physical chunk.
+  // Those lanes are not logical lanes: the per-chunk check skips them and
+  // proves every non-padding lane selects the group the chunk's ramp picks
+  // before it emits any vselr, so such a shape needs no padding-free chunk.
+  bool hasChunkLocalSelectorPlan =
+      blockFragmentSmallGroup || deinterleavedSmallGroup;
+  if (!laneStridedDense && !compact && !hasChunkLocalSelectorPlan) {
+    std::string fullChunkReason;
+    if (failed(checkFullDataPhysicalChunks(resultType, &fullChunkReason))) {
+      return fail(Twine("requires full result physical chunks; ") +
+                  fullChunkReason);
+    }
+  }
+  if (resultFactor == 1) {
+    return success();
+  }
+  if (hasChunkLocalSelectorPlan) {
     return success();
   }
   int64_t logicalSpanPerResultChunk = lanesPerPart * resultFactor;
