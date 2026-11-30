@@ -39,6 +39,8 @@ should_skip_roundtrip() {
     */tstore_fp_extended_v0_reject.pto) return 0 ;;
     */tstore_fp_result_v0_reject.pto) return 0 ;;
     */test/samples/Complex/mix_kernel.pto) return 0 ;;
+    # URMA board validation lowers its loop-carried scf.for directly to C++.
+    */test/samples/Urma/a5_urma-pto.pto) return 0 ;;
     */test/samples/SCF/scf_for_break_like.pto) return 0 ;;
     */test/samples/SCF/scf_while_break.pto) return 0 ;;
     */test/samples/MatMul/0.pto) return 0 ;;
@@ -54,6 +56,7 @@ failed=0
 IFS=':' read -r -a roots <<< "${TESTDATA_DIRS}"
 for root in "${roots[@]}"; do
   [[ -d "${root}" ]] || continue
+  root="$(cd "${root}" && pwd)"
   while IFS= read -r -d '' f; do
     # Keep stage9 focused on PTO samples that ptobc can round-trip today.
     # Legacy parser-only samples, unsupported custom ops, and known SCF decode
