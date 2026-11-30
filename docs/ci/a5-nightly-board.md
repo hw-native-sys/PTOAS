@@ -15,26 +15,36 @@ owner has to perform.
 | --- | --- |
 | Workflow | `.gitcode/workflows/a5_nightly_board.yml` |
 | Driver | `.gitcode/scripts/a5_board_nightly.sh` |
-| Schedule | the host `systemd` timer runs at **00:00 Asia/Shanghai**; the workflow itself is `workflow_dispatch`-only until a GitCode runner with `ptoas-a5` is registered (its cron is then `0 16 * * *` UTC) |
-| Manual trigger | `workflow_dispatch` (`device`, `skip_cases`, `run_only_cases`, `pto_isa_commit`, `allow_daytime`) |
-| PR / PR-comment trigger | **none by design** |
-| Runner label | `self-hosted` + `ptoas-a5` |
-| Job timeout | 600 min (validation step 450 min) |
+| Schedule | host timer path: the `systemd` timer runs at **00:00 Asia/Shanghai**; GitCode path: **no schedule** |
+| Manual trigger | `workflow_dispatch` (`device`, `skip_cases`, `run_only_cases`, `pto_isa_commit`) |
+| PR / PR-comment trigger | `/a5-board` (GitCode path only) |
+| Runner label | GitCode workflow: `self-hosted` + `npu=4` + `smoke=501`. The host timer is plain `systemd` and needs no runner label; an optional host runner would use `ptoas-a5` |
+| Job timeout | 600 min (validation step 540 min) |
 
-The pipeline is deliberately independent from `pto-as_action.yml`: it defines
-only `workflow_dispatch` today (and `schedule` once a GitCode A5 runner exists),
-so a `/compile` comment on a pull request can never start a board run.
+The workflow is independent from `pto-as_action.yml`: it defines
+`workflow_dispatch` and the `/a5-board` pull-request comment, and it has no
+schedule, so the PR pipeline's `/compile` command never starts a board run.
 
-The nightly starts at 00:00 because the machine is quietest overnight; the
+The GitCode job is **self-contained**. It creates a per-run CI root under the
+checkout (`.ci-root`), writes the git credential from `secrets.GIT_TOKEN`
+(`https://oauth2:<token>@gitcode.com`, no username required), creates the Python
+venv the driver expects, and pre-clones `cann-cmake`. It never reads or writes
+the host timer's CI root, state file or locks, so the two paths stay
+independent. The price is a full LLVM/MLIR build on every run (about 30-60
+minutes); a persistent cache volume would remove it, but that is an
+optimisation, not a prerequisite.
+
+On the host timer path the driver is started with `--night-window`: it refuses
+to run between 06:00 and 22:00 local time, so the shared board stays free during
+working hours. The GitCode workflow does not pass that flag — a `/a5-board` run
+may start at any hour, because it runs on a runner pod rather than on the shared
+board host.
+
+The host nightly starts at 00:00 because the machine is quietest overnight; the
 full sweep needs about four hours, so results land around 04:00-05:00. Three
 guard checkpoints watch it (00:05 / 02:00 / 04:30) and a final watchdog runs at
-08:00; see "Failure handling" below.
-
-The driver refuses to start between 06:00 and 22:00 local time. If the platform
-ever stops treating cron as UTC, or the host timezone is not UTC+8, the 16:00
-UTC slot lands in the working day; the driver then fails fast and alerts
-instead of occupying card 2 during working hours. Set `allow_daytime=true` only
-for a manual daytime triage run.
+08:00; see "Failure handling" below. Those guard timers exist only on the host
+timer path.
 
 ## Host and architecture notes
 
@@ -49,14 +59,16 @@ for a manual daytime triage run.
   affects the host-side binaries, not the generated kernel.
 * The only architecture-sensitive historical assumption was the GitHub
   workflow's `runs-on: [self-hosted, Linux, ARM64, ptoas-a5]` plus its
-  `uname -m == aarch64` guard. Both are gone here; the new workflow matches the
-  machine by the `ptoas-a5` label instead.
+  `uname -m == aarch64` guard. Both are gone here: the GitCode workflow selects
+  the runner pool by `npu=4` + `smoke=501`, and the host timer runs `systemd`
+  units directly (no runner label involved).
 
-## Host prerequisites (what engineering CI needs installed)
+## Host prerequisites (host timer path only)
 
-All of the following are already present on `238` except the Python packages
-that the one-time setup installs into `${PTOAS_CI_ROOT}/venv` (the driver only
-reuses that virtualenv; it does not create it).
+All of the following are already present on the board host except the Python
+packages that the one-time setup installs into `${PTOAS_CI_ROOT}/venv` (the
+driver only reuses that virtualenv; it does not create it). The GitCode workflow
+bootstraps its own per-run root and needs none of them.
 
 | Requirement | Version on 238 | Notes |
 | --- | --- | --- |
@@ -82,7 +94,10 @@ pybind11==2.13.6 # REQUIRED: MLIR 19 bindings do not compile against pybind11 3.
 `pybind11` is only needed to build the MLIR Python bindings; `numpy` is needed
 both at configure time (`Python3_NumPy_INCLUDE_DIRS`) and at runtime.
 
-## One-time host setup
+## One-time host setup (host timer path only)
+
+> The GitCode workflow bootstraps its own per-run CI root and needs none of
+> these steps; they apply only when the `systemd` timer is the scheduler.
 
 ```bash
 # 1. Working root on the large filesystem
@@ -96,18 +111,19 @@ python3 -m venv /data/ptoas-ci/venv
 git clone --depth 1 -b master-055 https://gitcode.com/cann/cmake.git \
   /data/ptoas-ci/3rd-party/cann-cmake
 
-# 4. vpto LLVM patch. The GitCode release URL returns 401 for anonymous
-#    downloads, so cache it once on a machine that can reach it.
+# 4. vpto LLVM patch (optional). build.sh downloads it itself; cache it here
+#    only when the build machine cannot reach the URL (the shared host once saw
+#    a 401 from behind its proxy; a plain `curl` from elsewhere returns 200).
 curl -L -o /data/ptoas-ci/3rd-party/feature-vpto-last3.patch \
   https://gitcode.com/cann-src-third-party/llvm/releases/download/19.1.7-h0/feature-vpto-last3.patch
 sha256sum /data/ptoas-ci/3rd-party/feature-vpto-last3.patch
 # expected: a49c1d3dd8ab78e93264712bc0d46deb536196a54abb2c2ee02abd914cd385e2
 
-# 5. GitCode read-only credential. Both paths use it: the host-side timer
-#    through PTOAS_GIT_CREDENTIALS_FILE, and the GitCode workflow through the
-#    same variable. Use a CI-owned file, not ~/.git-credentials: on a shared
-#    host that file usually holds several tenants' tokens for gitcode.com and
-#    git's store helper answers with the first match, i.e. the wrong account.
+# 5. GitCode read-only credential (host timer path). Use a CI-owned file, not
+#    ~/.git-credentials: on a shared host that file usually holds several
+#    tenants' tokens for gitcode.com and git's store helper answers with the
+#    first match, i.e. the wrong account. `oauth2:<token>` also works and needs
+#    no username.
 printf 'https://<user>:<read-only-token>@gitcode.com\n' > /data/ptoas-ci/.git-credentials
 chmod 600 /data/ptoas-ci/.git-credentials
 
@@ -122,10 +138,14 @@ public OBS mirror and builds LLVM/MLIR in
 `/data/ptoas-ci/3rd-party/lib_cache/llvm_19.1.7/`. That takes roughly 30-60
 minutes on 238; later runs are incremental.
 
-## Runner registration (infrastructure / engineering CI)
+## Host runner registration (host timer path only)
 
-The scheduled workflow needs a **host runner** on `238` carrying the custom
-label `ptoas-a5`:
+> The GitCode workflow runs on the existing `smoke=501` pool and needs no host
+> runner. Register one only if you want the job to run on the board host itself.
+
+Registering a host runner is **optional**: it is only needed if you want the
+workflow (rather than the `systemd` timer) to drive the sweep on that machine.
+The runner then carries the custom label `ptoas-a5`:
 
 1. Project (or organization) → **Settings → Actions → Runners → Host Runner**.
 2. Add a runner named e.g. `ptoas-a5-board`, OS image `Ubuntu`, custom label
@@ -153,33 +173,44 @@ GitCode quirk found with the workflow validator: a step `if` cannot read
 lists it. The OBS upload step therefore tests `env.A5_BOARD_OBS_UPLOAD`, which
 the workflow mirrors from the variable at workflow level.
 
-The runner work directory lives under `/opt/runner_*/` on a small filesystem.
-That is expected: the driver mirrors the checkout into
-`/data/ptoas-ci/src` and keeps every build artifact there. Do not move
+On the **host timer** path the runner work directory lives under `/opt/runner_*/`
+on a small filesystem; that is expected, because the driver mirrors the checkout
+into `/data/ptoas-ci/src` and keeps every build artifact there. Do not move
 `PTOAS_CI_ROOT` onto `/`.
 
-### What a runner is, and what it does not replace
+On the **GitCode** path there is no shared root: the job writes everything into
+`<checkout>/.ci-root` and requires roughly 50 GiB free there (the workflow
+checks before starting). The runner's work filesystem must be large enough for a
+cold LLVM build plus the payload and the `npu-validation` tree.
 
-A runner is an **agent process on `238`**, not a cloud machine: GitCode only
-schedules the job and streams the logs. The A5 cards, the build, the driver and
-the payload all still run on `238`. What you can remove once the runner is
-stable is the host-side `systemd` nightly timer; keep the 08:00 watchdog. The
-three guard timers call `systemctl` and are specific to the host-timer path, so
-disable them when the runner schedules the job. Both paths take the same
-`flock`, so a duplicate start exits instead of sharing card 2.
+### What a host runner is, and what it does not replace
 
-### First run with the runner
+This section applies only to the **optional host runner** path. A host runner is
+an agent process on the board machine: GitCode schedules the job and streams the
+logs, while the cards, the build, the driver and the payload run on that machine.
+
+On the **GitCode path** there is no host runner: the job builds and runs inside
+the runner pod, writing everything to `<checkout>/.ci-root`. Nothing there
+touches the host's CI root, its state file or its guard timers.
+
+If you do adopt the host runner, what you can remove is the host-side `systemd`
+nightly timer; keep the 08:00 watchdog. The three guard timers call `systemctl`
+and are specific to the host-timer path, so disable them when the runner
+schedules the job. Both host paths take the same `flock`, so a duplicate start
+exits instead of sharing the card.
+
+### First run on the GitCode path
 
 1. Merge this workflow to the default branch. It ships without a `schedule`, so
-   merging cannot queue jobs while no A5 runner exists; `workflow_dispatch` is
-   read from the default branch.
+   merging cannot queue jobs; `workflow_dispatch` and the `/a5-board` comment
+   are read from the default branch.
 2. Run `workflow_dispatch` with `device=2` and
-   `run_only_cases=VectorAddition` (plus `allow_daytime=true` if you test
-   during the day). This exercises checkout, credentials, build, card
-   selection, one case and the Feishu card.
-3. Check the run page and the summary; then run a full manual sweep.
-4. Only after the full sweep passes, add the `0 16 * * *` trigger and disable
-   the host timer in the same change.
+   `run_only_cases=VectorAddition`. This exercises checkout, credentials, the
+   per-run CI root, the build, card selection, one case and the Feishu card.
+   The first run also pays the cold LLVM/MLIR build.
+3. Check the run page and the summary, then run a full manual sweep.
+4. Post `/a5-board` on any pull request to confirm the comment trigger. Do not
+   add a `schedule`: the GitCode path is on-demand by design.
 
 ## Manual run
 
@@ -471,13 +502,15 @@ supported) and the shared CANN CI examples (`atomgit.workflow_run_id`,
 `steps.process_checkout.outputs.path`). The workflow also passes GitCode's own
 `actions/workflows/validate` API (`valid=true`); that validator caught the
 unsupported `vars.*` use in a step `if`, which is now mirrored through `env`.
-The GitCode runner path still needs one manual `workflow_dispatch` and one
-scheduled run to validate the runner, secrets and the actual board execution.
+The GitCode path still needs one manual `workflow_dispatch` (then a `/a5-board`
+comment) to validate the runner pool, the per-run CI root, the secrets and the
+actual board execution.
 
 The host-side systemd timer was installed during the same session
 (`systemctl is-enabled ptoas-a5-nightly.timer` -> `enabled`, next run 00:00 CST).
-Disable it — and the three guard timers — once the GitCode `ptoas-a5` runner is
-online, so the nightly is not executed twice. Keep the watchdog.
+It is independent of the GitCode path, which has no schedule, so the two never
+race. Disable it — and the three guard timers — only if you also move the
+schedule onto a host runner. Keep the watchdog.
 
 ## Results and retention
 
