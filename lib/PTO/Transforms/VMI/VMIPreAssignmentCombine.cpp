@@ -12,9 +12,11 @@
 #include "PTO/IR/PTO.h"
 #include "PTO/IR/VMIUtils.h"
 #include "PTO/Transforms/VMILayoutSupport.h"
+#include "VMIBroadcastGatherCombine.h"
 #include "VMIInternal.h"
 #include "VMIIndexUtils.h"
 #include "VMIPackedOutputCombine.h"
+#include "VMIStride2Combine.h"
 #include "PTO/Analysis/PTOScalarOps.h"
 #include "PTO/Transforms/Passes.h"
 #include "PTO/Transforms/VMIFastmathState.h"
@@ -767,6 +769,9 @@ struct VMIPreAssignmentCombinePass : pto::impl::VMIPreAssignmentCombineBase<VMIP
         fuseMultiplyAdds(getOperation());
         fuseDeinterleaveExtf(getOperation());
         fuseDeinterleaveExtfFromIntlv(getOperation());
+        combineStride2Gathers(getOperation());
+        combineBroadcastGatherIndices(getOperation());
+        combineStride2Scatters(getOperation());
         combineInterleavedMemoryOps(getOperation());
         fusePackedOutputStores(getOperation());
         AliasAnalysis& aliasAnalysis = getAnalysis<AliasAnalysis>();

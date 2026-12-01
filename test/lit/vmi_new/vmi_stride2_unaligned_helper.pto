@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto %s -o - | FileCheck %s --implicit-check-not=pto.vstsx2
+
+!ptr = !pto.ptr<f32, ub>
+!data = !pto.vmi.vreg<64xf32>
+!indices = !pto.vmi.vreg<64xi32>
+!mask = !pto.vmi.mask<64xpred>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  // CHECK-LABEL: func.func @kernel
+  // CHECK: %[[ADDR:.*]] = arith.constant 4 : i64
+  // CHECK: %[[PTR:.*]] = pto.castptr %[[ADDR]]
+  // CHECK: call @helper(%[[PTR]])
+  func.func @kernel() {
+    %addr = arith.constant 4 : i64
+    %ptr = pto.castptr %addr : i64 -> !ptr
+    func.call @helper(%ptr) : (!ptr) -> ()
+    return
+  }
+
+  // Scatter requires only element alignment, even through a function argument.
+  // CHECK-LABEL: func.func private @helper
+  // CHECK-COUNT-2: pto.vscatter
+  // CHECK: return
+  func.func private @helper(%ptr: !ptr) attributes {no_inline} {
+    %zero = arith.constant 0 : i32
+    %one = arith.constant 1 : i32
+    %two = arith.constant 2 : i32
+    %v1 = arith.constant 1.0 : f32
+    %v2 = arith.constant 2.0 : f32
+    %low = pto.vmi.vbrc %v1 : f32 -> !data
+    %high = pto.vmi.vbrc %v2 : f32 -> !data
+    %m = pto.vmi.pset "PAT_ALL" : !mask
+    %ramp = pto.vmi.vci %zero : i32 -> !indices
+    %ones = pto.vmi.vbrc %one : i32 -> !indices
+    %twos = pto.vmi.vbrc %two : i32 -> !indices
+    %even = pto.vmi.vmul %ramp, %twos, %m : !indices, !indices, !mask -> !indices
+    %odd = pto.vmi.vadd %even, %ones, %m : !indices, !indices, !mask -> !indices
+    pto.vmi.vscatter %low, %ptr, %even, %m : !data, !ptr, !indices, !mask
+    pto.vmi.vscatter %high, %ptr, %odd, %m : !data, !ptr, !indices, !mask
+    return
+  }
+}

@@ -131,7 +131,11 @@ add_mlir_dialect_library(PTOTransforms
   Passes/PTOUnrollLoopsPass.cpp
   Passes/PTOValidateVMIIR.cpp
   VMI/VMIExpandImplicitEnsureLayouts.cpp
+  VMI/VMIBroadcastGatherCombine.cpp
   VMI/VMIPreAssignmentCombine.cpp
+  VMI/VMIStride2Access.cpp
+  VMI/VMIStride2LoadCombine.cpp
+  VMI/VMIStride2StoreCombine.cpp
   VMI/VMIFastmathState.cpp
   VMI/VMIPackedOutputCombine.cpp
   VMI/VMIControlFlowSupport.cpp

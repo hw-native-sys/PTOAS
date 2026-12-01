@@ -1,0 +1,215 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -canonicalize -cse -vmi-pre-assignment-combine -canonicalize -cse | FileCheck %s
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -canonicalize -cse -vmi-pre-assignment-combine -canonicalize -cse -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+
+!ptr = !pto.ptr<ui16, ub>
+!wide = !pto.vmi.vreg<128xi32>
+!signed = !pto.vmi.vreg<128xsi32>
+!index = !pto.vmi.vreg<128xui16>
+!mask = !pto.vmi.mask<128xpred>
+
+module {
+
+  func.func @strided_broadcast(%src: !ptr, %dst: !ptr) {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %rows = arith.constant 16 : index
+    %chunks = arith.constant 8 : index
+    %store_step = arith.constant 128 : i32
+    %active = arith.constant 128 : index
+    %chunk_size = arith.constant 128 : i32
+    %shift = arith.constant 5 : i16
+    %m = pto.vmi.create_mask %active : index -> !mask
+    scf.for %row = %zero to %rows step %one {
+      %offset = arith.index_cast %row : index to i32
+      %splat = pto.vmi.vbrc %offset : i32 -> !wide
+      %out_offset = arith.muli %offset, %store_step : i32
+      %signed_offset = pto.vmi.vinterpret_cast %splat : !wide -> !signed
+      scf.for %chunk = %zero to %chunks step %one {
+        %index = arith.index_cast %chunk : index to i32
+        %base = arith.muli %index, %chunk_size : i32
+        %ramp = pto.vmi.vci %base : i32 -> !wide
+        %signed_ramp = pto.vmi.vinterpret_cast %ramp : !wide -> !signed
+        %group = pto.vmi.vshrs %signed_ramp, %shift, %m : !signed, i16, !mask -> !signed
+        %stride = arith.constant 128 : i32
+        %signed_stride = builtin.unrealized_conversion_cast %stride : i32 to si32
+        %strides = pto.vmi.vbrc %signed_stride : si32 -> !signed
+        %scaled = pto.vmi.vmul %group, %strides, %m : !signed, !signed, !mask -> !signed
+        %shifted = pto.vmi.vadd %scaled, %signed_offset, %m : !signed, !signed, !mask -> !signed
+        %indices = pto.vmi.vcvt %shifted {saturate = "NOSAT"} : !signed -> !index
+        %gather = pto.vmi.vgather %src, %indices, %m : !ptr, !index, !mask -> !index
+        %out_chunk = arith.muli %index, %store_step : i32
+        %out = arith.addi %out_offset, %out_chunk : i32
+        pto.vmi.vstore %gather, %dst[%out], %m : !index, !ptr, i32, !mask
+      }
+    }
+    return
+  }
+
+  func.func @contiguous_broadcast(%src: !ptr, %dst: !ptr) {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %rows = arith.constant 16 : index
+    %chunks = arith.constant 8 : index
+    %store_step = arith.constant 128 : i32
+    %active = arith.constant 128 : index
+    %chunk_size = arith.constant 128 : i32
+    %shift = arith.constant 5 : i16
+    %m = pto.vmi.create_mask %active : index -> !mask
+    scf.for %row = %zero to %rows step %one {
+      %offset = arith.index_cast %row : index to i32
+      %splat = pto.vmi.vbrc %offset : i32 -> !wide
+      %out_offset = arith.muli %offset, %store_step : i32
+      %signed_offset = pto.vmi.vinterpret_cast %splat : !wide -> !signed
+      scf.for %chunk = %zero to %chunks step %one {
+        %index = arith.index_cast %chunk : index to i32
+        %base = arith.muli %index, %chunk_size : i32
+        %ramp = pto.vmi.vci %base : i32 -> !wide
+        %signed_ramp = pto.vmi.vinterpret_cast %ramp : !wide -> !signed
+        %group = pto.vmi.vshrs %signed_ramp, %shift, %m : !signed, i16, !mask -> !signed
+        %shifted = pto.vmi.vadd %group, %signed_offset, %m : !signed, !signed, !mask -> !signed
+        %indices = pto.vmi.vcvt %shifted {saturate = "NOSAT"} : !signed -> !index
+        %gather = pto.vmi.vgather %src, %indices, %m : !ptr, !index, !mask -> !index
+        %out_chunk = arith.muli %index, %store_step : i32
+        %out = arith.addi %out_offset, %out_chunk : i32
+        pto.vmi.vstore %gather, %dst[%out], %m : !index, !ptr, i32, !mask
+      }
+    }
+    return
+  }
+
+  func.func @unaligned_ramp(%src: !ptr, %dst: !ptr) {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %rows = arith.constant 16 : index
+    %chunks = arith.constant 8 : index
+    %store_step = arith.constant 128 : i32
+    %active = arith.constant 128 : index
+    %chunk_size = arith.constant 129 : i32
+    %shift = arith.constant 5 : i16
+    %m = pto.vmi.create_mask %active : index -> !mask
+    scf.for %row = %zero to %rows step %one {
+      %offset = arith.index_cast %row : index to i32
+      %splat = pto.vmi.vbrc %offset : i32 -> !wide
+      %out_offset = arith.muli %offset, %store_step : i32
+      %signed_offset = pto.vmi.vinterpret_cast %splat : !wide -> !signed
+      scf.for %chunk = %zero to %chunks step %one {
+        %index = arith.index_cast %chunk : index to i32
+        %base = arith.muli %index, %chunk_size : i32
+        %ramp = pto.vmi.vci %base : i32 -> !wide
+        %signed_ramp = pto.vmi.vinterpret_cast %ramp : !wide -> !signed
+        %group = pto.vmi.vshrs %signed_ramp, %shift, %m : !signed, i16, !mask -> !signed
+        %shifted = pto.vmi.vadd %group, %signed_offset, %m : !signed, !signed, !mask -> !signed
+        %indices = pto.vmi.vcvt %shifted {saturate = "NOSAT"} : !signed -> !index
+        %gather = pto.vmi.vgather %src, %indices, %m : !ptr, !index, !mask -> !index
+        %out_chunk = arith.muli %index, %store_step : i32
+        %out = arith.addi %out_offset, %out_chunk : i32
+        pto.vmi.vstore %gather, %dst[%out], %m : !index, !ptr, i32, !mask
+      }
+    }
+    return
+  }
+
+  func.func @partial_mask(%src: !ptr, %dst: !ptr) {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %rows = arith.constant 16 : index
+    %chunks = arith.constant 8 : index
+    %store_step = arith.constant 128 : i32
+    %active = arith.constant 96 : index
+    %chunk_size = arith.constant 128 : i32
+    %shift = arith.constant 5 : i16
+    %m = pto.vmi.create_mask %active : index -> !mask
+    scf.for %row = %zero to %rows step %one {
+      %offset = arith.index_cast %row : index to i32
+      %splat = pto.vmi.vbrc %offset : i32 -> !wide
+      %out_offset = arith.muli %offset, %store_step : i32
+      %signed_offset = pto.vmi.vinterpret_cast %splat : !wide -> !signed
+      scf.for %chunk = %zero to %chunks step %one {
+        %index = arith.index_cast %chunk : index to i32
+        %base = arith.muli %index, %chunk_size : i32
+        %ramp = pto.vmi.vci %base : i32 -> !wide
+        %signed_ramp = pto.vmi.vinterpret_cast %ramp : !wide -> !signed
+        %group = pto.vmi.vshrs %signed_ramp, %shift, %m : !signed, i16, !mask -> !signed
+        %shifted = pto.vmi.vadd %group, %signed_offset, %m : !signed, !signed, !mask -> !signed
+        %indices = pto.vmi.vcvt %shifted {saturate = "NOSAT"} : !signed -> !index
+        %gather = pto.vmi.vgather %src, %indices, %m : !ptr, !index, !mask -> !index
+        %out_chunk = arith.muli %index, %store_step : i32
+        %out = arith.addi %out_offset, %out_chunk : i32
+        pto.vmi.vstore %gather, %dst[%out], %m : !index, !ptr, i32, !mask
+      }
+    }
+    return
+  }
+
+  func.func @potential_overflow(%src: !ptr, %dst: !ptr) {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %rows = arith.constant 65536 : index
+    %chunks = arith.constant 8 : index
+    %store_step = arith.constant 128 : i32
+    %active = arith.constant 128 : index
+    %chunk_size = arith.constant 128 : i32
+    %shift = arith.constant 5 : i16
+    %m = pto.vmi.create_mask %active : index -> !mask
+    scf.for %row = %zero to %rows step %one {
+      %offset = arith.index_cast %row : index to i32
+      %splat = pto.vmi.vbrc %offset : i32 -> !wide
+      %out_offset = arith.muli %offset, %store_step : i32
+      %signed_offset = pto.vmi.vinterpret_cast %splat : !wide -> !signed
+      scf.for %chunk = %zero to %chunks step %one {
+        %index = arith.index_cast %chunk : index to i32
+        %base = arith.muli %index, %chunk_size : i32
+        %ramp = pto.vmi.vci %base : i32 -> !wide
+        %signed_ramp = pto.vmi.vinterpret_cast %ramp : !wide -> !signed
+        %group = pto.vmi.vshrs %signed_ramp, %shift, %m : !signed, i16, !mask -> !signed
+        %shifted = pto.vmi.vadd %group, %signed_offset, %m : !signed, !signed, !mask -> !signed
+        %indices = pto.vmi.vcvt %shifted {saturate = "NOSAT"} : !signed -> !index
+        %gather = pto.vmi.vgather %src, %indices, %m : !ptr, !index, !mask -> !index
+        %out_chunk = arith.muli %index, %store_step : i32
+        %out = arith.addi %out_offset, %out_chunk : i32
+        pto.vmi.vstore %gather, %dst[%out], %m : !index, !ptr, i32, !mask
+      }
+    }
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @strided_broadcast(
+// CHECK-NOT: pto.vmi.trunci
+// CHECK: %[[BASE:.*]] = arith.shrsi {{.*}} : i32
+// CHECK: %[[ADD:.*]] = arith.addi {{.*}} : i32
+// CHECK: %[[PTR:.*]] = pto.addptr %arg0, %[[ADD]]
+// CHECK: %[[IOTA:.*]] = pto.vmi.iota {{.*}} : i16 -> !pto.vmi.vreg<128xi16>
+// CHECK: pto.vmi.bitcast %[[IOTA]]
+// CHECK: %[[GROUP:.*]] = pto.vmi.vshrs {{.*}} -> !pto.vmi.vreg<128xui16>
+// CHECK: %[[IDX:.*]] = pto.vmi.vmul %[[GROUP]], {{.*}} -> !pto.vmi.vreg<128xui16>
+// CHECK: pto.vmi.gather %[[PTR]][%[[IDX]]]
+// LOWER-LABEL: func.func @strided_broadcast(
+// LOWER-NOT: pto.vcvt
+// LOWER: pto.vgather2 {{.*}} : !pto.ptr<ui16, ub>, !pto.vreg<128xui16>, !pto.mask<b16> -> !pto.vreg<128xui16>
+
+// CHECK-LABEL: func.func @contiguous_broadcast(
+// CHECK-NOT: pto.vmi.trunci
+// CHECK: pto.addptr %arg0
+// CHECK: %[[GROUP:.*]] = pto.vmi.vshrs {{.*}} -> !pto.vmi.vreg<128xui16>
+// CHECK: pto.vmi.gather {{.*}}[%[[GROUP]]]
+
+// CHECK-LABEL: func.func @unaligned_ramp(
+// CHECK: %[[ORIG_IDX:.*]] = pto.vmi.trunci
+// CHECK: pto.vmi.gather %arg0[%[[ORIG_IDX]]]
+
+// CHECK-LABEL: func.func @partial_mask(
+// CHECK: %[[ORIG_IDX:.*]] = pto.vmi.trunci
+// CHECK: pto.vmi.gather %arg0[%[[ORIG_IDX]]]
+
+// CHECK-LABEL: func.func @potential_overflow(
+// CHECK: %[[ORIG_IDX:.*]] = pto.vmi.trunci
+// CHECK: pto.vmi.gather %arg0[%[[ORIG_IDX]]]

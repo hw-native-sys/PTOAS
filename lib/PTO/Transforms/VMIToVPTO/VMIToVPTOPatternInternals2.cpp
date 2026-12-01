@@ -158,23 +158,6 @@ struct OneToNVMIGatherOpPattern : OneToNOpConversionPattern<VMIGatherOp> {
   using OneToNOpConversionPattern<VMIGatherOp>::OneToNOpConversionPattern;
 
 private:
-  static bool isZeroPassthru(Value passthru) {
-    auto constant = passthru.getDefiningOp<VMIConstantOp>();
-    if (!constant) {
-      return false;
-    }
-    auto dense = dyn_cast<DenseElementsAttr>(constant.getValue());
-    if (!dense || !dense.isSplat()) {
-      return false;
-    }
-    Attribute splat = dense.getSplatValue<Attribute>();
-    if (auto integer = dyn_cast<IntegerAttr>(splat)) {
-      return integer.getValue().isZero();
-    }
-    auto floating = dyn_cast<FloatAttr>(splat);
-    return floating && floating.getValue().isPosZero();
-  }
-
   FailureOr<Value> materializeGatherPart(
       VMIGatherOp op, OneToNPatternRewriter &rewriter, Value source,
       Value indices, Value mask, Value passthru, Type resultType,

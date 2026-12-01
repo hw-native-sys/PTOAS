@@ -119,32 +119,41 @@ indexRemainderFromInductionVar(BlockArgument blockArgument, Value value,
 
 // Forward the remainder query through width/index-preserving casts. Returns
 // true when `value` is such a cast; the forwarded result is written to `out`.
-static bool tryIndexRemainderThroughCast(Value value, int64_t modulus,
-                                         unsigned depth,
-                                         std::optional<int64_t> &out) {
-  if (auto cast = value.getDefiningOp<arith::IndexCastOp>()) {
-    out = getKnownIndexRemainder(cast.getIn(), modulus, depth + 1);
-    return true;
-  }
-  if (auto cast = value.getDefiningOp<arith::IndexCastUIOp>()) {
-    out = getKnownIndexRemainder(cast.getIn(), modulus, depth + 1);
-    return true;
-  }
-  if (auto cast = value.getDefiningOp<arith::ExtSIOp>()) {
-    out = getKnownIndexRemainder(cast.getIn(), modulus, depth + 1);
-    return true;
-  }
-  if (auto cast = value.getDefiningOp<arith::ExtUIOp>()) {
-    out = getKnownIndexRemainder(cast.getIn(), modulus, depth + 1);
-    return true;
-  }
-  if (auto cast = value.getDefiningOp<UnrealizedConversionCastOp>()) {
-    if (cast->getNumOperands() == 1 && cast->getNumResults() == 1) {
-      out = getKnownIndexRemainder(cast.getOperand(0), modulus, depth + 1);
-      return true;
+static bool tryIndexRemainderThroughCast(Value value, int64_t modulus, unsigned depth, std::optional<int64_t>& out)
+{
+    if (auto cast = value.getDefiningOp<arith::IndexCastOp>()) {
+        out = getKnownIndexRemainder(cast.getIn(), modulus, depth + 1);
+        return true;
     }
-  }
-  return false;
+    if (auto cast = value.getDefiningOp<arith::IndexCastUIOp>()) {
+        out = getKnownIndexRemainder(cast.getIn(), modulus, depth + 1);
+        return true;
+    }
+    if (auto cast = value.getDefiningOp<arith::ExtSIOp>()) {
+        out = getKnownIndexRemainder(cast.getIn(), modulus, depth + 1);
+        return true;
+    }
+    if (auto cast = value.getDefiningOp<arith::ExtUIOp>()) {
+        out = getKnownIndexRemainder(cast.getIn(), modulus, depth + 1);
+        return true;
+    }
+    if (auto cast = value.getDefiningOp<arith::TruncIOp>()) {
+        // Truncation preserves the low bits used for power-of-two alignment.
+        auto type = cast.getType();
+        bool preservesLowBits = llvm::isPowerOf2_64(modulus) && type.getIntOrFloatBitWidth() >= llvm::Log2_64(modulus);
+        if (preservesLowBits) {
+            out = getKnownIndexRemainder(cast.getIn(), modulus, depth + 1);
+        }
+        return true;
+    }
+    if (auto cast = value.getDefiningOp<UnrealizedConversionCastOp>()) {
+        bool isSingleCast = cast->getNumOperands() == 1 && cast->getNumResults() == 1;
+        if (isSingleCast) {
+            out = getKnownIndexRemainder(cast.getOperand(0), modulus, depth + 1);
+            return true;
+        }
+    }
+    return false;
 }
 
 // Combine remainders of arithmetic add/sub/mul operands. Returns true when
@@ -207,69 +216,66 @@ getKnownIndexRemainder(Value value, int64_t modulus, unsigned depth = 0) {
   return std::nullopt;
 }
 
-static std::optional<int64_t>
-getKnownPointerRemainder(Value pointer, int64_t alignmentBytes, unsigned depth);
+static std::optional<int64_t> getKnownPointerRemainder(
+    Value pointer, int64_t alignmentBytes, bool assumeAlignedBlockArguments, unsigned depth);
 
 // Fold an AddPtr into the remainder of its base by scaling the element offset
 // by the element size, using the gcd-reduced modulus for the offset query.
-static std::optional<int64_t>
-pointerRemainderThroughAddPtr(AddPtrOp add, int64_t alignmentBytes,
-                              unsigned depth) {
-  auto base = getKnownPointerRemainder(add.getPtr(), alignmentBytes, depth + 1);
-  auto pointerType = dyn_cast<PtrType>(add.getPtr().getType());
-  if (!base || !pointerType) {
-    return std::nullopt;
-  }
-  unsigned elementBits = getPTOStorageElemBitWidth(pointerType.getElementType());
-  if (elementBits == 0 || elementBits % kBitsPerByte != 0) {
-    return std::nullopt;
-  }
-  int64_t elementBytes = static_cast<int64_t>(elementBits / 8);
-  int64_t offsetModulus =
-      alignmentBytes / std::gcd(alignmentBytes, elementBytes);
-  auto offset = getKnownIndexRemainder(add.getOffset(), offsetModulus);
-  if (!offset) {
-    return std::nullopt;
-  }
-  return normalizeRemainder(*base + *offset * elementBytes, alignmentBytes);
+static std::optional<int64_t> pointerRemainderThroughAddPtr(
+    AddPtrOp add, int64_t alignmentBytes, bool assumeAlignedBlockArguments, unsigned depth)
+{
+    auto base = getKnownPointerRemainder(add.getPtr(), alignmentBytes, assumeAlignedBlockArguments, depth + 1);
+    auto pointerType = dyn_cast<PtrType>(add.getPtr().getType());
+    if (!base || !pointerType) {
+        return std::nullopt;
+    }
+    unsigned elementBits = getPTOStorageElemBitWidth(pointerType.getElementType());
+    if (elementBits == 0 || elementBits % kBitsPerByte != 0) {
+        return std::nullopt;
+    }
+    int64_t elementBytes = static_cast<int64_t>(elementBits / 8);
+    int64_t offsetModulus = alignmentBytes / std::gcd(alignmentBytes, elementBytes);
+    auto offset = getKnownIndexRemainder(add.getOffset(), offsetModulus);
+    if (!offset) {
+        return std::nullopt;
+    }
+    return normalizeRemainder(*base + *offset * elementBytes, alignmentBytes);
 }
 
-static std::optional<int64_t>
-getKnownPointerRemainder(Value pointer, int64_t alignmentBytes,
-                         unsigned depth = 0) {
-  if (alignmentBytes <= 1) {
-    return 0;
-  }
-  if (depth > kPointerTraceMaxDepth) {
-    return std::nullopt;
-  }
-  if (isa<BlockArgument>(pointer)) {
-    return 0;
-  }
-  if (auto cast = pointer.getDefiningOp<CastPtrOp>()) {
-    Value input = cast.getInput();
-    if (isa<PtrType>(input.getType())) {
-      return getKnownPointerRemainder(input, alignmentBytes, depth + 1);
+static std::optional<int64_t> getKnownPointerRemainder(
+    Value pointer, int64_t alignmentBytes, bool assumeAlignedBlockArguments, unsigned depth)
+{
+    if (alignmentBytes <= 1) {
+        return 0;
     }
-    if (isa<IntegerType>(input.getType())) {
-      return getKnownIndexRemainder(input, alignmentBytes);
+    if (depth > kPointerTraceMaxDepth) {
+        return std::nullopt;
     }
-    return std::nullopt;
-  }
-  if (auto cast = pointer.getDefiningOp<UnrealizedConversionCastOp>()) {
-    bool isSingleCast = cast->getNumOperands() == 1 &&
-                        cast->getNumResults() == 1;
-    if (isSingleCast) {
-      return getKnownPointerRemainder(cast.getOperand(0), alignmentBytes,
-                                      depth + 1);
+    if (isa<BlockArgument>(pointer)) {
+        return assumeAlignedBlockArguments ? std::optional<int64_t>(0) : std::nullopt;
     }
-    return std::nullopt;
-  }
-  auto add = pointer.getDefiningOp<AddPtrOp>();
-  if (!add) {
-    return std::nullopt;
-  }
-  return pointerRemainderThroughAddPtr(add, alignmentBytes, depth);
+    if (auto cast = pointer.getDefiningOp<CastPtrOp>()) {
+        Value input = cast.getInput();
+        if (isa<PtrType>(input.getType())) {
+            return getKnownPointerRemainder(input, alignmentBytes, assumeAlignedBlockArguments, depth + 1);
+        }
+        if (isa<IntegerType>(input.getType())) {
+            return getKnownIndexRemainder(input, alignmentBytes);
+        }
+        return std::nullopt;
+    }
+    if (auto cast = pointer.getDefiningOp<UnrealizedConversionCastOp>()) {
+        bool isSingleCast = cast->getNumOperands() == 1 && cast->getNumResults() == 1;
+        if (isSingleCast) {
+            return getKnownPointerRemainder(cast.getOperand(0), alignmentBytes, assumeAlignedBlockArguments, depth + 1);
+        }
+        return std::nullopt;
+    }
+    auto add = pointer.getDefiningOp<AddPtrOp>();
+    if (!add) {
+        return std::nullopt;
+    }
+    return pointerRemainderThroughAddPtr(add, alignmentBytes, assumeAlignedBlockArguments, depth);
 }
 
 struct NormalizedPointer {
@@ -314,34 +320,32 @@ normalizePointer(Value pointer, PTOValueEvolutionAnalysis &valueEvolution) {
 
 } // namespace
 
-std::optional<int64_t>
-mlir::pto::getKnownAddressRemainderBytes(Value pointer, Value elementOffset,
-                                         Type elementType,
-                                         int64_t alignmentBytes) {
-  if (alignmentBytes <= 0) {
-    return std::nullopt;
-  }
-  auto base = getKnownPointerRemainder(pointer, alignmentBytes);
-  unsigned elementBits = getPTOStorageElemBitWidth(elementType);
-  if (!base || elementBits == 0 || elementBits % kBitsPerByte != 0) {
-    return std::nullopt;
-  }
-  int64_t elementBytes = static_cast<int64_t>(elementBits / 8);
-  int64_t offsetModulus =
-      alignmentBytes / std::gcd(alignmentBytes, elementBytes);
-  auto offset = getKnownIndexRemainder(elementOffset, offsetModulus);
-  if (!offset) {
-    return std::nullopt;
-  }
-  return normalizeRemainder(*base + *offset * elementBytes, alignmentBytes);
+std::optional<int64_t> mlir::pto::getKnownAddressRemainderBytes(
+    Value pointer, Value elementOffset, Type elementType, int64_t alignmentBytes, bool assumeAlignedBlockArguments)
+{
+    if (alignmentBytes <= 0) {
+        return std::nullopt;
+    }
+    auto base = getKnownPointerRemainder(pointer, alignmentBytes, assumeAlignedBlockArguments, 0);
+    unsigned elementBits = getPTOStorageElemBitWidth(elementType);
+    if (!base || elementBits == 0 || elementBits % kBitsPerByte != 0) {
+        return std::nullopt;
+    }
+    int64_t elementBytes = static_cast<int64_t>(elementBits / 8);
+    int64_t offsetModulus = alignmentBytes / std::gcd(alignmentBytes, elementBytes);
+    auto offset = getKnownIndexRemainder(elementOffset, offsetModulus);
+    if (!offset) {
+        return std::nullopt;
+    }
+    return normalizeRemainder(*base + *offset * elementBytes, alignmentBytes);
 }
 
-bool mlir::pto::isKnownAddressAligned(Value pointer, Value elementOffset,
-                                      Type elementType,
-                                      int64_t alignmentBytes) {
-  std::optional<int64_t> remainder = getKnownAddressRemainderBytes(
-      pointer, elementOffset, elementType, alignmentBytes);
-  return remainder && *remainder == 0;
+bool mlir::pto::isKnownAddressAligned(
+    Value pointer, Value elementOffset, Type elementType, int64_t alignmentBytes, bool assumeAlignedBlockArguments)
+{
+    std::optional<int64_t> remainder =
+        getKnownAddressRemainderBytes(pointer, elementOffset, elementType, alignmentBytes, assumeAlignedBlockArguments);
+    return remainder && *remainder == 0;
 }
 
 std::optional<int64_t>

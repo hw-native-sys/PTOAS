@@ -27,6 +27,24 @@ inline bool isVMIUnspecifiedValue(Operation *op)
         isa<VMIVRegType, VMIMaskType>(unspecifiedValue.getResult().getType());
 }
 
+inline bool isZeroPassthru(Value passthru)
+{
+    auto constant = passthru.getDefiningOp<VMIConstantOp>();
+    if (!constant) {
+        return false;
+    }
+    auto dense = dyn_cast<DenseElementsAttr>(constant.getValue());
+    if (!dense || !dense.isSplat()) {
+        return false;
+    }
+    Attribute splat = dense.getSplatValue<Attribute>();
+    if (auto integer = dyn_cast<IntegerAttr>(splat)) {
+        return integer.getValue().isZero();
+    }
+    auto floating = dyn_cast<FloatAttr>(splat);
+    return floating && floating.getValue().isPosZero();
+}
+
 inline constexpr StringLiteral kVMIDiagUnsupported = "VMI-UNSUPPORTED";
 inline constexpr StringLiteral kVMIDiagLayoutContract =
     "VMI-LAYOUT-CONTRACT";

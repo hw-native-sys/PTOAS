@@ -1628,7 +1628,7 @@ def VMIVselrOp : VMI_Op<"vselr", [Pure]> {
   }];
 }
 
-def VMIVintlvOp : VMI_Op<"vintlv"> {
+def VMIVintlvOp : VMI_Op<"vintlv", [Pure]> {
   let summary = "VMI interleave two vectors lane-by-lane (Category A: layout-transparent)";
   let arguments = (ins
     VMI_VRegTypeConstraint:$lhs,
@@ -1646,7 +1646,7 @@ def VMIVintlvOp : VMI_Op<"vintlv"> {
   }];
 }
 
-def VMIVdintlvOp : VMI_Op<"vdintlv"> {
+def VMIVdintlvOp : VMI_Op<"vdintlv", [Pure]> {
   let summary = "VMI deinterleave two vectors by even/odd lanes (Category A: layout-transparent)";
   let arguments = (ins
     VMI_VRegTypeConstraint:$lhs,

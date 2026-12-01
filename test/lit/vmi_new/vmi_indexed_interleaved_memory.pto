@@ -1,0 +1,958 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -canonicalize -cse -vmi-pre-assignment-combine -canonicalize -cse | FileCheck %s --implicit-check-not=pto.vmi.stride_load --implicit-check-not=pto.vmi.select --implicit-check-not=pto.vmi.mask_not
+
+!p16 = !pto.ptr<f16, ub>
+!v16 = !pto.vmi.vreg<128xi16>
+!u16 = !pto.vmi.vreg<128xui16>
+!f16 = !pto.vmi.vreg<128xf16>
+!m16 = !pto.vmi.mask<128xpred>
+!p32 = !pto.ptr<f32, ub>
+!v32 = !pto.vmi.vreg<64xi32>
+!s32 = !pto.vmi.vreg<64xsi32>
+!u32 = !pto.vmi.vreg<64xui32>
+!f32 = !pto.vmi.vreg<64xf32>
+!m32 = !pto.vmi.mask<64xpred>
+!pu16 = !pto.ptr<ui16, ub>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @gather_full() {
+    %zero64 = arith.constant 0 : i64
+    %ptr = pto.castptr %zero64 : i64 -> !p16
+    %out_addr = arith.constant 1024 : i64
+    %out2_addr = arith.constant 1280 : i64
+    %out = pto.castptr %out_addr : i64 -> !p16
+    %out2 = pto.castptr %out2_addr : i64 -> !p16
+    %offset = pto.constant 0 : index
+    %active = pto.constant 128 : index
+    %m = pto.vmi.create_mask %active : index -> !m16
+    %zero = arith.constant 0 : i16
+    %one = arith.constant 1 : i16
+    %two = arith.constant 2 : i16
+    %iota = pto.vmi.vci %zero : i16 -> !v16
+    %ones = pto.vmi.vbrc %one : i16 -> !v16
+    %twos = pto.vmi.vbrc %two : i16 -> !v16
+    %even = pto.vmi.vmul %iota, %twos, %m : !v16, !v16, !m16 -> !v16
+    %odd = pto.vmi.vadd %even, %ones, %m : !v16, !v16, !m16 -> !v16
+    %a = pto.vmi.vgather %ptr, %even, %m : !p16, !v16, !m16 -> !f16
+    pto.vmi.vstore %a, %out[%offset] : !f16, !p16, index
+    %b = pto.vmi.vgather %ptr, %odd, %m : !p16, !v16, !m16 -> !f16
+    pto.vmi.vstore %b, %out2[%offset], %m : !f16, !p16, index, !m16
+    return
+  }
+
+  func.func @gather_tail(%gm: !pto.ptr<ui8, gm>) {
+    %zero64 = arith.constant 0 : i64
+    %ptr = pto.castptr %zero64 : i64 -> !p16
+    %out_addr = arith.constant 1024 : i64
+    %out2_addr = arith.constant 1280 : i64
+    %out = pto.castptr %out_addr : i64 -> !p16
+    %out2 = pto.castptr %out2_addr : i64 -> !p16
+    %offset = pto.constant 0 : index
+    %one64 = pto.constant 1 : i64
+    %length = pto.constant 512 : i64
+    %bytes = pto.castptr %ptr : !p16 -> !pto.ptr<ui8, ub>
+    pto.mte_gm_ub %gm, %bytes, %zero64, %length nburst(%one64, %length, %length)
+      {operandSegmentSizes = array<i32: 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0>}
+      : !pto.ptr<ui8, gm>, !pto.ptr<ui8, ub>, i64, i64, i64, i64, i64
+    pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <EVENT_ID0>]
+    pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <EVENT_ID0>]
+    pto.vecscope {
+      %active = pto.constant 75 : index
+      %m = pto.vmi.create_mask %active : index -> !m16
+      %zero = arith.constant 0 : i16
+      %one = arith.constant 1 : i16
+      %two = arith.constant 2 : i16
+      %ui_one = builtin.unrealized_conversion_cast %one : i16 to ui16
+      %ui_two = builtin.unrealized_conversion_cast %two : i16 to ui16
+      %iota = pto.vmi.vci %zero : i16 -> !v16
+      %ramp = pto.vmi.vinterpret_cast %iota : !v16 -> !u16
+      %ones = pto.vmi.vbrc %ui_one : ui16 -> !u16
+      %twos = pto.vmi.vbrc %ui_two : ui16 -> !u16
+      %even = pto.vmi.vmul %ramp, %twos, %m : !u16, !u16, !m16 -> !u16
+      %odd = pto.vmi.vadd %even, %ones, %m : !u16, !u16, !m16 -> !u16
+      %a = pto.vmi.vgather %ptr, %even, %m : !p16, !u16, !m16 -> !f16
+      pto.vmi.vstore %a, %out[%offset], %m : !f16, !p16, index, !m16
+      %b = pto.vmi.vgather %ptr, %odd, %m : !p16, !u16, !m16 -> !f16
+      pto.vmi.vstore %b, %out2[%offset], %m : !f16, !p16, index, !m16
+    }
+    return
+  }
+
+  func.func @gather_short_copy(%gm: !pto.ptr<ui8, gm>) {
+    %zero64 = arith.constant 0 : i64
+    %ptr = pto.castptr %zero64 : i64 -> !p16
+    %out_addr = arith.constant 1024 : i64
+    %out2_addr = arith.constant 1280 : i64
+    %out = pto.castptr %out_addr : i64 -> !p16
+    %out2 = pto.castptr %out2_addr : i64 -> !p16
+    %offset = pto.constant 0 : index
+    %one64 = pto.constant 1 : i64
+    %length = pto.constant 320 : i64
+    %bytes = pto.castptr %ptr : !p16 -> !pto.ptr<ui8, ub>
+    pto.mte_gm_ub %gm, %bytes, %zero64, %length nburst(%one64, %length, %length)
+      {operandSegmentSizes = array<i32: 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0>}
+      : !pto.ptr<ui8, gm>, !pto.ptr<ui8, ub>, i64, i64, i64, i64, i64
+    pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <EVENT_ID0>]
+    pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <EVENT_ID0>]
+    pto.vecscope {
+      %active = pto.constant 75 : index
+      %m = pto.vmi.create_mask %active : index -> !m16
+      %zero = arith.constant 0 : i16
+      %one = arith.constant 1 : i16
+      %two = arith.constant 2 : i16
+      %iota = pto.vmi.vci %zero : i16 -> !v16
+      %ones = pto.vmi.vbrc %one : i16 -> !v16
+      %twos = pto.vmi.vbrc %two : i16 -> !v16
+      %even = pto.vmi.vmul %iota, %twos, %m : !v16, !v16, !m16 -> !v16
+      %odd = pto.vmi.vadd %even, %ones, %m : !v16, !v16, !m16 -> !v16
+      %a = pto.vmi.vgather %ptr, %even, %m : !p16, !v16, !m16 -> !f16
+      pto.vmi.vstore %a, %out[%offset], %m : !f16, !p16, index, !m16
+      %b = pto.vmi.vgather %ptr, %odd, %m : !p16, !v16, !m16 -> !f16
+      pto.vmi.vstore %b, %out2[%offset], %m : !f16, !p16, index, !m16
+    }
+    return
+  }
+
+  func.func @gather_bounded_f32(%gm: !pto.ptr<ui8, gm>, %count: i32) {
+    %addr = arith.constant 245760 : i64
+    %src = pto.castptr %addr : i64 -> !p32
+    %dma_zero = arith.constant 0 : i64
+    %dma_one = arith.constant 1 : i64
+    %length = arith.constant 8192 : i64
+    %bytes = pto.castptr %src : !p32 -> !pto.ptr<ui8, ub>
+    pto.mte_gm_ub %gm, %bytes, %dma_zero, %length nburst(%dma_one, %length, %length)
+      : !pto.ptr<ui8, gm>, !pto.ptr<ui8, ub>, i64, i64, i64, i64, i64
+    pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <EVENT_ID0>]
+    pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <EVENT_ID0>]
+    %out_addr = arith.constant 16384 : i64
+    %out = pto.castptr %out_addr : i64 -> !p32
+    pto.vecscope {
+      %c0 = arith.constant 0 : index
+      %c1 = arith.constant 1 : index
+      %c16 = arith.constant 16 : index
+      %c32 = arith.constant 32 : index
+      %c0_i32 = arith.constant 0 : i32
+      %c1_i32 = arith.constant 1 : i32
+      %c2_i32 = arith.constant 2 : i32
+      %c16_i32 = arith.constant 16 : i32
+      %c64_i32 = arith.constant 64 : i32
+      %bound = arith.minsi %count, %c16_i32 : i32
+      %active = arith.index_cast %bound : i32 to index
+      %m = pto.vmi.create_mask %active : index -> !m32
+      scf.for %row = %c0 to %c32 step %c1 {
+        %row32 = arith.index_cast %row : index to i32
+        %row_offset = arith.muli %row32, %c64_i32 : i32
+        %base = pto.vmi.vbrc %row_offset : i32 -> !v32
+        %one = pto.vmi.vbrc %c1_i32 : i32 -> !v32
+        %two = pto.vmi.vbrc %c2_i32 : i32 -> !v32
+        %lanes = pto.vmi.vci %c0_i32 : i32 -> !v32
+        %doubled = pto.vmi.vmul %lanes, %two, %m : !v32, !v32, !m32 -> !v32
+        %even = pto.vmi.vadd %base, %doubled, %m : !v32, !v32, !m32 -> !v32
+        %odd = pto.vmi.vadd %even, %one, %m : !v32, !v32, !m32 -> !v32
+        %hi = pto.vmi.vgather %src, %odd, %m : !p32, !v32, !m32 -> !f32
+        %lo = pto.vmi.vgather %src, %even, %m : !p32, !v32, !m32 -> !f32
+        pto.vmi.vstore %hi, %out[%c0], %m : !f32, !p32, index, !m32
+        pto.vmi.vstore %lo, %out[%c16], %m : !f32, !p32, index, !m32
+      }
+    }
+    return
+  }
+
+  func.func @gather_f32_dual_load(%gm: !pto.ptr<f32, gm>, %out: !p32, %count: index) {
+    %addr = arith.constant 0 : i64
+    %src = pto.castptr %addr : i64 -> !p32
+    %bursts = arith.constant 3 : i64
+    %burst_bytes = arith.constant 240 : i64
+    %stride = arith.constant 256 : i64
+    %pad = arith.constant 0.0 : f32
+    %pad_count = arith.constant 4 : i64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c64 = arith.constant 64 : index
+    %view = pto.addptr %src, %c64 : !p32, index -> !p32
+    pto.mte_gm_ub %gm, %src, %addr, %burst_bytes nburst(%bursts, %burst_bytes, %stride) pad(%pad, %addr, %pad_count)
+      : !pto.ptr<f32, gm>, !p32, i64, i64, i64, i64, i64, pad f32, i64, i64
+    pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <EVENT_ID0>]
+    %tail = arith.addi %count, %c1 : index
+    pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <EVENT_ID0>]
+    pto.vecscope {
+      %zero = arith.constant 0 : i32
+      %one = arith.constant 1 : i32
+      %two = arith.constant 2 : i32
+      %m = pto.vmi.create_mask %tail : index -> !m32
+      %lanes = pto.vmi.vci %zero : i32 -> !v32
+      %ones = pto.vmi.vbrc %one : i32 -> !v32
+      %twos = pto.vmi.vbrc %two : i32 -> !v32
+      %even = pto.vmi.vmul %lanes, %twos, %m : !v32, !v32, !m32 -> !v32
+      %odd = pto.vmi.vadd %even, %ones, %m : !v32, !v32, !m32 -> !v32
+      %lo = pto.vmi.vgather %view, %even, %m : !p32, !v32, !m32 -> !f32
+      %hi = pto.vmi.vgather %view, %odd, %m : !p32, !v32, !m32 -> !f32
+      pto.vmi.vstore %lo, %out[%c0], %m : !f32, !p32, index, !m32
+      pto.vmi.vstore %hi, %out[%c64], %m : !f32, !p32, index, !m32
+    }
+    return
+  }
+
+  func.func @gather_compact_f32(%gm: !pto.ptr<ui8, gm>) {
+    %addr = arith.constant 0 : i64
+    %src = pto.castptr %addr : i64 -> !p32
+    %dma_zero = arith.constant 0 : i64
+    %dma_one = arith.constant 1 : i64
+    %length = arith.constant 4096 : i64
+    %bytes = pto.castptr %src : !p32 -> !pto.ptr<ui8, ub>
+    pto.mte_gm_ub %gm, %bytes, %dma_zero, %length nburst(%dma_one, %length, %length)
+      : !pto.ptr<ui8, gm>, !pto.ptr<ui8, ub>, i64, i64, i64, i64, i64
+    pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <EVENT_ID0>]
+    pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <EVENT_ID0>]
+    %out_addr = arith.constant 8192 : i64
+    %out = pto.castptr %out_addr : i64 -> !p32
+    pto.vecscope {
+      %c0 = arith.constant 0 : index
+      %c1 = arith.constant 1 : index
+      %c32 = arith.constant 32 : index
+      %c16 = arith.constant 16 : index
+      %c0_i32 = arith.constant 0 : i32
+      %c1_i32 = arith.constant 1 : i32
+      %c2_i32 = arith.constant 2 : i32
+      %c32_i32 = arith.constant 32 : i32
+      %m = pto.vmi.create_mask %c16 : index -> !m32
+      scf.for %row = %c0 to %c32 step %c1 {
+        %row32 = arith.index_cast %row : index to i32
+        %row_offset = arith.muli %row32, %c32_i32 : i32
+        %base = pto.vmi.vbrc %row_offset : i32 -> !v32
+        %one = pto.vmi.vbrc %c1_i32 : i32 -> !v32
+        %two = pto.vmi.vbrc %c2_i32 : i32 -> !v32
+        %lanes = pto.vmi.vci %c0_i32 : i32 -> !v32
+        %doubled = pto.vmi.vmul %lanes, %two, %m : !v32, !v32, !m32 -> !v32
+        %even = pto.vmi.vadd %base, %doubled, %m : !v32, !v32, !m32 -> !v32
+        %odd = pto.vmi.vadd %even, %one, %m : !v32, !v32, !m32 -> !v32
+        %hi = pto.vmi.vgather %src, %odd, %m : !p32, !v32, !m32 -> !f32
+        %lo = pto.vmi.vgather %src, %even, %m : !p32, !v32, !m32 -> !f32
+        pto.vmi.vstore %hi, %out[%c0], %m : !f32, !p32, index, !m32
+        pto.vmi.vstore %lo, %out[%c16], %m : !f32, !p32, index, !m32
+      }
+    }
+    return
+  }
+
+  func.func @gather_reuse_f32(%src: !p32, %out: !p32) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c32 = arith.constant 32 : index
+    %c16 = arith.constant 16 : index
+    %c0_i32 = arith.constant 0 : i32
+    %c1_i32 = arith.constant 1 : i32
+    %c2_i32 = arith.constant 2 : i32
+    %c64_i32 = arith.constant 64 : i32
+    %m = pto.vmi.create_mask %c16 : index -> !m32
+    scf.for %row = %c0 to %c32 step %c1 {
+      %row32 = arith.index_cast %row : index to i32
+      %row_offset = arith.muli %row32, %c64_i32 : i32
+      %row_ptr = pto.addptr %src, %row_offset : !p32, i32 -> !p32
+      %row_data = pto.vmi.vload %row_ptr[%c0] : !p32, index -> !f32
+      %base = pto.vmi.vbrc %row_offset : i32 -> !v32
+      %one = pto.vmi.vbrc %c1_i32 : i32 -> !v32
+      %two = pto.vmi.vbrc %c2_i32 : i32 -> !v32
+      %lanes = pto.vmi.vci %c0_i32 : i32 -> !v32
+      %doubled = pto.vmi.vmul %lanes, %two, %m : !v32, !v32, !m32 -> !v32
+      %even = pto.vmi.vadd %base, %doubled, %m : !v32, !v32, !m32 -> !v32
+      %odd = pto.vmi.vadd %even, %one, %m : !v32, !v32, !m32 -> !v32
+      %hi = pto.vmi.vgather %src, %odd, %m : !p32, !v32, !m32 -> !f32
+      %lo = pto.vmi.vgather %src, %even, %m : !p32, !v32, !m32 -> !f32
+      pto.vmi.vstore %row_data, %out[%c32], %m : !f32, !p32, index, !m32
+      pto.vmi.vstore %hi, %out[%c0], %m : !f32, !p32, index, !m32
+      pto.vmi.vstore %lo, %out[%c16], %m : !f32, !p32, index, !m32
+    }
+    return
+  }
+
+  func.func @gather_near_ub_end_f32(%gm: !pto.ptr<ui8, gm>, %out: !p32) {
+    %addr = arith.constant 253824 : i64
+    %src = pto.castptr %addr : i64 -> !p32
+    %dma_zero = arith.constant 0 : i64
+    %dma_one = arith.constant 1 : i64
+    %length = arith.constant 128 : i64
+    %bytes = pto.castptr %src : !p32 -> !pto.ptr<ui8, ub>
+    pto.mte_gm_ub %gm, %bytes, %dma_zero, %length nburst(%dma_one, %length, %length)
+      : !pto.ptr<ui8, gm>, !pto.ptr<ui8, ub>, i64, i64, i64, i64, i64
+    pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <EVENT_ID0>]
+    pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <EVENT_ID0>]
+    pto.vecscope {
+      %c0 = arith.constant 0 : index
+      %c16 = arith.constant 16 : index
+      %c15 = arith.constant 15 : index
+      %c0_i32 = arith.constant 0 : i32
+      %c1_i32 = arith.constant 1 : i32
+      %c2_i32 = arith.constant 2 : i32
+      %m = pto.vmi.create_mask %c15 : index -> !m32
+      %one = pto.vmi.vbrc %c1_i32 : i32 -> !v32
+      %two = pto.vmi.vbrc %c2_i32 : i32 -> !v32
+      %lanes = pto.vmi.vci %c0_i32 : i32 -> !v32
+      %even = pto.vmi.vmul %lanes, %two, %m : !v32, !v32, !m32 -> !v32
+      %odd = pto.vmi.vadd %even, %one, %m : !v32, !v32, !m32 -> !v32
+      %hi = pto.vmi.vgather %src, %odd, %m : !p32, !v32, !m32 -> !f32
+      %lo = pto.vmi.vgather %src, %even, %m : !p32, !v32, !m32 -> !f32
+      pto.vmi.vstore %hi, %out[%c0], %m : !f32, !p32, index, !m32
+      pto.vmi.vstore %lo, %out[%c16], %m : !f32, !p32, index, !m32
+    }
+    return
+  }
+
+  func.func @gather_write_in_extra_lanes_f32(%gm: !pto.ptr<ui8, gm>, %out: !p32, %data: !f32) {
+    %addr = arith.constant 0 : i64
+    %src = pto.castptr %addr : i64 -> !p32
+    %dma_zero = arith.constant 0 : i64
+    %dma_one = arith.constant 1 : i64
+    %length = arith.constant 256 : i64
+    %bytes = pto.castptr %src : !p32 -> !pto.ptr<ui8, ub>
+    pto.mte_gm_ub %gm, %bytes, %dma_zero, %length nburst(%dma_one, %length, %length)
+      : !pto.ptr<ui8, gm>, !pto.ptr<ui8, ub>, i64, i64, i64, i64, i64
+    pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <EVENT_ID0>]
+    pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <EVENT_ID0>]
+    pto.vecscope {
+      %c16 = arith.constant 16 : index
+      %c32 = arith.constant 32 : index
+      %zero = arith.constant 0 : i32
+      %one = arith.constant 1 : i32
+      %two = arith.constant 2 : i32
+      %m = pto.vmi.create_mask %c16 : index -> !m32
+      %ones = pto.vmi.vbrc %one : i32 -> !v32
+      %twos = pto.vmi.vbrc %two : i32 -> !v32
+      %lanes = pto.vmi.vci %zero : i32 -> !v32
+      %even = pto.vmi.vmul %lanes, %twos, %m : !v32, !v32, !m32 -> !v32
+      %odd = pto.vmi.vadd %even, %ones, %m : !v32, !v32, !m32 -> !v32
+      %lo = pto.vmi.vgather %src, %even, %m : !p32, !v32, !m32 -> !f32
+      pto.vmi.vstore %data, %src[%c32], %m : !f32, !p32, index, !m32
+      %hi = pto.vmi.vgather %src, %odd, %m : !p32, !v32, !m32 -> !f32
+      pto.vmi.vstore %lo, %out[%c16], %m : !f32, !p32, index, !m32
+      pto.vmi.vstore %hi, %out[%c32], %m : !f32, !p32, index, !m32
+    }
+    return
+  }
+
+  func.func @gather_packed_u16(%gm: !pto.ptr<ui8, gm>) {
+    %addr = arith.constant 0 : i64
+    %src = pto.castptr %addr : i64 -> !pu16
+    %dma_zero = arith.constant 0 : i64
+    %dma_one = arith.constant 1 : i64
+    %length = arith.constant 1024 : i64
+    %bytes = pto.castptr %src : !pu16 -> !pto.ptr<ui8, ub>
+    pto.mte_gm_ub %gm, %bytes, %dma_zero, %length nburst(%dma_one, %length, %length)
+      : !pto.ptr<ui8, gm>, !pto.ptr<ui8, ub>, i64, i64, i64, i64, i64
+    pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <EVENT_ID0>]
+    pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <EVENT_ID0>]
+    %out_addr = arith.constant 16384 : i64
+    %out = pto.castptr %out_addr : i64 -> !pu16
+    pto.vecscope {
+      %c0 = arith.constant 0 : index
+      %c1 = arith.constant 1 : index
+      %c4 = arith.constant 4 : index
+      %c16 = arith.constant 16 : index
+      %c0_i16 = arith.constant 0 : i16
+      %c1_i16 = arith.constant 1 : i16
+      %c2_i16 = arith.constant 2 : i16
+      %c128_i16 = arith.constant 128 : i16
+      %c8_i16 = arith.constant 8 : i16
+      %ui_one = builtin.unrealized_conversion_cast %c1_i16 : i16 to ui16
+      %ui_two = builtin.unrealized_conversion_cast %c2_i16 : i16 to ui16
+      %one = pto.vmi.vbrc %ui_one : ui16 -> !u16
+      %two = pto.vmi.vbrc %ui_two : ui16 -> !u16
+      %m = pto.vmi.create_mask %c16 : index -> !m16
+      %lanes = pto.vmi.vci %c0_i16 : i16 -> !v16
+      %ramp = pto.vmi.vinterpret_cast %lanes : !v16 -> !u16
+      %doubled = pto.vmi.vmul %ramp, %two, %m : !u16, !u16, !m16 -> !u16
+      scf.for %row = %c0 to %c4 step %c1 {
+        %row16 = arith.index_cast %row : index to i16
+        %offset = arith.muli %row16, %c128_i16 : i16
+        %base = pto.vmi.vbrc %offset : i16 -> !v16
+        %ubase = pto.vmi.vinterpret_cast %base : !v16 -> !u16
+        %even = pto.vmi.vadd %ubase, %doubled, %m : !u16, !u16, !m16 -> !u16
+        %odd = pto.vmi.vadd %even, %one, %m : !u16, !u16, !m16 -> !u16
+        %lo = pto.vmi.vgather %src, %even, %m : !pu16, !u16, !m16 -> !u16
+        %hi = pto.vmi.vgather %src, %odd, %m : !pu16, !u16, !m16 -> !u16
+        %upper = pto.vmi.vshls %hi, %c8_i16, %m : !u16, i16, !m16 -> !u16
+        %packed = pto.vmi.vor %lo, %upper, %m : !u16, !u16, !m16 -> !u16
+        pto.vmi.vstore %packed, %out[%c0], %m : !u16, !pu16, index, !m16
+      }
+    }
+    return
+  }
+
+  func.func @gather_packed_u8(%gm: !pto.ptr<ui8, gm>, %out: !pu16, %count: index) {
+    %addr = arith.constant 0 : i64
+    %src = pto.castptr %addr : i64 -> !pto.ptr<ui8, ub>
+    %dma_zero = arith.constant 0 : i64
+    %dma_one = arith.constant 1 : i64
+    %length = arith.constant 256 : i64
+    pto.mte_gm_ub %gm, %src, %dma_zero, %length nburst(%dma_one, %length, %length)
+      : !pto.ptr<ui8, gm>, !pto.ptr<ui8, ub>, i64, i64, i64, i64, i64
+    pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <EVENT_ID0>]
+    pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <EVENT_ID0>]
+    pto.vecscope {
+      %c0 = arith.constant 0 : index
+      %c16 = arith.constant 16 : index
+      %zero = arith.constant 0 : i16
+      %one = arith.constant 1 : i16
+      %two = arith.constant 2 : i16
+      %m = pto.vmi.create_mask %count : index -> !m16
+      %lanes = pto.vmi.vci %zero : i16 -> !v16
+      %ones = pto.vmi.vbrc %one : i16 -> !v16
+      %twos = pto.vmi.vbrc %two : i16 -> !v16
+      %even = pto.vmi.vmul %lanes, %twos, %m : !v16, !v16, !m16 -> !v16
+      %odd = pto.vmi.vadd %even, %ones, %m : !v16, !v16, !m16 -> !v16
+      %lo = pto.vmi.vgather %src, %even, %m : !pto.ptr<ui8, ub>, !v16, !m16 -> !u16
+      %hi = pto.vmi.vgather %src, %odd, %m : !pto.ptr<ui8, ub>, !v16, !m16 -> !u16
+      pto.vmi.vstore %lo, %out[%c0], %m : !u16, !pu16, index, !m16
+      pto.vmi.vstore %hi, %out[%c16], %m : !u16, !pu16, index, !m16
+    }
+    return
+  }
+
+  func.func @gather_bounded_f32_displaced(%gm: !pto.ptr<ui8, gm>) {
+    %addr = arith.constant 0 : i64
+    %src = pto.castptr %addr : i64 -> !p32
+    %dma_zero = arith.constant 0 : i64
+    %dma_one = arith.constant 1 : i64
+    %length = arith.constant 8192 : i64
+    %bytes = pto.castptr %src : !p32 -> !pto.ptr<ui8, ub>
+    pto.mte_gm_ub %gm, %bytes, %dma_zero, %length nburst(%dma_one, %length, %length)
+      : !pto.ptr<ui8, gm>, !pto.ptr<ui8, ub>, i64, i64, i64, i64, i64
+    pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <EVENT_ID0>]
+    pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <EVENT_ID0>]
+    %out_addr = arith.constant 16384 : i64
+    %out = pto.castptr %out_addr : i64 -> !p32
+    pto.vecscope {
+      %c0 = arith.constant 0 : index
+      %c1 = arith.constant 1 : index
+      %c16 = arith.constant 16 : index
+      %c15 = arith.constant 15 : index
+      %c0_i32 = arith.constant 0 : i32
+      %c1_i32 = arith.constant 1 : i32
+      %c2_i32 = arith.constant 2 : i32
+      %c64_i32 = arith.constant 64 : i32
+      %c65_i32 = arith.constant 65 : i32
+      %c128_i32 = arith.constant 128 : i32
+      %c1_si32 = builtin.unrealized_conversion_cast %c1_i32 : i32 to si32
+      %c2_si32 = builtin.unrealized_conversion_cast %c2_i32 : i32 to si32
+      %c64_si32 = builtin.unrealized_conversion_cast %c64_i32 : i32 to si32
+      %c65_si32 = builtin.unrealized_conversion_cast %c65_i32 : i32 to si32
+      %one = pto.vmi.vbrc %c1_si32 : si32 -> !s32
+      %col_even = pto.vmi.vbrc %c64_si32 : si32 -> !s32
+      %col_odd = pto.vmi.vbrc %c65_si32 : si32 -> !s32
+      %two = pto.vmi.vbrc %c2_si32 : si32 -> !s32
+      %m = pto.vmi.create_mask %c15 : index -> !m32
+      %lanes = pto.vmi.vci %c0_i32 : i32 -> !v32
+      %ramp = pto.vmi.vinterpret_cast %lanes : !v32 -> !s32
+      %doubled = pto.vmi.vmul %ramp, %two, %m : !s32, !s32, !m32 -> !s32
+      scf.for %row_pair = %c0 to %c16 step %c1 {
+        %row32 = arith.index_cast %row_pair : index to i32
+        %offset = arith.muli %row32, %c128_i32 : i32
+        %base = pto.vmi.vbrc %offset : i32 -> !v32
+        %sbase = pto.vmi.vinterpret_cast %base : !v32 -> !s32
+        %row_indices = pto.vmi.vadd %sbase, %doubled, %m : !s32, !s32, !m32 -> !s32
+        %first_odd = pto.vmi.vadd %row_indices, %one, %m : !s32, !s32, !m32 -> !s32
+        %first_even_indices = pto.vmi.vinterpret_cast %row_indices : !s32 -> !v32
+        %first_odd_indices = pto.vmi.vinterpret_cast %first_odd : !s32 -> !v32
+        %first_hi = pto.vmi.vgather %src, %first_odd_indices, %m : !p32, !v32, !m32 -> !f32
+        %first_lo = pto.vmi.vgather %src, %first_even_indices, %m : !p32, !v32, !m32 -> !f32
+        pto.vmi.vstore %first_hi, %out[%c0], %m : !f32, !p32, index, !m32
+        pto.vmi.vstore %first_lo, %out[%c16], %m : !f32, !p32, index, !m32
+        %even = pto.vmi.vadd %row_indices, %col_even, %m : !s32, !s32, !m32 -> !s32
+        %odd = pto.vmi.vadd %row_indices, %col_odd, %m : !s32, !s32, !m32 -> !s32
+        %even_indices = pto.vmi.vinterpret_cast %even : !s32 -> !v32
+        %odd_indices = pto.vmi.vinterpret_cast %odd : !s32 -> !v32
+        %hi = pto.vmi.vgather %src, %odd_indices, %m : !p32, !v32, !m32 -> !f32
+        %lo = pto.vmi.vgather %src, %even_indices, %m : !p32, !v32, !m32 -> !f32
+        pto.vmi.vstore %hi, %out[%c0], %m : !f32, !p32, index, !m32
+        pto.vmi.vstore %lo, %out[%c16], %m : !f32, !p32, index, !m32
+      }
+    }
+    return
+  }
+
+  func.func @gather_byte_nonzero_passthru(%out: !pu16, %count: index) {
+    %addr = arith.constant 0 : i64
+    %src = pto.castptr %addr : i64 -> !pto.ptr<ui8, ub>
+    %offset = arith.constant 0 : index
+    %store_count = arith.constant 64 : index
+    %second = arith.constant 128 : index
+    %zero = arith.constant 0 : i16
+    %one = arith.constant 1 : i16
+    %two = arith.constant 2 : i16
+    %m = pto.vmi.create_mask %count : index -> !m16
+    %store_mask = pto.vmi.create_mask %store_count : index -> !m16
+    %lanes = pto.vmi.iota %zero : i16 -> !v16
+    %ones = pto.vmi.broadcast %one : i16 -> !v16
+    %twos = pto.vmi.broadcast %two : i16 -> !v16
+    %even = pto.vmi.vmul %lanes, %twos, %m : !v16, !v16, !m16 -> !v16
+    %odd = pto.vmi.vadd %even, %ones, %m : !v16, !v16, !m16 -> !v16
+    %a = "pto.vmi.constant"() <{value = dense<11> : tensor<128xui16>}> : () -> !u16
+    %b = "pto.vmi.constant"() <{value = dense<22> : tensor<128xui16>}> : () -> !u16
+    %lo = pto.vmi.gather %src[%even], %m, %a : !pto.ptr<ui8, ub>, !v16, !m16, !u16 -> !u16
+    %hi = pto.vmi.gather %src[%odd], %m, %b : !pto.ptr<ui8, ub>, !v16, !m16, !u16 -> !u16
+    pto.vmi.store %lo, %out[%offset] : !u16, !pu16, index
+    pto.vmi.masked_store %hi, %out[%second], %store_mask : !u16, !pu16, index, !m16
+    return
+  }
+
+  func.func @gather_vector_result() -> (!f32, !f32) {
+    %addr = arith.constant 0 : i64
+    %src = pto.castptr %addr : i64 -> !p32
+    %count = arith.constant 16 : index
+    %zero = arith.constant 0 : i32
+    %one = arith.constant 1 : i32
+    %two = arith.constant 2 : i32
+    %m = pto.vmi.create_mask %count : index -> !m32
+    %lanes = pto.vmi.vci %zero : i32 -> !v32
+    %ones = pto.vmi.vbrc %one : i32 -> !v32
+    %twos = pto.vmi.vbrc %two : i32 -> !v32
+    %even = pto.vmi.vmul %lanes, %twos, %m : !v32, !v32, !m32 -> !v32
+    %odd = pto.vmi.vadd %even, %ones, %m : !v32, !v32, !m32 -> !v32
+    %lo = pto.vmi.vgather %src, %even, %m : !p32, !v32, !m32 -> !f32
+    %hi = pto.vmi.vgather %src, %odd, %m : !p32, !v32, !m32 -> !f32
+    return %lo, %hi : !f32, !f32
+  }
+
+  func.func @gather_bitcast_masked_select(%columns: !m32, %out: !pto.ptr<ui32, ub>) {
+    %addr = arith.constant 0 : i64
+    %src = pto.castptr %addr : i64 -> !p32
+    %offset = arith.constant 0 : index
+    %second = arith.constant 64 : index
+    %active = arith.constant 16 : index
+    %zero = arith.constant 0 : i32
+    %one = arith.constant 1 : i32
+    %two = arith.constant 2 : i32
+    %m = pto.vmi.create_mask %active : index -> !m32
+    %guard = pto.vmi.mask_and %columns, %m : !m32, !m32 -> !m32
+    %lanes = pto.vmi.iota %zero : i32 -> !v32
+    %ones = pto.vmi.broadcast %one : i32 -> !v32
+    %twos = pto.vmi.broadcast %two : i32 -> !v32
+    %even = pto.vmi.vmul %lanes, %twos, %m : !v32, !v32, !m32 -> !v32
+    %odd = pto.vmi.vadd %even, %ones, %m : !v32, !v32, !m32 -> !v32
+    %zero_bits = "pto.vmi.constant"() <{value = dense<0> : tensor<64xui32>}> : () -> !u32
+    %lo = pto.vmi.vgather %src, %even, %m : !p32, !v32, !m32 -> !f32
+    %lo_bits = pto.vmi.bitcast %lo : !f32 -> !u32
+    %lo_selected = pto.vmi.select %guard, %lo_bits, %zero_bits : !m32, !u32, !u32 -> !u32
+    %hi = pto.vmi.vgather %src, %odd, %m : !p32, !v32, !m32 -> !f32
+    %hi_bits = pto.vmi.bitcast %hi : !f32 -> !u32
+    %hi_selected = pto.vmi.select %guard, %hi_bits, %zero_bits : !m32, !u32, !u32 -> !u32
+    pto.vmi.store %lo_selected, %out[%offset] : !u32, !pto.ptr<ui32, ub>, index
+    pto.vmi.store %hi_selected, %out[%second] : !u32, !pto.ptr<ui32, ub>, index
+    return
+  }
+
+  func.func @gather_bitcast_select_exposes_inactive(%columns: !m32, %out: !pto.ptr<ui32, ub>) {
+    %addr = arith.constant 0 : i64
+    %src = pto.castptr %addr : i64 -> !p32
+    %offset = arith.constant 0 : index
+    %second = arith.constant 64 : index
+    %active = arith.constant 16 : index
+    %zero = arith.constant 0 : i32
+    %one = arith.constant 1 : i32
+    %two = arith.constant 2 : i32
+    %m = pto.vmi.create_mask %active : index -> !m32
+    %guard = pto.vmi.mask_and %columns, %m : !m32, !m32 -> !m32
+    %lanes = pto.vmi.iota %zero : i32 -> !v32
+    %ones = pto.vmi.broadcast %one : i32 -> !v32
+    %twos = pto.vmi.broadcast %two : i32 -> !v32
+    %even = pto.vmi.vmul %lanes, %twos, %m : !v32, !v32, !m32 -> !v32
+    %odd = pto.vmi.vadd %even, %ones, %m : !v32, !v32, !m32 -> !v32
+    %zero_bits = "pto.vmi.constant"() <{value = dense<0> : tensor<64xui32>}> : () -> !u32
+    %lo = pto.vmi.vgather %src, %even, %m : !p32, !v32, !m32 -> !f32
+    %lo_bits = pto.vmi.bitcast %lo : !f32 -> !u32
+    %lo_selected = pto.vmi.select %guard, %lo_bits, %zero_bits : !m32, !u32, !u32 -> !u32
+    %hi = pto.vmi.vgather %src, %odd, %m : !p32, !v32, !m32 -> !f32
+    %hi_bits = pto.vmi.bitcast %hi : !f32 -> !u32
+    %hi_selected = pto.vmi.select %guard, %zero_bits, %hi_bits : !m32, !u32, !u32 -> !u32
+    pto.vmi.store %lo_selected, %out[%offset] : !u32, !pto.ptr<ui32, ub>, index
+    pto.vmi.store %hi_selected, %out[%second] : !u32, !pto.ptr<ui32, ub>, index
+    return
+  }
+
+  func.func @scatter_full(%low: !f32, %high: !f32) {
+    %zero64 = arith.constant 0 : i64
+    %ptr = pto.castptr %zero64 : i64 -> !p32
+    %active = pto.constant 64 : index
+    %m = pto.vmi.create_mask %active : index -> !m32
+    %zero = arith.constant 0 : i32
+    %one = arith.constant 1 : i32
+    %two = arith.constant 2 : i32
+    %iota = pto.vmi.vci %zero : i32 -> !v32
+    %ones = pto.vmi.vbrc %one : i32 -> !v32
+    %twos = pto.vmi.vbrc %two : i32 -> !v32
+    %even = pto.vmi.vmul %iota, %twos, %m : !v32, !v32, !m32 -> !v32
+    %odd = pto.vmi.vadd %even, %ones, %m : !v32, !v32, !m32 -> !v32
+    pto.vmi.vscatter %low, %ptr, %even, %m : !f32, !p32, !v32, !m32
+    pto.vmi.vscatter %high, %ptr, %odd, %m : !f32, !p32, !v32, !m32
+    return
+  }
+
+  func.func @scatter_tail_two_stores(%low: !f16, %high: !f16) {
+    %zero64 = arith.constant 0 : i64
+    %ptr = pto.castptr %zero64 : i64 -> !p16
+    %active = pto.constant 75 : index
+    %m = pto.vmi.create_mask %active : index -> !m16
+    %zero = arith.constant 0 : i16
+    %one = arith.constant 1 : i16
+    %two = arith.constant 2 : i16
+    %iota = pto.vmi.vci %zero : i16 -> !v16
+    %ones = pto.vmi.vbrc %one : i16 -> !v16
+    %twos = pto.vmi.vbrc %two : i16 -> !v16
+    %even = pto.vmi.vmul %iota, %twos, %m : !v16, !v16, !m16 -> !v16
+    %odd = pto.vmi.vadd %even, %ones, %m : !v16, !v16, !m16 -> !v16
+    pto.vmi.vscatter %low, %ptr, %even, %m : !f16, !p16, !v16, !m16
+    pto.vmi.vscatter %high, %ptr, %odd, %m : !f16, !p16, !v16, !m16
+    return
+  }
+
+  func.func @scatter_tail_one_store(%low: !f16, %high: !f16) {
+    %zero64 = arith.constant 0 : i64
+    %ptr = pto.castptr %zero64 : i64 -> !p16
+    %active = pto.constant 62 : index
+    %m = pto.vmi.create_mask %active : index -> !m16
+    %zero = arith.constant 0 : i16
+    %one = arith.constant 1 : i16
+    %two = arith.constant 2 : i16
+    %iota = pto.vmi.vci %zero : i16 -> !v16
+    %ones = pto.vmi.vbrc %one : i16 -> !v16
+    %twos = pto.vmi.vbrc %two : i16 -> !v16
+    %even = pto.vmi.vmul %iota, %twos, %m : !v16, !v16, !m16 -> !v16
+    %odd = pto.vmi.vadd %even, %ones, %m : !v16, !v16, !m16 -> !v16
+    pto.vmi.vscatter %low, %ptr, %even, %m : !f16, !p16, !v16, !m16
+    pto.vmi.vscatter %high, %ptr, %odd, %m : !f16, !p16, !v16, !m16
+    return
+  }
+
+  func.func @scatter_dynamic_tail(%low: !f16, %high: !f16, %count: index) {
+    %zero64 = arith.constant 0 : i64
+    %ptr = pto.castptr %zero64 : i64 -> !p16
+    %m = pto.vmi.create_mask %count : index -> !m16
+    %zero = arith.constant 0 : i16
+    %one = arith.constant 1 : i16
+    %two = arith.constant 2 : i16
+    %iota = pto.vmi.vci %zero : i16 -> !v16
+    %ones = pto.vmi.vbrc %one : i16 -> !v16
+    %twos = pto.vmi.vbrc %two : i16 -> !v16
+    %even = pto.vmi.vmul %iota, %twos, %m : !v16, !v16, !m16 -> !v16
+    %odd = pto.vmi.vadd %even, %ones, %m : !v16, !v16, !m16 -> !v16
+    pto.vmi.vscatter %low, %ptr, %even, %m : !f16, !p16, !v16, !m16
+    pto.vmi.vscatter %high, %ptr, %odd, %m : !f16, !p16, !v16, !m16
+    return
+  }
+
+  func.func @scatter_different_masks(%low: !f16, %high: !f16) {
+    %zero64 = arith.constant 0 : i64
+    %ptr = pto.castptr %zero64 : i64 -> !p16
+    %active = pto.constant 128 : index
+    %m = pto.vmi.create_mask %active : index -> !m16
+    %second_active = pto.constant 75 : index
+    %m2 = pto.vmi.create_mask %second_active : index -> !m16
+    %zero = arith.constant 0 : i16
+    %one = arith.constant 1 : i16
+    %two = arith.constant 2 : i16
+    %iota = pto.vmi.vci %zero : i16 -> !v16
+    %ones = pto.vmi.vbrc %one : i16 -> !v16
+    %twos = pto.vmi.vbrc %two : i16 -> !v16
+    %even = pto.vmi.vmul %iota, %twos, %m : !v16, !v16, !m16 -> !v16
+    %odd = pto.vmi.vadd %even, %ones, %m : !v16, !v16, !m16 -> !v16
+    pto.vmi.vscatter %low, %ptr, %even, %m : !f16, !p16, !v16, !m16
+    pto.vmi.vscatter %high, %ptr, %odd, %m2 : !f16, !p16, !v16, !m16
+    return
+  }
+
+  func.func @scatter_unaligned(%low: !f16, %high: !f16) {
+    %zero64 = arith.constant 2 : i64
+    %ptr = pto.castptr %zero64 : i64 -> !p16
+    %active = pto.constant 128 : index
+    %m = pto.vmi.create_mask %active : index -> !m16
+    %zero = arith.constant 0 : i16
+    %one = arith.constant 1 : i16
+    %two = arith.constant 2 : i16
+    %iota = pto.vmi.vci %zero : i16 -> !v16
+    %ones = pto.vmi.vbrc %one : i16 -> !v16
+    %twos = pto.vmi.vbrc %two : i16 -> !v16
+    %even = pto.vmi.vmul %iota, %twos, %m : !v16, !v16, !m16 -> !v16
+    %odd = pto.vmi.vadd %even, %ones, %m : !v16, !v16, !m16 -> !v16
+    pto.vmi.vscatter %low, %ptr, %even, %m : !f16, !p16, !v16, !m16
+    pto.vmi.vscatter %high, %ptr, %odd, %m : !f16, !p16, !v16, !m16
+    return
+  }
+
+  func.func @scatter_aliasing_read(%low: !f16) {
+    %zero64 = arith.constant 0 : i64
+    %ptr = pto.castptr %zero64 : i64 -> !p16
+    %active = pto.constant 128 : index
+    %m = pto.vmi.create_mask %active : index -> !m16
+    %zero = arith.constant 0 : i16
+    %one = arith.constant 1 : i16
+    %two = arith.constant 2 : i16
+    %iota = pto.vmi.vci %zero : i16 -> !v16
+    %ones = pto.vmi.vbrc %one : i16 -> !v16
+    %twos = pto.vmi.vbrc %two : i16 -> !v16
+    %even = pto.vmi.vmul %iota, %twos, %m : !v16, !v16, !m16 -> !v16
+    %odd = pto.vmi.vadd %even, %ones, %m : !v16, !v16, !m16 -> !v16
+    pto.vmi.vscatter %low, %ptr, %even, %m : !f16, !p16, !v16, !m16
+    %offset = pto.constant 0 : index
+    %high = pto.vmi.vload %ptr[%offset] : !p16, index -> !f16
+    pto.vmi.vscatter %high, %ptr, %odd, %m : !f16, !p16, !v16, !m16
+    return
+  }
+
+  func.func @scatter_single(%high: !f16) {
+    %zero64 = arith.constant 0 : i64
+    %ptr = pto.castptr %zero64 : i64 -> !p16
+    %active = pto.constant 128 : index
+    %m = pto.vmi.create_mask %active : index -> !m16
+    %zero = arith.constant 0 : i16
+    %one = arith.constant 1 : i16
+    %two = arith.constant 2 : i16
+    %iota = pto.vmi.vci %zero : i16 -> !v16
+    %ones = pto.vmi.vbrc %one : i16 -> !v16
+    %twos = pto.vmi.vbrc %two : i16 -> !v16
+    %even = pto.vmi.vmul %iota, %twos, %m : !v16, !v16, !m16 -> !v16
+    %odd = pto.vmi.vadd %even, %ones, %m : !v16, !v16, !m16 -> !v16
+    pto.vmi.vscatter %high, %ptr, %odd, %m : !f16, !p16, !v16, !m16
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @gather_full(
+// CHECK-NOT: pto.vmi.gather
+// CHECK: %[[FULL_LO:[^,]+]], %[[FULL_HI:[^ ]+]] = pto.vmi.deinterleave_load
+// CHECK: pto.vmi.store %[[FULL_LO]],
+// CHECK: pto.vmi.masked_store %[[FULL_HI]],
+// CHECK-NOT: pto.vmi.gather
+// CHECK: return
+
+// The synchronized copy initializes both physical vectors. The original
+// gather mask still governs which output lanes change.
+// CHECK-LABEL: func.func @gather_tail(
+// CHECK: pto.mte_gm_ub
+// CHECK: pto.wait_flag
+// CHECK-NOT: pto.vmi.gather
+// CHECK: %[[TAIL_LO:[^,]+]], %[[TAIL_HI:[^ ]+]] = pto.vmi.deinterleave_load
+// CHECK: pto.vmi.masked_store %[[TAIL_LO]],
+// CHECK: pto.vmi.masked_store %[[TAIL_HI]],
+// CHECK-NOT: pto.vmi.gather
+// CHECK: return
+
+// The short copy initializes the requested lanes. The stores use the original mask.
+// CHECK-LABEL: func.func @gather_short_copy(
+// CHECK-NOT: pto.vmi.gather
+// CHECK: pto.vmi.deinterleave_load
+// CHECK-COUNT-2: pto.vmi.masked_store
+// CHECK-NOT: pto.vmi.gather
+// CHECK: return
+
+// The dynamic prefix has at most 16 active lanes. The single vector loaded
+// in the last iteration ends at the A5 UB boundary.
+// CHECK-LABEL: func.func @gather_bounded_f32(
+// CHECK: %[[PAIR_MASK:[^ ]+]] = pto.vmi.create_mask
+// CHECK-NOT: pto.vmi.gather
+// CHECK: %[[ROW:[^ ]+]] = pto.vmi.load
+// CHECK: %[[EVEN:[^,]+]], %[[ODD:[^ ]+]] = pto.vmi.vdintlv %[[ROW]], %[[ROW]]
+// CHECK: pto.vmi.masked_store %[[ODD]], {{.*}}, %[[PAIR_MASK]]
+// CHECK: pto.vmi.masked_store %[[EVEN]], {{.*}}, %[[PAIR_MASK]]
+// CHECK-NOT: pto.vmi.gather
+// CHECK: return
+
+// Both vectors fit inside adjacent, padded DMA bursts even though
+// the gather uses a view into the allocation and the tail count is dynamic.
+// CHECK-LABEL: func.func @gather_f32_dual_load(
+// CHECK: %[[VIEW:[^ ]+]] = pto.addptr
+// CHECK: pto.set_flag
+// CHECK-NEXT: %[[TAIL:[^ ]+]] = arith.addi
+// CHECK-NEXT: pto.wait_flag
+// CHECK: %[[DYNAMIC_MASK:[^ ]+]] = pto.vmi.create_mask %[[TAIL]]
+// CHECK-NOT: pto.vmi.gather
+// CHECK: %[[FIRST:[^,]+]], %[[SECOND:[^ ]+]] = pto.vmi.deinterleave_load %[[VIEW]]
+// CHECK: pto.vmi.masked_store %[[FIRST]], %arg1[{{[^]]+}}], %[[DYNAMIC_MASK]]
+// CHECK-NEXT: pto.vmi.masked_store %[[SECOND]], %arg1[{{[^]]+}}], %[[DYNAMIC_MASK]]
+// CHECK-NOT: pto.vmi.gather
+// CHECK: return
+
+// The last compact row can read past the DMA span within UB.
+// CHECK-LABEL: func.func @gather_compact_f32(
+// CHECK-NOT: pto.vmi.gather
+// CHECK: pto.vmi.load
+// CHECK-COUNT-2: pto.vmi.masked_store
+// CHECK-NOT: pto.vmi.gather
+// CHECK: return
+
+// A matching load in the same block already provides the complete row.
+// CHECK-LABEL: func.func @gather_reuse_f32(
+// CHECK-NOT: pto.vmi.gather
+// CHECK: %[[LOADED:[^ ]+]] = pto.vmi.load
+// CHECK-NOT: pto.vmi.gather
+// CHECK: pto.vmi.vdintlv %[[LOADED]], %[[LOADED]]
+// CHECK-NOT: pto.vmi.gather
+// CHECK: return
+
+// The two 15-lane gathers fit in the last 128 bytes of UB. A full vector does not.
+// CHECK-LABEL: func.func @gather_near_ub_end_f32(
+// CHECK-NOT: pto.vmi.load
+// CHECK-COUNT-2: pto.vmi.gather
+// CHECK-NOT: pto.vmi.load
+// CHECK: return
+
+// The intervening store overlaps only the lanes discarded by the mask.
+// CHECK-LABEL: func.func @gather_write_in_extra_lanes_f32(
+// CHECK-NOT: pto.vmi.gather
+// CHECK: pto.vmi.load
+// CHECK-COUNT-3: pto.vmi.masked_store
+// CHECK-NOT: pto.vmi.gather
+// CHECK: return
+
+// The pointwise shift and OR only read lanes covered by the gather mask.
+// CHECK-LABEL: func.func @gather_packed_u16(
+// CHECK-NOT: pto.vmi.gather
+// CHECK: %[[PACK_ROW:[^ ]+]] = pto.vmi.load
+// CHECK: %[[PACK_LO:[^,]+]], %[[PACK_HI:[^ ]+]] = pto.vmi.vdintlv %[[PACK_ROW]], %[[PACK_ROW]]
+// CHECK: %[[PACK_SHIFT:[^ ]+]] = pto.vmi.vshls %[[PACK_HI]],
+// CHECK: pto.vmi.ori %[[PACK_LO]], %[[PACK_SHIFT]],
+// CHECK-NOT: pto.vmi.gather
+// CHECK: return
+
+// One byte vector covers both zero-extended streams for any prefix length.
+// CHECK-LABEL: func.func @gather_packed_u8(
+// CHECK: %[[BYTE_SHIFT:[^ ]+]] = arith.constant 8 : i16
+// CHECK: %[[BYTE_MASK:[^ ]+]] = pto.vmi.create_mask
+// CHECK-NOT: pto.vmi.gather
+// CHECK: %[[BYTE_ROW:[^ ]+]] = pto.vmi.load {{.*}} : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<256xui8>
+// CHECK: %[[BYTE_PAIRS:[^ ]+]] = pto.vmi.bitcast %[[BYTE_ROW]] : !pto.vmi.vreg<256xui8> -> !pto.vmi.vreg<128xui16>
+// CHECK: %[[BYTE_LOW_BITS:[^ ]+]] = "pto.vmi.constant"() <{value = dense<255> : tensor<128xui16>}>
+// CHECK: %[[BYTE_LO:[^ ]+]] = pto.vmi.andi %[[BYTE_PAIRS]], %[[BYTE_LOW_BITS]], %[[BYTE_MASK]]
+// CHECK: %[[BYTE_HI:[^ ]+]] = pto.vmi.vshrs %[[BYTE_PAIRS]], %[[BYTE_SHIFT]], %[[BYTE_MASK]]
+// CHECK-NOT: pto.vmi.select
+// CHECK: pto.vmi.masked_store %[[BYTE_LO]],
+// CHECK-NOT: pto.vmi.select
+// CHECK: pto.vmi.masked_store %[[BYTE_HI]],
+// CHECK-NOT: pto.vmi.gather
+// CHECK: return
+
+// Both initialized rows of the pair can be combined, including the second row's
+// constant displacement and a prefix smaller than a whole block multiple.
+// CHECK-LABEL: func.func @gather_bounded_f32_displaced(
+// CHECK: %[[ROW_DISPLACEMENT:[^ ]+]] = arith.constant 64 : index
+// CHECK-NOT: pto.vmi.gather
+// CHECK: %[[FIRST_ROW:[^ ]+]] = pto.vmi.load
+// CHECK: pto.vmi.vdintlv %[[FIRST_ROW]], %[[FIRST_ROW]]
+// CHECK-NOT: pto.vmi.gather
+// CHECK: %[[DISPLACED:[^ ]+]] = arith.addi {{[^,]+}}, %[[ROW_DISPLACEMENT]] : index
+// CHECK: %[[SECOND_ROW:[^ ]+]] = pto.vmi.load {{.*}}[%[[DISPLACED]]]
+// CHECK: %[[SECOND_EVEN:[^,]+]], %[[SECOND_ODD:[^ ]+]] = pto.vmi.vdintlv %[[SECOND_ROW]], %[[SECOND_ROW]]
+// CHECK: pto.vmi.masked_store %[[SECOND_ODD]],
+// CHECK: pto.vmi.masked_store %[[SECOND_EVEN]],
+// CHECK-NOT: pto.vmi.gather
+// CHECK: return
+
+// A full store and a differently masked store can both observe the passthrough.
+// CHECK-LABEL: func.func @gather_byte_nonzero_passthru(
+// CHECK: %[[GATHER_MASK:[^ ]+]] = pto.vmi.create_mask %arg1
+// CHECK: %[[STORE_MASK:[^ ]+]] = pto.vmi.create_mask
+// CHECK: %[[PASSTHRU_A:[^ ]+]] = "pto.vmi.constant"() <{value = dense<11> : tensor<128xui16>}>
+// CHECK: %[[PASSTHRU_B:[^ ]+]] = "pto.vmi.constant"() <{value = dense<22> : tensor<128xui16>}>
+// CHECK: %[[NONZERO_LO:[^ ]+]] = pto.vmi.gather {{.*}}, %[[GATHER_MASK]], %[[PASSTHRU_A]]
+// CHECK-NEXT: %[[NONZERO_HI:[^ ]+]] = pto.vmi.gather {{.*}}, %[[GATHER_MASK]], %[[PASSTHRU_B]]
+// CHECK-NEXT: pto.vmi.store %[[NONZERO_LO]],
+// CHECK-NEXT: pto.vmi.masked_store %[[NONZERO_HI]], {{.*}}, %[[STORE_MASK]]
+// CHECK: return
+
+// Returning whole vectors requires the gather passthrough in the SSA values.
+// CHECK-LABEL: func.func @gather_vector_result(
+// CHECK: %[[VECTOR_LO:[^ ]+]] = pto.vmi.gather
+// CHECK-NEXT: %[[VECTOR_HI:[^ ]+]] = pto.vmi.gather
+// CHECK-NEXT: return %[[VECTOR_LO]], %[[VECTOR_HI]]
+
+// The column guard masks every lane outside the gather's active prefix.
+// CHECK-LABEL: func.func @gather_bitcast_masked_select(
+// CHECK: %[[GUARD:[^ ]+]] = pto.vmi.mask_and
+// CHECK-NOT: pto.vmi.gather
+// CHECK: %[[ROW:[^ ]+]] = pto.vmi.load
+// CHECK: %[[LO:[^,]+]], %[[HI:[^ ]+]] = pto.vmi.vdintlv %[[ROW]], %[[ROW]]
+// CHECK: %[[LO_BITS:[^ ]+]] = pto.vmi.bitcast %[[LO]]
+// CHECK: pto.vmi.select %[[GUARD]], %[[LO_BITS]],
+// CHECK-NOT: pto.vmi.gather
+// CHECK: %[[HI_BITS:[^ ]+]] = pto.vmi.bitcast %[[HI]]
+// CHECK: pto.vmi.select %[[GUARD]], %[[HI_BITS]],
+// CHECK: return
+
+// The false operand can expose inactive lanes even with the same guard.
+// CHECK-LABEL: func.func @gather_bitcast_select_exposes_inactive(
+// CHECK: pto.vmi.gather
+// CHECK: pto.vmi.select
+// CHECK: pto.vmi.gather
+// CHECK: pto.vmi.select
+// CHECK: return
+
+// CHECK-LABEL: func.func @scatter_full(
+// CHECK-NOT: pto.vmi.scatter
+// CHECK: pto.vmi.interleave_store %arg0, %arg1
+// CHECK-NOT: pto.vmi.scatter
+// CHECK: return
+
+// The first 128 interleaved elements use an ordinary store. The second
+// store keeps the suffix beyond the next 22 elements untouched.
+// CHECK-LABEL: func.func @scatter_tail_two_stores(
+// CHECK-NOT: pto.vmi.scatter
+// CHECK: %[[TAIL22:.*]] = arith.constant 22 : index
+// CHECK: %[[LOW:[^ ,]+]], %[[HIGH:[^ ,]+]] = pto.vmi.vintlv %arg0, %arg1
+// CHECK: pto.vmi.store %[[LOW]],
+// CHECK: %[[MASK22:.*]] = pto.vmi.create_mask %[[TAIL22]]
+// CHECK: pto.vmi.masked_store %[[HIGH]], {{.*}}, %[[MASK22]]
+// CHECK-NOT: pto.vmi.scatter
+// CHECK: return
+
+// All 124 elements fit in the first register for this tail size.
+// CHECK-LABEL: func.func @scatter_tail_one_store(
+// CHECK-NOT: pto.vmi.scatter
+// CHECK: %[[TAIL124:.*]] = arith.constant 124 : index
+// CHECK: %[[L:[^ ,]+]], %{{[^ ,]+}} = pto.vmi.vintlv %arg0, %arg1
+// CHECK: %[[MASK124:.*]] = pto.vmi.create_mask %[[TAIL124]]
+// CHECK: pto.vmi.masked_store %[[L]], {{.*}}, %[[MASK124]]
+// CHECK-NOT: pto.vmi.{{masked_store|store|scatter}}
+// CHECK: return
+
+// A runtime prefix must be clamped before doubling, and each half has
+// a separate prefix for the corresponding contiguous write.
+// CHECK-LABEL: func.func @scatter_dynamic_tail(
+// CHECK-NOT: pto.vmi.scatter
+// CHECK: %[[DYNLOW:[^ ,]+]], %[[DYNHIGH:[^ ,]+]] = pto.vmi.vintlv %arg0, %arg1
+// CHECK: arith.index_cast %arg2 : index to i32
+// CHECK: arith.maxsi
+// CHECK: arith.minsi
+// CHECK: arith.muli
+// CHECK: arith.minsi
+// CHECK: arith.subi
+// CHECK: arith.maxsi
+// CHECK: %[[DYNMASK0:.*]] = pto.vmi.create_mask
+// CHECK: pto.vmi.masked_store %[[DYNLOW]], {{.*}}, %[[DYNMASK0]]
+// CHECK: %[[DYNMASK1:.*]] = pto.vmi.create_mask
+// CHECK: pto.vmi.masked_store %[[DYNHIGH]], {{.*}}, %[[DYNMASK1]]
+// CHECK-NOT: pto.vmi.scatter
+// CHECK: return
+
+// CHECK-LABEL: func.func @scatter_different_masks(
+// CHECK-COUNT-2: pto.vmi.scatter
+// CHECK: return
+
+// CHECK-LABEL: func.func @scatter_unaligned(
+// CHECK-COUNT-2: pto.vmi.scatter
+// CHECK: return
+
+// CHECK-LABEL: func.func @scatter_aliasing_read(
+// CHECK: pto.vmi.scatter
+// CHECK: pto.vmi.load
+// CHECK: pto.vmi.scatter
+// CHECK: return
+
+// CHECK-LABEL: func.func @scatter_single(
+// CHECK: pto.vmi.scatter
+// CHECK: return
