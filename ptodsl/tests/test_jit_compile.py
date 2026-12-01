@@ -1451,6 +1451,138 @@ def tile_matmul_bias_probe():
     pto.tile.matmul_bias(lhs_l0a, rhs_l0b, bias_bt, acc_l0c)
 
 
+@pto.jit(target="a5")
+def tile_native_ternary_probe():
+    a = pto.alloc_tile(shape=[16, 16], dtype=pto.f16, valid_shape=[16, 16])
+    b = pto.alloc_tile(shape=[16, 16], dtype=pto.f16, valid_shape=[16, 16])
+    c = pto.alloc_tile(shape=[16, 16], dtype=pto.f16, valid_shape=[16, 16])
+    d = pto.alloc_tile(shape=[16, 16], dtype=pto.f16, valid_shape=[16, 16])
+    pto.tile.addc(a, b, c, d)
+    pto.tile.subc(a, b, c, d)
+    pto.tile.addsc(a, 2.0, b, d)
+    pto.tile.subsc(a, 2.0, b, d)
+    pto.tile.axpy(a, 3.0, d)
+
+
+@pto.jit(target="a5")
+def tile_native_pow_probe():
+    base = pto.alloc_tile(shape=[1, 16], dtype=pto.f32, valid_shape=[1, 16])
+    exp = pto.alloc_tile(shape=[1, 16], dtype=pto.f32, valid_shape=[1, 16])
+    tmp = pto.alloc_tile(shape=[1, 16], dtype=pto.f32, valid_shape=[1, 16])
+    dst = pto.alloc_tile(shape=[1, 16], dtype=pto.f32, valid_shape=[1, 16])
+    src = pto.alloc_tile(shape=[1, 16], dtype=pto.f32, valid_shape=[1, 16])
+    pto.tile.pow(base, exp, dst, tmp=tmp)
+    pto.tile.pows(src, 2.0, dst, tmp=tmp, precision="high_precision")
+
+
+@pto.jit(target="a5")
+def tile_native_rearrange_probe():
+    s0 = pto.alloc_tile(shape=[2, 128], dtype=pto.f16, valid_shape=[2, 128])
+    s1 = pto.alloc_tile(shape=[2, 128], dtype=pto.f16, valid_shape=[2, 128])
+    d0 = pto.alloc_tile(shape=[2, 128], dtype=pto.f16, valid_shape=[2, 128])
+    d1 = pto.alloc_tile(shape=[2, 128], dtype=pto.f16, valid_shape=[2, 128])
+    h0 = pto.alloc_tile(shape=[2, 64], dtype=pto.f16, valid_shape=[2, 64])
+    h1 = pto.alloc_tile(shape=[2, 64], dtype=pto.f16, valid_shape=[2, 64])
+    pto.tile.interleave(s0, s1, d0, d1)
+    pto.tile.deinterleave(s0, h0, h1)
+    pto.tile.deinterleave(s0, d0, d1, src1=s1)
+
+    c0 = pto.alloc_tile(shape=[8, 64], dtype=pto.f32, valid_shape=[8, 64])
+    c1 = pto.alloc_tile(shape=[8, 64], dtype=pto.f32, valid_shape=[8, 64])
+    i0 = pto.alloc_tile(shape=[8, 8], dtype=pto.i32, valid_shape=[8, 1])
+    i1 = pto.alloc_tile(shape=[8, 8], dtype=pto.i32, valid_shape=[8, 1])
+    cdst = pto.alloc_tile(shape=[8, 64], dtype=pto.f32, valid_shape=[8, 64])
+    pto.tile.concatidx(c0, c1, i0, i1, cdst)
+
+
+@pto.jit(target="a5")
+def tile_native_partial_probe():
+    mask = pto.alloc_tile(shape=[2, 128], dtype=pto.i8, valid_shape=[2, 128])
+    src0 = pto.alloc_tile(shape=[2, 128], dtype=pto.bf16, valid_shape=[2, 128])
+    src1 = pto.alloc_tile(shape=[2, 128], dtype=pto.bf16, valid_shape=[2, 128])
+    dst = pto.alloc_tile(shape=[2, 128], dtype=pto.bf16, valid_shape=[2, 128])
+    tmp = pto.alloc_tile(shape=[1, 16], dtype=pto.i32, valid_shape=[1, 16])
+    pto.tile.partsel(mask, src0, src1, dst, tmp=tmp)
+
+    a0 = pto.alloc_tile(shape=[16, 32], dtype=pto.f32, valid_shape=[16, 32])
+    a1 = pto.alloc_tile(shape=[16, 32], dtype=pto.f32, valid_shape=[16, 32])
+    x0 = pto.alloc_tile(shape=[16, 32], dtype=pto.ui32, valid_shape=[16, 32])
+    x1 = pto.alloc_tile(shape=[16, 32], dtype=pto.ui32, valid_shape=[16, 32])
+    vdst = pto.alloc_tile(shape=[16, 32], dtype=pto.f32, valid_shape=[16, 32])
+    vidx = pto.alloc_tile(shape=[16, 32], dtype=pto.ui32, valid_shape=[16, 32])
+    pto.tile.partargmax(a0, a1, x0, x1, vdst, vidx)
+    pto.tile.partargmin(a0, a1, x0, x1, vdst, vidx)
+
+
+@pto.jit(target="a5")
+def tile_native_quant_probe():
+    src = pto.alloc_tile(shape=[32, 32], dtype=pto.f32, valid_shape=[32, 32])
+    fp = pto.alloc_tile(shape=[32, 1], dtype=pto.f32, valid_shape=[32, 1], blayout="ColMajor")
+    dst = pto.alloc_tile(shape=[32, 32], dtype=pto.i8, valid_shape=[32, 32])
+    pto.tile.quant(src, fp, dst, "INT8_SYM")
+
+    mx_src = pto.alloc_tile(shape=[16, 32], dtype=pto.f32, valid_shape=[16, 32])
+    mx_dst = pto.alloc_tile(shape=[16, 32], dtype=pto.ui8, valid_shape=[16, 32])
+    mx_exp = pto.alloc_tile(shape=[1, 32], dtype=pto.ui8, valid_shape=[1, 16])
+    mx_max = pto.alloc_tile(shape=[1, 32], dtype=pto.f32, valid_shape=[1, 16])
+    mx_scaling = pto.alloc_tile(shape=[1, 64], dtype=pto.f32, valid_shape=[1, 16])
+    pto.tile.quant_mx(mx_src, mx_dst, mx_exp, mx_max, mx_scaling, "MXFP8")
+
+
+@pto.jit(target="a5")
+def tile_native_sync_prefetch_probe(src_ptr: pto.ptr(pto.f16, "gm")):
+    ev = pto.alloc_tile(shape=[8, 16], dtype=pto.f32, valid_shape=[8, 16])
+    ev2 = pto.alloc_tile(shape=[8, 16], dtype=pto.f32, valid_shape=[8, 16])
+    pto.tile.sync(ev)
+    pto.tile.sync(ev, ev2)
+
+    view = pto.make_tensor_view(
+        src_ptr,
+        shape=[pto.const(16), pto.const(16)],
+        strides=[pto.const(16), pto.const(1)],
+    )
+    part = pto.partition_view(
+        view,
+        offsets=[pto.const(0), pto.const(0)],
+        sizes=[pto.const(16), pto.const(16)],
+    )
+    tile = pto.alloc_tile(shape=[16, 16], dtype=pto.f16, valid_shape=[16, 16])
+    pto.tile.prefetch(part, tile)
+
+
+@pto.jit(target="a5")
+def tile_native_gather_scatter_probe(
+    src_ptr: pto.ptr(pto.f32, "gm"),
+    dst_ptr: pto.ptr(pto.f32, "gm"),
+):
+    view = pto.make_tensor_view(
+        src_ptr,
+        shape=[pto.const(32), pto.const(32)],
+        strides=[pto.const(32), pto.const(1)],
+    )
+    part = pto.partition_view(
+        view,
+        offsets=[pto.const(0), pto.const(0)],
+        sizes=[pto.const(32), pto.const(32)],
+    )
+    idx = pto.alloc_tile(shape=[1, 32], dtype=pto.i32, valid_shape=[1, 32])
+    out = pto.alloc_tile(shape=[32, 32], dtype=pto.f32, valid_shape=[32, 32])
+    pto.tile.mgather(part, idx, out, coalesce="row")
+
+    dst_view = pto.make_tensor_view(
+        dst_ptr,
+        shape=[pto.const(32), pto.const(32)],
+        strides=[pto.const(32), pto.const(1)],
+    )
+    dst_part = pto.partition_view(
+        dst_view,
+        offsets=[pto.const(0), pto.const(0)],
+        sizes=[pto.const(32), pto.const(32)],
+    )
+    idx2 = pto.alloc_tile(shape=[32, 32], dtype=pto.i32, valid_shape=[32, 32])
+    pto.tile.mscatter(out, idx2, dst_part, coalesce="elem")
+
+
 SUBKERNEL_OBSERVATIONS = []
 INLINE_SUBKERNEL_SCOPE_OBSERVATIONS = []
 
@@ -6028,6 +6160,19 @@ def main() -> None:
     expect(hasattr(pto.tile, "matmul"), "pto.tile.matmul should be exported from the public tile namespace")
     expect(hasattr(pto.tile, "matmul_acc"), "pto.tile.matmul_acc should be exported from the public tile namespace")
     expect(hasattr(pto.tile, "matmul_bias"), "pto.tile.matmul_bias should be exported from the public tile namespace")
+    for _tile_native_name in (
+        "addc", "subc", "addsc", "subsc", "axpy",
+        "pow", "pows",
+        "interleave", "deinterleave", "concatidx",
+        "partsel", "partargmax", "partargmin",
+        "mgather", "mscatter",
+        "quant", "quant_mx",
+        "sync", "prefetch",
+    ):
+        expect(
+            hasattr(pto.tile, _tile_native_name),
+            f"pto.tile.{_tile_native_name} should be exported from the public tile namespace",
+        )
     expect(hasattr(pto.tile, "matmul_mx"), "pto.tile.matmul_mx should be exported from the public tile namespace")
     expect(
         hasattr(pto.tile, "matmul_mx_acc"),
@@ -7067,6 +7212,65 @@ def main() -> None:
     expect(
         "!pto.tile_buf<acc, 16x16xf32" in tile_matmul_bias_text,
         "pto.tile.matmul_bias should preserve f32 ACC destination typing",
+    )
+
+    tile_native_ternary_text = tile_native_ternary_probe.compile().mlir_text()
+    expect_parse_roundtrip_and_verify(tile_native_ternary_text, "tile native ternary specialization")
+    expect("pto.taddc ins(" in tile_native_ternary_text, "pto.tile.addc should lower to pto.taddc")
+    expect("pto.tsubc ins(" in tile_native_ternary_text, "pto.tile.subc should lower to pto.tsubc")
+    expect("pto.taddsc ins(" in tile_native_ternary_text, "pto.tile.addsc should lower to pto.taddsc")
+    expect("pto.tsubsc ins(" in tile_native_ternary_text, "pto.tile.subsc should lower to pto.tsubsc")
+    expect("pto.taxpy ins(" in tile_native_ternary_text, "pto.tile.axpy should lower to pto.taxpy")
+
+    tile_native_pow_text = tile_native_pow_probe.compile().mlir_text()
+    expect_parse_roundtrip_and_verify(tile_native_pow_text, "tile native pow specialization")
+    expect("pto.tpow ins(" in tile_native_pow_text, "pto.tile.pow should lower to pto.tpow")
+    expect("pto.tpows ins(" in tile_native_pow_text, "pto.tile.pows should lower to pto.tpows")
+    expect(
+        "pow_precision high_precision" in tile_native_pow_text,
+        "pto.tile.pows should forward the high_precision mode attribute",
+    )
+
+    tile_native_rearrange_text = tile_native_rearrange_probe.compile().mlir_text()
+    expect_parse_roundtrip_and_verify(tile_native_rearrange_text, "tile native rearrange specialization")
+    expect("pto.tinterleave ins(" in tile_native_rearrange_text, "pto.tile.interleave should lower to pto.tinterleave")
+    expect(
+        "pto.tdeinterleave ins(" in tile_native_rearrange_text,
+        "pto.tile.deinterleave should lower to pto.tdeinterleave",
+    )
+    expect("pto.tconcatidx ins(" in tile_native_rearrange_text, "pto.tile.concatidx should lower to pto.tconcatidx")
+
+    tile_native_partial_text = tile_native_partial_probe.compile().mlir_text()
+    expect_parse_roundtrip_and_verify(tile_native_partial_text, "tile native partial specialization")
+    expect("pto.tpartsel ins(" in tile_native_partial_text, "pto.tile.partsel should lower to pto.tpartsel")
+    expect("pto.tpartargmax ins(" in tile_native_partial_text, "pto.tile.partargmax should lower to pto.tpartargmax")
+    expect("pto.tpartargmin ins(" in tile_native_partial_text, "pto.tile.partargmin should lower to pto.tpartargmin")
+
+    tile_native_quant_text = tile_native_quant_probe.compile().mlir_text()
+    expect_parse_roundtrip_and_verify(tile_native_quant_text, "tile native quant specialization")
+    expect("pto.tquant ins(" in tile_native_quant_text, "pto.tile.quant should lower to pto.tquant")
+    expect(
+        "quant_type INT8_SYM" in tile_native_quant_text,
+        "pto.tile.quant should forward the INT8_SYM quantization mode",
+    )
+    expect("pto.tquant.mx ins(" in tile_native_quant_text, "pto.tile.quant_mx should lower to pto.tquant.mx")
+
+    tile_native_sync_prefetch_text = tile_native_sync_prefetch_probe.compile().mlir_text()
+    expect_parse_roundtrip_and_verify(tile_native_sync_prefetch_text, "tile native sync/prefetch specialization")
+    expect("pto.tsync ins(" in tile_native_sync_prefetch_text, "pto.tile.sync should lower to pto.tsync")
+    expect("pto.tprefetch ins(" in tile_native_sync_prefetch_text, "pto.tile.prefetch should lower to pto.tprefetch")
+
+    tile_native_gather_scatter_text = tile_native_gather_scatter_probe.compile().mlir_text()
+    expect_parse_roundtrip_and_verify(tile_native_gather_scatter_text, "tile native gather/scatter specialization")
+    expect("pto.mgather ins(" in tile_native_gather_scatter_text, "pto.tile.mgather should lower to pto.mgather")
+    expect(
+        "coalesce row" in tile_native_gather_scatter_text,
+        "pto.tile.mgather should forward the row coalesce mode",
+    )
+    expect("pto.mscatter ins(" in tile_native_gather_scatter_text, "pto.tile.mscatter should lower to pto.mscatter")
+    expect(
+        "coalesce elem" in tile_native_gather_scatter_text,
+        "pto.tile.mscatter should forward the elem coalesce mode",
     )
     expect("!pto.tile_buf<left, 16x16xf16" in tile_window_matmul_text, "pto.tile.matmul lhs should preserve LEFT scratch tile typing")
     expect("!pto.tile_buf<right, 16x16xf16" in tile_window_matmul_text, "pto.tile.matmul rhs should preserve RIGHT scratch tile typing")
