@@ -830,6 +830,145 @@ FailureOr<SmallVector<Value>> materializeNarrowingMaskGranularityPart(
     return results;
 }
 
+// Only the low bits of the logical index matter for a power-of-two group.
+static Value compareNarrowGroupMaskLanes(
+    VMICreateGroupMaskOp op, Value active, MaskType maskType, const DynamicGroupMaskPlan& plan,
+    int64_t part, int64_t firstLane, Value allMask, PatternRewriter& rewriter)
+{
+    Location loc = op.getLoc();
+    auto elementType = rewriter.getIntegerType(getMaskGranularityBits(maskType.getGranularity()));
+    auto indexType = VRegType::get(op.getContext(), plan.lanesPerPart, elementType);
+    int64_t groupSize = op.getGroupSizeAttr().getInt();
+    // For logical lane j * stride + offset, compute the number of active
+    // lanes in this part once, using ceil((active - offset) / stride).
+    int64_t stride = std::min(plan.factor, groupSize);
+    int64_t shift = llvm::Log2_64(stride);
+    int64_t partGroupSize = groupSize >> shift;
+    if (stride > 1) {
+        int64_t bias = stride - 1 - (part & (stride - 1));
+        active = rewriter.create<arith::AddIOp>(loc, active, createI32Constant(loc, bias, rewriter));
+        active = rewriter.create<arith::ShRUIOp>(loc, active, createI32Constant(loc, shift, rewriter));
+    }
+    int64_t groupMask = partGroupSize - 1;
+    Value base = rewriter.create<arith::ConstantIntOp>(loc, firstLane & groupMask, elementType);
+    Value indices = rewriter.create<VciOp>(loc, indexType, base, StringAttr{});
+    Value limit = rewriter.create<arith::ConstantIntOp>(loc, groupMask, elementType);
+    Value lowBits = rewriter.create<VdupOp>(loc, indexType, limit, allMask, StringAttr{});
+    Value positions = rewriter.create<VandOp>(loc, indexType, indices, lowBits, allMask);
+    // A clamped count of 128 cannot be compared as signed i8. Its last active
+    // index fits, including -1 for an empty group. Do the subtraction before truncation.
+    bool inclusive = !llvm::isIntN(elementType.getWidth(), partGroupSize);
+    if (inclusive) {
+        active = rewriter.create<arith::SubIOp>(loc, active, createI32Constant(loc, 1, rewriter));
+    }
+    Value count = rewriter.create<arith::TruncIOp>(loc, elementType, active);
+    auto comparison = rewriter.getStringAttr(inclusive ? "le" : "lt");
+    return rewriter.create<VcmpsOp>(loc, maskType, positions, count, allMask, comparison);
+}
+
+// Each b32 compare covers 64 lanes in the destination layout.
+static FailureOr<Value> compareAndPackGroupMaskLanes(
+    VMICreateGroupMaskOp op, Value active, const DynamicGroupMaskPlan &plan, int64_t part, int64_t firstLaneInPart,
+    PatternRewriter &rewriter)
+{
+    int64_t comparisons = plan.lanesPerPart / mlir::pto::kValue64;
+    SmallVector<Value, 4> predicates;
+    for (int64_t i = 0; i < comparisons; ++i) {
+        auto predicate = compareDynamicGroupMaskLanes(
+            op, active, plan.factor, plan.blockElems, part, firstLaneInPart + i * mlir::pto::kValue64, rewriter);
+        if (failed(predicate)) {
+            return failure();
+        }
+        predicates.push_back(*predicate);
+    }
+    for (StringRef width : {StringRef("b16"), StringRef("b8")}) {
+        bool fullyPacked = predicates.size() == 1;
+        if (fullyPacked) {
+            break;
+        }
+        auto packed = materializeNarrowingMaskGranularityPart(
+            op, MaskType::get(op.getContext(), width), predicates, 0, predicates.size(),
+            predicates.size() / 2, rewriter);
+        if (failed(packed)) {
+            return failure();
+        }
+        predicates.assign(packed->begin(), packed->end());
+    }
+    return predicates.front();
+}
+
+static FailureOr<Value> materializeDynamicGroupMaskChunk(
+    VMICreateGroupMaskOp op, VMIMaskType type, MaskType maskType, Value active, const DynamicGroupMaskPlan &plan,
+    int64_t part, int64_t chunk, PatternRewriter &rewriter)
+{
+    auto allMask = createAllTrueMask(op.getLoc(), maskType, rewriter);
+    if (failed(allMask)) {
+        return failure();
+    }
+    int64_t firstLaneInPart = chunk * plan.lanesPerPart;
+    if (plan.layout.isGroupSlots()) {
+        auto firstLane = mapPhysicalLaneToLogical(type, part, chunk, 0);
+        if (failed(firstLane)) {
+            return failure();
+        }
+        firstLaneInPart = *firstLane;
+    }
+    bool flatIndices = plan.layout.isContiguous() ||
+                       (plan.layout.isDeinterleaved() && llvm::isPowerOf2_64(plan.factor));
+    bool direct = flatIndices && !maskType.isB32() &&
+                  llvm::isIntN(getMaskGranularityBits(maskType.getGranularity()), op.getGroupSizeAttr().getInt() - 1);
+    FailureOr<Value> predicate = direct
+        ? compareNarrowGroupMaskLanes(op, active, maskType, plan, part, firstLaneInPart, *allMask, rewriter)
+        : compareAndPackGroupMaskLanes(op, active, plan, part, firstLaneInPart, rewriter);
+    if (failed(predicate)) {
+        return failure();
+    }
+    bool hasExpectedType = predicate->getType() == maskType;
+    if (!hasExpectedType) {
+        return rewriter.notifyMatchFailure(op, "group predicate has the wrong physical type");
+    }
+    return applyGroupMaskPadding(op, type, maskType, *predicate, part, chunk, plan.lanesPerPart, *allMask, rewriter);
+}
+
+static FailureOr<SmallVector<Value>> materializeDynamicGroupMaskForType(
+    VMICreateGroupMaskOp op, Value activeElemsPerGroup, VMIMaskType type,
+    TypeRange resultTypes, PatternRewriter &rewriter)
+{
+    std::string reason;
+    auto plan = buildDynamicGroupMaskPlan(op, type, resultTypes, &reason);
+    if (failed(plan)) {
+        return rewriter.notifyMatchFailure(op, reason);
+    }
+    Value active = clampDynamicActiveLanes(op.getLoc(), activeElemsPerGroup, op.getGroupSizeAttr().getInt(), rewriter);
+    SmallVector<Value> results;
+    for (int64_t part = 0; part < plan->factor; ++part) {
+        for (int64_t chunk = 0; results.size() < resultTypes.size(); ++chunk) {
+            // A part ends when even the first lane of the next chunk is padding.
+            auto padding = isPaddingLane(type, part, chunk, 0);
+            if (failed(padding)) {
+                return failure();
+            }
+            if (*padding) {
+                break;
+            }
+            auto maskType = dyn_cast<MaskType>(resultTypes[results.size()]);
+            if (!maskType) {
+                return rewriter.notifyMatchFailure(op, "expected a physical predicate result");
+            }
+            auto mask = materializeDynamicGroupMaskChunk(op, type, maskType, active, *plan, part, chunk, rewriter);
+            if (failed(mask)) {
+                return failure();
+            }
+            results.push_back(*mask);
+        }
+    }
+    bool resultCountMismatch = results.size() != resultTypes.size();
+    if (resultCountMismatch) {
+        return rewriter.notifyMatchFailure(op, "dynamic group mask physical result count mismatch");
+    }
+    return results;
+}
+
 static FailureOr<SmallVector<Value>> materializeAdjacentMaskGranularityPart(
     Operation* op, VMIMaskType sourceType, VMIMaskType resultType, ValueRange sourceParts, int sourceRank,
     int resultRank, MaskType resultMaskType, int64_t part, int64_t sourceOffset, PatternRewriter& rewriter)

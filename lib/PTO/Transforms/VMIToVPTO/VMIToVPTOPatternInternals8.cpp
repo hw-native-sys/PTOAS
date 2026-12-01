@@ -1112,6 +1112,20 @@ std::optional<WalkResult> verifySupportedVMIFloatOp(Operation* op, bool enableVm
 
 std::optional<WalkResult> verifySupportedVMIBasicMiscOp(Operation* op)
 {
+    if (auto mask = dyn_cast<VMICreateGroupMaskOp>(op)) {
+        if (mask.getActiveElemsPerGroup().getDefiningOp<arith::ConstantOp>()) {
+            return WalkResult::advance();
+        }
+        auto type = cast<VMIMaskType>(mask.getResult().getType());
+        VMILayoutAttr layout;
+        std::string reason;
+        if (failed(checkDynamicGroupMaskLayout(mask, type, &layout, &reason))) {
+            mask.emitOpError() << kVMIDiagUnsupportedPrefix << "runtime count for " << type.getGranularity()
+                               << " predicate: " << reason << "; use a constant count instead";
+            return WalkResult::interrupt();
+        }
+        return WalkResult::advance();
+    }
     if (auto constant = dyn_cast<VMIConstantOp>(op)) {
         auto denseAttr = dyn_cast<DenseElementsAttr>(constant.getValue());
         if (!denseAttr || !denseAttr.isSplat()) {

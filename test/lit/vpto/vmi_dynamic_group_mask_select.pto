@@ -1,0 +1,42 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas %s --pto-arch=a5 --pto-backend=vpto --emit-vpto-llvm-ir | FileCheck %s --implicit-check-not=llvm.hivm.ppack
+
+module attributes {pto.target_arch = "a5", pto.backend = "vpto"} {
+  func.func @select_b16(%src: !pto.ptr<ui16, ub>, %alt: !pto.ptr<ui16, ub>, %dst: !pto.ptr<ui16, ub>, %n: index) attributes {pto.aiv} {
+    %z = arith.constant 0 : index
+    pto.vecscope {
+      %x = pto.vmi.vload %src[%z] : !pto.ptr<ui16, ub>, index -> !pto.vmi.vreg<64xui16>
+      %y = pto.vmi.vload %alt[%z] : !pto.ptr<ui16, ub>, index -> !pto.vmi.vreg<64xui16>
+      %m = pto.vmi.create_group_mask %n {num_groups = 4, group_size = 16} : index -> !pto.vmi.mask<64xpred>
+      %r = pto.vmi.vsel %m, %x, %y : !pto.vmi.mask<64xpred>, !pto.vmi.vreg<64xui16>, !pto.vmi.vreg<64xui16> -> !pto.vmi.vreg<64xui16>
+      pto.vmi.vstore %r, %dst[%z] : !pto.vmi.vreg<64xui16>, !pto.ptr<ui16, ub>, index
+    }
+    return
+  }
+
+  func.func @select_b8(%src: !pto.ptr<ui8, ub>, %alt: !pto.ptr<ui8, ub>, %dst: !pto.ptr<ui8, ub>, %n: index) attributes {pto.aiv} {
+    %z = arith.constant 0 : index
+    pto.vecscope {
+      %x = pto.vmi.vload %src[%z] : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<64xui8>
+      %y = pto.vmi.vload %alt[%z] : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<64xui8>
+      %m = pto.vmi.create_group_mask %n {num_groups = 4, group_size = 16} : index -> !pto.vmi.mask<64xpred>
+      %r = pto.vmi.vsel %m, %x, %y : !pto.vmi.mask<64xpred>, !pto.vmi.vreg<64xui8>, !pto.vmi.vreg<64xui8> -> !pto.vmi.vreg<64xui8>
+      pto.vmi.vstore %r, %dst[%z] : !pto.vmi.vreg<64xui8>, !pto.ptr<ui8, ub>, index
+    }
+    return
+  }
+}
+
+// CHECK-LABEL: define void @select_b16(
+// CHECK: @llvm.hivm.vcmps.lt.s.z.v128i16
+// CHECK: @llvm.hivm.vsel
+// CHECK-LABEL: define void @select_b8(
+// CHECK: @llvm.hivm.vcmps.lt.s.z.v256i8
+// CHECK: @llvm.hivm.vsel

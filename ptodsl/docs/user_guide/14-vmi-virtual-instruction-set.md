@@ -1374,6 +1374,11 @@ group_mask = pto.vmi.create_mask(
 - When `group` is present, `size` must be divisible by `group`.
 - In grouped form, `group_size` is inferred as `size / group`.
 - In grouped form, `active_lanes` must be ≤ inferred `group_size`.
+- On A5, a runtime grouped count supports b8, b16, and b32 consumers for
+  contiguous, deinterleaved, and block-deinterleaved masks with unit lane
+  stride and a power-of-two group size. A b32 consumer also supports
+  group-slot masks with unit lane stride. For other group sizes, supply a
+  compile-time constant count.
 
 ---
 

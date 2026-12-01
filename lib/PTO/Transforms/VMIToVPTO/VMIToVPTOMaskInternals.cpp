@@ -734,39 +734,27 @@ struct DynamicGroupMaskBlockIndex {
 };
 
 static FailureOr<DynamicGroupMaskBlockIndex> buildDynamicGroupMaskBlockIndex(
-    VMICreateGroupMaskOp op, int64_t blockElems, int64_t chunk,
-    int64_t lanesPerPart, Value allMask, PatternRewriter &rewriter) {
-  Location loc = op.getLoc();
-  MLIRContext *ctx = rewriter.getContext();
-  Type i32 = rewriter.getI32Type();
-  auto indexVectorType = VRegType::get(ctx, lanesPerPart, i32);
-  Value chunkBase = createI32Constant(loc, chunk * lanesPerPart, rewriter);
-  Value indexInPart =
-      rewriter.create<VciOp>(loc, indexVectorType, chunkBase, StringAttr{})
-          .getResult();
-  Value partBlock = indexInPart;
-  Value inBlockLane = createI32Constant(loc, 0, rewriter);
-  std::optional<int64_t> blockShiftValue = getPowerOfTwoLog2(blockElems);
-  if (blockElems != 1) {
-    if (!blockShiftValue) {
-      return rewriter.notifyMatchFailure(
-          op, "dynamic create_group_mask block size must be a power of two");
+    VMICreateGroupMaskOp op, int64_t blockElems, int64_t firstLaneInPart, Value allMask, PatternRewriter& rewriter)
+{
+    Location loc = op.getLoc();
+    MLIRContext* ctx = rewriter.getContext();
+    Type i32 = rewriter.getI32Type();
+    auto indexVectorType = VRegType::get(ctx, mlir::pto::kValue64, i32);
+    Value chunkBase = createI32Constant(loc, firstLaneInPart, rewriter);
+    Value indexInPart = rewriter.create<VciOp>(loc, indexVectorType, chunkBase, StringAttr{}).getResult();
+    Value partBlock = indexInPart;
+    Value inBlockLane = createI32Constant(loc, 0, rewriter);
+    std::optional<int64_t> blockShiftValue = getPowerOfTwoLog2(blockElems);
+    if (blockElems != 1) {
+        if (!blockShiftValue) {
+            return rewriter.notifyMatchFailure(op, "dynamic create_group_mask block size must be a power of two");
+        }
+        Value blockShift = createI16Constant(loc, *blockShiftValue, rewriter);
+        partBlock = rewriter.create<VshrsOp>(loc, indexVectorType, indexInPart, blockShift, allMask).getResult();
+        Value blockBase = rewriter.create<VshlsOp>(loc, indexVectorType, partBlock, blockShift, allMask).getResult();
+        inBlockLane = rewriter.create<VsubOp>(loc, indexVectorType, indexInPart, blockBase, allMask).getResult();
     }
-    Value blockShift = createI16Constant(loc, *blockShiftValue, rewriter);
-    partBlock = rewriter
-                    .create<VshrsOp>(loc, indexVectorType, indexInPart,
-                                     blockShift, allMask)
-                    .getResult();
-    Value blockBase = rewriter
-                          .create<VshlsOp>(loc, indexVectorType, partBlock,
-                                           blockShift, allMask)
-                          .getResult();
-    inBlockLane = rewriter
-                      .create<VsubOp>(loc, indexVectorType, indexInPart,
-                                      blockBase, allMask)
-                      .getResult();
-  }
-  return DynamicGroupMaskBlockIndex{partBlock, inBlockLane, blockShiftValue};
+    return DynamicGroupMaskBlockIndex{partBlock, inBlockLane, blockShiftValue};
 }
 
 static Value buildDynamicGroupMaskLogicalLane(
@@ -805,58 +793,39 @@ static Value buildDynamicGroupMaskLogicalLane(
 }
 
 static FailureOr<Value> buildDynamicGroupMaskLaneIndex(
-    VMICreateGroupMaskOp op, int64_t factor, int64_t blockElems, int64_t part,
-    int64_t chunk, int64_t lanesPerPart, Value allMask,
-    PatternRewriter &rewriter) {
-  FailureOr<DynamicGroupMaskBlockIndex> blockIndex =
-      buildDynamicGroupMaskBlockIndex(op, blockElems, chunk, lanesPerPart,
-                                      allMask, rewriter);
-  if (failed(blockIndex)) {
-    return failure();
-  }
-  return buildDynamicGroupMaskLogicalLane(op, factor, blockElems, part,
-                                          *blockIndex, allMask, rewriter);
+    VMICreateGroupMaskOp op, int64_t factor, int64_t blockElems, int64_t part, int64_t firstLaneInPart, Value allMask,
+    PatternRewriter& rewriter)
+{
+    FailureOr<DynamicGroupMaskBlockIndex> blockIndex =
+        buildDynamicGroupMaskBlockIndex(op, blockElems, firstLaneInPart, allMask, rewriter);
+    if (failed(blockIndex)) {
+        return failure();
+    }
+    return buildDynamicGroupMaskLogicalLane(op, factor, blockElems, part, *blockIndex, allMask, rewriter);
 }
 
-FailureOr<Value> materializeDynamicGroupMaskChunk(
-    VMICreateGroupMaskOp op, VMIMaskType resultVMIType, Type resultType,
-    Value activeI32, int64_t factor, int64_t blockElems, int64_t part,
-    int64_t chunk, int64_t lanesPerPart, PatternRewriter &rewriter) {
-  auto fail = [&op, &rewriter](const Twine &message) -> FailureOr<Value> {
-    (void)rewriter.notifyMatchFailure(op, message);
-    return failure();
-  };
-  auto maskType = dyn_cast<MaskType>(resultType);
-  if (!maskType || !maskType.isB32()) {
-    return fail("dynamic create_group_mask result must be b32 mask");
-  }
-  Location loc = op.getLoc();
-  FailureOr<Value> allMask = createAllTrueMask(loc, maskType, rewriter);
-  if (failed(allMask)) {
-    return fail("failed to create dynamic create_group_mask all mask");
-  }
-  FailureOr<Value> logicalLane = buildDynamicGroupMaskLaneIndex(
-      op, factor, blockElems, part, chunk, lanesPerPart, *allMask, rewriter);
-  if (failed(logicalLane)) {
-    return fail("failed to compute dynamic create_group_mask lane index");
-  }
-  FailureOr<Value> laneInGroup = createPowerOfTwoRemainder(
-      loc, *logicalLane, op.getGroupSizeAttr().getInt(), *allMask, rewriter);
-  if (failed(laneInGroup)) {
-    return fail("failed to compute dynamic create_group_mask lane index");
-  }
-  Value predicate =
-      rewriter
-          .create<VcmpsOp>(loc, maskType, *laneInGroup, activeI32, *allMask,
-                           rewriter.getStringAttr("lt"))
-          .getResult();
-  FailureOr<Value> paddedPredicate = applyGroupMaskPadding(
-      op, resultVMIType, maskType, predicate, part, chunk, lanesPerPart,
-      *allMask, rewriter);
-  if (failed(paddedPredicate)) {
-    return failure();
-  }
-  return *paddedPredicate;
+static FailureOr<Value> compareDynamicGroupMaskLanes(
+    VMICreateGroupMaskOp op, Value activeI32, int64_t factor, int64_t blockElems, int64_t part, int64_t firstLaneInPart,
+    PatternRewriter& rewriter)
+{
+    auto maskType = MaskType::get(op.getContext(), "b32");
+    Location loc = op.getLoc();
+    FailureOr<Value> allMask = createAllTrueMask(loc, maskType, rewriter);
+    if (failed(allMask)) {
+        return rewriter.notifyMatchFailure(op, "failed to create dynamic create_group_mask all mask");
+    }
+    FailureOr<Value> logicalLane =
+        buildDynamicGroupMaskLaneIndex(op, factor, blockElems, part, firstLaneInPart, *allMask, rewriter);
+    if (failed(logicalLane)) {
+        return rewriter.notifyMatchFailure(op, "failed to compute dynamic create_group_mask lane index");
+    }
+    FailureOr<Value> laneInGroup =
+        createPowerOfTwoRemainder(loc, *logicalLane, op.getGroupSizeAttr().getInt(), *allMask, rewriter);
+    if (failed(laneInGroup)) {
+        return rewriter.notifyMatchFailure(op, "failed to compute dynamic create_group_mask lane index");
+    }
+    return rewriter.create<VcmpsOp>(loc, maskType, *laneInGroup, activeI32, *allMask, rewriter.getStringAttr("lt"))
+        .getResult();
 }
 
 struct DynamicGroupMaskPlan {
@@ -864,152 +833,94 @@ struct DynamicGroupMaskPlan {
   int64_t factor;
   int64_t blockElems;
   int64_t lanesPerPart;
-  int64_t arity;
 };
 
 static LogicalResult checkDynamicGroupMaskLayout(
-    VMICreateGroupMaskOp op, VMIMaskType resultVMIType,
-    VMILayoutAttr *layout, std::string *reason) {
-  auto fail = [&reason](const Twine &message) -> LogicalResult {
-    if (reason) {
-      *reason = message.str();
+    VMICreateGroupMaskOp op, VMIMaskType resultVMIType, VMILayoutAttr* layout, std::string* reason)
+{
+    auto fail = [&reason](const Twine& message) -> LogicalResult {
+        if (reason) {
+            *reason = message.str();
+        }
+        return failure();
+    };
+    *layout = resultVMIType.getLayoutAttr();
+    if (!*layout) {
+        return fail("dynamic create_group_mask requires assigned layout");
     }
-    return failure();
-  };
-  *layout = resultVMIType.getLayoutAttr();
-  if (!*layout) {
-    return fail("dynamic create_group_mask requires assigned layout");
-  }
-  bool unsupportedLaneStride = layout->getLaneStride() != 1;
-  if (unsupportedLaneStride) {
-    return fail("dynamic create_group_mask requires lane_stride=1 layout");
-  }
-  bool unsupportedMaskGranularity = resultVMIType.getGranularity() != "b32";
-  if (unsupportedMaskGranularity) {
-    return fail("dynamic create_group_mask currently requires b32 granularity");
-  }
-  int64_t numGroups = op.getNumGroupsAttr().getInt();
-  int64_t groupSize = op.getGroupSizeAttr().getInt();
-  bool invalidLogicalShape =
-      numGroups <= 0 || groupSize <= 0 ||
-      resultVMIType.getElementCount() != numGroups * groupSize;
-  if (invalidLogicalShape) {
-    return fail("dynamic create_group_mask requires result lane count to match "
-                "num_groups * group_size");
-  }
-  if (!getPowerOfTwoLog2(groupSize)) {
-    return fail("dynamic create_group_mask currently requires power-of-two group_size");
-  }
-  return success();
+    bool unsupportedLaneStride = layout->getLaneStride() != 1;
+    if (unsupportedLaneStride) {
+        return fail("dynamic create_group_mask requires lane_stride=1 layout");
+    }
+    bool narrowGroupSlots = resultVMIType.getGranularity() != "b32" && !layout->isDense();
+    if (narrowGroupSlots) {
+        return fail("narrow dynamic group masks require a dense layout");
+    }
+    int64_t numGroups = op.getNumGroupsAttr().getInt();
+    int64_t groupSize = op.getGroupSizeAttr().getInt();
+    bool invalidLogicalShape =
+        numGroups <= 0 || groupSize <= 0 || resultVMIType.getElementCount() != numGroups * groupSize;
+    if (invalidLogicalShape) {
+        return fail("dynamic create_group_mask requires result lane count to match "
+                    "num_groups * group_size");
+    }
+    if (!getPowerOfTwoLog2(groupSize)) {
+        return fail("dynamic create_group_mask currently requires power-of-two group_size");
+    }
+    return success();
 }
 
-static FailureOr<std::pair<int64_t, int64_t>>
-getDynamicGroupMaskPhysicalShape(VMIMaskType resultVMIType,
-                                 TypeRange resultTypes,
-                                 std::string *reason) {
-  auto fail = [&reason](const Twine &message)
-      -> FailureOr<std::pair<int64_t, int64_t>> {
-    if (reason) {
-      *reason = message.str();
+static FailureOr<int64_t> getDynamicGroupMaskLanesPerPart(
+    VMIMaskType resultVMIType, TypeRange resultTypes, std::string* reason)
+{
+    auto fail = [&reason](const Twine& message) -> FailureOr<int64_t> {
+        if (reason) {
+            *reason = message.str();
+        }
+        return failure();
+    };
+    FailureOr<StringRef> physicalGranularity = getVMIMaskPhysicalGranularity(resultVMIType);
+    FailureOr<int64_t> lanesPerPart =
+        failed(physicalGranularity) ? FailureOr<int64_t>(failure()) : getMaskLanesPerPart(*physicalGranularity);
+    FailureOr<int64_t> arity = getVMIPhysicalArity(resultVMIType);
+    bool missingPhysicalShape = failed(lanesPerPart) || failed(arity) || *arity < 1;
+    if (missingPhysicalShape) {
+        return fail("dynamic create_group_mask requires computable physical mask chunks");
     }
-    return failure();
-  };
-  FailureOr<StringRef> physicalGranularity =
-      getVMIMaskPhysicalGranularity(resultVMIType);
-  FailureOr<int64_t> lanesPerPart =
-      failed(physicalGranularity)
-          ? FailureOr<int64_t>(failure())
-          : getMaskLanesPerPart(*physicalGranularity);
-  FailureOr<int64_t> arity = getVMIPhysicalArity(resultVMIType);
-  bool missingPhysicalShape = failed(lanesPerPart) || failed(arity) || *arity < 1;
-  if (missingPhysicalShape) {
-    return fail("dynamic create_group_mask requires computable physical mask chunks");
-  }
-  bool resultArityMismatch = static_cast<int64_t>(resultTypes.size()) != *arity;
-  if (resultArityMismatch) {
-    return fail("dynamic create_group_mask physical result count mismatch");
-  }
-  return std::make_pair(*lanesPerPart, *arity);
+    bool resultArityMismatch = static_cast<int64_t>(resultTypes.size()) != *arity;
+    if (resultArityMismatch) {
+        return fail("dynamic create_group_mask physical result count mismatch");
+    }
+    return *lanesPerPart;
 }
 
 static FailureOr<DynamicGroupMaskPlan> buildDynamicGroupMaskPlan(
-    VMICreateGroupMaskOp op, VMIMaskType resultVMIType, TypeRange resultTypes,
-    std::string *reason) {
-  auto fail = [&reason](const Twine &message)
-      -> FailureOr<DynamicGroupMaskPlan> {
-    if (reason) {
-      *reason = message.str();
-    }
-    return failure();
-  };
-  VMILayoutAttr layout;
-  if (failed(checkDynamicGroupMaskLayout(op, resultVMIType, &layout, reason))) {
-    return failure();
-  }
-  FailureOr<std::pair<int64_t, int64_t>> physicalShape =
-      getDynamicGroupMaskPhysicalShape(resultVMIType, resultTypes, reason);
-  if (failed(physicalShape)) {
-    return failure();
-  }
-  int64_t lanesPerPart = physicalShape->first;
-  int64_t arity = physicalShape->second;
-  int64_t factor = layout.isDenseSplit() ? layout.getFactor() : 1;
-  FailureOr<int64_t> blockElems = getVMILayoutBlockElems(resultVMIType);
-  bool invalidResultCount =
-      factor <= 0 || failed(blockElems) || *blockElems <= 0 ||
-      static_cast<int64_t>(resultTypes.size()) % factor != 0;
-  if (invalidResultCount) {
-    return fail("dynamic create_group_mask physical result count does not match layout factor");
-  }
-  if (!getPowerOfTwoLog2(*blockElems)) {
-    return fail("dynamic create_group_mask requires a power-of-two physical block element count");
-  }
-  return DynamicGroupMaskPlan{layout, factor, *blockElems, lanesPerPart, arity};
-}
-
-static FailureOr<SmallVector<Value>> materializeDynamicGroupMaskChunks(
-    VMICreateGroupMaskOp op, Value activeI32, VMIMaskType resultVMIType,
-    TypeRange resultTypes, int64_t factor, int64_t blockElems,
-    int64_t lanesPerPart, PatternRewriter &rewriter) {
-  if (factor <= 0) {
-    return rewriter.notifyMatchFailure(
-        op, "dynamic group mask requires positive layout factor");
-  }
-  int64_t safeFactor = factor;
-  SmallVector<Value> results;
-  results.reserve(resultTypes.size());
-  int64_t chunksPerPart = resultTypes.size() / safeFactor;
-  for (int64_t part = 0; part < factor; ++part) {
-    for (int64_t chunk = 0; chunk < chunksPerPart; ++chunk) {
-      FailureOr<Value> predicate = materializeDynamicGroupMaskChunk(
-          op, resultVMIType, resultTypes[part * chunksPerPart + chunk],
-          activeI32, factor, blockElems, part, chunk, lanesPerPart, rewriter);
-      if (failed(predicate)) {
+    VMICreateGroupMaskOp op, VMIMaskType resultVMIType, TypeRange resultTypes, std::string* reason)
+{
+    auto fail = [&reason](const Twine& message) -> FailureOr<DynamicGroupMaskPlan> {
+        if (reason) {
+            *reason = message.str();
+        }
         return failure();
-      }
-      results.push_back(*predicate);
+    };
+    VMILayoutAttr layout;
+    if (failed(checkDynamicGroupMaskLayout(op, resultVMIType, &layout, reason))) {
+        return failure();
     }
-  }
-  return results;
-}
-
-FailureOr<SmallVector<Value>> materializeDynamicGroupMaskForType(
-    VMICreateGroupMaskOp op, Value activeElemsPerGroup,
-    VMIMaskType resultVMIType, TypeRange resultTypes,
-    PatternRewriter &rewriter) {
-  Location loc = op.getLoc();
-  FailureOr<DynamicGroupMaskPlan> plan =
-      buildDynamicGroupMaskPlan(op, resultVMIType, resultTypes, nullptr);
-  if (failed(plan)) {
-    return failure();
-  }
-  Value activeI32 =
-      clampDynamicActiveLanes(loc, activeElemsPerGroup,
-                              op.getGroupSizeAttr().getInt(), rewriter);
-
-  return materializeDynamicGroupMaskChunks(
-      op, activeI32, resultVMIType, resultTypes, plan->factor,
-      plan->blockElems, plan->lanesPerPart, rewriter);
+    FailureOr<int64_t> lanesPerPart = getDynamicGroupMaskLanesPerPart(resultVMIType, resultTypes, reason);
+    if (failed(lanesPerPart)) {
+        return failure();
+    }
+    int64_t factor = layout.isDenseSplit() ? layout.getFactor() : 1;
+    FailureOr<int64_t> blockElems = getVMILayoutBlockElems(resultVMIType);
+    bool invalidResultCount = factor <= 0 || failed(blockElems) || *blockElems <= 0;
+    if (invalidResultCount) {
+        return fail("dynamic create_group_mask physical result count does not match layout factor");
+    }
+    if (!getPowerOfTwoLog2(*blockElems)) {
+        return fail("dynamic create_group_mask requires a power-of-two physical block element count");
+    }
+    return DynamicGroupMaskPlan{layout, factor, *blockElems, *lanesPerPart};
 }
 
 std::optional<int64_t> getPrefixActiveLaneCount(ArrayRef<int8_t> activeLanes) {

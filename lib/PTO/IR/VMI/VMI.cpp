@@ -10,6 +10,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "VMIInternal.h"
+#include <cstdlib>
 
 using namespace mlir;
 using namespace mlir::pto;
@@ -119,6 +120,53 @@ FailureOr<int64_t> mlir::pto::getVMILayoutBlockElems(Type type) {
   return *lanesPerPart / kVCGBlocksPerPart;
 }
 
+namespace {
+
+// Each slot packet starts on a register boundary. Its last register can have
+// padding even when another packet follows.
+struct GroupSlotPacket {
+    int64_t slots;
+    int64_t lanesPerChunk;
+
+    int64_t chunksFor(int64_t count) const
+    {
+        return llvm::divideCeil(count, lanesPerChunk);
+    }
+
+    int64_t arity(int64_t count) const
+    {
+        return (count / slots) * chunksFor(slots) + chunksFor(count % slots);
+    }
+
+    VMIPhysicalLane physicalLane(int64_t logicalLane) const
+    {
+        int64_t inPacket = logicalLane % slots;
+        int64_t chunk = (logicalLane / slots) * chunksFor(slots) + inPacket / lanesPerChunk;
+        return {0, chunk, inPacket % lanesPerChunk};
+    }
+
+    std::optional<int64_t> logicalLane(int64_t count, int64_t chunk, int64_t lane) const
+    {
+        if (chunk >= arity(count)) {
+            return std::nullopt;
+        }
+        int64_t chunksPerPacket = chunksFor(slots);
+        if (chunksPerPacket <= 0) {
+            return std::nullopt;
+        }
+        const auto packetPosition = std::div(chunk, chunksPerPacket);
+        int64_t packetBase = packetPosition.quot * slots;
+        int64_t chunkOffset = packetPosition.rem * lanesPerChunk;
+        int64_t packetSize = std::min(slots, count - packetBase);
+        if (lane >= packetSize - chunkOffset) {
+            return std::nullopt;
+        }
+        return packetBase + chunkOffset + lane;
+    }
+};
+
+} // namespace
+
 FailureOr<int64_t> mlir::pto::getVMIPhysicalArity(Type type) {
   FailureOr<int64_t> elementCount = getVMIElementCount(type);
   FailureOr<int64_t> lanesPerPart = getPhysicalLanesPerPart(type);
@@ -128,8 +176,8 @@ FailureOr<int64_t> mlir::pto::getVMIPhysicalArity(Type type) {
   }
 
   if ((*layout).isGroupSlots() && (*layout).getSlots() > 0) {
-    return divideCeilNonNegative((*layout).getNumGroups(),
-                                 (*layout).getSlots());
+    GroupSlotPacket packet{(*layout).getSlots(), *lanesPerPart};
+    return packet.arity((*layout).getNumGroups());
   }
 
   int64_t factor = (*layout).isDenseSplit() ? (*layout).getFactor() : 1;
@@ -190,12 +238,8 @@ mlir::pto::mapLogicalLaneToPhysical(Type type, int64_t logicalLane) {
   FailureOr<VMILayoutAttr> layout = getAssignedVMILayout(type);
   if (succeeded(layout) && (*layout).isGroupSlots() &&
       (*layout).getSlots() > 0) {
-    int64_t slots = (*layout).getSlots();
-    int64_t lane = logicalLane % slots;
-    if (lane >= lanesPerPart) {
-      return failure();
-    }
-    return VMIPhysicalLane{/*part=*/0, logicalLane / slots, lane};
+    GroupSlotPacket packet{(*layout).getSlots(), lanesPerPart};
+    return packet.physicalLane(logicalLane);
   }
 
   int64_t part = 0;
@@ -226,15 +270,12 @@ FailureOr<int64_t> mlir::pto::mapPhysicalLaneToLogical(Type type, int64_t part,
   FailureOr<VMILayoutAttr> layout = getAssignedVMILayout(type);
   if (succeeded(layout) && (*layout).isGroupSlots() &&
       (*layout).getSlots() > 0) {
-    int64_t slots = (*layout).getSlots();
-    if (part != 0 || lane >= slots) {
+    GroupSlotPacket packet{(*layout).getSlots(), lanesPerPart};
+    auto logical = packet.logicalLane(elementCount, chunk, lane);
+    if (!logical) {
       return failure();
     }
-    int64_t logicalLane = chunk * slots + lane;
-    if (logicalLane >= elementCount) {
-      return failure();
-    }
-    return logicalLane;
+    return *logical;
   }
 
   int64_t physicalIndexInPart = chunk * lanesPerPart + lane;
@@ -269,14 +310,8 @@ FailureOr<bool> mlir::pto::isPaddingLane(Type type, int64_t part, int64_t chunk,
   FailureOr<VMILayoutAttr> layout = getAssignedVMILayout(type);
   if (succeeded(layout) && (*layout).isGroupSlots() &&
       (*layout).getSlots() > 0) {
-    int64_t slots = (*layout).getSlots();
-    if (part != 0) {
-      return true;
-    }
-    if (lane >= slots) {
-      return true;
-    }
-    return chunk * slots + lane >= *elementCount;
+    GroupSlotPacket packet{(*layout).getSlots(), *lanesPerPart};
+    return !packet.logicalLane(*elementCount, chunk, lane).has_value();
   }
 
   int64_t lanesInPart =
