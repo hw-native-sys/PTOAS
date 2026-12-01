@@ -26,4 +26,4 @@ module {
   }
 }
 
-// CHECK: 'pto.vmi.vcvt' op signed int-narrow to a signed destination does not support saturate="SAT"
+// CHECK: 'pto.vmi.vcvt' op integer narrowing to a signed 8-bit destination from a wider integer source only supports saturate="NOSAT"

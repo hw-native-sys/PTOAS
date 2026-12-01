@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-to-vpto | FileCheck %s --implicit-check-not=pto.vmi.
+
+// VL 8 uses group slots. NOSAT forwards the low byte of each source lane, so
+// the source must be zeroed under the authored mask before the bitcast.
+module {
+  func.func @masked_ui16_to_ui8_vl8(
+      %src: !pto.vmi.vreg<8xui16, #pto.vmi.layout<num_groups = 8, slots = 1>>,
+      %mask: !pto.vmi.mask<8xb16, #pto.vmi.layout<num_groups = 8, slots = 1>>)
+      -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 1>> {
+    %result = pto.vmi.vcvt %src, %mask {saturate = "NOSAT"}
+        : !pto.vmi.vreg<8xui16, #pto.vmi.layout<num_groups = 8, slots = 1>>,
+          !pto.vmi.mask<8xb16, #pto.vmi.layout<num_groups = 8, slots = 1>>
+        -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 1>>
+    return %result : !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 1>>
+  }
+
+  func.func @masked_si32_to_si16_dense(
+      %src: !pto.vmi.vreg<128xsi32, #pto.vmi.layout<contiguous>>,
+      %mask: !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<128xsi16, #pto.vmi.layout<contiguous, lane_stride = 2>> {
+    %result = pto.vmi.vcvt %src, %mask {saturate = "NOSAT"}
+        : !pto.vmi.vreg<128xsi32, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<128xsi16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+    return %result : !pto.vmi.vreg<128xsi16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+  }
+
+  func.func @masked_trunci_group_slot_nosat(
+      %src: !pto.vmi.vreg<8xui16, #pto.vmi.layout<num_groups = 8, slots = 1>>,
+      %mask: !pto.vmi.mask<8xb16, #pto.vmi.layout<num_groups = 8, slots = 1>>)
+      -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 1>> {
+    %result = pto.vmi.trunci %src, %mask {saturate = "NOSAT"}
+        : !pto.vmi.vreg<8xui16, #pto.vmi.layout<num_groups = 8, slots = 1>>,
+          !pto.vmi.mask<8xb16, #pto.vmi.layout<num_groups = 8, slots = 1>>
+        -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 1>>
+    return %result : !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 1>>
+  }
+
+  func.func @masked_trunci_dense_nosat(
+      %src: !pto.vmi.vreg<128xsi32, #pto.vmi.layout<contiguous>>,
+      %mask: !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<128xsi16, #pto.vmi.layout<contiguous, lane_stride = 2>> {
+    %result = pto.vmi.trunci %src, %mask {saturate = "NOSAT"}
+        : !pto.vmi.vreg<128xsi32, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<128xsi16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+    return %result : !pto.vmi.vreg<128xsi16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+  }
+}
+
+// CHECK-LABEL: func.func @masked_ui16_to_ui8_vl8(
+// CHECK-SAME: %[[SRC0:[^:]+]]: !pto.vreg<128xui16>
+// CHECK-SAME: %[[MASK0:[^:]+]]: !pto.mask<b16>
+// CHECK: %[[ZERO0:.*]] = pto.vdup {{.*}} -> !pto.vreg<128xui16>
+// CHECK: %[[SELECT0:.*]] = pto.vsel %[[SRC0]], %[[ZERO0]], %[[MASK0]]
+// CHECK: pto.vbitcast %[[SELECT0]] : !pto.vreg<128xui16> -> !pto.vreg<256xui8>
+// CHECK-LABEL: func.func @masked_si32_to_si16_dense(
+// CHECK-SAME: %[[SRC1:[^:]+]]: !pto.vreg<64xsi32>
+// CHECK-SAME: %[[MASK1:[^:]+]]: !pto.mask<b32>
+// CHECK: %[[ZERO1:.*]] = pto.vdup {{.*}} -> !pto.vreg<64xsi32>
+// CHECK: %[[SELECT1:.*]] = pto.vsel %[[SRC1]], %[[ZERO1]], %[[MASK1]]
+// CHECK: pto.vbitcast %[[SELECT1]] : !pto.vreg<64xsi32> -> !pto.vreg<128xsi16>
+// CHECK-LABEL: func.func @masked_trunci_group_slot_nosat(
+// CHECK: pto.vsel
+// CHECK-LABEL: func.func @masked_trunci_dense_nosat(
+// CHECK: pto.vsel
