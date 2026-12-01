@@ -1,0 +1,204 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a5 --pto-level=level2 %s | FileCheck %s
+
+// A vec E8M0 scale tile is a byte payload: a pto.treshape over it only
+// aliases the bytes. The view may stay on one side of the boxed/non-boxed
+// boundary or cross it. tload/tstore do not take E8M0 tiles, so GM traffic
+// uses uint8 and pto.bitcast swaps the payload around the views.
+!V = !pto.tensor_view<?x?xui8>
+!E_128X32 = !pto.tile_buf<loc=vec, dtype=!pto.f8E8M0, rows=128, cols=32, v_row=128, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+!E_1X4096 = !pto.tile_buf<loc=vec, dtype=!pto.f8E8M0, rows=1, cols=4096, v_row=1, v_col=4096, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+!U_128X32 = !pto.tile_buf<loc=vec, dtype=ui8, rows=128, cols=32, v_row=128, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+!U_1X4096 = !pto.tile_buf<loc=vec, dtype=ui8, rows=1, cols=4096, v_row=1, v_col=4096, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+!P_128X32 = !pto.partition_tensor_view<128x32xui8>
+!P_1X4096 = !pto.partition_tensor_view<1x4096xui8>
+!E_1X256 = !pto.tile_buf<loc=vec, dtype=!pto.f8E8M0, rows=1, cols=256, v_row=1, v_col=256, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+!E_128X2 = !pto.tile_buf<loc=vec, dtype=!pto.f8E8M0, rows=128, cols=2, v_row=128, v_col=2, blayout=row_major, slayout=row_major, fractal=32, pad=0>
+!E_2X128 = !pto.tile_buf<loc=vec, dtype=!pto.f8E8M0, rows=2, cols=128, v_row=2, v_col=128, blayout=col_major, slayout=col_major, fractal=32, pad=0>
+!U_1X256 = !pto.tile_buf<loc=vec, dtype=ui8, rows=1, cols=256, v_row=1, v_col=256, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+!P_1X256 = !pto.partition_tensor_view<1x256xui8>
+!E_1X32 = !pto.tile_buf<loc=vec, dtype=!pto.f8E8M0, rows=1, cols=32, v_row=1, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+!E_16X2 = !pto.tile_buf<loc=vec, dtype=!pto.f8E8M0, rows=16, cols=2, v_row=16, v_col=2, blayout=row_major, slayout=row_major, fractal=32, pad=0>
+!E_1X64 = !pto.tile_buf<loc=vec, dtype=!pto.f8E8M0, rows=1, cols=64, v_row=1, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+!E_2X32 = !pto.tile_buf<loc=vec, dtype=!pto.f8E8M0, rows=2, cols=32, v_row=2, v_col=32, blayout=col_major, slayout=col_major, fractal=32, pad=0>
+!E_1X512 = !pto.tile_buf<loc=vec, dtype=!pto.f8E8M0, rows=1, cols=512, v_row=1, v_col=512, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+!E_64X8 = !pto.tile_buf<loc=vec, dtype=!pto.f8E8M0, rows=64, cols=8, v_row=64, v_col=8, blayout=row_major, slayout=row_major, fractal=32, pad=0>
+!U_1X32 = !pto.tile_buf<loc=vec, dtype=ui8, rows=1, cols=32, v_row=1, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+!U_1X64 = !pto.tile_buf<loc=vec, dtype=ui8, rows=1, cols=64, v_row=1, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+!U_1X512 = !pto.tile_buf<loc=vec, dtype=ui8, rows=1, cols=512, v_row=1, v_col=512, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+!P_1X32 = !pto.partition_tensor_view<1x32xui8>
+!P_1X64 = !pto.partition_tensor_view<1x64xui8>
+!P_1X512 = !pto.partition_tensor_view<1x512xui8>
+module {
+  // none_box -> none_box: [128, 32] -> [1, 4096].
+  func.func @flat_none_box(%in: !pto.ptr<ui8>, %out: !pto.ptr<ui8>) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c32 = arith.constant 32 : index
+    %c128 = arith.constant 128 : index
+    %c4096 = arith.constant 4096 : index
+    %inv = pto.make_tensor_view %in, shape = [%c128, %c32], strides = [%c32, %c1] : !V
+    %inp = pto.partition_view %inv, offsets = [%c0, %c0], sizes = [%c128, %c32] : !V -> !P_128X32
+    %outv = pto.make_tensor_view %out, shape = [%c1, %c4096], strides = [%c4096, %c1] : !V
+    %outp = pto.partition_view %outv, offsets = [%c0, %c0], sizes = [%c1, %c4096] : !V -> !P_1X4096
+    %src_u = pto.alloc_tile : !U_128X32
+    pto.tload ins(%inp : !P_128X32) outs(%src_u : !U_128X32)
+    %src = pto.bitcast %src_u : !U_128X32 -> !E_128X32
+    %flat = pto.treshape %src : !E_128X32 -> !E_1X4096
+    %flat_u = pto.bitcast %flat : !E_1X4096 -> !U_1X4096
+    pto.tstore ins(%flat_u : !U_1X4096) outs(%outp : !P_1X4096)
+    return
+  }
+
+  // none_box -> none_box, the other way round: [1, 4096] -> [128, 32].
+  func.func @flat_none_box_reverse(%in: !pto.ptr<ui8>, %out: !pto.ptr<ui8>) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c32 = arith.constant 32 : index
+    %c128 = arith.constant 128 : index
+    %c4096 = arith.constant 4096 : index
+    %inv = pto.make_tensor_view %in, shape = [%c1, %c4096], strides = [%c4096, %c1] : !V
+    %inp = pto.partition_view %inv, offsets = [%c0, %c0], sizes = [%c1, %c4096] : !V -> !P_1X4096
+    %outv = pto.make_tensor_view %out, shape = [%c128, %c32], strides = [%c32, %c1] : !V
+    %outp = pto.partition_view %outv, offsets = [%c0, %c0], sizes = [%c128, %c32] : !V -> !P_128X32
+    %flat_u = pto.alloc_tile : !U_1X4096
+    pto.tload ins(%inp : !P_1X4096) outs(%flat_u : !U_1X4096)
+    %flat = pto.bitcast %flat_u : !U_1X4096 -> !E_1X4096
+    %src = pto.treshape %flat : !E_1X4096 -> !E_128X32
+    %src_u = pto.bitcast %src : !E_128X32 -> !U_128X32
+    pto.tstore ins(%src_u : !U_128X32) outs(%outp : !P_128X32)
+    return
+  }
+
+  // boxed -> boxed between two crossings: [1, 256] -> [128, 2] -> [2, 128] -> [1, 256].
+  func.func @boxed_to_boxed(%in: !pto.ptr<ui8>, %out: !pto.ptr<ui8>) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c256 = arith.constant 256 : index
+    %inv = pto.make_tensor_view %in, shape = [%c1, %c256], strides = [%c256, %c1] : !V
+    %inp = pto.partition_view %inv, offsets = [%c0, %c0], sizes = [%c1, %c256] : !V -> !P_1X256
+    %outv = pto.make_tensor_view %out, shape = [%c1, %c256], strides = [%c256, %c1] : !V
+    %outp = pto.partition_view %outv, offsets = [%c0, %c0], sizes = [%c1, %c256] : !V -> !P_1X256
+    %flat_u = pto.alloc_tile : !U_1X256
+    pto.tload ins(%inp : !P_1X256) outs(%flat_u : !U_1X256)
+    %flat = pto.bitcast %flat_u : !U_1X256 -> !E_1X256
+    %rr = pto.treshape %flat : !E_1X256 -> !E_128X2
+    %cc = pto.treshape %rr : !E_128X2 -> !E_2X128
+    %back = pto.treshape %cc : !E_2X128 -> !E_1X256
+    %back_u = pto.bitcast %back : !E_1X256 -> !U_1X256
+    pto.tstore ins(%back_u : !U_1X256) outs(%outp : !P_1X256)
+    return
+  }
+
+  // none_box <-> boxed roundtrips for the packed scale shapes.
+  func.func @packed_views_across_boundary(%in0: !pto.ptr<ui8>, %out0: !pto.ptr<ui8>, %in1: !pto.ptr<ui8>, %out1: !pto.ptr<ui8>, %in2: !pto.ptr<ui8>, %out2: !pto.ptr<ui8>) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c32 = arith.constant 32 : index
+    %c64 = arith.constant 64 : index
+    %c512 = arith.constant 512 : index
+
+    // [16, 2] row/row, fractal 32 <-> [1, 32] none_box.
+    %inv0 = pto.make_tensor_view %in0, shape = [%c1, %c32], strides = [%c32, %c1] : !V
+    %inp0 = pto.partition_view %inv0, offsets = [%c0, %c0], sizes = [%c1, %c32] : !V -> !P_1X32
+    %outv0 = pto.make_tensor_view %out0, shape = [%c1, %c32], strides = [%c32, %c1] : !V
+    %outp0 = pto.partition_view %outv0, offsets = [%c0, %c0], sizes = [%c1, %c32] : !V -> !P_1X32
+    %f32_u = pto.alloc_tile : !U_1X32
+    pto.tload ins(%inp0 : !P_1X32) outs(%f32_u : !U_1X32)
+    %f32 = pto.bitcast %f32_u : !U_1X32 -> !E_1X32
+    %b16x2 = pto.treshape %f32 : !E_1X32 -> !E_16X2
+    %f32_back = pto.treshape %b16x2 : !E_16X2 -> !E_1X32
+    %f32_back_u = pto.bitcast %f32_back : !E_1X32 -> !U_1X32
+    pto.tstore ins(%f32_back_u : !U_1X32) outs(%outp0 : !P_1X32)
+
+    // [2, 32] col/col, fractal 32 <-> [1, 64] none_box.
+    %inv1 = pto.make_tensor_view %in1, shape = [%c1, %c64], strides = [%c64, %c1] : !V
+    %inp1 = pto.partition_view %inv1, offsets = [%c0, %c0], sizes = [%c1, %c64] : !V -> !P_1X64
+    %outv1 = pto.make_tensor_view %out1, shape = [%c1, %c64], strides = [%c64, %c1] : !V
+    %outp1 = pto.partition_view %outv1, offsets = [%c0, %c0], sizes = [%c1, %c64] : !V -> !P_1X64
+    %f64_u = pto.alloc_tile : !U_1X64
+    pto.tload ins(%inp1 : !P_1X64) outs(%f64_u : !U_1X64)
+    %f64 = pto.bitcast %f64_u : !U_1X64 -> !E_1X64
+    %b2x32 = pto.treshape %f64 : !E_1X64 -> !E_2X32
+    %f64_back = pto.treshape %b2x32 : !E_2X32 -> !E_1X64
+    %f64_back_u = pto.bitcast %f64_back : !E_1X64 -> !U_1X64
+    pto.tstore ins(%f64_back_u : !U_1X64) outs(%outp1 : !P_1X64)
+
+    // [64, 8] row/row, fractal 32 <-> [1, 512] none_box.
+    %inv2 = pto.make_tensor_view %in2, shape = [%c1, %c512], strides = [%c512, %c1] : !V
+    %inp2 = pto.partition_view %inv2, offsets = [%c0, %c0], sizes = [%c1, %c512] : !V -> !P_1X512
+    %outv2 = pto.make_tensor_view %out2, shape = [%c1, %c512], strides = [%c512, %c1] : !V
+    %outp2 = pto.partition_view %outv2, offsets = [%c0, %c0], sizes = [%c1, %c512] : !V -> !P_1X512
+    %f512_u = pto.alloc_tile : !U_1X512
+    pto.tload ins(%inp2 : !P_1X512) outs(%f512_u : !U_1X512)
+    %f512 = pto.bitcast %f512_u : !U_1X512 -> !E_1X512
+    %b64x8 = pto.treshape %f512 : !E_1X512 -> !E_64X8
+    %f512_back = pto.treshape %b64x8 : !E_64X8 -> !E_1X512
+    %f512_back_u = pto.bitcast %f512_back : !E_1X512 -> !U_1X512
+    pto.tstore ins(%f512_back_u : !U_1X512) outs(%outp2 : !P_1X512)
+    return
+  }
+}
+
+// CHECK-LABEL: AICORE void flat_none_box(
+// CHECK-NOT: TRESHAPE(
+// CHECK-NOT: TTRANS
+// CHECK-NOT: TCVT
+// CHECK: Tile<TileType::Vec, float8_e8m0_t, 128, 32, BLayout::RowMajor, 128, 32, SLayout::NoneBox, 512, PadValue::Null, CompactMode::Null> [[SRC:v[0-9]+]];
+// CHECK: Tile<TileType::Vec, float8_e8m0_t, 1, 4096, BLayout::RowMajor, 1, 4096, SLayout::NoneBox, 512, PadValue::Null, CompactMode::Null> [[FLAT:v[0-9]+]];
+// CHECK-NEXT: TRESHAPE([[FLAT]], [[SRC]]);
+// CHECK-NOT: TASSIGN([[FLAT]],
+// CHECK-NOT: TRESHAPE(
+
+// CHECK-LABEL: AICORE void flat_none_box_reverse(
+// CHECK-NOT: TRESHAPE(
+// CHECK-NOT: TTRANS
+// CHECK-NOT: TCVT
+// CHECK: Tile<TileType::Vec, float8_e8m0_t, 1, 4096, BLayout::RowMajor, 1, 4096, SLayout::NoneBox, 512, PadValue::Null, CompactMode::Null> [[FLAT:v[0-9]+]];
+// CHECK: Tile<TileType::Vec, float8_e8m0_t, 128, 32, BLayout::RowMajor, 128, 32, SLayout::NoneBox, 512, PadValue::Null, CompactMode::Null> [[SRC:v[0-9]+]];
+// CHECK-NEXT: TRESHAPE([[SRC]], [[FLAT]]);
+// CHECK-NOT: TASSIGN([[SRC]],
+// CHECK-NOT: TRESHAPE(
+
+// CHECK-LABEL: AICORE void boxed_to_boxed(
+// CHECK-NOT: TRESHAPE(
+// CHECK-NOT: TTRANS
+// CHECK-NOT: TCVT
+// CHECK: Tile<TileType::Vec, float8_e8m0_t, 1, 256, BLayout::RowMajor, 1, 256, SLayout::NoneBox, 512, PadValue::Null, CompactMode::Null> [[FLAT:v[0-9]+]];
+// CHECK: Tile<TileType::Vec, float8_e8m0_t, 128, 2, BLayout::RowMajor, 128, 2, SLayout::RowMajor, 32, PadValue::Null, CompactMode::Null> [[RR:v[0-9]+]];
+// CHECK-NEXT: TRESHAPE([[RR]], [[FLAT]]);
+// CHECK: Tile<TileType::Vec, float8_e8m0_t, 2, 128, BLayout::ColMajor, 2, 128, SLayout::ColMajor, 32, PadValue::Null, CompactMode::Null> [[CC:v[0-9]+]];
+// CHECK-NEXT: TRESHAPE([[CC]], [[RR]]);
+// CHECK: Tile<TileType::Vec, float8_e8m0_t, 1, 256, BLayout::RowMajor, 1, 256, SLayout::NoneBox, 512, PadValue::Null, CompactMode::Null> [[BACK:v[0-9]+]];
+// CHECK-NEXT: TRESHAPE([[BACK]], [[CC]]);
+// CHECK-NOT: TASSIGN([[CC]],
+// CHECK-NOT: TRESHAPE(
+
+// CHECK-LABEL: AICORE void packed_views_across_boundary(
+// CHECK-NOT: TRESHAPE(
+// CHECK-NOT: TTRANS
+// CHECK-NOT: TCVT
+// CHECK: Tile<TileType::Vec, float8_e8m0_t, 1, 32, BLayout::RowMajor, 1, 32, SLayout::NoneBox, 512, PadValue::Null, CompactMode::Null> [[F32:v[0-9]+]];
+// CHECK: Tile<TileType::Vec, float8_e8m0_t, 16, 2, BLayout::RowMajor, 16, 2, SLayout::RowMajor, 32, PadValue::Null, CompactMode::Null> [[B16X2:v[0-9]+]];
+// CHECK-NEXT: TRESHAPE([[B16X2]], [[F32]]);
+// CHECK: Tile<TileType::Vec, float8_e8m0_t, 1, 32, BLayout::RowMajor, 1, 32, SLayout::NoneBox, 512, PadValue::Null, CompactMode::Null> [[F32B:v[0-9]+]];
+// CHECK-NEXT: TRESHAPE([[F32B]], [[B16X2]]);
+// CHECK: Tile<TileType::Vec, float8_e8m0_t, 1, 64, BLayout::RowMajor, 1, 64, SLayout::NoneBox, 512, PadValue::Null, CompactMode::Null> [[F64:v[0-9]+]];
+// CHECK: Tile<TileType::Vec, float8_e8m0_t, 2, 32, BLayout::ColMajor, 2, 32, SLayout::ColMajor, 32, PadValue::Null, CompactMode::Null> [[B2X32:v[0-9]+]];
+// CHECK-NEXT: TRESHAPE([[B2X32]], [[F64]]);
+// CHECK: Tile<TileType::Vec, float8_e8m0_t, 1, 64, BLayout::RowMajor, 1, 64, SLayout::NoneBox, 512, PadValue::Null, CompactMode::Null> [[F64B:v[0-9]+]];
+// CHECK-NEXT: TRESHAPE([[F64B]], [[B2X32]]);
+// CHECK: Tile<TileType::Vec, float8_e8m0_t, 1, 512, BLayout::RowMajor, 1, 512, SLayout::NoneBox, 512, PadValue::Null, CompactMode::Null> [[F512:v[0-9]+]];
+// CHECK: Tile<TileType::Vec, float8_e8m0_t, 64, 8, BLayout::RowMajor, 64, 8, SLayout::RowMajor, 32, PadValue::Null, CompactMode::Null> [[B64X8:v[0-9]+]];
+// CHECK-NEXT: TRESHAPE([[B64X8]], [[F512]]);
+// CHECK: Tile<TileType::Vec, float8_e8m0_t, 1, 512, BLayout::RowMajor, 1, 512, SLayout::NoneBox, 512, PadValue::Null, CompactMode::Null> [[F512B:v[0-9]+]];
+// CHECK-NEXT: TRESHAPE([[F512B]], [[B64X8]]);
+// CHECK-NOT: TASSIGN([[B64X8]],
+// CHECK-NOT: TRESHAPE(

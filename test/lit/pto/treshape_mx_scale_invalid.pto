@@ -23,9 +23,9 @@
 
 
 module attributes {pto.target_arch = "a5"} {
-  func.func @wrong_memory(%src: !pto.tile_buf<vec, 128x2x!pto.f8E8M0, slayout=row_major, fractal=32>) {
+  func.func @wrong_memory(%src: !pto.tile_buf<scaling, 128x2x!pto.f8E8M0, slayout=row_major, fractal=32>) {
     // expected-error@+1 {{expects E8M0 scale treshape to use mat storage}}
-    %view = pto.treshape %src : !pto.tile_buf<vec, 128x2x!pto.f8E8M0, slayout=row_major, fractal=32> -> !pto.tile_buf<vec, 2x128x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+    %view = pto.treshape %src : !pto.tile_buf<scaling, 128x2x!pto.f8E8M0, slayout=row_major, fractal=32> -> !pto.tile_buf<scaling, 2x128x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
     return
   }
 }
