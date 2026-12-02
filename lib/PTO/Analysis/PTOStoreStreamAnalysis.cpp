@@ -61,7 +61,7 @@ static bool isContinuous(VstusOp store, scf::ForOp loop, int64_t bytes)
 }
 
 static bool otherAccessesDisjoint(
-    scf::ForOp loop, VstusOp store, VstasOp flush, Operation* init, const PTOMemoryFootprint& envelope)
+    scf::ForOp loop, VstusOp store, VstasOp flush, const Operation* init, const PTOMemoryFootprint& envelope)
 {
     for (Operation& op : loop.getBody()->without_terminator()) {
         if (&op == store || &op == flush || &op == init) {

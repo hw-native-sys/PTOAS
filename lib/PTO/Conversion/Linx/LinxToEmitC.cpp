@@ -55,7 +55,7 @@ static Value buildGM(OpBuilder& b, Location loc, GMViewType type, Value ptr, Val
     std::string shape =
         "pto::Shape<1, 1, 1, " + std::to_string(type.getRows()) + ", " + std::to_string(type.getCols()) + ">";
     std::string strides = "pto::Stride<-1, -1, -1, -1, -1>";
-    auto opaque = [&](StringRef text) { return emitc::OpaqueType::get(b.getContext(), text); };
+    auto opaque = [&b](StringRef text) { return emitc::OpaqueType::get(b.getContext(), text); };
     Value shapeValue = call(b, loc, shape, {opaque(shape)}, {});
     auto i32 = b.getI32Type();
     Value one = b.create<emitc::ConstantOp>(loc, i32, b.getI32IntegerAttr(1));

@@ -12,7 +12,7 @@
 #include "PTO/IR/VPTOAddressSemantics.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include <algorithm>
-#include <climits>
+#include <cstdint>
 using namespace mlir;
 using namespace mlir::pto;
 namespace {

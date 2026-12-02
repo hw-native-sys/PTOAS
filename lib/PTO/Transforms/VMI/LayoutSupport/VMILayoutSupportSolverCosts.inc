@@ -102,7 +102,7 @@ inline FailureOr<int64_t> getCastIntrinsicRearrangementCost(
     // then zero. Overflow detection keeps the guard independent of the
     // divisor, which removes the division-by-zero path.
     int64_t cost = 0;
-    if (failed(sourceArity) || *sourceArity <= 0 || llvm::MulOverflow(*sourceArity, levels, cost)) {
+    if (failed(sourceArity) || *sourceArity <= 0 || llvm::MulOverflow(*sourceArity, levels, cost) != 0) {
         return failure();
     }
     return cost;

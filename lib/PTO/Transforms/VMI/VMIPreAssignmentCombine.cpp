@@ -28,7 +28,6 @@
 #include "mlir/Pass/Pass.h"
 #include "llvm/ADT/SmallVector.h"
 
-#include <limits>
 #include <optional>
 
 namespace mlir {

@@ -24,7 +24,6 @@
 #define DEBUG_TYPE "pto-emitc"
 #endif
 
-#include "PTO/Support/CodeConstants.h"
 #include "PTO/IR/PTO.h"
 #include "PTO/IR/PTOLayoutUtils.h"
 #include "PTO/IR/PTOSyncUtils.h"

@@ -421,7 +421,7 @@ static DependenceStatus sequentialOverlapStatus(
                                                           DependenceStatus::ProvenDependence;
 }
 
-static bool exclusiveOutsideLoops(Operation* lhs, Operation* rhs, Operation* scope);
+static bool exclusiveOutsideLoops(Operation* lhs, Operation* rhs, const Operation* scope);
 
 static void analyzeSequentialPair(
     VecScopeMemBarAnalysisResult& result, Operation* scope, unsigned i, unsigned j,
@@ -712,7 +712,7 @@ static DependenceReason dependenceReason(PTOMemoryDependenceReason reason)
 // Opposite arms cannot execute in the same enclosing iteration. Across a
 // loop that contains the condition they may execute on different iterations;
 // retain that case rather than applying a global branch exclusion.
-static bool exclusiveOutsideLoops(Operation* lhs, Operation* rhs, Operation* scope)
+static bool exclusiveOutsideLoops(Operation* lhs, Operation* rhs, const Operation* scope)
 {
     for (Operation* parent = lhs->getParentOp(); parent && parent != scope; parent = parent->getParentOp()) {
         auto branch = dyn_cast<scf::IfOp>(parent);

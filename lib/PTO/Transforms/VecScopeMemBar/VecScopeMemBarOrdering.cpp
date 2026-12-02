@@ -75,7 +75,7 @@ static bool carriedWAROrdered(
             payloadStore = stream.op;
         }
     }
-    bool consumesLoad = llvm::any_of(accesses, [&](const auto& source) {
+    bool consumesLoad = llvm::any_of(accesses, [&payloadStore](const auto& source) {
         return source.kind == PTOMemoryAccessKind::Load && source.unit == PTOMemoryAccessUnit::Vector &&
                source.op->getBlock() == payloadStore->getBlock() && source.op->isBeforeInBlock(payloadStore) &&
                payloadDependsOnLoad(payloadStore, source.op);
@@ -83,12 +83,12 @@ static bool carriedWAROrdered(
     if (!consumesLoad) {
         return false;
     }
-    auto ordersProducer = [&](Operation* anchor) {
+    auto ordersProducer = [&loop, &load, &accesses](Operation* anchor) {
         if (
             !anchor || anchor->getBlock() != loop.getBody() || !load.op->isBeforeInBlock(anchor)) {
             return false;
         }
-        return llvm::any_of(accesses, [&](const auto& dependentStore) {
+        return llvm::any_of(accesses, [&loop, &load, &anchor](const auto& dependentStore) {
             return dependentStore.kind == PTOMemoryAccessKind::Store &&
                    dependentStore.unit == PTOMemoryAccessUnit::Vector &&
                    dependentStore.op->getBlock() == loop.getBody() &&
@@ -115,7 +115,7 @@ static bool carriedRAWOrdered(
         store.op->getBlock() != loop.getBody()) {
         return false;
     }
-    auto followsStore = [&](Operation* anchor) {
+    auto followsStore = [&loop, &store](Operation* anchor) {
         return anchor && anchor->getBlock() == loop.getBody() && store.op->isBeforeInBlock(anchor);
     };
     return llvm::any_of(cuts, [&](const auto& barrier) {

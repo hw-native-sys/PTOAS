@@ -20,7 +20,7 @@ struct ShortInterleaveRepacker {
         int64_t lanes, OneToNPatternRewriter& rewriter) const
     {
         int64_t capacity = indexType.getElementCount();
-        auto constant = [&](int64_t value) {
+        auto constant = [&op, &indexType, &rewriter](int64_t value) {
             return createScalarOffsetConstant(op.getLoc(), indexType.getElementType(), value, rewriter);
         };
         auto offset = constant(lanes);
@@ -44,7 +44,7 @@ struct ShortInterleaveRepacker {
         int64_t lanes, OneToNPatternRewriter& rewriter) const
     {
         int64_t capacity = indexType.getElementCount();
-        auto constant = [&](int64_t value) {
+        auto constant = [&op, &indexType, &rewriter](int64_t value) {
             return createScalarOffsetConstant(op.getLoc(), indexType.getElementType(), value, rewriter);
         };
         auto offset = constant((capacity - lanes) / kInterleaveFactor);

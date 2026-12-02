@@ -48,7 +48,7 @@ struct MemoryQueryContext {
     SmallVector<MemoryQueryAccess> accesses;
 };
 
-static SmallVector<Value, kValue2> collectIVs(Operation* op, Operation* scope)
+static SmallVector<Value, kValue2> collectIVs(Operation* op, const Operation* scope)
 {
     SmallVector<Value, kValue2> ivs;
     for (Operation* parent = op->getParentOp(); parent && parent != scope; parent = parent->getParentOp()) {

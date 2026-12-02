@@ -958,7 +958,7 @@ struct MaskGranularitySolver {
                 if (entry.second.empty()) {
                     continue;
                 }
-                changed |= assignClassGranularity(entry.first, entry.second);
+                changed = assignClassGranularity(entry.first, entry.second) || changed;
             }
             if (!changed) {
                 return;
@@ -1091,7 +1091,7 @@ struct MaskGranularitySolver {
     /// Converts every mask use that does not already match its consumer.  A cheap
     /// mask producer is rematerialized at the use, everything else goes through
     /// pto.vmi.ensure_mask_granularity, so compare results are never recomputed.
-    LogicalResult insertMaskUseMaterializations(ArrayRef<MaskUseRequest> requests)
+    LogicalResult insertMaskUseMaterializations(ArrayRef<MaskUseRequest> requests) const
     {
         OpBuilder builder(ctx);
         for (const MaskUseRequest &request : requests) {

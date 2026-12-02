@@ -44,7 +44,7 @@ LogicalResult LinxTileRoleAnalysis::require(Value value, TileRole role, Operatio
 LogicalResult LinxTileRoleAnalysis::run(ModuleOp module)
 {
     requirements.clear();
-    WalkResult result = module.walk([&](TMatmulOp matmul) {
+    WalkResult result = module.walk([this](TMatmulOp matmul) {
         if (failed(require(matmul.getLhs(), TileRole::Left, matmul)) ||
             failed(require(matmul.getRhs(), TileRole::Right, matmul))) {
             return WalkResult::interrupt();

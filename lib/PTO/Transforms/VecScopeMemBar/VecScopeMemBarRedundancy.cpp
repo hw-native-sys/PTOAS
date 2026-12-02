@@ -330,7 +330,7 @@ static bool preservesCarriedOrdering(
         if (obligation.scope == VecScopeHazardScope::SameIteration) {
             return true;
         }
-        auto loop = llvm::find_if(result.loops, [&](const auto& entry) {
+        auto loop = llvm::find_if(result.loops, [&obligation](const auto& entry) {
             return obligation.carryingLoop && entry.id == *obligation.carryingLoop;
         });
         return loop != result.loops.end() &&

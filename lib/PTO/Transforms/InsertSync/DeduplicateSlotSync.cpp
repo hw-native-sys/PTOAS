@@ -226,7 +226,7 @@ unsigned mlir::pto::deduplicateSlotEventFamilies(SyncIRs& syncIR, SyncOperations
         if (!family)
             continue;
         auto& bucket = protocols[protocolHash(*family)];
-        auto match = llvm::find_if(bucket, [&](const Family& other) { return sameProtocol(other, *family); });
+        auto match = llvm::find_if(bucket, [&family](const Family& other) { return sameProtocol(other, *family); });
         if (match == bucket.end()) {
             bucket.push_back(*family);
             continue;

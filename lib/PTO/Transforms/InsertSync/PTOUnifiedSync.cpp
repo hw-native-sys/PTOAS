@@ -714,7 +714,7 @@ private:
         return false;
     }
 
-    void bracket(Operation* op, PipelineType pipe, int logicId, unsigned irIdx)
+    void bracket(Operation* const op, PipelineType pipe, int logicId, unsigned irIdx)
     {
         if (!op) {
             return;

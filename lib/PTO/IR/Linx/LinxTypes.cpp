@@ -148,22 +148,22 @@ static Type parseShapedType(AsmParser& parser, bool tile)
     return parser.getChecked<GMViewType>(loc, parser.getContext(), shape[0], shape[1], elementType);
 }
 
-Type TileBufType::parse(AsmParser& parser) { return parseShapedType(parser, true); }
-Type GMViewType::parse(AsmParser& parser) { return parseShapedType(parser, false); }
+Type TileBufType::parse(AsmParser& odsParser) { return parseShapedType(odsParser, true); }
+Type GMViewType::parse(AsmParser& odsParser) { return parseShapedType(odsParser, false); }
 
-void TileBufType::print(AsmPrinter& printer) const
+void TileBufType::print(AsmPrinter& odsPrinter) const
 {
-    printer << "<" << stringifyTileLocation(getLocation()) << ", " << getRows() << "x" << getCols() << "x"
-            << getElementType();
+    odsPrinter << "<" << stringifyTileLocation(getLocation()) << ", " << getRows() << "x" << getCols() << "x"
+               << getElementType();
     if (getLayout() != TileLayout::RowMajor) {
-        printer << ", blayout=" << stringifyTileLayout(getLayout());
+        odsPrinter << ", blayout=" << stringifyTileLayout(getLayout());
     }
-    printer << ">";
+    odsPrinter << ">";
 }
 
-void GMViewType::print(AsmPrinter& printer) const
+void GMViewType::print(AsmPrinter& odsPrinter) const
 {
-    printer << "<" << getRows() << "x" << getCols() << "x" << getElementType() << ">";
+    odsPrinter << "<" << getRows() << "x" << getCols() << "x" << getElementType() << ">";
 }
 
 } // namespace mlir::pto::linx

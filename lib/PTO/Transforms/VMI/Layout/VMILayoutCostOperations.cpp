@@ -675,7 +675,7 @@ LogicalResult PlanGraphBuilder::buildDeinterleaveExtf(const VMILayoutOpRelation&
         return failure();
     }
     auto facts = VMILayoutSupport().getDeinterleaveExtfLayoutFacts(cast<VMIDeinterleaveExtfOp>(op));
-    bool supported = llvm::any_of(facts, [&](const auto& fact) {
+    bool supported = llvm::any_of(facts, [&relation](const auto& fact) {
         return fact.sourceLayout == relation.ports[0].layout &&
             fact.resultLayout == relation.ports[1].layout && fact.resultLayout == relation.ports[2].layout;
     });
