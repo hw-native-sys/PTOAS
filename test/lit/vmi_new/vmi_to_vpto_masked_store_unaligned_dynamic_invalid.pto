@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+
+// RUN: not pto-test-opt %s -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-lower-unified-to-legacy -vmi-to-vpto 2>&1 | FileCheck %s
+
+// A runtime mask has no proven prefix length, so the exact unaligned write form
+// cannot express it: the 32-byte destination requirement still applies.
+
+module {
+  func.func @vmi_to_vpto_masked_store_unaligned_dynamic_invalid(
+      %value: !pto.vmi.vreg<128xf32>,
+      %mask: !pto.vmi.mask<128xb32>,
+      %dst: !pto.ptr<f32, ub>) {
+    %c4 = arith.constant 4 : index
+    pto.vmi.vstore %value, %dst[%c4], %mask
+        : !pto.vmi.vreg<128xf32>,
+          !pto.ptr<f32, ub>,
+          index, !pto.vmi.mask<128xb32>
+    return
+  }
+}
+
+// CHECK: VMI{{-}}UNSUPPORTED{{:}} pto.vmi.masked_store requires a destination address with a proven store alignment
