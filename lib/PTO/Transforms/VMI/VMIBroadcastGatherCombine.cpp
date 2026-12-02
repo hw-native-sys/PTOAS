@@ -181,6 +181,24 @@ bool fitsBroadcastGatherOffsets(VMIGatherOp gather, const BroadcastIndices& indi
     return largestGroup * indices.stride + offsetRange->hi <= std::numeric_limits<int16_t>::max();
 }
 
+Value getUnsaturatedIndexInput(Value indices, Value mask)
+{
+    auto getInput = [mask](auto conversion) -> Value {
+        const Value conversionMask = conversion.getMask();
+        const bool preservesAllLanes = !conversionMask || conversionMask == mask;
+        const bool isNonSaturating = conversion.getSaturate().value_or("SAT") == "NOSAT";
+        return preservesAllLanes && isNonSaturating ? conversion.getSource() : Value{};
+    };
+    // Integer vcvt survives unified-to-legacy lowering for direct VPTO conversion.
+    if (auto vcvt = indices.getDefiningOp<VMICvtOp>()) {
+        return getInput(vcvt);
+    }
+    if (auto trunc = indices.getDefiningOp<VMITruncIOp>()) {
+        return getInput(trunc);
+    }
+    return {};
+}
+
 std::optional<BroadcastIndices> matchBroadcastIndices(VMIGatherOp gather)
 {
     Value mask = gather.getMask();
@@ -190,13 +208,11 @@ std::optional<BroadcastIndices> matchBroadcastIndices(VMIGatherOp gather)
     }
 
     // Match ((iota(base) >> shift) * stride + offset) narrowed to gather offsets.
-    auto trunc = gather.getIndices().getDefiningOp<VMITruncIOp>();
-    bool matchesTruncation =
-        trunc && trunc.getSaturate().value_or("SAT") == "NOSAT" && (!trunc.getMask() || trunc.getMask() == mask);
-    if (!matchesTruncation) {
+    Value input = getUnsaturatedIndexInput(gather.getIndices(), mask);
+    if (!input) {
         return std::nullopt;
     }
-    auto add = trunc.getSource().getDefiningOp<VMIVaddOp>();
+    auto add = input.getDefiningOp<VMIVaddOp>();
     if (!add || !coversAllLanes(add.getMask(), mask)) {
         return std::nullopt;
     }
