@@ -1192,6 +1192,27 @@ public:
   }
 };
 
+// A `create_mask` with a compile-time active count is a *prefix* predicate: lanes
+// [0, k) are active and the rest are inactive. Such a store writes a contiguous
+// low-bit prefix, which has an exact unaligned form (vstus/vstas), so it does not
+// need a 32-byte aligned chunk start.
+static std::optional<int64_t> getStaticPrefixActiveLanes(Value mask) {
+  auto createMask = mask.getDefiningOp<VMICreateMaskOp>();
+  if (!createMask) {
+    return std::nullopt;
+  }
+  auto activeConstant =
+      createMask.getActiveLanes().getDefiningOp<arith::ConstantOp>();
+  if (!activeConstant) {
+    return std::nullopt;
+  }
+  auto activeAttr = dyn_cast<IntegerAttr>(activeConstant.getValue());
+  if (!activeAttr || activeAttr.getInt() <= 0) {
+    return std::nullopt;
+  }
+  return activeAttr.getInt();
+}
+
 struct OneToNVMIMaskedStoreOpPattern
     : OneToNOpConversionPattern<VMIMaskedStoreOp> {
   using OneToNOpConversionPattern<VMIMaskedStoreOp>::OneToNOpConversionPattern;
@@ -1424,6 +1445,43 @@ public:
     }
 
     auto maskVMIType = cast<VMIMaskType>(op.getMask().getType());
+
+    // Unaligned destination + statically known prefix mask: the exact form is a
+    // contiguous low-bit prefix write, which the stateful store stream expresses
+    // directly (vstus with the prefix length as its advance, then vstas).
+    if (auto prefix = getStaticPrefixActiveLanes(op.getMask())) {
+      constexpr int64_t kStoreAlignmentBytes = 32;
+      bool unaligned =
+          !isKnownAddressAligned(*destination, *offset,
+                                 valueVMIType.getElementType(),
+                                 kStoreAlignmentBytes);
+      bool prefixFitsValue = *prefix <= valueVMIType.getElementCount();
+      if (unaligned && prefixFitsValue && !valueParts.empty()) {
+        Value storeBase = materializeBufferPointer(
+            *destination, valueVMIType.getElementType(),
+            getMemorySpace(destination->getType()), rewriter, op.getLoc());
+        if (!storeBase) {
+          return rewriter.notifyMatchFailure(
+              op, "unaligned prefix masked_store needs a ptr-compatible "
+                  "destination");
+        }
+        Value advancedBase =
+            rewriter
+                .create<AddPtrOp>(op.getLoc(), storeBase.getType(), storeBase,
+                                  *offset)
+                .getResult();
+        SmallVector<Value> streamValues{valueParts.front()};
+        SmallVector<int64_t> streamAdvances{*prefix};
+        if (failed(emitStatefulStoreStream(op, advancedBase, streamValues,
+                                           streamAdvances, rewriter))) {
+          return rewriter.notifyMatchFailure(
+              op, "unaligned prefix masked_store stream lowering failed");
+        }
+        rewriter.eraseOp(op);
+        return success();
+      }
+    }
+
     return lowerByLayout(op, rewriter, valueParts, maskParts, valueVMIType,
                          maskVMIType, *destination, *offset, *lanesPerPart);
   }
