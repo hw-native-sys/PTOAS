@@ -1192,27 +1192,6 @@ public:
   }
 };
 
-// A `create_mask` with a compile-time active count is a *prefix* predicate: lanes
-// [0, k) are active and the rest are inactive. Such a store writes a contiguous
-// low-bit prefix, which has an exact unaligned form (vstus/vstas), so it does not
-// need a 32-byte aligned chunk start.
-static std::optional<int64_t> getStaticPrefixActiveLanes(Value mask) {
-  auto createMask = mask.getDefiningOp<VMICreateMaskOp>();
-  if (!createMask) {
-    return std::nullopt;
-  }
-  auto activeConstant =
-      createMask.getActiveLanes().getDefiningOp<arith::ConstantOp>();
-  if (!activeConstant) {
-    return std::nullopt;
-  }
-  auto activeAttr = dyn_cast<IntegerAttr>(activeConstant.getValue());
-  if (!activeAttr || activeAttr.getInt() <= 0) {
-    return std::nullopt;
-  }
-  return activeAttr.getInt();
-}
-
 struct OneToNVMIMaskedStoreOpPattern
     : OneToNOpConversionPattern<VMIMaskedStoreOp> {
   using OneToNOpConversionPattern<VMIMaskedStoreOp>::OneToNOpConversionPattern;
@@ -1449,13 +1428,14 @@ public:
     // Unaligned destination + statically known prefix mask: the exact form is a
     // contiguous low-bit prefix write, which the stateful store stream expresses
     // directly (vstus with the prefix length as its advance, then vstas).
-    if (auto prefix = getStaticPrefixActiveLanes(op.getMask())) {
+    auto prefixLanes = getStaticMaskPrefixLanes(op.getMask());
+    if (prefixLanes && *prefixLanes > 0) {
       constexpr int64_t kStoreAlignmentBytes = 32;
       bool unaligned =
           !isKnownAddressAligned(*destination, *offset,
                                  valueVMIType.getElementType(),
                                  kStoreAlignmentBytes);
-      bool prefixFitsValue = *prefix <= valueVMIType.getElementCount();
+      bool prefixFitsValue = *prefixLanes <= valueVMIType.getElementCount();
       if (unaligned && prefixFitsValue && !valueParts.empty()) {
         Value storeBase = materializeBufferPointer(
             *destination, valueVMIType.getElementType(),
@@ -1471,7 +1451,7 @@ public:
                                   *offset)
                 .getResult();
         SmallVector<Value> streamValues{valueParts.front()};
-        SmallVector<int64_t> streamAdvances{*prefix};
+        SmallVector<int64_t> streamAdvances{*prefixLanes};
         if (failed(emitStatefulStoreStream(op, advancedBase, streamValues,
                                            streamAdvances, rewriter))) {
           return rewriter.notifyMatchFailure(

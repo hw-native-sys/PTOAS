@@ -345,6 +345,26 @@ static LogicalResult lowerCarryResultParts(
                                              typeConverter);
 }
 
+// A `create_mask` with a compile-time active count is a prefix predicate: lanes
+// [0, k) are active and the rest are inactive. Returns k, or nullopt when the
+// count is not a constant.
+static std::optional<int64_t> getStaticMaskPrefixLanes(Value mask)
+{
+  auto createMask = mask.getDefiningOp<VMICreateMaskOp>();
+  if (!createMask) {
+    return std::nullopt;
+  }
+  auto activeConstant = createMask.getActiveLanes().getDefiningOp<arith::ConstantOp>();
+  if (!activeConstant) {
+    return std::nullopt;
+  }
+  auto activeAttr = dyn_cast<IntegerAttr>(activeConstant.getValue());
+  if (!activeAttr) {
+    return std::nullopt;
+  }
+  return activeAttr.getInt();
+}
+
 static LogicalResult emitStatefulStoreStream(Operation *op, Value base,
                                               ValueRange values,
                                               ArrayRef<int64_t> advances,
