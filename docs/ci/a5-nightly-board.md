@@ -25,14 +25,32 @@ The workflow is independent from `pto-as_action.yml`: it defines
 `workflow_dispatch` and the `/a5-board` pull-request comment, and it has no
 schedule, so the PR pipeline's `/compile` command never starts a board run.
 
+`/a5-board` always checks out **`master`**, not the pull request's branch: the
+comment carries no review gate and the sweep occupies the shared four-card board
+for hours, so it must not execute an unreviewed (possibly fork) branch on shared
+hardware. It means "run the board against master now".
+
 The GitCode job is **self-contained**. It creates a per-run CI root under the
-checkout (`.ci-root`), writes the git credential from `secrets.GIT_TOKEN`
-(`https://oauth2:<token>@gitcode.com`, no username required), creates the Python
-venv the driver expects, and pre-clones `cann-cmake`. It never reads or writes
-the host timer's CI root, state file or locks, so the two paths stay
-independent. The price is a full LLVM/MLIR build on every run (about 30-60
-minutes); a persistent cache volume would remove it, but that is an
-optimisation, not a prerequisite.
+checkout (`.ci-root`), creates the Python venv the driver expects, and pre-clones
+`cann-cmake`. It never reads or writes the host timer's CI root, state file or
+locks, so the two paths stay independent. The price is a full LLVM/MLIR build on
+every run (about 30-60 minutes); a persistent cache volume would remove it, but
+that is an optimisation, not a prerequisite.
+
+No git credential file is needed on this path: the driver only clones
+`cann/pto-isa` and `cann/cmake` (both readable anonymously) and `--no-sync` builds
+in the checked-out tree instead of cloning pto-as again. That reuses the *tree*,
+not the checkout action's authentication — a later `git fetch` in the workspace
+would still need credentials.
+
+On GitCode a step-level `env:` did not receive a secret. The first real
+`/a5-board` run (A5 Nightly Board #3, 2026-11-30) reported
+`secrets.GIT_TOKEN is empty`, while the same secret worked in the `checkout`
+action's `with:`. Two explanations are still open: a platform limitation on
+`secrets.*` in `env:`, or secrets not being injected for `pull_request_comment`
+runs (especially from a fork) while `checkout` uses platform credentials. The
+workflow therefore assumes no secrets reach `env:` on this path — which also
+means the Feishu webhook may be empty (see "Feishu notifications").
 
 On the host timer path the driver is started with `--night-window`: it refuses
 to run between 06:00 and 22:00 local time, so the shared board stays free during
@@ -205,9 +223,11 @@ exits instead of sharing the card.
    merging cannot queue jobs; `workflow_dispatch` and the `/a5-board` comment
    are read from the default branch.
 2. Run `workflow_dispatch` with `device=2` and
-   `run_only_cases=VectorAddition`. This exercises checkout, credentials, the
-   per-run CI root, the build, card selection, one case and the Feishu card.
-   The first run also pays the cold LLVM/MLIR build.
+   `run_only_cases=VectorAddition`. This exercises the per-run CI root, the
+   build, card selection, one case and the Feishu card. The first run also pays
+   the cold LLVM/MLIR build. Confirm the card actually arrives: the webhook URL
+   and secret reach the step through `env:`, which may be empty on this path (see
+   "What runs, and when"), and the notifier is a silent no-op without them.
 3. Check the run page and the summary, then run a full manual sweep.
 4. Post `/a5-board` on any pull request to confirm the comment trigger. Do not
    add a `schedule`: the GitCode path is on-demand by design.
@@ -371,12 +391,19 @@ times before giving up.
 
 ### Feishu notifications
 
-Every run posts one card to the CI group: run id, OK/FAIL/SKIP counts, the
+On the host timer path every run posts one card to the CI group: run id, OK/FAIL/SKIP counts, the
 failing cases with the concrete compare error, and a **not-validated** block
 (SKIPs grouped by reason plus any case excluded before generation, with the
 generated + not-generated = A5 inventory total). Early failures — before a
 summary exists — and the guard/watchdog send a short text message instead; to
 avoid duplicates only one of them speaks per event.
+
+**The GitCode path is not confirmed to post cards.** Its webhook URL and secret
+arrive through a step-level `env:`, which may be empty on that path, and the
+notifier is silent when the webhook is missing — a run would pass with no card
+and no error. Treat card delivery as unverified until a `workflow_dispatch` run
+shows one; if it never arrives, move the notifier to an action that receives the
+values through `with:`.
 
 1. In the Feishu group: **设置 → 群机器人 → 添加机器人 → 自定义机器人**.
    A custom bot needs no tenant-admin approval; an app bot does.

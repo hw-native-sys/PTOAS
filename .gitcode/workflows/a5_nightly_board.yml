@@ -78,12 +78,15 @@ jobs:
         identifier: process_checkout
         uses: checkout
         with:
-          ref: ${{ atomgit.sha }}
+          # Always the default branch. A comment-triggered run carries no review
+          # gate, and the sweep occupies the shared four-card board for hours, so
+          # `/a5-board` must not execute an arbitrary pull-request branch (a fork
+          # head would run unreviewed code on shared hardware). It means "run the
+          # board against master now".
+          ref: master
           token: ${{ secrets.GIT_TOKEN }}
 
       - name: Prepare the per-run CI root
-        env:
-          GIT_TOKEN: ${{ secrets.GIT_TOKEN }}
         run: |
           set -euo pipefail
           workspace="${{ steps.process_checkout.outputs.path }}"
@@ -123,17 +126,33 @@ jobs:
             exit 1
           fi
 
-          # Git credentials: `oauth2:<token>` authenticates GitCode without a
-          # username. The driver requires this file to exist when
-          # PTOAS_GIT_CREDENTIALS_FILE points at it, and never falls back to an
-          # inherited helper.
-          if [[ -z "${GIT_TOKEN:-}" ]]; then
-            echo "ERROR: secrets.GIT_TOKEN is empty" >&2
+          # No git credential file. The driver only needs to clone pto-isa
+          # (cann/pto-isa) and cann-cmake (cann/cmake), both readable anonymously,
+          # and `--no-sync` builds in the checked-out tree instead of cloning
+          # pto-as again. Note that this reuses the *tree*, not the checkout
+          # action's authentication: a later `git fetch` in the workspace would
+          # still need credentials.
+          # A step-level `env:` cannot carry `secrets.*` on this platform — see
+          # the observation recorded in docs/ci/a5-nightly-board.md.
+
+          # `build.sh` configures LLVM with `-DLLVM_USE_LINKER=lld`
+          # unconditionally, and LLVM's configure step then fails with
+          # "Host compiler does not support '-fuse-ld=lld'" when the image has no
+          # lld. The A5 image does not ship it; this is the same workaround as
+          # `.gitcode/scripts/pre_smoke.sh`.
+          if ! command -v ld.lld >/dev/null 2>&1; then
+            echo "ld.lld is missing; installing it"
+            if command -v apt-get >/dev/null 2>&1; then
+              if [[ "$(id -u)" -eq 0 ]]; then SUDO=""; else SUDO="sudo"; fi
+              $SUDO apt-get update -y || echo "WARNING: apt-get update failed" >&2
+              $SUDO apt-get install -y lld || echo "WARNING: apt-get install lld failed" >&2
+            fi
+          fi
+          if ! command -v ld.lld >/dev/null 2>&1; then
+            echo "ERROR: ld.lld is still missing; the LLVM build cannot configure" >&2
             exit 1
           fi
-          umask 077
-          printf 'https://oauth2:%s@gitcode.com\n' "${GIT_TOKEN}" > "${ci_root}/.git-credentials"
-          chmod 600 "${ci_root}/.git-credentials"
+          ld.lld --version | head -1
 
           # Driver and build dependencies. The versions match the combination
           # validated on the board (docs/ci/a5-nightly-board.md, one-time setup);
@@ -159,9 +178,7 @@ jobs:
         env:
           A5_FEISHU_WEBHOOK_URL: ${{ secrets.A5_FEISHU_WEBHOOK_URL }}
           A5_FEISHU_SECRET: ${{ secrets.A5_FEISHU_SECRET }}
-          PTOAS_GIT_CREDENTIALS_FILE: ${{ steps.process_checkout.outputs.path }}/.ci-root/.git-credentials
           PTOAS_CI_RUN_URL: https://gitcode.com/cann/pto-as/actions/runs/${{ atomgit.workflow_run_id }}
-          PTOAS_CI_COMMIT_SHA: ${{ atomgit.sha }}
           INPUT_DEVICE: ${{ inputs.device }}
           PTOAS_A5_DEVICE_ID: ${{ vars.PTOAS_A5_DEVICE_ID }}
           INPUT_SKIP_CASES: ${{ inputs.skip_cases }}
@@ -177,6 +194,11 @@ jobs:
           # the checkout the workflow already selected instead of rsyncing it
           # into the CI root (which would need rsync on the runner).
           args=(--workspace "${workspace}" --ci-root "${ci_root}" --scope manual --no-sync)
+          # Attribute the run to what was actually built, not to the event: on a
+          # `pull_request_comment` event `atomgit.sha` is the pull request's head
+          # while the checkout above is `master`, so the state file and the Feishu
+          # card would name a commit the board never ran.
+          export PTOAS_CI_COMMIT_SHA="$(git -C "${workspace}" rev-parse HEAD)"
           # A comment-triggered run carries no inputs, so the fallback must land
           # on card 2: the driver's own pick is the first idle card (0), which
           # the PR pre-smoke (`run_remote_npu_validation.sh`, DEVICE_ID unset ->
