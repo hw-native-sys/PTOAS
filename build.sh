@@ -1156,9 +1156,9 @@ package() {
   _ptoas_jobs="$(ptoas_build_jobs)"
   echo "PTOAS build parallelism: jobs=${_ptoas_jobs} (requested=${JOBS})"
   # Distill the version used for the .run package name. The CANN product version
-  # (9.2.0 for this release train) differs from project(ptoas VERSION 0.57), so
+  # (9.3.0 for this release train) differs from project(ptoas VERSION 0.57), so
   # default to the packaging version and allow an explicit override.
-  PTOAS_PACKAGE_VERSION="${PTOAS_PACKAGE_VERSION:-9.2.0}"
+  PTOAS_PACKAGE_VERSION="${PTOAS_PACKAGE_VERSION:-9.3.0}"
 
   # Compile once through the wheel backend, then package its existing output.
   # Keep both build trees so a repeated invocation can use Ninja's dependency
