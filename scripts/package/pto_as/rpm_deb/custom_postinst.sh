@@ -58,7 +58,9 @@ if [ -d "${INSTALL_ROOT}" ]; then
         exit 1
     fi
     . "${PTOAS_COMMON}"
-    if ! pto_install_wheel "${INSTALL_ROOT}" "${INSTALL_ROOT}/share/info/${PTO_PLATFORM_DIR}"; then
+    # The rpm/deb layout is the "install for all" shape: root owns the files and
+    # every user has to be able to read and run them.
+    if ! pto_install_wheel "${INSTALL_ROOT}" "${INSTALL_ROOT}/share/info/${PTO_PLATFORM_DIR}" "y"; then
         echo "[pto-as] failed to install PTOAS wheel runtime" >&2
         exit 1
     fi

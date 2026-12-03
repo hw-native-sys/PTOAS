@@ -758,13 +758,17 @@ install_package() {
   # reporting success while the record was never written would leave the skeleton
   # cleanup silently disabled.
   local created_dirs_record="${TARGET_MOULDE_DIR}/${PTOAS_CREATED_DIRS_RECORD}"
-  local record_saved_mode record_written=0
+  local record_saved_mode record_written=0 record_mode=640
+  if [ "${IS_FOR_ALL}" = "y" ]; then
+    record_mode=644
+  fi
   record_saved_mode=$(pto_relax_dir_write "${TARGET_MOULDE_DIR}")
   rm -f "${created_dirs_record}" 2>/dev/null
   if printf '%s\n' "${PTOAS_CREATED_DIRS}" >"${created_dirs_record}" 2>/dev/null; then
     record_written=1
   fi
-  chmod 644 "${created_dirs_record}" 2>/dev/null
+  chmod "${record_mode}" "${created_dirs_record}" 2>/dev/null ||
+    logandprint "[WARNING]: Cannot set the install-spec mode on ${created_dirs_record}."
   pto_restore_dir_write "${TARGET_MOULDE_DIR}" "${record_saved_mode}"
   if [ "${record_written}" != 1 ] || [ ! -e "${created_dirs_record}" ]; then
     logandprint "[ERROR]: ERR_NO:${INSTALL_FAILED};ERR_DES:Cannot record the created directories\

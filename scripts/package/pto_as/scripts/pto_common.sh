@@ -567,6 +567,35 @@ pto_migrate_site_scripts() {
   return 0
 }
 
+# pip unpacked the wheel with the caller's umask; put the payload on the modes
+# the install spec gives installed files: directories 750/755, everything else
+# 640/644 apart from *.py/*.sh and the console entry points in bin, which the
+# spec makes executable (750/755).
+pto_normalize_payload_modes() {
+  local root="$1" dir_mod="$2" file_mod="$3" exec_mod="$4"
+  [ -d "${root}" ] || return 1
+  find "${root}" -mindepth 1 -type d -exec chmod "${dir_mod}" {} + || return 1
+  find "${root}" -mindepth 1 -type f -exec chmod "${file_mod}" {} + || return 1
+  find "${root}" -mindepth 1 -type f \( -name '*.py' -o -name '*.sh' \) \
+    -exec chmod "${exec_mod}" {} + || return 1
+  if [ -d "${root}/bin" ]; then
+    find "${root}/bin" -mindepth 1 -maxdepth 1 -type f -exec chmod "${exec_mod}" {} + || return 1
+  fi
+  return 0
+}
+
+# mkdir -p inherits the caller's umask, so the install layout directories do not
+# follow the install-spec mode on their own.
+pto_set_layout_dir_modes() {
+  local mode="$1" dir
+  shift
+  for dir in "$@"; do
+    [ -d "${dir}" ] || continue
+    chmod "${mode}" "${dir}" || return 1
+  done
+  return 0
+}
+
 # Install the PTOAS wheel into the CANN shared site-packages rather than a
 # private tree. The toolkit set_env.sh already prepends
 # <version>/python/site-packages to PYTHONPATH and <version>/bin to PATH, so
@@ -575,6 +604,10 @@ pto_migrate_site_scripts() {
 # script. The launcher stays under the component-owned tools/ptoas/bin tree and
 # is exposed through <version>/bin via a relative symlink (mirroring the opapi
 # softlink convention used elsewhere in this file).
+#
+# install_for_all is "y" for a root install or a user install with
+# --install-for-all, which selects the 755/644 spec modes; anything else is the
+# normal-user layout with 750/640.
 #
 # Every failure fails the install, and every failure after the payload was
 # parked puts the previous payload back. Two consequences are deliberate:
@@ -586,7 +619,7 @@ pto_migrate_site_scripts() {
 # pointing pip at the shared site-packages would take sibling components'
 # commands with it; staging plus a selective migration keeps them intact.
 pto_install_wheel() {
-  local version_root="$1" share_info_dir="$2"
+  local version_root="$1" share_info_dir="$2" install_for_all="$3"
   local wheel_dir="${version_root}/tools/ptoas/wheels"
   local site_packages="${version_root}/python/site-packages"
   local record="${version_root}/tools/ptoas/.ptoas-python.path"
@@ -596,6 +629,12 @@ pto_install_wheel() {
   local bin_dir="${version_root}/bin"
   local bin_link="${bin_dir}/ptoas"
   local python_bin wheel desired_link saved_mode previous_link
+  local dir_mod file_mod exec_mod
+  if [ "${install_for_all}" = "y" ]; then
+    dir_mod=755 file_mod=644 exec_mod=755
+  else
+    dir_mod=750 file_mod=640 exec_mod=750
+  fi
   python_bin=$(command -v "${PTOAS_PYTHON:-python3}" 2>/dev/null || true)
   if [ -z "${python_bin}" ]; then
     echo "[pto-as] Python interpreter is unavailable" >&2
@@ -609,6 +648,12 @@ pto_install_wheel() {
   mkdir -p "${staging}" || return 1
   if ! "${python_bin}" -m pip install --no-deps --upgrade --target "${staging}" "${wheel}"; then
     rm -rf "${staging}"
+    return 1
+  fi
+  # Normalise before the payload is migrated into the shared site-packages.
+  if ! pto_normalize_payload_modes "${staging}" "${dir_mod}" "${file_mod}" "${exec_mod}"; then
+    rm -rf "${staging}"
+    echo "[pto-as] cannot normalise the PTOAS payload file modes in ${staging}" >&2
     return 1
   fi
 
@@ -626,6 +671,14 @@ pto_install_wheel() {
     return 1
   fi
   rm -rf "${staging}"
+  # The layout directories above are created here and by the migration, so they
+  # carry the caller's umask rather than the install-spec mode.
+  if ! pto_set_layout_dir_modes "${dir_mod}" "${version_root}/python" \
+      "${site_packages}" "${site_packages}/bin"; then
+    pto_rollback_site_payload "${site_packages}" "${backup}"
+    echo "[pto-as] cannot set the PTOAS layout directory modes under ${version_root}/python" >&2
+    return 1
+  fi
 
   # Publish the command in the shared <version>/bin, which is a symlink to the
   # per-architecture bin created with mode 550: relax the mode for the link
@@ -683,8 +736,11 @@ pto_install_wheel() {
   # Committed. Record the interpreter and drop the parked payload, plus the
   # pre-site-packages layout an upgrade may have come from. The record is only
   # written here so a failed install cannot leave a launcher pointing at a
-  # runtime that is not installed.
+  # runtime that is not installed. Redirection keeps whatever mode an upgrade
+  # left on the file, so the install-spec file mode is applied explicitly.
   printf '%s\n' "${python_bin}" >"${record}"
+  chmod "${file_mod}" "${record}" 2>/dev/null ||
+    echo "[pto-as] warning: cannot set the install-spec mode on ${record}" >&2
   rm -rf "${backup}" "${staging}" "${version_root}/${PTOAS_LEGACY_PRIVATE_PYTHON}"
 }
 
