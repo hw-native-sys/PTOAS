@@ -1224,8 +1224,9 @@ static FailureOr<bool> tryLowerUnalignedPrefixStore(VMIMaskedStoreOp op,
     Value advancedBase = advanced.getResult();
     SmallVector<Value> streamValues{valueParts.front()};
     SmallVector<int64_t> streamAdvances{*prefixLanes};
-    if (failed(emitStatefulStoreStream(
-            op, advancedBase, streamValues, streamAdvances, rewriter))) {
+    LogicalResult streamStored =
+        emitStatefulStoreStream(op, advancedBase, streamValues, streamAdvances, rewriter);
+    if (failed(streamStored)) {
         return rewriter.notifyMatchFailure(
             op, "unaligned prefix masked_store stream lowering failed");
     }
