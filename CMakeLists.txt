@@ -75,10 +75,7 @@ endif()
 set(PTOAS_RELEASE_VERSION_OVERRIDE ""
     CACHE STRING "Override the version printed by ptoas --version")
 # scikit-build-core owns wheel metadata and supplies its resolved PEP 621
-# version here. The optional label distinguishes distributions that install the
-# same CLI without making CMake a second source of package-version truth.
-set(PTOAS_CLI_VERSION_LABEL ""
-    CACHE STRING "Optional label prepended to the packaged ptoas version")
+# version here.
 
 # Editable installs intentionally link against the developer's external LLVM
 # build instead of bundling it. Apply that contract explicitly to every native
@@ -118,10 +115,6 @@ if(PTOAS_EXACT_GIT_TAG_VERSION)
 endif()
 if(SKBUILD AND SKBUILD_PROJECT_VERSION_FULL)
   set(PTOAS_CLI_VERSION "${SKBUILD_PROJECT_VERSION_FULL}")
-endif()
-if(PTOAS_CLI_VERSION_LABEL)
-  set(PTOAS_CLI_VERSION
-      "${PTOAS_CLI_VERSION_LABEL} ${PTOAS_CLI_VERSION}")
 endif()
 if(PTOAS_RELEASE_VERSION_OVERRIDE)
   set(PTOAS_CLI_VERSION "${PTOAS_RELEASE_VERSION_OVERRIDE}")

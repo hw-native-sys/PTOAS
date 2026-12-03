@@ -18,14 +18,6 @@ on:
     # Nightly build & publish (UTC time, offset from Linux workflow).
     - cron: "40 17 * * *"
   workflow_dispatch:
-    inputs:
-      release_kind:
-        description: Manual release flavor for dry-runs
-        type: choice
-        options:
-          - ptoas
-          - vmi
-        default: ptoas
   release:
     types: [prereleased, released]
 
@@ -48,7 +40,7 @@ env:
 
 jobs:
   build_wheel:
-    if: github.event_name != 'release' || startsWith(github.ref_name, 'v') || startsWith(github.ref_name, 'ptoas-v')
+    if: github.event_name != 'release' || (startsWith(github.ref_name, 'v') && !contains(github.ref_name, '-')) || startsWith(github.ref_name, 'ptoas-v')
     # Non-release runs keep a single-Python matrix for faster gates;
     # release/nightly runs fan out to publish the full wheel set plus binary artifacts.
     name: Build ptoas wheel (macOS ${{ matrix.arch }}, py${{ matrix.python }})
@@ -100,26 +92,16 @@ jobs:
         run: |
           if [ "${GITHUB_EVENT_NAME}" = "release" ]; then
             case "${GITHUB_REF_NAME}" in
-              vmi-v*)
-                EXPECTED_RELEASE_VERSION="$(python packaging/ptoas-vmi/prepare_source.py --print-version)"
-                PTOAS_VERSION="${GITHUB_REF_NAME#vmi-v}"
-                PTOAS_CLI_VERSION="vmi ${PTOAS_VERSION}"
-                PTOAS_PYTHON_PACKAGE_NAME="ptoas-vmi"
-                ;;
               ptoas-v*)
                 EXPECTED_RELEASE_VERSION="$(python .github/scripts/compute_ptoas_version.py --mode release)"
                 PTOAS_VERSION="${GITHUB_REF_NAME#ptoas-v}"
-                PTOAS_CLI_VERSION="${PTOAS_VERSION}"
-                PTOAS_PYTHON_PACKAGE_NAME="ptoas"
                 ;;
               v*)
                 EXPECTED_RELEASE_VERSION="$(python .github/scripts/compute_ptoas_version.py --mode release)"
                 PTOAS_VERSION="${GITHUB_REF_NAME#v}"
-                PTOAS_CLI_VERSION="${PTOAS_VERSION}"
-                PTOAS_PYTHON_PACKAGE_NAME="ptoas"
                 ;;
               *)
-                echo "release tags for the wheel workflow must start with 'v', 'ptoas-v', or 'vmi-v'" >&2
+                echo "release tags for the wheel workflow must start with 'v' or 'ptoas-v'" >&2
                 exit 1
                 ;;
             esac
@@ -127,25 +109,13 @@ jobs:
               echo "release tag '${GITHUB_REF_NAME}' does not match project version '${EXPECTED_RELEASE_VERSION}'" >&2
               exit 1
             fi
-          elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ "${{ inputs.release_kind }}" = "vmi" ]; then
-            PTOAS_VERSION="$(python packaging/ptoas-vmi/prepare_source.py --print-version)"
-            PTOAS_CLI_VERSION="vmi ${PTOAS_VERSION}"
-            PTOAS_PYTHON_PACKAGE_NAME="ptoas-vmi"
           elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
             PTOAS_VERSION="$(python .github/scripts/compute_ptoas_version.py --mode release)"
-            PTOAS_CLI_VERSION="${PTOAS_VERSION}"
-            PTOAS_PYTHON_PACKAGE_NAME="ptoas"
           else
             PTOAS_VERSION="$(python .github/scripts/compute_ptoas_version.py --mode dev)"
-            PTOAS_CLI_VERSION="${PTOAS_VERSION}"
-            PTOAS_PYTHON_PACKAGE_NAME="ptoas"
           fi
           echo "PTOAS_VERSION=${PTOAS_VERSION}" >> "$GITHUB_ENV"
-          echo "PTOAS_CLI_VERSION=${PTOAS_CLI_VERSION}" >> "$GITHUB_ENV"
-          echo "PTOAS_PYTHON_PACKAGE_NAME=${PTOAS_PYTHON_PACKAGE_NAME}" >> "$GITHUB_ENV"
-          echo "Using PTOAS CLI version: ${PTOAS_CLI_VERSION}"
           echo "Using PTOAS wheel version: ${PTOAS_VERSION}"
-          echo "Using PTOAS Python package name: ${PTOAS_PYTHON_PACKAGE_NAME}"
 
       - name: Validate PEP 517 project metadata
         run: |
@@ -239,13 +209,6 @@ jobs:
           # with a different HOME or outside the job container.
           git config --global --add safe.directory "${PTO_SOURCE_DIR}"
           git -C "${PTO_SOURCE_DIR}" rev-parse --verify 'HEAD^{commit}' >/dev/null
-          if [ "${PTOAS_PYTHON_PACKAGE_NAME}" = "ptoas-vmi" ]; then
-            PTOAS_WHEEL_SOURCE_DIR="${PTO_SOURCE_DIR}/.work/ptoas-vmi-source"
-            python packaging/ptoas-vmi/prepare_source.py \
-              --output-dir "${PTOAS_WHEEL_SOURCE_DIR}"
-          else
-            PTOAS_WHEEL_SOURCE_DIR="${PTO_SOURCE_DIR}"
-          fi
           if [ "${{ matrix.arch }}" = "x86_64" ]; then
             TARGET_ARCH="x86_64"
           else
@@ -257,7 +220,7 @@ jobs:
           # LLVM_BUILD_DIR may point at an LLVM install prefix; CMakeLists.txt
           # derives LLVM_DIR/MLIR_DIR from it (see docs/build_with_installed_llvm.md).
           SKBUILD_BUILD_DIR="${PTO_BUILD_DIR}" LLVM_BUILD_DIR="${LLVM_INSTALL_DIR}" \
-            python -m pip wheel "${PTOAS_WHEEL_SOURCE_DIR}" \
+            python -m pip wheel "${PTO_SOURCE_DIR}" \
               --no-build-isolation --no-deps \
               --wheel-dir "${PTO_SOURCE_DIR}/build/wheel-dist"
           shopt -s nullglob
@@ -419,7 +382,7 @@ jobs:
 
   upload_release_assets:
     name: Upload release assets
-    if: (github.event_name == 'release' && (startsWith(github.ref_name, 'v') || startsWith(github.ref_name, 'ptoas-v'))) || github.event_name == 'schedule'
+    if: (github.event_name == 'release' && ((startsWith(github.ref_name, 'v') && !contains(github.ref_name, '-')) || startsWith(github.ref_name, 'ptoas-v'))) || github.event_name == 'schedule'
     needs: build_wheel
     runs-on: ubuntu-latest
     permissions:
@@ -432,11 +395,7 @@ jobs:
             echo "RELEASE_TAG=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
             echo "RELEASE_NAME=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
             echo "RELEASE_PRERELEASE=false" >> "$GITHUB_ENV"
-            if [[ "${GITHUB_REF_NAME}" == vmi-v* ]]; then
-              echo "RELEASE_MAKE_LATEST=false" >> "$GITHUB_ENV"
-            else
-              echo "RELEASE_MAKE_LATEST=true" >> "$GITHUB_ENV"
-            fi
+            echo "RELEASE_MAKE_LATEST=true" >> "$GITHUB_ENV"
             {
               echo "RELEASE_BODY<<EOF"
               echo "Published release assets for ${GITHUB_REF_NAME}."
