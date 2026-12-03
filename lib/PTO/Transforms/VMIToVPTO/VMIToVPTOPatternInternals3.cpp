@@ -1207,9 +1207,8 @@ static FailureOr<bool> tryLowerUnalignedPrefixStore(VMIMaskedStoreOp op,
     auto prefixLanes = getStaticMaskPrefixLanes(op.getMask());
     bool staticPrefix = prefixLanes && *prefixLanes > 0 &&
                         *prefixLanes <= valueVMIType.getElementCount();
-    bool unaligned = !isKnownAddressAligned(destination, offset,
-                                           valueVMIType.getElementType(),
-                                           kStoreAlignmentBytes);
+    bool unaligned = !isKnownAddressAligned(
+        destination, offset, valueVMIType.getElementType(), kStoreAlignmentBytes);
     if (!staticPrefix || !unaligned || valueParts.empty()) {
         return false;
     }
@@ -1220,14 +1219,13 @@ static FailureOr<bool> tryLowerUnalignedPrefixStore(VMIMaskedStoreOp op,
         return rewriter.notifyMatchFailure(
             op, "unaligned prefix masked_store needs a ptr-compatible destination");
     }
-    Value advancedBase = rewriter
-                             .create<AddPtrOp>(op.getLoc(), storeBase.getType(),
-                                               storeBase, offset)
-                             .getResult();
+    AddPtrOp advanced =
+        rewriter.create<AddPtrOp>(op.getLoc(), storeBase.getType(), storeBase, offset);
+    Value advancedBase = advanced.getResult();
     SmallVector<Value> streamValues{valueParts.front()};
     SmallVector<int64_t> streamAdvances{*prefixLanes};
-    if (failed(emitStatefulStoreStream(op, advancedBase, streamValues,
-                                       streamAdvances, rewriter))) {
+    if (failed(emitStatefulStoreStream(
+            op, advancedBase, streamValues, streamAdvances, rewriter))) {
         return rewriter.notifyMatchFailure(
             op, "unaligned prefix masked_store stream lowering failed");
     }
@@ -1467,9 +1465,8 @@ public:
     }
 
     auto maskVMIType = cast<VMIMaskType>(op.getMask().getType());
-    FailureOr<bool> prefixLowered =
-        tryLowerUnalignedPrefixStore(op, rewriter, valueVMIType, *destination,
-                                     *offset, valueParts);
+    FailureOr<bool> prefixLowered = tryLowerUnalignedPrefixStore(
+        op, rewriter, valueVMIType, *destination, *offset, valueParts);
     if (failed(prefixLowered)) {
       return failure();
     }
