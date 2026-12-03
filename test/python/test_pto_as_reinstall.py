@@ -65,7 +65,7 @@ def run_prepare_reinstall(
         marker = root / "uninstall-called"
         if with_metadata:
             (install_info_dir / "ascend_install.info").write_text(
-                f"PTO_AS_INSTALL_PATH_VAL={install_root}\nPTO_AS_VERSION=9.2.0\n",
+                f"PTO_AS_INSTALL_PATH_VAL={install_root}\nPTO_AS_VERSION=9.3.0\n",
                 encoding="utf-8",
             )
             (install_info_dir / "script").mkdir(parents=True, exist_ok=True)
