@@ -1204,15 +1204,15 @@ static FailureOr<bool> tryLowerUnalignedPrefixStore(VMIMaskedStoreOp op,
                                                     Value offset,
                                                     ValueRange valueParts)
 {
-    // The stream writes one value part, so only a prefix that fits in it has an
-    // exact form; a prefix spanning several parts needs one vstus per part.
     // lane_stride (PK/PK4) layouts interpret the lanes differently from a
     // contiguous stream, so they keep the aligned diagnostic.
     if (getDenseLaneStrideStoreDistToken(valueVMIType).has_value()) {
         return false;
     }
     auto prefixLanes = getStaticMaskPrefixLanes(op.getMask());
-    bool staticPrefix = prefixLanes && *prefixLanes > 0 && *prefixLanes <= lanesPerPart;
+    bool staticPrefix =
+        prefixLanes && *prefixLanes > 0 &&
+        *prefixLanes <= valueVMIType.getElementCount();
     bool unaligned = !isKnownAddressAligned(
         destination, offset, valueVMIType.getElementType(), kMemoryAccessAlignmentBytes);
     if (!staticPrefix || !unaligned || valueParts.empty()) {
@@ -1228,8 +1228,24 @@ static FailureOr<bool> tryLowerUnalignedPrefixStore(VMIMaskedStoreOp op,
     AddPtrOp advanced =
         rewriter.create<AddPtrOp>(op.getLoc(), storeBase.getType(), storeBase, offset);
     Value advancedBase = advanced.getResult();
-    SmallVector<Value> streamValues{valueParts.front()};
-    SmallVector<int64_t> streamAdvances{*prefixLanes};
+    // A prefix can span several physical parts. Each vstus writes its part's low
+    // lanes and advances the base pointer, so splitting the prefix by part keeps
+    // the write exact and contiguous.
+    SmallVector<Value> streamValues;
+    SmallVector<int64_t> streamAdvances;
+    int64_t remaining = *prefixLanes;
+    for (Value part : valueParts) {
+        if (remaining <= 0) {
+            break;
+        }
+        int64_t advance = std::min(remaining, lanesPerPart);
+        streamValues.push_back(part);
+        streamAdvances.push_back(advance);
+        remaining -= advance;
+    }
+    if (remaining > 0) {
+        return false;
+    }
     LogicalResult streamStored =
         emitStatefulStoreStream(op, advancedBase, streamValues, streamAdvances, rewriter);
     if (failed(streamStored)) {

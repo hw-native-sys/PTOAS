@@ -7,11 +7,11 @@
 // See LICENSE in the root of the software repository for the full text of the License.
 
 
-// RUN: not pto-test-opt %s -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-lower-unified-to-legacy -vmi-to-vpto 2>&1 | FileCheck %s
+// RUN: pto-test-opt %s -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-lower-unified-to-legacy -vmi-to-vpto | FileCheck %s
 
-// The stateful stream writes one physical part (64 f32 lanes), so a prefix that
-// spans several parts has no exact form yet: it must fail instead of writing
-// only the first part.
+// A prefix can span several physical parts: each vstus writes its part's low
+// lanes and advances the base, so 100 lanes become 64 + 36 and the write stays
+// exact and contiguous instead of only covering the first part.
 
 module {
   func.func @vmi_to_vpto_masked_store_unaligned_multipart(
@@ -28,5 +28,11 @@ module {
   }
 }
 
-// CHECK: VMI{{-}}RESIDUAL{{-}}OP: failed to convert all VMI ops/types to VPTO
-// CHECK-NOT: pto.vstus
+// CHECK-LABEL: func.func @vmi_to_vpto_masked_store_unaligned_multipart(
+// CHECK: %[[ADV0:.*]] = arith.constant 64 : i32
+// CHECK: %[[ADV1:.*]] = arith.constant 36 : i32
+// CHECK: %[[ALIGN:.*]] = pto.init_align : !pto.align
+// CHECK: pto.vstus %[[ALIGN]], %[[ADV0]], {{.*}} : !pto.align, i32, !pto.vreg<64xf32>, !pto.ptr<f32, ub>
+// CHECK: pto.vstus {{.*}}, %[[ADV1]], {{.*}} : !pto.align, i32, !pto.vreg<64xf32>, !pto.ptr<f32, ub>
+// CHECK: pto.vstas
+// CHECK-NOT: pto.vsts
