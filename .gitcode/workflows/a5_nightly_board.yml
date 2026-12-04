@@ -176,8 +176,8 @@ jobs:
       - name: Run A5 board validation
         timeout-minutes: 540
         env:
-          A5_FEISHU_WEBHOOK_URL: ${{ secrets.A5_FEISHU_WEBHOOK_URL }}
-          A5_FEISHU_SECRET: ${{ secrets.A5_FEISHU_SECRET }}
+          # No Feishu notification on this path: results are read from the run
+          # page. The host timer keeps posting cards because nobody watches it.
           PTOAS_CI_RUN_URL: https://gitcode.com/cann/pto-as/actions/runs/${{ atomgit.workflow_run_id }}
           INPUT_DEVICE: ${{ inputs.device }}
           PTOAS_A5_DEVICE_ID: ${{ vars.PTOAS_A5_DEVICE_ID }}
