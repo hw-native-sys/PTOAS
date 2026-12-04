@@ -1282,9 +1282,8 @@ static std::optional<int64_t> getStaticMaskPrefixLanes(Value mask)
 // prefix. An empty result means the shape has no exact unaligned form: the
 // verifier keeps the aligned diagnostic and the pattern keeps the aligned
 // lowering, so the two can never drift apart.
-SmallVector<int64_t> getUnalignedPrefixStoreAdvances(VMIVRegType valueType,
-                                                    Value mask,
-                                                    int64_t lanesPerPart)
+SmallVector<int64_t> getUnalignedPrefixStoreAdvances(
+    VMIVRegType valueType, Value mask, int64_t lanesPerPart)
 {
     // Only a contiguous value has the same lane order as the stream writes.
     // lane_stride (PK/PK4) and deinterleaved layouts reinterpret the lanes, so a

@@ -1196,13 +1196,9 @@ public:
 // prefix mask writes a contiguous low-bit prefix, and that prefix does have one:
 // the stateful store stream (init_align / vstus with the prefix as its advance /
 // vstas). Returns false when the shape does not apply.
-static FailureOr<bool> tryLowerUnalignedPrefixStore(VMIMaskedStoreOp op,
-                                                    OneToNPatternRewriter &rewriter,
-                                                    VMIVRegType valueVMIType,
-                                                    int64_t lanesPerPart,
-                                                    Value destination,
-                                                    Value offset,
-                                                    ValueRange valueParts)
+static FailureOr<bool> tryLowerUnalignedPrefixStore(
+    VMIMaskedStoreOp op, OneToNPatternRewriter &rewriter, VMIVRegType valueVMIType,
+    int64_t lanesPerPart, Value destination, Value offset, ValueRange valueParts)
 {
     // One shared contract decides both whether the verifier accepts the shape and
     // how the pattern splits it, so the two cannot drift apart.
