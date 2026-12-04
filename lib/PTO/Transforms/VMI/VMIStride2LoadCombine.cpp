@@ -32,7 +32,7 @@ constexpr bool kIncludeReadsInDependenceCheck = false;
 // Reuse a full vector already read from this address, provided no intervening
 // write can change its active lanes. This introduces no additional memory access.
 Value findExistingRowLoad(
-    VMIGatherOp gather, const Stride2Access& access, int64_t evenStart, int64_t begin, int64_t end)
+    VMIGatherOp gather, VMIVRegType rowType, const Stride2Access& access, int64_t evenStart, int64_t begin, int64_t end)
 {
     if (access.base) {
         return {};
@@ -40,7 +40,8 @@ Value findExistingRowLoad(
     Value source = gather.getSource();
     for (Operation* op = gather->getPrevNode(); op; op = op->getPrevNode()) {
         auto load = dyn_cast<VMILoadOp>(op);
-        if (load && load.getResult().getType() == gather.getResult().getType()) {
+        bool sameType = load && load.getResult().getType() == rowType;
+        if (sameType) {
             Value base = load.getSource();
             Value offset = load.getOffset();
             if (base != source && getStride2ScalarConstant(offset) == 0) {
@@ -66,37 +67,39 @@ struct GatherLoadPlan {
     int64_t evenStart;
     int64_t begin;
     int64_t activeEnd;
-    bool isByteGather;
-    bool useSingleLoad;
+    Stride2CombineShape shape;
     bool allLanesActive;
+    VMIVRegType rowType;
     Value existingRow;
 };
 
 std::optional<GatherLoadPlan> planGatherLoad(
-    VMIGatherOp first, const Stride2Access& access, Type memoryElem, bool isByteGather)
+    VMIGatherOp first, const Stride2Access& access, Type memoryElem, const Stride2CombinePlan& combine)
 {
     int64_t evenStart = access.start & ~int64_t{1};
     int64_t lanes = cast<VMIVRegType>(first.getResult().getType()).getElementCount();
     int64_t elementBytes = getPTOStorageElemByteSize(memoryElem);
-    int64_t loadLanes = isByteGather ? 2 * lanes : lanes;
     // For a dynamic prefix, activeLanes bounds all possible active lanes.
     int64_t denseLanes = 2 * access.activeLanes;
-    bool useSingleLoad = denseLanes <= loadLanes;
+    VMIVRegType rowType;
+    if (denseLanes <= combine.rowLanes) {
+        rowType = VMIVRegType::get(first.getContext(), combine.rowLanes, memoryElem, {});
+    }
     int64_t begin = (access.minStart - (access.start - evenStart)) * elementBytes;
-    int64_t readLanes = useSingleLoad ? loadLanes : 2 * lanes;
+    int64_t readLanes = rowType ? combine.rowLanes : 2 * lanes;
     int64_t maxEvenStart = access.maxStart - (access.start - evenStart);
     int64_t activeEnd = (maxEvenStart + denseLanes) * elementBytes;
     int64_t readEnd = (maxEvenStart + readLanes) * elementBytes;
     bool allLanesActive = !access.activeCount && access.activeLanes == lanes;
     bool widensRead = access.activeCount || denseLanes < readLanes;
     Value existingRow;
-    if (widensRead && useSingleLoad && !isByteGather) {
-        existingRow = findExistingRowLoad(first, access, evenStart, begin, activeEnd);
+    if (widensRead && rowType && combine.shape != Stride2CombineShape::ByteGather) {
+        existingRow = findExistingRowLoad(first, rowType, access, evenStart, begin, activeEnd);
     }
     if (widensRead && !existingRow && !isUBRangeInBounds(first.getSource(), begin, readEnd, first)) {
         return std::nullopt;
     }
-    return GatherLoadPlan{evenStart, begin, activeEnd, isByteGather, useSingleLoad, allLanesActive, existingRow};
+    return GatherLoadPlan{evenStart, begin, activeEnd, combine.shape, allLanesActive, rowType, existingRow};
 }
 
 struct GatherResults {
@@ -128,28 +131,45 @@ GatherResults emitGatherLoads(OpBuilder& builder, VMIGatherOp gather, Value offs
 {
     Location loc = gather.getLoc();
     auto type = cast<VMIVRegType>(gather.getResult().getType());
-    if (!plan.useSingleLoad) {
+    if (!plan.rowType) {
         auto load = builder.create<VMIDeinterleaveLoadOp>(loc, type, type, gather.getSource(), offset);
         return GatherResults{load.getLow(), load.getHigh()};
     }
-    int64_t lanes = type.getElementCount();
     Value row = plan.existingRow;
     if (!row) {
-        Type memoryElem = cast<PtrType>(gather.getSource().getType()).getElementType();
-        auto loadType = plan.isByteGather ? VMIVRegType::get(builder.getContext(), 2 * lanes, memoryElem, {}) : type;
-        row = builder.create<VMILoadOp>(loc, loadType, gather.getSource(), offset);
+        row = builder.create<VMILoadOp>(loc, plan.rowType, gather.getSource(), offset);
     }
-    if (plan.isByteGather) {
+    if (plan.shape == Stride2CombineShape::ByteGather) {
         return splitByteGatherRow(builder, gather, row);
     }
     if (plan.existingRow) {
         builder.setInsertionPointAfter(row.getDefiningOp());
     }
-    auto maskType = cast<VMIMaskType>(gather.getMask().getType());
-    Value size = builder.create<arith::ConstantIndexOp>(loc, lanes);
+    int64_t lanes = type.getElementCount();
+    int64_t rowLanes = plan.rowType.getElementCount();
+    if (plan.shape == Stride2CombineShape::HalfWidthB16) {
+        // For half-width B16 results, the row contains one 32-bit pair per
+        // result lane. Unzip the pairs without changing their element bits.
+        auto pairType = VMIVRegType::get(builder.getContext(), lanes, builder.getI32Type(), {});
+        Value pairs = builder.create<VMIBitcastOp>(loc, pairType, row);
+        auto split = builder.create<VMIVUnzipOp>(loc, type, type, pairs);
+        return GatherResults{split.getLow(), split.getHigh()};
+    }
+    auto maskType = VMIMaskType::get(builder.getContext(), rowLanes, "pred", {});
+    Value size = builder.create<arith::ConstantIndexOp>(loc, rowLanes);
     Value fullMask = builder.create<VMICreateMaskOp>(loc, maskType, size);
-    auto split = builder.create<VMIVdintlvOp>(loc, type, type, row, row, fullMask, StringAttr());
-    return GatherResults{split.getLow(), split.getHigh()};
+    auto split = builder.create<VMIVdintlvOp>(loc, plan.rowType, plan.rowType, row, row, fullMask, StringAttr());
+    if (plan.shape == Stride2CombineShape::FullWidth) {
+        return GatherResults{split.getLow(), split.getHigh()};
+    }
+    SmallVector<int64_t> prefix;
+    for (int64_t lane = 0; lane < lanes; ++lane) {
+        prefix.push_back(lane);
+    }
+    auto indices = builder.getDenseI64ArrayAttr(prefix);
+    Value low = builder.create<VMIShuffleOp>(loc, type, split.getLow(), indices);
+    Value high = builder.create<VMIShuffleOp>(loc, type, split.getHigh(), indices);
+    return GatherResults{low, high};
 }
 
 bool selectReadsOnlyActiveLanes(OpOperand& use, Value gatherMask)
@@ -165,7 +185,7 @@ bool selectReadsOnlyActiveLanes(OpOperand& use, Value gatherMask)
 
 bool canReplaceGather(VMIGatherOp gather, const GatherLoadPlan& plan)
 {
-    bool zeroedInactive = plan.isByteGather && isZeroPassthru(gather.getPassthru());
+    bool zeroedInactive = plan.shape == Stride2CombineShape::ByteGather && isZeroPassthru(gather.getPassthru());
     if (plan.allLanesActive || zeroedInactive) {
         return true;
     }
@@ -232,16 +252,15 @@ void combineMatchingGathers(VMIGatherOp first, llvm::SmallPtrSetImpl<Operation*>
         return;
     }
     Type memoryElem = ptrType.getElementType();
-    Type resultElem = type.getElementType();
-    bool isByteGather = memoryElem.isUnsignedInteger(8) && resultElem.isUnsignedInteger(16);
-    if (memoryElem != resultElem && !isByteGather) {
+    auto combine = planStride2Gather(type, memoryElem);
+    if (!combine) {
         return;
     }
     auto access = matchStride2Access(first.getIndices(), first.getMask(), first.getResult());
     if (!access) {
         return;
     }
-    auto plan = planGatherLoad(first, *access, memoryElem, isByteGather);
+    auto plan = planGatherLoad(first, *access, memoryElem, *combine);
     if (!plan || !canReplaceGather(first, *plan)) {
         return;
     }

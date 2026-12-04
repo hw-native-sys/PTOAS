@@ -18,8 +18,18 @@ namespace mlir {
 class Location;
 class OpBuilder;
 class Operation;
+class Type;
 
 namespace pto {
+
+class VMIVRegType;
+
+enum class Stride2CombineShape { FullWidth, HalfWidthB16, ShortGather, ByteGather };
+
+struct Stride2CombinePlan {
+    Stride2CombineShape shape;
+    int64_t rowLanes;
+};
 
 struct Stride2Access {
     // The first index is outerOffset + 2 * base + start. Null values contribute zero.
@@ -31,6 +41,11 @@ struct Stride2Access {
     unsigned activeLanes;
     Value activeCount;
 };
+
+// Analysis can bound any single-register ramp. These queries select the
+// narrower set of shapes that each combine can lower.
+std::optional<Stride2CombinePlan> planStride2Gather(VMIVRegType resultType, Type memoryElement);
+std::optional<Stride2CombinePlan> planStride2Scatter(VMIVRegType valueType);
 
 std::optional<int64_t> getStride2ScalarConstant(Value value);
 std::optional<Stride2Access> matchStride2Access(Value indices, Value mask, Value data);
