@@ -1204,18 +1204,14 @@ static FailureOr<bool> tryLowerUnalignedPrefixStore(VMIMaskedStoreOp op,
                                                     Value offset,
                                                     ValueRange valueParts)
 {
-    // lane_stride (PK/PK4) layouts interpret the lanes differently from a
-    // contiguous stream, so they keep the aligned diagnostic.
-    if (getDenseLaneStrideStoreDistToken(valueVMIType).has_value()) {
-        return false;
-    }
-    auto prefixLanes = getStaticMaskPrefixLanes(op.getMask());
-    bool staticPrefix =
-        prefixLanes && *prefixLanes > 0 &&
-        *prefixLanes <= valueVMIType.getElementCount();
+    // One shared contract decides both whether the verifier accepts the shape and
+    // how the pattern splits it, so the two cannot drift apart.
+    SmallVector<int64_t> streamAdvances =
+        getUnalignedPrefixStoreAdvances(valueVMIType, op.getMask(), lanesPerPart);
     bool unaligned = !isKnownAddressAligned(
         destination, offset, valueVMIType.getElementType(), kMemoryAccessAlignmentBytes);
-    if (!staticPrefix || !unaligned || valueParts.empty()) {
+    if (streamAdvances.empty() || !unaligned ||
+        valueParts.size() < streamAdvances.size()) {
         return false;
     }
     Value storeBase = materializeBufferPointer(
@@ -1228,24 +1224,10 @@ static FailureOr<bool> tryLowerUnalignedPrefixStore(VMIMaskedStoreOp op,
     AddPtrOp advanced =
         rewriter.create<AddPtrOp>(op.getLoc(), storeBase.getType(), storeBase, offset);
     Value advancedBase = advanced.getResult();
-    // A prefix can span several physical parts. Each vstus writes its part's low
-    // lanes and advances the base pointer, so splitting the prefix by part keeps
-    // the write exact and contiguous.
-    SmallVector<Value> streamValues;
-    SmallVector<int64_t> streamAdvances;
-    int64_t remaining = *prefixLanes;
-    for (Value part : valueParts) {
-        if (remaining <= 0) {
-            break;
-        }
-        int64_t advance = std::min(remaining, lanesPerPart);
-        streamValues.push_back(part);
-        streamAdvances.push_back(advance);
-        remaining -= advance;
-    }
-    if (remaining > 0) {
-        return false;
-    }
+    // The split keeps the write exact and contiguous: each vstus writes its part's
+    // low lanes and advances the base pointer.
+    SmallVector<Value> streamValues(valueParts.begin(),
+                                    valueParts.begin() + streamAdvances.size());
     LogicalResult streamStored =
         emitStatefulStoreStream(op, advancedBase, streamValues, streamAdvances, rewriter);
     if (failed(streamStored)) {

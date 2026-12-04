@@ -1257,6 +1257,58 @@ getLaneStrideStoreDistToken(VMILayoutAttr layout, Type elementType) {
   return std::nullopt;
 }
 
+// A `create_mask` with a compile-time active count is a prefix predicate: lanes
+// [0, k) are active and the rest are inactive. Returns k, or nullopt when the
+// count is not a constant.
+static std::optional<int64_t> getStaticMaskPrefixLanes(Value mask)
+{
+    auto createMask = mask.getDefiningOp<VMICreateMaskOp>();
+    if (!createMask) {
+        return std::nullopt;
+    }
+    auto activeConstant = createMask.getActiveLanes().getDefiningOp<arith::ConstantOp>();
+    if (!activeConstant) {
+        return std::nullopt;
+    }
+    auto activeAttr = dyn_cast<IntegerAttr>(activeConstant.getValue());
+    if (!activeAttr) {
+        return std::nullopt;
+    }
+    return activeAttr.getInt();
+}
+
+// The single acceptance contract for an unaligned prefix store: one entry per
+// value part, holding the number of elements that part contributes to the
+// prefix. An empty result means the shape has no exact unaligned form: the
+// verifier keeps the aligned diagnostic and the pattern keeps the aligned
+// lowering, so the two can never drift apart.
+SmallVector<int64_t> getUnalignedPrefixStoreAdvances(VMIVRegType valueType,
+                                                    Value mask,
+                                                    int64_t lanesPerPart)
+{
+    if (lanesPerPart <= 0 || getDenseLaneStrideStoreDistToken(valueType)) {
+        return {};
+    }
+    auto prefixLanes = getStaticMaskPrefixLanes(mask);
+    if (!prefixLanes || *prefixLanes <= 0 ||
+        *prefixLanes > valueType.getElementCount()) {
+        return {};
+    }
+    SmallVector<int64_t> advances;
+    int64_t remaining = *prefixLanes;
+    for (int64_t offset = 0; offset < valueType.getElementCount(); offset += lanesPerPart) {
+        if (remaining <= 0) {
+            break;
+        }
+        advances.push_back(std::min(remaining, lanesPerPart));
+        remaining -= advances.back();
+    }
+    if (remaining > 0) {
+        return {};
+    }
+    return advances;
+}
+
 std::optional<std::string> getDenseLaneStrideStoreDistToken(VMIVRegType type) {
   VMILayoutAttr layout = type.getLayoutAttr();
   if (!layout || !layout.isContiguous()) {

@@ -732,8 +732,9 @@ static void explainResidualVMIOp(InFlightDiagnostic &diag, Operation *op) {
                                valueVMIType.getElementType(),
                                kMemoryAccessAlignmentBytes)) {
       diag << "; pto.vmi.masked_store requires a destination address with a "
-              "proven store alignment: an arbitrary predicate coverage has no "
-              "exact unaligned store form, and a write must never exceed the "
+              "proven store alignment: only a compile-time prefix mask has an "
+              "exact unaligned store form, so an arbitrary predicate coverage "
+              "needs an aligned destination and a write must never exceed the "
               "semantic footprint";
     }
   }

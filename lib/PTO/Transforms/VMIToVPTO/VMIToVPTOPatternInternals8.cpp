@@ -257,10 +257,14 @@ static std::optional<WalkResult> verifySupportedVMIStructuredMaskedStoreOp(Opera
             // A compile-time prefix mask writes a contiguous low-bit prefix, for
             // which an exact unaligned form exists (vstus/vstas), so it is not
             // restricted to 32-byte aligned destinations.
-            const int64_t prefixLanes =
-                getStaticMaskPrefixLanes(store.getMask()).value_or(0);
-            const bool staticPrefixMask =
-                prefixLanes > 0 && prefixLanes <= valueVMIType.getElementCount();
+            FailureOr<int64_t> partLanes =
+                getDataLanesPerPart(valueVMIType.getElementType());
+            bool staticPrefixMask = false;
+            if (succeeded(partLanes)) {
+                SmallVector<int64_t> prefixAdvances = getUnalignedPrefixStoreAdvances(
+                    valueVMIType, store.getMask(), *partLanes);
+                staticPrefixMask = !prefixAdvances.empty();
+            }
             if (unalignedDestination && !staticPrefixMask) {
                 store.emitError() << kVMIDiagUnsupportedPrefix
                                   << "pto.vmi.masked_store requires a destination address with a "
