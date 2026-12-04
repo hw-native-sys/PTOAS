@@ -1286,7 +1286,12 @@ SmallVector<int64_t> getUnalignedPrefixStoreAdvances(VMIVRegType valueType,
                                                     Value mask,
                                                     int64_t lanesPerPart)
 {
-    if (lanesPerPart <= 0 || getDenseLaneStrideStoreDistToken(valueType)) {
+    // Only a contiguous value has the same lane order as the stream writes.
+    // lane_stride (PK/PK4) and deinterleaved layouts reinterpret the lanes, so a
+    // contiguous store would not match the layout.
+    VMILayoutAttr layout = valueType.getLayoutAttr();
+    if (lanesPerPart <= 0 || !layout || !layout.isContiguous() ||
+        getDenseLaneStrideStoreDistToken(valueType)) {
         return {};
     }
     auto prefixLanes = getStaticMaskPrefixLanes(mask);
