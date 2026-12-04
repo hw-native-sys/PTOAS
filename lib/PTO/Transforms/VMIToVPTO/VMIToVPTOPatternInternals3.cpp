@@ -1199,16 +1199,22 @@ public:
 static FailureOr<bool> tryLowerUnalignedPrefixStore(VMIMaskedStoreOp op,
                                                     OneToNPatternRewriter &rewriter,
                                                     VMIVRegType valueVMIType,
+                                                    int64_t lanesPerPart,
                                                     Value destination,
                                                     Value offset,
                                                     ValueRange valueParts)
 {
-    constexpr int64_t kStoreAlignmentBytes = 32;
+    // The stream writes one value part, so only a prefix that fits in it has an
+    // exact form; a prefix spanning several parts needs one vstus per part.
+    // lane_stride (PK/PK4) layouts interpret the lanes differently from a
+    // contiguous stream, so they keep the aligned diagnostic.
+    if (getDenseLaneStrideStoreDistToken(valueVMIType).has_value()) {
+        return false;
+    }
     auto prefixLanes = getStaticMaskPrefixLanes(op.getMask());
-    bool staticPrefix = prefixLanes && *prefixLanes > 0 &&
-                        *prefixLanes <= valueVMIType.getElementCount();
+    bool staticPrefix = prefixLanes && *prefixLanes > 0 && *prefixLanes <= lanesPerPart;
     bool unaligned = !isKnownAddressAligned(
-        destination, offset, valueVMIType.getElementType(), kStoreAlignmentBytes);
+        destination, offset, valueVMIType.getElementType(), kMemoryAccessAlignmentBytes);
     if (!staticPrefix || !unaligned || valueParts.empty()) {
         return false;
     }
@@ -1467,7 +1473,7 @@ public:
 
     auto maskVMIType = cast<VMIMaskType>(op.getMask().getType());
     FailureOr<bool> prefixLowered = tryLowerUnalignedPrefixStore(
-        op, rewriter, valueVMIType, *destination, *offset, valueParts);
+        op, rewriter, valueVMIType, *lanesPerPart, *destination, *offset, valueParts);
     if (failed(prefixLowered)) {
       return failure();
     }
