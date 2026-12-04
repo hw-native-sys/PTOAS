@@ -46,6 +46,36 @@ bool mlir::pto::isPTOFloat4PackedType(Type t) {
   return isa<F4E1M2x2Type, F4E2M1x2Type>(t);
 }
 
+unsigned mlir::pto::packedOf(Type t)
+{
+    if (isPTOBF16x2Type(t) || isPTOHiFloat8x2Type(t) || isPTOFloat4PackedType(t)) {
+        return 2;
+    }
+    return 1;
+}
+
+std::optional<Type> mlir::pto::elementOf(Type t)
+{
+    if (isPTOBF16x2Type(t)) {
+        return BFloat16Type::get(t.getContext());
+    }
+    if (isPTOHiFloat8x2Type(t)) {
+        return HiF8Type::get(t.getContext());
+    }
+    // FP4 is only ever a packed pair: there is no scalar element to name.
+    return std::nullopt;
+}
+
+unsigned mlir::pto::storageBits(Type t) { return getPTOStorageElemBitWidth(t); }
+
+std::optional<Type> mlir::pto::viewOf(Type t)
+{
+    if (packedOf(t) <= 1) {
+        return std::nullopt;
+    }
+    return elementOf(t);
+}
+
 bool mlir::pto::isPTOPackedLdgStgVectorType(Type t) {
   // !pto.hif8x2 is a 2-byte packed hif8 value type (not a VectorType).
   if (isPTOHiFloat8x2Type(t)) {
@@ -100,9 +130,9 @@ bool mlir::pto::isPTOLowPrecisionType(Type t) {
 }
 
 static bool isSupportedPTOPointerScalarElementType(Type t) {
-  bool isSupportedFloat = t.isF16() || t.isBF16() || t.isF32() || t.isF64();
-  if (isSupportedFloat || isPTOLowPrecisionType(t)) {
-    return true;
+    bool isSupportedFloat = t.isF16() || t.isBF16() || t.isTF32() || t.isF32() || t.isF64();
+    if (isSupportedFloat || isPTOLowPrecisionType(t)) {
+        return true;
   }
   auto integer = dyn_cast<IntegerType>(t);
   if (!integer) {

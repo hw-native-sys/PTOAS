@@ -6,76 +6,70 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
+// Exercise assigned public VMI through lowering. PAT_ALL produces equivalent
+// physical masks so source combination remains covered alongside distinct masks.
 // RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-to-vpto -vpto-combine-reductions | FileCheck %s
 
 module {
   func.func @vmi_to_vpto_reduce_maxf_multichunk(
       %source: !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
       %mask: !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>)
-      -> !pto.vreg<64xf32> {
+      -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>> {
     %out = pto.vmi.vcmax %source, %mask
         : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
           !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
         -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
-    %part = "pto.vmi.unpack"(%out)
-        : (!pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>)
-        -> !pto.vreg<64xf32>
-    return %part : !pto.vreg<64xf32>
+    return %out : !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
   }
 
   func.func @vmi_to_vpto_reduce_minf_multichunk(
       %source: !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
       %mask: !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>)
-      -> !pto.vreg<64xf32> {
+      -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>> {
     %out = pto.vmi.vcmin %source, %mask
         : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
           !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
         -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
-    %part = "pto.vmi.unpack"(%out)
-        : (!pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>)
-        -> !pto.vreg<64xf32>
-    return %part : !pto.vreg<64xf32>
+    return %out : !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
   }
 
   func.func @vmi_to_vpto_reduce_maxf_equivalent_masks(
       %source: !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>)
-      -> !pto.vreg<64xf32> {
-    %mask = "pto.vmi.constant_mask"() {
-      value = dense<true> : tensor<128xi1>
-    } : () -> !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
+      -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>> {
+    %mask = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
     %out = pto.vmi.vcmax %source, %mask
         : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
           !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
         -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
-    %part = "pto.vmi.unpack"(%out)
-        : (!pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>)
-        -> !pto.vreg<64xf32>
-    return %part : !pto.vreg<64xf32>
+    return %out : !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
   }
 }
 
 // CHECK-LABEL: func.func @vmi_to_vpto_reduce_maxf_multichunk(
 // CHECK: %[[RED0:.*]] = pto.vcmax %arg0, %arg2 : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>
-// CHECK: %[[FIRST:.*]] = pto.pset_b32 "PAT_VL1" : !pto.mask<b32>
-// CHECK: %[[RED1:.*]] = pto.vcmax %arg1, %arg3 : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>
-// CHECK: pto.vmax %[[RED1]], %[[RED0]], %[[FIRST]] : !pto.vreg<64xf32>, !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>
+// CHECK-DAG: %[[FIRST:.*]] = pto.pset_b32 "PAT_VL1" : !pto.mask<b32>
+// CHECK-DAG: %[[RED1:.*]] = pto.vcmax %arg1, %arg3 : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>
+// CHECK: %[[OUT:.*]] = pto.vmax %[[RED1]], %[[RED0]], %[[FIRST]] : !pto.vreg<64xf32>, !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>
+// CHECK-NEXT: return %[[OUT]]
 // CHECK-NOT: pto.vmi.
 // CHECK-NOT: !pto.vmi.
 // CHECK-NOT: unrealized_conversion_cast
 
 // CHECK-LABEL: func.func @vmi_to_vpto_reduce_minf_multichunk(
 // CHECK: %[[RED0:.*]] = pto.vcmin %arg0, %arg2 : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>
-// CHECK: %[[FIRST:.*]] = pto.pset_b32 "PAT_VL1" : !pto.mask<b32>
-// CHECK: %[[RED1:.*]] = pto.vcmin %arg1, %arg3 : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>
-// CHECK: pto.vmin %[[RED1]], %[[RED0]], %[[FIRST]] : !pto.vreg<64xf32>, !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>
+// CHECK-DAG: %[[FIRST:.*]] = pto.pset_b32 "PAT_VL1" : !pto.mask<b32>
+// CHECK-DAG: %[[RED1:.*]] = pto.vcmin %arg1, %arg3 : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>
+// CHECK: %[[OUT:.*]] = pto.vmin %[[RED1]], %[[RED0]], %[[FIRST]] : !pto.vreg<64xf32>, !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>
+// CHECK-NEXT: return %[[OUT]]
 // CHECK-NOT: pto.vmi.
 // CHECK-NOT: !pto.vmi.
 // CHECK-NOT: unrealized_conversion_cast
 
 // CHECK-LABEL: func.func @vmi_to_vpto_reduce_maxf_equivalent_masks(
 // CHECK: %[[MASK0:.*]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
-// CHECK: %[[MERGED:.*]] = pto.vmax %arg{{[01]}}, %arg{{[01]}}, %[[MASK0]]
+// CHECK: %[[MERGED:.*]] = pto.vmax %arg1, %arg0, %[[MASK0]]
 // CHECK: %[[REDUCED:.*]] = pto.vcmax %[[MERGED]], %[[MASK0]]
+// CHECK-NEXT: return %[[REDUCED]]
 // CHECK-NOT: pto.vmax %[[REDUCED]],
 // CHECK-NOT: pto.vcmax
 // CHECK-NOT: pto.vmi.

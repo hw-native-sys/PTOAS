@@ -1,0 +1,233 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment | FileCheck %s --check-prefix=SELECT
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=LOWER --implicit-check-not=[VMI-RE]
+
+module {
+  func.func @vmuls_f16_contiguous_256(
+      %source: !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous>>,
+      %scalar: f16,
+      %mask: !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous>> {
+    %result = pto.vmi.vmuls %source, %scalar, %mask
+        : !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous>>, f16,
+          !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous>>
+    return %result : !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @vmuls_f32_contiguous_64(
+      %source: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+      %scalar: f32,
+      %mask: !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>> {
+    %result = pto.vmi.vmuls %source, %scalar, %mask {pmode = "zero"}
+        : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>, f32,
+          !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+    return %result : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @vmuls_i16_deinterleaved_2_128(
+      %source: !pto.vmi.vreg<128xi16, #pto.vmi.layout<deinterleaved = 2>>,
+      %scalar: i16,
+      %mask: !pto.vmi.mask<128xb16, #pto.vmi.layout<deinterleaved = 2>>)
+      -> !pto.vmi.vreg<128xi16, #pto.vmi.layout<deinterleaved = 2>> {
+    %result = pto.vmi.vmuls %source, %scalar, %mask
+        : !pto.vmi.vreg<128xi16, #pto.vmi.layout<deinterleaved = 2>>, i16,
+          !pto.vmi.mask<128xb16, #pto.vmi.layout<deinterleaved = 2>>
+        -> !pto.vmi.vreg<128xi16, #pto.vmi.layout<deinterleaved = 2>>
+    return %result : !pto.vmi.vreg<128xi16, #pto.vmi.layout<deinterleaved = 2>>
+  }
+
+  func.func @vmuls_si32_contiguous_64(
+      %source: !pto.vmi.vreg<64xsi32, #pto.vmi.layout<contiguous>>,
+      %scalar: si32,
+      %mask: !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xsi32, #pto.vmi.layout<contiguous>> {
+    %result = pto.vmi.vmuls %source, %scalar, %mask
+        : !pto.vmi.vreg<64xsi32, #pto.vmi.layout<contiguous>>, si32,
+          !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xsi32, #pto.vmi.layout<contiguous>>
+    return %result : !pto.vmi.vreg<64xsi32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @vmuls_ui16_lane_stride_2_64(
+      %source: !pto.vmi.vreg<64xui16, #pto.vmi.layout<contiguous, lane_stride = 2>>,
+      %scalar: ui16,
+      %mask: !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous, lane_stride = 2>>)
+      -> !pto.vmi.vreg<64xui16, #pto.vmi.layout<contiguous, lane_stride = 2>> {
+    %result = pto.vmi.vmuls %source, %scalar, %mask
+        : !pto.vmi.vreg<64xui16, #pto.vmi.layout<contiguous, lane_stride = 2>>, ui16,
+          !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+        -> !pto.vmi.vreg<64xui16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+    return %result : !pto.vmi.vreg<64xui16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+  }
+
+  func.func @vmaxs_bf16_contiguous_128(
+      %source: !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>,
+      %scalar: bf16,
+      %mask: !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>> {
+    %result = pto.vmi.vmaxs %source, %scalar, %mask
+        : !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>, bf16,
+          !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>
+    return %result : !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @vmaxs_i8_contiguous_256(
+      %source: !pto.vmi.vreg<256xi8, #pto.vmi.layout<contiguous>>,
+      %scalar: i8,
+      %mask: !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<256xi8, #pto.vmi.layout<contiguous>> {
+    %result = pto.vmi.vmaxs %source, %scalar, %mask
+        : !pto.vmi.vreg<256xi8, #pto.vmi.layout<contiguous>>, i8,
+          !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<256xi8, #pto.vmi.layout<contiguous>>
+    return %result : !pto.vmi.vreg<256xi8, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @vmaxs_ui8_lane_stride_2_128(
+      %source: !pto.vmi.vreg<128xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>,
+      %scalar: ui8,
+      %mask: !pto.vmi.mask<128xb8, #pto.vmi.layout<contiguous, lane_stride = 2>>)
+      -> !pto.vmi.vreg<128xui8, #pto.vmi.layout<contiguous, lane_stride = 2>> {
+    %result = pto.vmi.vmaxs %source, %scalar, %mask
+        : !pto.vmi.vreg<128xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>, ui8,
+          !pto.vmi.mask<128xb8, #pto.vmi.layout<contiguous, lane_stride = 2>>
+        -> !pto.vmi.vreg<128xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
+    return %result : !pto.vmi.vreg<128xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
+  }
+
+  func.func @vmaxs_i16_num_groups_4_slots_8(
+      %source: !pto.vmi.vreg<4xi16, #pto.vmi.layout<num_groups = 4, slots = 8>>,
+      %scalar: i16,
+      %mask: !pto.vmi.mask<4xb16, #pto.vmi.layout<num_groups = 4, slots = 8>>)
+      -> !pto.vmi.vreg<4xi16, #pto.vmi.layout<num_groups = 4, slots = 8>> {
+    %result = pto.vmi.vmaxs %source, %scalar, %mask
+        : !pto.vmi.vreg<4xi16, #pto.vmi.layout<num_groups = 4, slots = 8>>, i16,
+          !pto.vmi.mask<4xb16, #pto.vmi.layout<num_groups = 4, slots = 8>>
+        -> !pto.vmi.vreg<4xi16, #pto.vmi.layout<num_groups = 4, slots = 8>>
+    return %result : !pto.vmi.vreg<4xi16, #pto.vmi.layout<num_groups = 4, slots = 8>>
+  }
+
+  func.func @vmins_i32_block_deinterleaved_4_256(
+      %source: !pto.vmi.vreg<256xi32, #pto.vmi.layout<block_deinterleaved = 4>>,
+      %scalar: i32,
+      %mask: !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 4>>)
+      -> !pto.vmi.vreg<256xi32, #pto.vmi.layout<block_deinterleaved = 4>> {
+    %result = pto.vmi.vmins %source, %scalar, %mask
+        : !pto.vmi.vreg<256xi32, #pto.vmi.layout<block_deinterleaved = 4>>, i32,
+          !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 4>>
+        -> !pto.vmi.vreg<256xi32, #pto.vmi.layout<block_deinterleaved = 4>>
+    return %result : !pto.vmi.vreg<256xi32, #pto.vmi.layout<block_deinterleaved = 4>>
+  }
+
+  func.func @vmins_f32_deinterleaved_4_256(
+      %source: !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>,
+      %scalar: f32,
+      %mask: !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 4>>)
+      -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>> {
+    %result = pto.vmi.vmins %source, %scalar, %mask
+        : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, f32,
+          !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 4>>
+        -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+    return %result : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+  }
+
+  func.func @vmins_si8_lane_stride_4_64(
+      %source: !pto.vmi.vreg<64xsi8, #pto.vmi.layout<contiguous, lane_stride = 4>>,
+      %scalar: si8,
+      %mask: !pto.vmi.mask<64xb8, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<64xsi8, #pto.vmi.layout<contiguous, lane_stride = 4>> {
+    %result = pto.vmi.vmins %source, %scalar, %mask
+        : !pto.vmi.vreg<64xsi8, #pto.vmi.layout<contiguous, lane_stride = 4>>, si8,
+          !pto.vmi.mask<64xb8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<64xsi8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+    return %result : !pto.vmi.vreg<64xsi8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+  }
+  func.func @inferred_chain(%source: !pto.vmi.vreg<256xf32>, %scalar: f32,
+                            %mask: !pto.vmi.mask<256xb32>) -> !pto.vmi.vreg<256xf32> {
+    %a = pto.vmi.vadds %source, %scalar, %mask : !pto.vmi.vreg<256xf32>, f32,
+         !pto.vmi.mask<256xb32> -> !pto.vmi.vreg<256xf32>
+    %b = pto.vmi.vmuls %a, %scalar, %mask : !pto.vmi.vreg<256xf32>, f32,
+         !pto.vmi.mask<256xb32> -> !pto.vmi.vreg<256xf32>
+    %c = pto.vmi.vmaxs %b, %scalar, %mask : !pto.vmi.vreg<256xf32>, f32,
+         !pto.vmi.mask<256xb32> -> !pto.vmi.vreg<256xf32>
+    %d = pto.vmi.vmins %c, %scalar, %mask : !pto.vmi.vreg<256xf32>, f32,
+         !pto.vmi.mask<256xb32> -> !pto.vmi.vreg<256xf32>
+    return %d : !pto.vmi.vreg<256xf32>
+  }
+
+}
+
+// SELECT-LABEL: func.func @vmuls_f16_contiguous_256(
+// SELECT: pto.vmi.vmuls {{.*}} : !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous>>, f16, !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous>>
+// SELECT-LABEL: func.func @vmuls_f32_contiguous_64(
+// SELECT: pto.vmi.vmuls {{.*}} : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>, f32, !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+// SELECT-LABEL: func.func @vmuls_i16_deinterleaved_2_128(
+// SELECT: pto.vmi.vmuls {{.*}} : !pto.vmi.vreg<128xi16, #pto.vmi.layout<deinterleaved = 2>>, i16, !pto.vmi.mask<128xb16, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<128xi16, #pto.vmi.layout<deinterleaved = 2>>
+// SELECT-LABEL: func.func @vmuls_si32_contiguous_64(
+// SELECT: pto.vmi.vmuls {{.*}} : !pto.vmi.vreg<64xsi32, #pto.vmi.layout<contiguous>>, si32, !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64xsi32, #pto.vmi.layout<contiguous>>
+// SELECT-LABEL: func.func @vmuls_ui16_lane_stride_2_64(
+// SELECT: pto.vmi.vmuls {{.*}} : !pto.vmi.vreg<64xui16, #pto.vmi.layout<contiguous, lane_stride = 2>>, ui16, !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous, lane_stride = 2>> -> !pto.vmi.vreg<64xui16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// SELECT-LABEL: func.func @vmaxs_bf16_contiguous_128(
+// SELECT: pto.vmi.vmaxs {{.*}} : !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>, bf16, !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>
+// SELECT-LABEL: func.func @vmaxs_i8_contiguous_256(
+// SELECT: pto.vmi.vmaxs {{.*}} : !pto.vmi.vreg<256xi8, #pto.vmi.layout<contiguous>>, i8, !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<256xi8, #pto.vmi.layout<contiguous>>
+// SELECT-LABEL: func.func @vmaxs_ui8_lane_stride_2_128(
+// SELECT: pto.vmi.vmaxs {{.*}} : !pto.vmi.vreg<128xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>, ui8, !pto.vmi.mask<128xb8, #pto.vmi.layout<contiguous, lane_stride = 2>> -> !pto.vmi.vreg<128xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// SELECT-LABEL: func.func @vmaxs_i16_num_groups_4_slots_8(
+// SELECT: pto.vmi.vmaxs {{.*}} : !pto.vmi.vreg<4xi16, #pto.vmi.layout<num_groups = 4, slots = 8>>, i16, !pto.vmi.mask<4xb16, #pto.vmi.layout<num_groups = 4, slots = 8>> -> !pto.vmi.vreg<4xi16, #pto.vmi.layout<num_groups = 4, slots = 8>>
+// SELECT-LABEL: func.func @vmins_i32_block_deinterleaved_4_256(
+// SELECT: pto.vmi.vmins {{.*}} : !pto.vmi.vreg<256xi32, #pto.vmi.layout<block_deinterleaved = 4>>, i32, !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 4>> -> !pto.vmi.vreg<256xi32, #pto.vmi.layout<block_deinterleaved = 4>>
+// SELECT-LABEL: func.func @vmins_f32_deinterleaved_4_256(
+// SELECT: pto.vmi.vmins {{.*}} : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, f32, !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 4>> -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+// SELECT-LABEL: func.func @vmins_si8_lane_stride_4_64(
+// SELECT: pto.vmi.vmins {{.*}} : !pto.vmi.vreg<64xsi8, #pto.vmi.layout<contiguous, lane_stride = 4>>, si8, !pto.vmi.mask<64xb8, #pto.vmi.layout<contiguous, lane_stride = 4>> -> !pto.vmi.vreg<64xsi8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+
+// LOWER-LABEL: func.func @vmuls_f16_contiguous_256(
+// LOWER-COUNT-2: pto.vmuls {{.*}} : !pto.vreg<128xf16>, f16, !pto.mask<b16> -> !pto.vreg<128xf16>
+// LOWER-LABEL: func.func @vmuls_f32_contiguous_64(
+// LOWER-COUNT-1: pto.vmuls {{.*}} : !pto.vreg<64xf32>, f32, !pto.mask<b32> -> !pto.vreg<64xf32>
+// LOWER-LABEL: func.func @vmuls_i16_deinterleaved_2_128(
+// LOWER-COUNT-2: pto.vmuls {{.*}} : !pto.vreg<128xi16>, i16, !pto.mask<b16> -> !pto.vreg<128xi16>
+// LOWER-LABEL: func.func @vmuls_si32_contiguous_64(
+// LOWER-COUNT-1: pto.vmuls {{.*}} : !pto.vreg<64xsi32>, si32, !pto.mask<b32> -> !pto.vreg<64xsi32>
+// LOWER-LABEL: func.func @vmuls_ui16_lane_stride_2_64(
+// LOWER-COUNT-1: pto.vmuls {{.*}} : !pto.vreg<128xui16>, ui16, !pto.mask<b32> -> !pto.vreg<128xui16>
+// LOWER-LABEL: func.func @vmaxs_bf16_contiguous_128(
+// LOWER-COUNT-1: pto.vmaxs {{.*}} : !pto.vreg<128xbf16>, bf16, !pto.mask<b16> -> !pto.vreg<128xbf16>
+// LOWER-LABEL: func.func @vmaxs_i8_contiguous_256(
+// LOWER-COUNT-1: pto.vmaxs {{.*}} : !pto.vreg<256xi8>, i8, !pto.mask<b8> -> !pto.vreg<256xi8>
+// LOWER-LABEL: func.func @vmaxs_ui8_lane_stride_2_128(
+// LOWER-COUNT-1: pto.vmaxs {{.*}} : !pto.vreg<256xui8>, ui8, !pto.mask<b16> -> !pto.vreg<256xui8>
+// LOWER-LABEL: func.func @vmaxs_i16_num_groups_4_slots_8(
+// LOWER-COUNT-1: pto.vmaxs {{.*}} : !pto.vreg<128xi16>, i16, !pto.mask<b16> -> !pto.vreg<128xi16>
+// LOWER-LABEL: func.func @vmins_i32_block_deinterleaved_4_256(
+// LOWER-COUNT-4: pto.vmins {{.*}} : !pto.vreg<64xi32>, i32, !pto.mask<b32> -> !pto.vreg<64xi32>
+// LOWER-LABEL: func.func @vmins_f32_deinterleaved_4_256(
+// LOWER-COUNT-4: pto.vmins {{.*}} : !pto.vreg<64xf32>, f32, !pto.mask<b32> -> !pto.vreg<64xf32>
+// LOWER-LABEL: func.func @vmins_si8_lane_stride_4_64(
+// LOWER-COUNT-1: pto.vmins {{.*}} : !pto.vreg<256xsi8>, si8, !pto.mask<b32> -> !pto.vreg<256xsi8>
+// LOWER-NOT: pto.vmi.
+// LOWER-NOT: !pto.vmi.
+
+// SELECT-LABEL: func.func @inferred_chain(
+// SELECT: pto.vmi.vadds
+// SELECT: pto.vmi.vmuls
+// SELECT: pto.vmi.vmaxs
+// SELECT: pto.vmi.vmins
+// LOWER-LABEL: func.func @inferred_chain(
+// LOWER-COUNT-4: pto.vadds
+// LOWER-COUNT-4: pto.vmuls
+// LOWER-COUNT-4: pto.vmaxs
+// LOWER-COUNT-4: pto.vmins
+// LOWER-NOT: pto.vmi.

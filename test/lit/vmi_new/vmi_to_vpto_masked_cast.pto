@@ -158,8 +158,8 @@ module {
 
 // CHECK-LABEL: func.func @masked_bf16_same_layout_to_vpto(
 // CHECK-SAME: %[[BSRC:[^:]+]]: !pto.vreg<128xbf16>, %[[BPRED:[^:]+]]: !pto.mask<b16>
-// CHECK: %[[ILV:.*]], %{{.*}} = pto.vintlv %{{.*}}, %[[BSRC]] : !pto.vreg<128xbf16>, !pto.vreg<128xbf16> -> !pto.vreg<128xbf16>, !pto.vreg<128xbf16>
-// CHECK: %[[ALLF:.*]] = pto.pset_b16 "PAT_ALLF"
+// CHECK-DAG: %[[ILV:.*]], %{{.*}} = pto.vintlv %{{.*}}, %[[BSRC]] : !pto.vreg<128xbf16>, !pto.vreg<128xbf16> -> !pto.vreg<128xbf16>, !pto.vreg<128xbf16>
+// CHECK-DAG: %[[ALLF:.*]] = pto.pset_b16 "PAT_ALLF"
 // CHECK: %[[ILV_PRED:.*]], %{{.*}} = pto.pintlv_b16 %[[ALLF]], %[[BPRED]] : !pto.mask<b16>, !pto.mask<b16> -> !pto.mask<b16>, !pto.mask<b16>
 // CHECK: pto.vcvt %[[ILV]], %[[ILV_PRED]] {part = "ODD"} : !pto.vreg<128xbf16>, !pto.mask<b16> -> !pto.vreg<64xf32>
 

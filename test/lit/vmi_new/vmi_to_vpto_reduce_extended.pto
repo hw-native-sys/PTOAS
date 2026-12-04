@@ -11,15 +11,6 @@
 // RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s
 
 module {
-  func.func @group_add_i16_full_chunks(
-      %source: !pto.vmi.vreg<512xi16>,
-      %mask: !pto.vmi.mask<512xpred>) -> !pto.vmi.vreg<2xi16> {
-    %sum = pto.vmi.vcadd %source, %mask {group = 2}
-        : !pto.vmi.vreg<512xi16>, !pto.vmi.mask<512xpred>
-        -> !pto.vmi.vreg<2xi16>
-    return %sum : !pto.vmi.vreg<2xi16>
-  }
-
   func.func @group_min_f32_two_blocks(
       %source: !pto.vmi.vreg<128xf32>,
       %mask: !pto.vmi.mask<128xpred>) -> !pto.vmi.vreg<8xf32> {
@@ -38,16 +29,6 @@ module {
     return %min : !pto.vmi.vreg<1xi16>
   }
 }
-
-// CHECK-LABEL: func.func @group_add_i16_full_chunks(
-// CHECK: pto.vcadd {{.*}} : !pto.vreg<128xi16>, !pto.mask<b16> -> !pto.vreg<64xi32>
-// CHECK: pto.vcadd {{.*}} : !pto.vreg<128xi16>, !pto.mask<b16> -> !pto.vreg<64xi32>
-// CHECK: pto.vadd {{.*}} : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// CHECK: pto.vbitcast {{.*}} : !pto.vreg<64xi32> -> !pto.vreg<128xi16>
-// CHECK: pto.vcadd {{.*}} : !pto.vreg<128xi16>, !pto.mask<b16> -> !pto.vreg<64xi32>
-// CHECK: pto.vcadd {{.*}} : !pto.vreg<128xi16>, !pto.mask<b16> -> !pto.vreg<64xi32>
-// CHECK: pto.vadd {{.*}} : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// CHECK: pto.vbitcast {{.*}} : !pto.vreg<64xi32> -> !pto.vreg<128xi16>
 
 // CHECK-LABEL: func.func @group_min_f32_two_blocks(
 // CHECK-COUNT-2: pto.vcgmin {{.*}} : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>

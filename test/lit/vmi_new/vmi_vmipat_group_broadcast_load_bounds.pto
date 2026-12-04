@@ -1,0 +1,37 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Memref sources are rejected by the native pointer-only contract before read bounds.
+// RUN: not pto-test-opt %s -split-input-file -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error 2>&1 | FileCheck %s
+
+module {
+  func.func @last_group_oob(%src: memref<9xf32, #pto.address_space<vec>>)
+      -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>> {
+    %off = arith.constant 1 : index
+    %stride = arith.constant 3 : index
+    %value = pto.vmi.group_broadcast_load %src[%off], %stride {num_groups = 4 : i64}
+        : memref<9xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+    return %value : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+  }
+}
+// CHECK: VMIPAT-only root has no generated layout relation
+
+// -----
+// The underlying allocation is large enough, but the declared view is not.
+module {
+  func.func @view_extent_oob(%src: memref<128xf32, #pto.address_space<vec>>)
+      -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>> {
+    %view = memref.subview %src[3] [9] [1] : memref<128xf32, #pto.address_space<vec>> to memref<9xf32, strided<[1], offset: 3>, #pto.address_space<vec>>
+    %off = arith.constant 1 : index
+    %stride = arith.constant 3 : index
+    %value = pto.vmi.group_broadcast_load %view[%off], %stride {num_groups = 4 : i64}
+        : memref<9xf32, strided<[1], offset: 3>, #pto.address_space<vec>>, index -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+    return %value : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+  }
+}
+// CHECK: VMIPAT-only root has no generated layout relation

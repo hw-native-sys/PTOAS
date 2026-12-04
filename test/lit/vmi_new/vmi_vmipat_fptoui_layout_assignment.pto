@@ -1,0 +1,51 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-layout-assignment -verify-each | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-layout-assignment -pto-validate-vmi-layout-ir -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=LOWER
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=LOWER --implicit-check-not=[VMI-RE]
+
+module {
+  func.func @unsigned(%src: !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xui8> {
+    %result = pto.vmi.fptoui %src {saturate = "SAT"}
+        : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xui8>
+    return %result : !pto.vmi.vreg<64xui8>
+  }
+
+  func.func @signless(%src: !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xi8> {
+    %result = pto.vmi.fptoui %src {saturate = "NOSAT"}
+        : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xi8>
+    return %result : !pto.vmi.vreg<64xi8>
+  }
+}
+
+// ASSIGN-LABEL: func.func @unsigned(
+// ASSIGN-SAME: -> !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// ASSIGN: pto.vmi.fptoui %arg0
+// ASSIGN-SAME: -> !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// ASSIGN-NOT: pto.vmi.ensure_layout
+// LOWER-LABEL: func.func @unsigned(
+// LOWER: %[[MASK:.*]] = pto.pset_b16 "PAT_ALL"
+// LOWER: %[[VALUE:.*]] = pto.vcvt %arg0, %[[MASK]] {part = "EVEN", rnd = "R", sat = "SAT"}
+// LOWER: return %[[VALUE]]
+// LOWER-NOT: pto.vmi.
+
+// ASSIGN-LABEL: func.func @signless(
+// ASSIGN-SAME: -> !pto.vmi.vreg<64xi8, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// ASSIGN: pto.vmi.fptoui %arg0
+// ASSIGN-SAME: -> !pto.vmi.vreg<64xi8, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// ASSIGN-NOT: pto.vmi.ensure_layout
+// LOWER-LABEL: func.func @signless(
+// LOWER: %[[MASK:.*]] = pto.pset_b16 "PAT_ALL"
+// LOWER: %[[VALUE:.*]] = pto.vcvt %arg0, %[[MASK]] {part = "EVEN", rnd = "R", sat = "NOSAT"}
+// LOWER: return %[[VALUE]]
+// LOWER-NOT: pto.vmi.

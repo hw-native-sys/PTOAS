@@ -11,24 +11,22 @@
 //===- VMILayoutPlanner.cpp - VMI layout planning model ------------------===//
 //===----------------------------------------------------------------------===//
 
-#include "PTO/Support/CodeConstants.h"
 #include "PTO/Transforms/VMILayoutPlanner.h"
 
-#include "VMILayoutComponentGraph.h"
-#include "VMILayoutRelations.h"
-
-#include "PTO/IR/IntegerVcvtContract.h"
 #include "PTO/IR/PTOTypeUtils.h"
 #include "PTO/IR/VMIUtils.h"
-#include "PTO/Transforms/VMIControlFlowSupport.h"
 #include "PTO/Transforms/VMILayoutConflictSolver.h"
 #include "PTO/Transforms/VMILayoutPropagation.h"
 #include "PTO/Transforms/VMILayoutSupport.h"
+#include "PTO/IR/IntegerVcvtContract.h"
+#include "PTO/Transforms/VMIPATPatterns.h"
+#include "mlir/AsmParser/AsmParser.h"
 
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/Support/Debug.h"
 
@@ -37,9 +35,51 @@
 
 using namespace mlir;
 using namespace mlir::pto;
-using namespace mlir::pto::layout_relations;
 
 #define DEBUG_TYPE "vmi-layout-planner"
+
+SmallVector<unsigned, mlir::pto::kValue8> mlir::pto::getVMILayoutDecisionComponents(
+    ArrayRef<VMILayoutSolverOp> plannerOps)
+{
+    SmallVector<SmallVector<unsigned, mlir::pto::kValue4>, mlir::pto::kValue8> adjacency(plannerOps.size());
+    DenseMap<Operation*, unsigned> indices;
+    for (auto [index, solverOp] : llvm::enumerate(plannerOps)) {
+        indices[solverOp.op] = index;
+    }
+    for (auto [consumerIndex, solverOp] : llvm::enumerate(plannerOps)) {
+        for (Value operand : solverOp.op->getOperands()) {
+            auto producerIt = indices.find(operand.getDefiningOp());
+            if (producerIt == indices.end()) {
+                continue;
+            }
+            adjacency[consumerIndex].push_back(producerIt->second);
+            adjacency[producerIt->second].push_back(consumerIndex);
+        }
+    }
+    SmallVector<unsigned, mlir::pto::kValue8> components(plannerOps.size(), 0);
+    unsigned nextComponent = 0;
+    llvm::SmallBitVector visited(plannerOps.size());
+    for (unsigned root = 0; root < plannerOps.size(); ++root) {
+        if (visited.test(root)) {
+            continue;
+        }
+        SmallVector<unsigned, mlir::pto::kValue4> worklist{root};
+        visited.set(root);
+        while (!worklist.empty()) {
+            unsigned current = worklist.pop_back_val();
+            components[current] = nextComponent;
+            for (unsigned neighbor : adjacency[current]) {
+                if (!visited.test(neighbor)) {
+                    visited.set(neighbor);
+                    worklist.push_back(neighbor);
+                }
+            }
+        }
+        ++nextComponent;
+    }
+
+    return components;
+}
 
 namespace {
 
@@ -54,7 +94,7 @@ static std::string getDecisionLayoutKey(VMILayoutAttr layout)
     return stream.str();
 }
 
-static std::string getDecisionRelationKey(const VMILayoutOpRelation& relation)
+static std::string getRelationPortsKey(const VMILayoutOpRelation& relation)
 {
     std::string text;
     llvm::raw_string_ostream stream(text);
@@ -69,17 +109,23 @@ static std::string getDecisionRelationKey(const VMILayoutOpRelation& relation)
         }
         stream << '=' << getDecisionLayoutKey(port.layout) << ';';
     }
-    stream << "direct=" << relation.directProducer << ";rearrange=" << relation.intrinsicRearrangementCost
-           << ";preference=" << relation.preferencePenalty;
     return stream.str();
 }
 
-static SmallVector<unsigned, kValue4> getDecisionRelationMapping(
+static std::string getDecisionRelationKey(const VMILayoutOpRelation& relation)
+{
+    std::string text = getRelationPortsKey(relation);
+    llvm::raw_string_ostream stream(text);
+    stream << "direct=" << relation.directProducer << ";rearrange=" << relation.rearrangementCost;
+    return stream.str();
+}
+
+static SmallVector<unsigned, mlir::pto::kValue4> mapDecisionRelations(
     const VMILayoutSolverOp& solverOp, ArrayRef<std::string> relations)
 {
     SmallVector<unsigned, mlir::pto::kValue4> mapping;
     for (const std::string& representative : relations) {
-        auto relationIt = llvm::find_if(solverOp.relations, [&representative](const VMILayoutOpRelation& relation) {
+        auto relationIt = llvm::find_if(solverOp.relations, [&](const VMILayoutOpRelation& relation) {
             return getDecisionRelationKey(relation) == representative;
         });
         if (relationIt == solverOp.relations.end()) {
@@ -90,15 +136,16 @@ static SmallVector<unsigned, kValue4> getDecisionRelationMapping(
     }
     return mapping;
 }
+
 static SmallVector<VMILayoutDecisionGroup, mlir::pto::kValue4> buildDecisionGroups(
     ArrayRef<VMILayoutSolverOp> plannerOps)
 {
-    auto components = getVMILayoutSSAComponents(plannerOps);
+    auto components = getVMILayoutDecisionComponents(plannerOps);
 
     llvm::StringMap<unsigned> classIndices;
     SmallVector<VMILayoutDecisionGroup, mlir::pto::kValue4> groups;
     for (auto [opIndex, solverOp] : llvm::enumerate(plannerOps)) {
-        if (solverOp.relations.size() < mlir::pto::kValue2) {
+        if (solverOp.relations.size() < 2) {
             continue;
         }
         SmallVector<std::string, mlir::pto::kValue4> relations;
@@ -123,7 +170,7 @@ static SmallVector<VMILayoutDecisionGroup, mlir::pto::kValue4> buildDecisionGrou
         }
         VMILayoutDecisionGroup& group = groups[groupIndex];
         group.opIndices.push_back(opIndex);
-        auto mapping = getDecisionRelationMapping(solverOp, relations);
+        auto mapping = mapDecisionRelations(solverOp, relations);
         if (mapping.size() != relations.size()) {
             group.opIndices.pop_back();
             continue;
@@ -134,6 +181,8 @@ static SmallVector<VMILayoutDecisionGroup, mlir::pto::kValue4> buildDecisionGrou
     return groups;
 }
 
+static bool isLayoutType(Type type) { return isa<VMIVRegType, VMIMaskType>(type); }
+
 static bool isVMILayoutStructuralOp(Operation* op)
 {
     return isa<
@@ -141,17 +190,67 @@ static bool isVMILayoutStructuralOp(Operation* op)
         scf::ExecuteRegionOp, scf::ForOp, scf::IfOp, scf::IndexSwitchOp, scf::YieldOp, scf::WhileOp>(op);
 }
 
-/// Unified spellings that -vmi-lower-unified-to-legacy replaces after layout
-/// assignment and that do not have an independent layout relation.
+/// Compatibility allowance for pipelines that assign layouts before unified
+/// normalization. The default driver normalizes these spellings first. This
+/// helper provides no generated relation or physical lowering for them.
 static bool isPreLoweringUnifiedOp(Operation* op)
 {
     if (auto cvt = dyn_cast<VMICvtOp>(op)) {
-        auto sourceType = dyn_cast<VMIVRegType>(cvt.getSource().getType());
-        auto resultType = dyn_cast<VMIVRegType>(cvt.getResult().getType());
-        return !sourceType || !resultType ||
-               !isDirectIntegerVcvtWidthChange(sourceType.getElementType(), resultType.getElementType());
+        auto source = cast<VMIVRegType>(cvt.getSource().getType());
+        auto result = cast<VMIVRegType>(cvt.getResult().getType());
+        return !isDirectIntegerVcvtWidthChange(source.getElementType(), result.getElementType());
     }
     return isa<VMIvLoadOp, VMIvStoreOp, VMIVsstbOp>(op);
+}
+
+static bool isReachableFromExplicitOperands(const VMILayoutOpRelation& relation, const VMILayoutSupport& supports)
+{
+    for (const VMILayoutPortAssignment& port : relation.ports) {
+        if (port.kind != VMILayoutPortKind::Operand || port.index >= relation.op->getNumOperands()) {
+            continue;
+        }
+        Type sourceType = relation.op->getOperand(port.index).getType();
+        VMILayoutAttr sourceLayout = getVMIExplicitLayout(sourceType);
+        if (!sourceLayout || sourceLayout == port.layout) {
+            continue;
+        }
+        if (auto vreg = dyn_cast<VMIVRegType>(sourceType)) {
+            auto target =
+                VMIVRegType::get(vreg.getContext(), vreg.getElementCount(), vreg.getElementType(), port.layout);
+            if (failed(supports.getEnsureLayoutFact(vreg, target))) {
+                return false;
+            }
+            continue;
+        }
+        if (auto mask = dyn_cast<VMIMaskType>(sourceType)) {
+            auto target =
+                VMIMaskType::get(mask.getContext(), mask.getElementCount(), mask.getGranularity(), port.layout);
+            if (failed(supports.getEnsureMaskLayoutFact(mask, target))) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static bool relationRespectsExplicitResults(const VMILayoutOpRelation& relation)
+{
+    if (!relation.op) {
+        return false;
+    }
+    for (const VMILayoutPortAssignment& port : relation.ports) {
+        if (port.kind != VMILayoutPortKind::Result || port.index >= relation.op->getNumResults()) {
+            continue;
+        }
+        // Match the mainline relation contract: an explicitly annotated result
+        // pins the producer's layout. Operand ensures may reconcile inputs, but
+        // a result ensure must not expand the producer's candidate domain.
+        VMILayoutAttr explicitLayout = getVMIExplicitLayout(relation.op->getResult(port.index).getType());
+        if (explicitLayout && explicitLayout != port.layout) {
+            return false;
+        }
+    }
+    return true;
 }
 
 static bool isStructuralTransportValue(Value value)
@@ -172,6 +271,17 @@ static bool isStructuralTransportValue(Value value)
 }
 
 static bool isVMILayoutABIBoundaryOp(Operation* op) { return isa<func::CallOp, func::ReturnOp>(op); }
+
+static VMILayoutAttr getABIBoundaryLayout(Type type)
+{
+    if (!isLayoutType(type)) {
+        return {};
+    }
+    if (VMILayoutAttr explicitLayout = getVMIExplicitLayout(type)) {
+        return explicitLayout;
+    }
+    return VMILayoutAttr::getContiguous(type.getContext());
+}
 
 static VMILayoutAttr getFunctionArgumentBoundaryLayout(Value value)
 {
@@ -202,33 +312,73 @@ static SmallVector<VMILayoutFixedAssignment, mlir::pto::kValue4> collectFixedAss
     return assignments;
 }
 
-static SmallVector<VMILayoutAttr, mlir::pto::kValue4> collectPlanLayouts(const VMILayoutPlan& plan);
-
-// isVMISameLayoutOp comes from VMILayoutPropagation (the single source of truth for
-// the same-layout transfer) and isVMILayoutCastOp from VMILayoutOpClasses; the planner
-// deliberately defines neither, so a full link has exactly one definition of each.
-
 } // namespace
 
 namespace mlir::pto {
 
-SmallVector<VMILayoutEqualityConstraint, mlir::pto::kValue8> VMILayoutStructuralEdgeProvider::enumerateEdges(
-    Operation* op) const
+using StructuralEdges = SmallVector<VMILayoutEqualityConstraint, mlir::pto::kValue8>;
+
+static void appendEdges(ValueRange sources, ValueRange destinations, StructuralEdges& edges)
 {
-    SmallVector<VMILayoutEqualityConstraint, mlir::pto::kValue8> edges;
+    for (auto [source, destination] : llvm::zip(sources, destinations)) {
+        if (source && destination && isLayoutType(source.getType()) && isLayoutType(destination.getType())) {
+            edges.push_back({source, destination, false});
+        }
+    }
+}
+
+static void appendSuccessorEdges(BranchOpInterface branch, StructuralEdges& edges)
+{
+    for (auto [index, successor] : llvm::enumerate(branch->getSuccessors())) {
+        auto operands = branch.getSuccessorOperands(index);
+        unsigned produced = operands.getProducedOperandCount();
+        if (produced < successor->getNumArguments()) {
+            appendEdges(operands.getForwardedOperands(), successor->getArguments().drop_front(produced), edges);
+        }
+    }
+}
+
+static void appendRegionEdges(RegionBranchOpInterface branch, Region& region, StructuralEdges& edges)
+{
+    SmallVector<RegionSuccessor, mlir::pto::kValue4> successors;
+    branch.getSuccessorRegions(region, successors);
+    for (const RegionSuccessor& successor : successors) {
+        ValueRange destinations = successor.getSuccessorInputs();
+        if (destinations.empty()) {
+            continue;
+        }
+        for (Block& block : region) {
+            auto terminator = dyn_cast<RegionBranchTerminatorOpInterface>(block.getTerminator());
+            if (terminator) {
+                appendEdges(terminator.getSuccessorOperands(RegionBranchPoint(successor)), destinations, edges);
+            }
+        }
+    }
+}
+
+StructuralEdges VMILayoutStructuralEdgeProvider::enumerateEdges(Operation* op) const
+{
+    StructuralEdges edges;
     if (!op) {
         return edges;
     }
-    // Constraint collection always succeeds: the domain-specific callback only
-    // filters values and records the shared control-flow relationships.
-    (void)VMIControlFlowSupport::addConstraints(op, [&](Value source, Value destination, Operation*) {
-        bool hasLayoutEndpoints =
-            source && destination && isLayoutType(source.getType()) && isLayoutType(destination.getType());
-        if (hasLayoutEndpoints) {
-            edges.push_back({source, destination, false});
+    if (auto branch = dyn_cast<BranchOpInterface>(op)) {
+        appendSuccessorEdges(branch, edges);
+    }
+    if (auto branch = dyn_cast<RegionBranchOpInterface>(op)) {
+        SmallVector<RegionSuccessor, mlir::pto::kValue4> successors;
+        branch.getSuccessorRegions(RegionBranchPoint::parent(), successors);
+        for (const RegionSuccessor& successor : successors) {
+            if (!successor.isParent()) {
+                appendEdges(
+                    branch.getEntrySuccessorOperands(RegionBranchPoint(successor)), successor.getSuccessorInputs(),
+                    edges);
+            }
         }
-        return success();
-    });
+        for (Region& region : op->getRegions()) {
+            appendRegionEdges(branch, region, edges);
+        }
+    }
     return edges;
 }
 
@@ -236,25 +386,21 @@ SmallVector<VMILayoutEqualityConstraint, mlir::pto::kValue8> VMILayoutStructural
 
 namespace {
 
-static SmallVector<VMILayoutAttr, mlir::pto::kValue4> collectPlanLayouts(const VMILayoutPlan& plan)
+static bool endpointMatchesPlan(const VMILayoutRelationEndpoint& endpoint, const VMILayoutPlan& plan)
 {
-    SmallVector<VMILayoutAttr, mlir::pto::kValue4> layouts;
-    auto remember = [&layouts](VMILayoutAttr layout) {
-        if (layout && !llvm::is_contained(layouts, layout)) {
-            layouts.push_back(layout);
-        }
-    };
-    for (const auto& [value, layout] : plan.valueLayouts) {
-        remember(layout);
+    if (!endpoint.value || !endpoint.layout) {
+        return false;
     }
-    for (const auto& [operand, layout] : plan.useLayouts) {
-        remember(layout);
+    if (endpoint.use) {
+        auto it = plan.useLayouts.find(endpoint.use);
+        return it != plan.useLayouts.end() && it->second == endpoint.layout;
     }
-    return layouts;
+    auto it = plan.valueLayouts.find(endpoint.value);
+    return it != plan.valueLayouts.end() && it->second == endpoint.layout;
 }
 
-static bool matchRelationPort(
-    const VMILayoutPortAssignment& port, Operation* op, const VMILayoutPlan& plan,
+static bool portMatchesPlan(
+    Operation* op, const VMILayoutPortAssignment& port, const VMILayoutPlan& plan,
     SmallVectorImpl<bool>& operandCovered, SmallVectorImpl<bool>& resultCovered)
 {
     if (port.kind == VMILayoutPortKind::Operand) {
@@ -293,21 +439,13 @@ static bool relationMatchesPlan(const VMILayoutOpRelation& relation, const VMILa
     }
     if (relation.ports.empty() && !relation.endpoints.empty()) {
         return llvm::all_of(relation.endpoints, [&](const VMILayoutRelationEndpoint& endpoint) {
-            if (!endpoint.value || !endpoint.layout) {
-                return false;
-            }
-            if (endpoint.use) {
-                auto it = plan.useLayouts.find(endpoint.use);
-                return it != plan.useLayouts.end() && it->second == endpoint.layout;
-            }
-            auto it = plan.valueLayouts.find(endpoint.value);
-            return it != plan.valueLayouts.end() && it->second == endpoint.layout;
+            return endpointMatchesPlan(endpoint, plan);
         });
     }
     SmallVector<bool, mlir::pto::kValue4> operandCovered(op->getNumOperands(), false);
     SmallVector<bool, mlir::pto::kValue4> resultCovered(op->getNumResults(), false);
     for (const VMILayoutPortAssignment& port : relation.ports) {
-        if (!matchRelationPort(port, op, plan, operandCovered, resultCovered)) {
+        if (!portMatchesPlan(op, port, plan, operandCovered, resultCovered)) {
             return false;
         }
     }
@@ -324,26 +462,36 @@ static bool relationMatchesPlan(const VMILayoutOpRelation& relation, const VMILa
     return true;
 }
 
-static LogicalResult verifySelectedRelations(const VMILayoutPlan& plan, ArrayRef<VMILayoutAttr> layouts)
+static LogicalResult verifySelectedRelations(const VMILayoutPlan& plan)
 {
-    VMILayoutRelationProvider provider;
+    VMILayoutRelationProvider provider(plan.loadSafetyPolicy);
     for (const auto& selectedRelation : plan.selectedRelations) {
         Operation* op = selectedRelation.first;
         if (!op) {
             return failure();
         }
-        FailureOr<SmallVector<VMILayoutOpRelation, mlir::pto::kValue4>> relations =
-            provider.enumerateRelations(op, layouts);
-        if (failed(relations) || llvm::none_of(*relations, [&](const VMILayoutOpRelation& relation) {
-                return relationMatchesPlan(relation, plan);
-            })) {
+        FailureOr<SmallVector<VMILayoutOpRelation, mlir::pto::kValue4>> relations = provider.enumerateRelations(op);
+        if (failed(relations)) {
+            return failure();
+        }
+        // Verify the selected implementation and port tuple against the generated
+        // relations rather than relying on an enumeration index.
+        bool missingRelation = llvm::none_of(*relations, [&](const VMILayoutOpRelation& relation) {
+            auto selected = plan.selectedPatterns.find(op);
+            bool sameImplementation = (relation.patternId == UINT32_MAX);
+            if (selected != plan.selectedPatterns.end()) {
+                sameImplementation = relation.patternId == selected->second;
+            }
+            return sameImplementation && relationMatchesPlan(relation, plan);
+        });
+        if (missingRelation) {
             return failure();
         }
     }
     return success();
 }
 
-static SmallVector<Operation*, mlir::pto::kValue16> getPlanInstallOrder(const VMILayoutPlan& plan)
+static SmallVector<Operation*, mlir::pto::kValue16> getOrderedPlanOps(const VMILayoutPlan& plan)
 {
     SmallVector<Operation*, mlir::pto::kValue16> orderedOps;
     for (const auto& [op, relation] : plan.selectedRelations) {
@@ -365,35 +513,14 @@ static SmallVector<Operation*, mlir::pto::kValue16> getPlanInstallOrder(const VM
     return orderedOps;
 }
 
-// Installs the validated plan in producer/use order without invoking legacy propagation.
-class VMILayoutPlanner {
-public:
-    VMILayoutPlanner(const VMILayoutPlan& plan, VMILayoutPropagator& propagator) : plan(plan), propagator(propagator) {}
-    LogicalResult install()
-    {
-        for (Operation* op : getPlanInstallOrder(plan)) {
-            for (OpOperand& operand : op->getOpOperands()) {
-                if (failed(installOperand(operand))) {
-                    return failure();
-                }
-            }
-            for (OpResult result : op->getResults()) {
-                if (failed(installResult(result))) {
-                    return failure();
-                }
-            }
-        }
-        return installRemaining();
-    }
-
-private:
-    LogicalResult installOperand(OpOperand& operand)
-    {
-        Operation* op = operand.getOwner();
-
+static LogicalResult installPlannedOperands(
+    Operation* op, const VMILayoutPlan& plan, VMILayoutPropagator& propagator, DenseSet<Value>& installedValues,
+    DenseSet<OpOperand*>& installedUses)
+{
+    for (OpOperand& operand : op->getOpOperands()) {
         auto it = plan.useLayouts.find(&operand);
         if (it == plan.useLayouts.end()) {
-            return success();
+            continue;
         }
         Value source = operand.get();
         auto valueIt = plan.valueLayouts.find(source);
@@ -418,63 +545,62 @@ private:
             return failure();
         }
         installedUses.insert(&operand);
-
-        return success();
     }
-    LogicalResult installResult(OpResult result)
-    {
-        Operation* op = result.getOwner();
+    return success();
+}
 
-        auto it = plan.valueLayouts.find(result);
-        if (it == plan.valueLayouts.end()) {
-            return success();
-        }
-        if (installedValues.insert(result).second && failed(propagator.installPlanned(result, it->second))) {
-            op->emitError() << kVMIDiagLayoutContractPrefix << "failed to install result layout #"
-                            << result.getResultNumber();
-            return failure();
-        }
-
-        return success();
-    }
-    LogicalResult installRemaining()
-    {
-        for (const auto& [value, layout] : plan.valueLayouts) {
-            if (installedValues.insert(value).second && failed(propagator.installPlanned(value, layout))) {
-                return failure();
-            }
-        }
-        for (const auto& [operand, layout] : plan.useLayouts) {
-            if (operand && installedUses.insert(operand).second &&
-                failed(propagator.installPlanned(*operand, layout))) {
-                return failure();
-            }
-        }
-        // The plan has already been validated against the immutable relation graph.
-        // Running the legacy propagator here would perform a second layout choice
-        // from transfer-specific preferences and could overwrite the selected
-        // relation.  Only record the plan's value/use assignments; propagation is
-        // intentionally owned by the cost solver.
-        return success();
-    }
-    const VMILayoutPlan& plan;
-    VMILayoutPropagator& propagator;
-    DenseSet<Value> installedValues;
-    DenseSet<OpOperand*> installedUses;
-};
 static LogicalResult requestPlan(const VMILayoutPlan& plan, VMILayoutPropagator& propagator)
 {
-    return VMILayoutPlanner(plan, propagator).install();
+    DenseSet<Value> installedValues;
+    DenseSet<OpOperand*> installedUses;
+    for (Operation* op : getOrderedPlanOps(plan)) {
+        if (failed(installPlannedOperands(op, plan, propagator, installedValues, installedUses))) {
+            return failure();
+        }
+        for (OpResult result : op->getResults()) {
+            auto it = plan.valueLayouts.find(result);
+            if (it == plan.valueLayouts.end()) {
+                continue;
+            }
+            if (installedValues.insert(result).second && failed(propagator.installPlanned(result, it->second))) {
+                op->emitError() << kVMIDiagLayoutContractPrefix << "failed to install result layout #"
+                                << result.getResultNumber();
+                return failure();
+            }
+        }
+    }
+    for (const auto& [value, layout] : plan.valueLayouts) {
+        if (installedValues.insert(value).second && failed(propagator.installPlanned(value, layout))) {
+            return failure();
+        }
+    }
+    for (const auto& [operand, layout] : plan.useLayouts) {
+        if (operand && installedUses.insert(operand).second && failed(propagator.installPlanned(*operand, layout))) {
+            return failure();
+        }
+    }
+    // The plan has already been validated against the immutable relation graph.
+    // Running the legacy propagator here would perform a second layout choice
+    // from transfer-specific preferences and could overwrite the selected
+    // relation.  Only record the plan's value/use assignments; propagation is
+    // intentionally owned by the cost solver.
+    return success();
 }
 
 static bool planWasCommitted(const VMILayoutPlan& plan, const VMILayoutPropagator& propagator)
 {
     for (const auto& [value, layout] : plan.valueLayouts) {
+        if (isStructuralTransportValue(value)) {
+            continue;
+        }
         if (propagator.getRequestedOrCurrentLayout(value) != layout) {
             return false;
         }
     }
     for (const auto& [operand, layout] : plan.useLayouts) {
+        if (operand && isStructuralTransportValue(operand->get())) {
+            continue;
+        }
         if (!operand || propagator.getRequestedLayout(*operand) != layout) {
             return false;
         }
@@ -484,66 +610,75 @@ static bool planWasCommitted(const VMILayoutPlan& plan, const VMILayoutPropagato
 
 static bool isLayoutValue(Value value) { return value && isLayoutType(value.getType()); }
 
-static void rememberRelationLayouts(ArrayRef<VMILayoutOpRelation> relations, SmallVectorImpl<VMILayoutAttr>& layouts)
+static void appendLayoutValues(Operation* op, SmallVectorImpl<Value>& values)
 {
-    for (const VMILayoutOpRelation& relation : relations) {
-        for (const VMILayoutPortAssignment& port : relation.ports) {
-            if (port.layout && !llvm::is_contained(layouts, port.layout)) {
-                layouts.push_back(port.layout);
-            }
+    for (Value operand : op->getOperands()) {
+        if (isLayoutValue(operand)) {
+            values.push_back(operand);
         }
-        for (const VMILayoutRelationEndpoint& endpoint : relation.endpoints) {
-            if (endpoint.layout && !llvm::is_contained(layouts, endpoint.layout)) {
-                layouts.push_back(endpoint.layout);
-            }
+    }
+    for (Value result : op->getResults()) {
+        if (isLayoutValue(result)) {
+            values.push_back(result);
         }
     }
 }
 
-static std::optional<int64_t> getGroupReduceNumGroups(Operation* op)
+static void collectConnectedOp(
+    Operation* op, SmallVectorImpl<Operation*>& ops, llvm::SmallPtrSetImpl<Operation*>& seenOps,
+    SmallVectorImpl<Value>& worklist)
 {
-    if (isa<VMIGroupReduceAddFOp, VMIGroupReduceMaxFOp, VMIGroupReduceMinFOp, VMIGroupReduceAddIOp,
-            VMIGroupReduceMaxIOp, VMIGroupReduceMinIOp>(op)) {
-        if (auto groups = op->getAttrOfType<IntegerAttr>("num_groups")) {
-            return groups.getInt();
-        }
-        return std::nullopt;
+    VMILayoutStructuralEdgeProvider structuralEdges;
+    if (!op || !seenOps.insert(op).second) {
+        return;
     }
-    if (isa<VMIvcaddOp, VMIvcmaxOp, VMIvcminOp>(op)) {
-        if (auto groups = op->getAttrOfType<IntegerAttr>("group")) {
-            return groups.getInt();
-        }
+    SmallVector<Value, mlir::pto::kValue4> connected;
+    appendLayoutValues(op, connected);
+    if (connected.empty()) {
+        return;
     }
-    return std::nullopt;
+    ops.push_back(op);
+    worklist.append(connected);
+    for (const VMILayoutEqualityConstraint& edge : structuralEdges.enumerateEdges(op)) {
+        worklist.push_back(edge.source);
+        worklist.push_back(edge.destination);
+    }
+    if (isVMILayoutStructuralOp(op)) {
+        op->walk([&](Operation* nested) {
+            if (nested == op || !seenOps.insert(nested).second) {
+                return;
+            }
+            SmallVector<Value, mlir::pto::kValue4> nestedValues;
+            appendLayoutValues(nested, nestedValues);
+            if (nestedValues.empty()) {
+                return;
+            }
+            ops.push_back(nested);
+            worklist.append(nestedValues);
+        });
+    }
 }
 
-static void rememberGroupReduceRelationLayouts(
-    VMIGroupReduceKind kind, VMIVRegType sourceType, int64_t numGroups, SmallVectorImpl<VMILayoutAttr>& layouts)
+static bool collectComponent(
+    Value seed, SmallVectorImpl<Operation*>& ops, llvm::SmallPtrSetImpl<Operation*>& seenOps,
+    DenseSet<Value>& globallySeenValues, const DenseMap<Value, SmallVector<Value>>& neighbors)
 {
-    VMILayoutSupport supports;
-    for (VMILayoutAttr candidate : getGroupReduceQueryLayouts(sourceType.getContext(), layouts)) {
-        auto facts = supports.getGroupReduceLayoutFactsForLayout(
-            kind, sourceType, numGroups, VMIGroupReduceLayoutPort::Source, candidate);
-        if (failed(facts)) {
+    SmallVector<Value, mlir::pto::kValue16> worklist{seed};
+    while (!worklist.empty()) {
+        Value value = worklist.pop_back_val();
+        if (!isLayoutValue(value) || !globallySeenValues.insert(value).second) {
             continue;
         }
-        for (const VMIGroupReduceLayoutFact& fact : *facts) {
-            rememberLayout(fact.sourceLayout, layouts);
-            rememberLayout(fact.maskLayout, layouts);
-            rememberLayout(fact.resultLayout, layouts);
+        auto neighborsIt = neighbors.find(value);
+        if (neighborsIt != neighbors.end()) {
+            worklist.append(neighborsIt->second);
+        }
+        collectConnectedOp(value.getDefiningOp(), ops, seenOps, worklist);
+        for (Operation* user : value.getUsers()) {
+            collectConnectedOp(user, ops, seenOps, worklist);
         }
     }
-}
-
-/// A legacy group reduction is refused by the support model rather than by this
-/// planner's enumeration: the group size has no row in its layout table.  The
-/// shape checks word that refusal with the table's own reason, so the family is
-/// reported the same way instead of with the generic sentence below.
-static bool isLegacyGroupReduceOp(Operation* op)
-{
-    return isa<
-        VMIGroupReduceAddFOp, VMIGroupReduceMaxFOp, VMIGroupReduceMinFOp, VMIGroupReduceAddIOp, VMIGroupReduceMaxIOp,
-        VMIGroupReduceMinIOp>(op);
+    return !ops.empty();
 }
 
 /// Reports an op for which no legal layout relation could be enumerated.  The
@@ -553,239 +688,62 @@ static bool isLegacyGroupReduceOp(Operation* op)
 static void reportMissingRelation(Operation* op, const std::string& reason)
 {
     if (!reason.empty()) {
-        if (isLegacyGroupReduceOp(op)) {
-            op->emitError() << kVMIDiagLayoutContractPrefix << op->getName()
-                            << " has no registered group_slots layout support: " << reason;
-            return;
-        }
         op->emitError() << kVMIDiagUnsupportedPrefix << reason;
         return;
     }
     op->emitError() << kVMIDiagUnsupportedPrefix << "no legal VMI layout relation is registered for " << op->getName();
 }
 
-static bool componentNeedsLayoutRelations(ArrayRef<Operation*> ops)
+static bool needsLayoutRelations(Operation* op)
 {
-    for (Operation* op : ops) {
-        if (isPreLoweringUnifiedOp(op)) {
-            continue;
-        }
-        if (auto returnOp = dyn_cast<func::ReturnOp>(op)) {
-            auto function = returnOp->getParentOfType<func::FuncOp>();
-            if (!function || returnOp.getNumOperands() != function.getNumResults()) {
-                return true;
-            }
-            bool hasExplicitResult = llvm::any_of(
-                llvm::zip_equal(function.getResultTypes(), returnOp.getOperands()),
-                [](auto pair) { return static_cast<bool>(getVMIExplicitLayout(std::get<0>(pair))); });
-            if (hasExplicitResult) {
-                return true;
-            }
-            continue;
-        }
-        if (isVMILayoutABIBoundaryOp(op) || !isVMILayoutStructuralOp(op)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static void collectInitialPlannerLayouts(
-    ArrayRef<Operation*> ops, VMILayoutRelationProvider& provider, SmallVectorImpl<VMILayoutAttr>& layouts)
-{
-    for (Operation* op : ops) {
-        for (Value operand : op->getOperands()) {
-            rememberLayout(getFunctionArgumentBoundaryLayout(operand), layouts);
-        }
-        if (isVMILayoutABIBoundaryOp(op)) {
-            auto relations = provider.enumerateRelations(op);
-            if (succeeded(relations)) {
-                rememberRelationLayouts(*relations, layouts);
-            }
-        }
-        if (isVMILayoutStructuralOp(op)) {
-            continue;
-        }
-        std::optional<int64_t> groups = getGroupReduceNumGroups(op);
-        auto sourceType =
-            op->getNumOperands() == 0 ? VMIVRegType{} : dyn_cast<VMIVRegType>(op->getOperand(0).getType());
-        if (groups && sourceType) {
-            rememberGroupReduceRelationLayouts(getVMIGroupReduceKind(op), sourceType, *groups, layouts);
-        }
-    }
-}
-
-static bool addGroupSlotLoadLayout(
-    VMIGroupSlotLoadOp groupSlot, VMILayoutSupport& supports, SmallVectorImpl<VMILayoutAttr>& layouts)
-{
-    auto resultType = dyn_cast<VMIVRegType>(groupSlot.getResult().getType());
-    if (!resultType) {
+    if (isPreLoweringUnifiedOp(op)) {
         return false;
     }
-    int64_t groups = groupSlot.getNumGroupsAttr().getInt();
-    VMILayoutAttr layout = VMILayoutAttr::getGroupSlots(groupSlot.getContext(), groups, groups);
-    auto typed =
-        VMIVRegType::get(resultType.getContext(), resultType.getElementCount(), resultType.getElementType(), layout);
-    if (failed(supports.getGroupSlotLoadLayoutFact(typed, groupSlot.getSourceGroupStride(), groups))) {
-        return false;
+    if (auto returnOp = dyn_cast<func::ReturnOp>(op)) {
+        auto function = returnOp->getParentOfType<func::FuncOp>();
+        return !function || returnOp.getNumOperands() != function.getNumResults() ||
+               llvm::any_of(function.getResultTypes(), [](Type type) { return bool(getVMIExplicitLayout(type)); });
     }
-    layouts.push_back(layout);
-    return true;
+    return isVMILayoutABIBoundaryOp(op) || !isVMILayoutStructuralOp(op);
 }
 
-static bool addGroupLoadLayout(
-    VMIGroupLoadOp groupLoad, VMILayoutSupport& supports, SmallVectorImpl<VMILayoutAttr>& layouts)
+static FailureOr<SmallVector<VMILayoutSolverOp, mlir::pto::kValue8>> buildPlannerOps(
+    ArrayRef<Operation*> ops, const VMILayoutPlannerOptions& options)
 {
-    auto resultType = dyn_cast<VMIVRegType>(groupLoad.getResult().getType());
-    if (!resultType) {
-        return false;
-    }
-    int64_t groups = groupLoad.getNumGroupsAttr().getInt();
-    VMILayoutAttr contiguous = VMILayoutAttr::getContiguous(groupLoad.getContext());
-    auto typed = VMIVRegType::get(
-        resultType.getContext(), resultType.getElementCount(), resultType.getElementType(), contiguous);
-    auto fact = supports.getGroupLoadLayoutFact(typed, groupLoad.getRowStride(), groups);
-    if (succeeded(fact)) {
-        layouts.push_back(fact->resultLayout);
-        return true;
-    }
-    if (groups == 0) {
-        return false;
-    }
-    if (groups < 0 || resultType.getElementCount() % groups != 0) {
-        return false;
-    }
-    int64_t groupSize = resultType.getElementCount() / groups;
-    for (int64_t factor : {int64_t(2), int64_t(4)}) {
-        bool mismatched = (groupSize == mlir::pto::kValue16 && factor != mlir::pto::kValue2) ||
-                          (groupSize == mlir::pto::kValue32 && factor != mlir::pto::kValue4);
-        if (mismatched) {
-            continue;
-        }
-        VMILayoutAttr block = VMILayoutAttr::getBlockDeinterleaved(groupLoad.getContext(), factor);
-        auto typedBlock =
-            VMIVRegType::get(resultType.getContext(), resultType.getElementCount(), resultType.getElementType(), block);
-        if (succeeded(supports.getGroupLoadLayoutFact(typedBlock, groupLoad.getRowStride(), groups))) {
-            layouts.push_back(block);
-            return true;
-        }
-    }
-    return false;
-}
-
-static bool addGroupBroadcastLayouts(
-    VMIGroupBroadcastOp broadcast, VMILayoutSupport& supports, SmallVectorImpl<VMILayoutAttr>& layouts)
-{
-    auto sourceType = cast<VMIVRegType>(broadcast.getSource().getType());
-    auto resultType = cast<VMIVRegType>(broadcast.getResult().getType());
-    int64_t groups = broadcast.getNumGroupsAttr().getInt();
-    auto fact = supports.getGroupBroadcastLayoutFactForLayouts(sourceType, resultType, groups);
-    if (succeeded(fact)) {
-        layouts.push_back(fact->sourceLayout);
-        layouts.push_back(fact->resultLayout);
-        return true;
-    }
-    VMILayoutAttr slots = VMILayoutAttr::getGroupSlots(broadcast.getContext(), groups, mlir::pto::kValue8);
-    auto facts = supports.getGroupBroadcastLayoutFactsForLayout(
-        sourceType, resultType, groups, VMIGroupBroadcastLayoutPort::Source, slots);
-    if (failed(facts) || facts->empty()) {
-        return false;
-    }
-    for (const VMIGroupBroadcastLayoutFact& item : *facts) {
-        layouts.push_back(item.sourceLayout);
-        layouts.push_back(item.resultLayout);
-    }
-    return true;
-}
-
-static bool addFallbackPlannerLayouts(Operation* op, SmallVectorImpl<VMILayoutAttr>& layouts)
-{
-    VMILayoutSupport supports;
-    if (auto groupSlot = dyn_cast<VMIGroupSlotLoadOp>(op)) {
-        return addGroupSlotLoadLayout(groupSlot, supports, layouts);
-    }
-    if (auto groupLoad = dyn_cast<VMIGroupLoadOp>(op)) {
-        return addGroupLoadLayout(groupLoad, supports, layouts);
-    }
-    if (auto broadcast = dyn_cast<VMIGroupBroadcastOp>(op)) {
-        return addGroupBroadcastLayouts(broadcast, supports, layouts);
-    }
-    return false;
-}
-
-static LogicalResult collectPlannerLayouts(
-    ArrayRef<Operation*> ops, VMILayoutRelationProvider& provider, SmallVectorImpl<VMILayoutAttr>& layouts)
-{
-    for (Operation* op : ops) {
-        if (isVMILayoutStructuralOp(op)) {
-            continue;
-        }
-        for (Type type : op->getOperandTypes()) {
-            rememberLayout(getVMIExplicitLayout(type), layouts);
-        }
-        for (Type type : op->getResultTypes()) {
-            rememberLayout(getVMIExplicitLayout(type), layouts);
-        }
-        VMILayoutSupport supports;
-        if (auto interleave = dyn_cast<VMIVintlvOp>(op)) {
-            auto preferred = supports.getPreferredVintlvLayoutFact(cast<VMIVRegType>(interleave.getLow().getType()));
-            if (succeeded(preferred)) {
-                rememberLayout(preferred->lhsLayout, layouts);
-            }
-        } else if (auto interleave = dyn_cast<VMIVdintlvOp>(op)) {
-            auto preferred = supports.getPreferredVdintlvLayoutFact(cast<VMIVRegType>(interleave.getLow().getType()));
-            if (succeeded(preferred)) {
-                rememberLayout(preferred->lhsLayout, layouts);
-            }
-        }
-        std::string reason;
-        auto relations = provider.enumerateRelations(op, layouts, &reason);
-        if (failed(relations) && isPreLoweringUnifiedOp(op)) {
-            continue;
-        }
-        if ((failed(relations) || relations->empty()) && !addFallbackPlannerLayouts(op, layouts)) {
-            reportMissingRelation(op, reason);
-            return failure();
-        }
-        if (succeeded(relations)) {
-            rememberRelationLayouts(*relations, layouts);
-        }
-    }
-    return success();
-}
-
-static FailureOr<SmallVector<VMILayoutSolverOp, mlir::pto::kValue8>> createPlannerSolverOps(
-    ArrayRef<Operation*> ops, VMILayoutRelationProvider& provider, ArrayRef<VMILayoutAttr> layouts)
-{
+    VMILayoutRelationProvider provider(options.loadSafetyPolicy);
     SmallVector<VMILayoutSolverOp, mlir::pto::kValue8> plannerOps;
     plannerOps.reserve(ops.size());
+
+    if (llvm::none_of(ops, needsLayoutRelations)) {
+        return plannerOps;
+    }
+
     for (Operation* op : ops) {
         if (isVMILayoutStructuralOp(op) && !isVMILayoutABIBoundaryOp(op)) {
             continue;
         }
-        std::string reason;
-        auto relations = provider.enumerateRelations(op, layouts, &reason);
+        std::string relationReason;
+        auto relations = provider.enumerateRelations(op, &relationReason);
         if (succeeded(relations) && relations->empty() && isVMILayoutABIBoundaryOp(op)) {
+            // A function boundary whose result types spell out no layout pins no
+            // layout either, so it contributes no relation to the component: the
+            // value it transports is decided by its producer.
             continue;
         }
         if (failed(relations) && isPreLoweringUnifiedOp(op)) {
             continue;
         }
         if (failed(relations) || relations->empty()) {
-            auto preferred = provider.enumerateRelations(op, {}, &reason);
-            if (succeeded(preferred) && !preferred->empty()) {
-                relations = std::move(preferred);
-            }
-        }
-        if (failed(relations) || relations->empty()) {
-            reportMissingRelation(op, reason);
+            reportMissingRelation(op, relationReason);
             return failure();
         }
-        llvm::erase_if(
-            *relations, [](const VMILayoutOpRelation& relation) { return !relationRespectsExplicitResults(relation); });
+        llvm::erase_if(*relations, [&](const VMILayoutOpRelation& relation) {
+            return !relationRespectsExplicitResults(relation);
+        });
         if (relations->empty()) {
             op->emitError() << kVMIDiagUnsupportedPrefix
-                            << "all registered VMI layout relations conflict with explicit result layouts";
+                            << "all registered VMI layout relations conflict with "
+                               "explicit result layouts";
             return failure();
         }
         plannerOps.push_back(VMILayoutSolverOp{op, std::move(*relations)});
@@ -793,29 +751,9 @@ static FailureOr<SmallVector<VMILayoutSolverOp, mlir::pto::kValue8>> createPlann
     return plannerOps;
 }
 
-static FailureOr<SmallVector<VMILayoutSolverOp, mlir::pto::kValue8>> buildPlannerOps(ArrayRef<Operation*> ops)
-{
-    VMILayoutRelationProvider provider;
-    SmallVector<VMILayoutAttr, mlir::pto::kValue8> layouts;
-    if (!componentNeedsLayoutRelations(ops)) {
-        return SmallVector<VMILayoutSolverOp, mlir::pto::kValue8>{};
-    }
-    collectInitialPlannerLayouts(ops, provider, layouts);
-    if (failed(collectPlannerLayouts(ops, provider, layouts))) {
-        return failure();
-    }
-    if (layouts.empty()) {
-        if (!ops.empty()) {
-            ops.front()->emitError() << kVMIDiagUnsupportedPrefix
-                                     << "no candidate VMI layout is available for this component";
-        }
-        return failure();
-    }
-    return createPlannerSolverOps(ops, provider, layouts);
-}
 static FailureOr<VMILayoutPlan> solveComponent(ArrayRef<Operation*> component, const VMILayoutPlannerOptions& options)
 {
-    auto ops = buildPlannerOps(component);
+    auto ops = buildPlannerOps(component, options);
     if (failed(ops)) {
         LLVM_DEBUG(llvm::dbgs() << "layout planner: unsupported component\n");
         return failure();
@@ -824,6 +762,7 @@ static FailureOr<VMILayoutPlan> solveComponent(ArrayRef<Operation*> component, c
         // No op in the component states a relation, so the component has no layout
         // decision to make and no plan to commit.
         VMILayoutPlan empty;
+        empty.loadSafetyPolicy = options.loadSafetyPolicy;
         return empty;
     }
     LLVM_DEBUG({
@@ -850,7 +789,8 @@ static FailureOr<VMILayoutPlan> solveComponent(ArrayRef<Operation*> component, c
     auto plan = solveVMILayoutConflictComponent(*ops, solverOptions, &solverReason);
     if (failed(plan)) {
         LLVM_DEBUG(llvm::dbgs() << "layout planner: solver failed component ops=" << ops->size() << "\n");
-        // A budget-limited search has not proved the component unsatisfiable.
+        // Preserve the solver distinction between an exhausted budget and a
+        // component with no legal plan.
         if (!component.empty()) {
             component.front()->emitError()
                 << kVMIDiagLayoutContractPrefix
@@ -860,21 +800,323 @@ static FailureOr<VMILayoutPlan> solveComponent(ArrayRef<Operation*> component, c
         return failure();
     }
     LLVM_DEBUG(llvm::dbgs() << "layout planner: solved component ops=" << ops->size() << "\n");
-    plan->structuralEqualities.append(equalities);
+    plan->loadSafetyPolicy = options.loadSafetyPolicy;
     return plan;
 }
 
-// Candidate layouts for an operation whose layout-bearing ports have to agree.
-// The planner normally supplies the domain; when it does not, fall back to the
-// layouts spelled on the operation itself so relation enumeration does not
-// depend on which caller supplied the domain.
-
 } // namespace
+
+// Diagnose generated operand predicates only after the normal search failed.
+// Removing predicates from a local copy establishes that the candidate's
+// types and attributes match; it never makes that candidate selectable.
+static std::string describeRejectedVMIPATOperands(Operation* op, bool matchLayouts)
+{
+    for (const VMIPATPattern* pattern : getVMIPATCandidates(op)) {
+        if (pattern->operandConditions.empty()) {
+            continue;
+        }
+        if (!pattern->assignmentEligible) {
+            continue;
+        }
+        VMIPATPattern signature = *pattern;
+        signature.operandConditions = {};
+        if (!matchesVMIPATPattern(op, signature, nullptr, matchLayouts)) {
+            continue;
+        }
+        if (auto rejected = getVMIPATRejectedOperandCondition(op, pattern->operandConditions); !rejected.empty()) {
+            return "generated operand constraint is not satisfied: " + rejected.str();
+        }
+    }
+    return {};
+}
+
+// Whether a generated row's explicit layouts equal this op's own layouts.  Such
+// a row is the direct physical contract; if it exists but fails an operand
+// predicate, that predicate is the actionable diagnosis.  A shape-compatible
+// row with a different layout is only the composition path, so its result pin
+// must not mask the direct row's alignment/stride failure.  This helper is
+// diagnostic-only and never changes candidate enumeration.
+static bool hasExactLayoutVMIPATCandidate(Operation* op)
+{
+    for (const VMIPATPattern* pattern : getVMIPATCandidates(op)) {
+        if (!pattern->assignmentEligible) {
+            continue;
+        }
+        VMIPATPattern signature = *pattern;
+        signature.operandConditions = {};
+        if (matchesVMIPATPattern(op, signature, nullptr,
+                                 true)) { // matchLayouts = true
+            return true;
+        }
+    }
+    return false;
+}
+
+static std::optional<VMILayoutOpRelation> buildGeneratedRelation(Operation* op, const VMIPATPattern& pattern)
+{
+    SmallVector<uint32_t> sourceTypeNames;
+    SmallVector<uint32_t> resultTypeNames;
+    if (!getVMIPATPortTypes(op, pattern, sourceTypeNames, resultTypeNames)) {
+        return std::nullopt;
+    }
+    VMILayoutOpRelation relation;
+    relation.op = op;
+    auto addPorts = [&](TypeRange types, ArrayRef<uint32_t> names, VMILayoutPortKind kind) {
+        for (auto [index, type] : llvm::enumerate(types)) {
+            if (!isLayoutType(type)) {
+                continue;
+            }
+            auto layout = getVMIPATPortLayout(names[index], op->getContext());
+            if (!layout) {
+                return failure();
+            }
+            relation.ports.push_back({kind, static_cast<unsigned>(index), layout});
+        }
+        return success();
+    };
+    if (failed(addPorts(op->getOperandTypes(), sourceTypeNames, VMILayoutPortKind::Operand)) ||
+        failed(addPorts(op->getResultTypes(), resultTypeNames, VMILayoutPortKind::Result))) {
+        return std::nullopt;
+    }
+    if (relation.ports.empty()) {
+        return std::nullopt;
+    }
+    relation.patternId = pattern.id;
+    return relation;
+}
+
+static void recordBoundaryRejection(
+    bool memoryRoot, bool representationBoundary, bool operandsBridgeable, bool resultsRespect,
+    const VMIPATPattern& pattern, std::string& rejectedBoundaryReason)
+{
+    if (memoryRoot && !representationBoundary && rejectedBoundaryReason.empty()) {
+        if (!operandsBridgeable) {
+            rejectedBoundaryReason = ("candidate " + llvm::Twine(pattern.id) +
+                                      " requires an operand layout conversion with no generated "
+                                      "ensure_layout / ensure_mask_layout row")
+                                         .str();
+        } else if (!resultsRespect) {
+            rejectedBoundaryReason =
+                ("candidate " + llvm::Twine(pattern.id) + " would rewrite a hard-pinned memory result layout").str();
+        }
+    }
+}
+
+static LogicalResult diagnoseGeneratedRelations(
+    Operation* op, bool empty, bool memoryRoot, bool representationBoundary, const std::string& rejectedReadReason,
+    const std::string& rejectedBoundaryReason, std::string* reason)
+{
+    if (empty && !rejectedReadReason.empty()) {
+        if (reason) {
+            *reason = "VMI generated physical read is not proven safe: " + rejectedReadReason;
+        }
+        return failure();
+    }
+    if (empty) {
+        if (reason) {
+            // When a direct row exists, diagnose that row's own predicate
+            // failure.  Otherwise diagnose the composition gate; a
+            // shape-compatible row's unrelated operand predicate is not the
+            // reason the component failed.
+            const bool diagnosticMatchLayouts =
+                (memoryRoot && !representationBoundary) ? hasExactLayoutVMIPATCandidate(op) : !representationBoundary;
+            std::string operandReason = describeRejectedVMIPATOperands(op, diagnosticMatchLayouts);
+            if (diagnosticMatchLayouts && !operandReason.empty()) {
+                *reason = std::move(operandReason);
+            } else if (!rejectedBoundaryReason.empty()) {
+                *reason = rejectedBoundaryReason;
+            } else {
+                *reason = std::move(operandReason);
+            }
+            if (reason->empty()) {
+                *reason = "VMIPAT-only root has no generated layout relation";
+            }
+        }
+        return failure();
+    }
+    return success();
+}
+
+static LogicalResult checkUniqueImplementation(
+    Operation* op, const VMILayoutOpRelation& relation, const VMIPATPattern& pattern,
+    llvm::StringMap<uint32_t>& implementations)
+{
+    auto key = getRelationPortsKey(relation);
+    auto [it, inserted] = implementations.try_emplace(key, pattern.id);
+    if (!inserted) {
+        op->emitError("ambiguous VMIPAT lowering for ") << key << ": " << it->second << " and " << pattern.id;
+        return failure();
+    }
+    return success();
+}
+
+static FailureOr<SmallVector<VMILayoutOpRelation, mlir::pto::kValue4>> enumerateGeneratedRelations(
+    Operation* op, VMILoadSafetyPolicy loadSafetyPolicy, std::string* reason)
+{
+    VMILayoutSupport supports;
+    SmallVector<VMILayoutOpRelation, mlir::pto::kValue4> relations;
+    std::string rejectedReadReason;
+    std::string rejectedBoundaryReason;
+    // A representation-only root may keep its natural semantic layout even
+    // when a port spells out a different layout, provided the independent
+    // ensure tables can bridge the two.  A generated memory row is different:
+    // its port layouts are the physical access contract, but an explicit
+    // value/mask *operand* layout is only the producer's representation.
+    // Enumerate every semantically legal direct row and every shape-compatible
+    // row whose operand boundary the independent ensure tables can materialize,
+    // then let the cost solver choose between them.  The cost model prices the
+    // ensure_layout / ensure_mask_layout actions, so a composed candidate never
+    // enters the frontier as a free alternative to a direct one.
+    //
+    // Only a result whose type explicitly spells a layout is a hard pin
+    // (relationRespectsExplicitResults below).  An unannotated result is not
+    // pinned: a load may choose the result layout of whatever row wins, so this
+    // relaxation must not be described as pinning "all results". Mask operand
+    // conversions must have a generated ensure_mask_layout row, just as value
+    // conversions must have a generated ensure_layout row.
+    //
+    // `knownAllActive` stays null: a fast row that requires an all-active mask
+    // must prove that fact from the IR itself.  Unknown or partial masks fall
+    // back to the exact gather rows instead of inheriting a solver-side guess.
+    llvm::StringMap<uint32_t> implementations;
+    const bool representationBoundary = isVMILayoutRepresentationOp(op);
+    const bool memoryRoot = hasVMIPATReadOrWriteMemoryEffect(op);
+    for (const VMIPATPattern* candidate : getVMIPATCandidates(op)) {
+        const VMIPATPattern& pattern = *candidate;
+        if (!pattern.assignmentEligible) {
+            continue;
+        }
+        const bool boundaryComposable =
+            representationBoundary || (memoryRoot && isVMIPATMemoryBoundaryComposition(op, pattern));
+        if (!matchesVMIPATPattern(op, pattern, nullptr, !boundaryComposable)) {
+            continue;
+        }
+        // Enumerate exactly the graphs the lowering pass is allowed to emit
+        // under the same policy.  Disproven is never a legal candidate.  Under
+        // Error an Unknown envelope is not a candidate either, so the solver can
+        // choose an exact same-signature alternative instead of recording an ID
+        // that lowering must reject.
+        auto readSafety = getVMIPATReadSafety(op, pattern.operandConditions, loadSafetyPolicy);
+        if (!isVMIPATReadEligible(readSafety.status, loadSafetyPolicy)) {
+            rejectedReadReason = readSafety.reason;
+            continue;
+        }
+        auto generated = buildGeneratedRelation(op, pattern);
+        if (!generated) {
+            continue;
+        }
+        VMILayoutOpRelation relation = std::move(*generated);
+        bool operandsBridgeable = isReachableFromExplicitOperands(relation, supports);
+        bool resultsRespect = operandsBridgeable && relationRespectsExplicitResults(relation);
+        // Keep the boundary rejection reason precise.  A shape-compatible row
+        // that has no operand ensure row and a row that would rewrite an
+        // explicitly spelled memory result are different real gates; neither is
+        // an operand-predicate failure.
+        recordBoundaryRejection(
+            memoryRoot, representationBoundary, operandsBridgeable, resultsRespect, pattern, rejectedBoundaryReason);
+        if (resultsRespect) {
+            // Attributes and predicates have already matched this concrete op.
+            // Only its port layouts distinguish solver alternatives here.
+            if (failed(checkUniqueImplementation(op, relation, pattern, implementations))) {
+                return failure();
+            }
+            relations.push_back(std::move(relation));
+        }
+    }
+    auto status = diagnoseGeneratedRelations(
+        op, relations.empty(), memoryRoot, representationBoundary, rejectedReadReason, rejectedBoundaryReason,
+        reason);
+    if (failed(status)) {
+        return failure();
+    }
+    return relations;
+}
+
+static FailureOr<SmallVector<VMILayoutOpRelation, mlir::pto::kValue4>> enumerateReturnRelations(func::ReturnOp returnOp)
+{
+    Operation* op = returnOp;
+    SmallVector<VMILayoutOpRelation, mlir::pto::kValue4> relations;
+    auto function = returnOp->getParentOfType<func::FuncOp>();
+    if (!function || returnOp.getNumOperands() != function.getNumResults()) {
+        return failure();
+    }
+    VMILayoutOpRelation relation;
+    relation.op = op;
+    for (auto [index, operand] : llvm::enumerate(returnOp.getOperands())) {
+        // Only a result whose type spells out a layout is an ABI contract the
+        // plan has to materialize.  An unannotated result takes the layout of the
+        // value it returns: rewriteFunctionType adopts that operand type, and a
+        // call site pins the result through getConsistentCallResultTypes.  Pinning
+        // it to the contiguous boundary here instead demands a conversion the
+        // layout tables do not offer - a compact group result has no ensure_layout
+        // row from its group-slots layout to the dense form - which turns a
+        // satisfiable component into "no complete legal VMI layout plan".
+        VMILayoutAttr layout = getVMIExplicitLayout(function.getResultTypes()[index]);
+        if (layout) {
+            relation.endpoints.push_back({operand, &returnOp->getOpOperand(index), layout});
+        }
+    }
+    if (relation.endpoints.empty()) {
+        // Nothing is pinned, so the returned value keeps whatever layout its
+        // producer selected.
+        return SmallVector<VMILayoutOpRelation, mlir::pto::kValue4>{};
+    }
+    relations.push_back(std::move(relation));
+    return relations;
+}
+
+FailureOr<SmallVector<VMILayoutOpRelation, mlir::pto::kValue4>> VMILayoutRelationProvider::enumerateRelations(
+    Operation* op, std::string* reason) const
+{
+    if (!op) {
+        return failure();
+    }
+
+    SmallVector<VMILayoutOpRelation, mlir::pto::kValue4> relations;
+    bool generatedOnly = isVMIPATOwnedRoot(getVMIPATSemanticRoot(op));
+    if (generatedOnly) {
+        return enumerateGeneratedRelations(op, loadSafetyPolicy, reason);
+    }
+    if (auto returnOp = dyn_cast<func::ReturnOp>(op)) {
+        return enumerateReturnRelations(returnOp);
+    }
+    if (auto call = dyn_cast<func::CallOp>(op)) {
+        VMILayoutOpRelation relation;
+        relation.op = op;
+        for (auto [index, operand] : llvm::enumerate(call.getOperands())) {
+            if (VMILayoutAttr layout = getABIBoundaryLayout(operand.getType())) {
+                relation.endpoints.push_back({operand, &call->getOpOperand(index), layout});
+            }
+        }
+        for (Value result : call.getResults()) {
+            if (VMILayoutAttr layout = getABIBoundaryLayout(result.getType())) {
+                relation.endpoints.push_back({result, nullptr, layout});
+            }
+        }
+        if (relation.endpoints.empty()) {
+            return failure();
+        }
+        relations.push_back(std::move(relation));
+        return relations;
+    }
+    // ABI transport is the only relation family that is not supplied by the
+    // generated catalog.  Everything else that used to reach a per-op relation
+    // below (explicit materialization, mask producers, vci/vbrc, bitcast view and
+    // same-layout transfer) is either an owned VMIPAT root or a unified spelling
+    // that -vmi-lower-unified-to-legacy must normalize first.  Never invent a
+    // legacy relation for a spelling that skipped that normalization.
+    if (reason) {
+        *reason = "no generated layout relation for " + op->getName().getStringRef().str() +
+                  "; unified VMI spellings must first be normalized with "
+                  "-vmi-lower-unified-to-legacy";
+    }
+    return failure();
+}
 
 LogicalResult mlir::pto::commitVMILayoutPlan(const VMILayoutPlan& plan, VMILayoutPropagator& propagator)
 {
     Operation* anchor = plan.selectedRelations.empty() ? nullptr : plan.selectedRelations.begin()->first;
-    auto failCommit = [&anchor](StringRef message) {
+    auto failCommit = [&](StringRef message) {
         if (anchor) {
             anchor->emitError() << kVMIDiagLayoutContractPrefix << message;
         }
@@ -882,30 +1124,29 @@ LogicalResult mlir::pto::commitVMILayoutPlan(const VMILayoutPlan& plan, VMILayou
     };
     // Commit primary layouts before use layouts so an intentional use-edge
     // conversion is represented as a conflict, rather than as a producer seed.
-    SmallVector<VMILayoutAttr, mlir::pto::kValue4> layouts = collectPlanLayouts(plan);
-    if (failed(verifySelectedRelations(plan, layouts))) {
-        return failCommit(
-            "selected cost plan no longer matches registered layout "
-            "relations");
-    }
-    for (const VMILayoutEqualityConstraint& edge : plan.structuralEqualities) {
-        VMILayoutAttr source = plan.valueLayouts.lookup(edge.source);
-        VMILayoutAttr destination = plan.valueLayouts.lookup(edge.destination);
-        if (!source || source != destination) {
-            return failCommit(
-                "selected cost plan violates a control-flow layout "
-                "equality");
-        }
+    if (failed(verifySelectedRelations(plan))) {
+        return failCommit("selected cost plan no longer matches registered layout "
+                          "relations");
     }
     if (failed(requestPlan(plan, propagator))) {
         return failCommit("failed to install validated cost-plan recipe");
     }
     if (!planWasCommitted(plan, propagator)) {
-        return failCommit(
-            "installed cost-plan recipe does not match the selected "
-            "value/use layouts");
+        return failCommit("installed cost-plan recipe does not match the selected "
+                          "value/use layouts");
     }
-    propagator.endExactRequests();
+    // Commit implementation identity with the validated plan, not a reconstructed
+    // relation index. Lowering revalidates it against the final concrete ports.
+    for (const auto& entry : plan.selectedRelations) {
+        auto selected = plan.selectedPatterns.find(entry.first);
+        if (selected == plan.selectedPatterns.end()) {
+            entry.first->removeAttr(kVMIPATSelectionAttr);
+        } else {
+            entry.first->setAttr(
+                kVMIPATSelectionAttr,
+                IntegerAttr::get(IntegerType::get(entry.first->getContext(), 32), selected->second));
+        }
+    }
     return success();
 }
 
@@ -916,7 +1157,16 @@ FailureOr<VMILayoutPlannerResult> mlir::pto::selectCostedVMILayoutPlans(
         return failure();
     }
     VMILayoutPlannerResult result;
-    VMILayoutComponentGraph graph(scope);
+    // Equality edges are undirected connectivity, including incoming CFG edges
+    // and region exits whose interface is implemented by the parent operation.
+    DenseMap<Value, SmallVector<Value>> neighbors;
+    VMILayoutStructuralEdgeProvider structuralEdges;
+    scope->walk([&](Operation* op) {
+        for (const VMILayoutEqualityConstraint& edge : structuralEdges.enumerateEdges(op)) {
+            neighbors[edge.source].push_back(edge.destination);
+            neighbors[edge.destination].push_back(edge.source);
+        }
+    });
     DenseSet<Value> seenValues;
     SmallVector<Value, mlir::pto::kValue16> seeds;
     scope->walk([&](Operation* op) {
@@ -936,8 +1186,8 @@ FailureOr<VMILayoutPlannerResult> mlir::pto::selectCostedVMILayoutPlans(
             continue;
         }
         SmallVector<Operation*, mlir::pto::kValue16> component;
-        graph.collect(seed, component, seenValues);
-        if (component.empty()) {
+        SmallPtrSet<Operation*, mlir::pto::kValue16> seenOps;
+        if (!collectComponent(seed, component, seenOps, seenValues, neighbors)) {
             continue;
         }
         if (llvm::none_of(component, [](Operation* op) { return !isVMILayoutStructuralOp(op); })) {

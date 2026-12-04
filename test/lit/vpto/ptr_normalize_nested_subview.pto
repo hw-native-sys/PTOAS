@@ -1,0 +1,58 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vpto-ptr-normalize -canonicalize | FileCheck %s --implicit-check-not=memref --implicit-check-not=unrealized_conversion_cast
+
+// Child offsets are relative to the first source element: 3 + 5 * 2.
+module {
+  func.func @nested_subview(%p: memref<8192xi32, #pto.address_space<vec>>) -> !pto.ptr<i32, vec> {
+    %a = memref.subview %p[3] [1024] [2] : memref<8192xi32, #pto.address_space<vec>> to memref<1024xi32, strided<[2], offset: 3>, #pto.address_space<vec>>
+    %b = memref.subview %a[5] [64] [1] : memref<1024xi32, strided<[2], offset: 3>, #pto.address_space<vec>> to memref<64xi32, strided<[2], offset: 13>, #pto.address_space<vec>>
+    %r = "pto.castptr"(%b) : (memref<64xi32, strided<[2], offset: 13>, #pto.address_space<vec>>) -> !pto.ptr<i32, vec>
+    return %r : !pto.ptr<i32, vec>
+  }
+  func.func @boundary_offset(%p: memref<1024xi32, strided<[2], offset: 3>, #pto.address_space<vec>>) -> !pto.ptr<i32, vec> {
+    %v = memref.subview %p[5] [64] [1] : memref<1024xi32, strided<[2], offset: 3>, #pto.address_space<vec>> to memref<64xi32, strided<[2], offset: 13>, #pto.address_space<vec>>
+    %r = "pto.castptr"(%v) : (memref<64xi32, strided<[2], offset: 13>, #pto.address_space<vec>>) -> !pto.ptr<i32, vec>
+    return %r : !pto.ptr<i32, vec>
+  }
+
+  func.func @nested_subview_memory(%p: memref<8192xi32, #pto.address_space<vec>>) -> i32 {
+    %a = memref.subview %p[3] [1024] [2] : memref<8192xi32, #pto.address_space<vec>> to memref<1024xi32, strided<[2], offset: 3>, #pto.address_space<vec>>
+    %b = memref.subview %a[5] [64] [1] : memref<1024xi32, strided<[2], offset: 3>, #pto.address_space<vec>> to memref<64xi32, strided<[2], offset: 13>, #pto.address_space<vec>>
+    %read_zero = arith.constant 0 : index
+    %read_value = pto.load %b[%read_zero] : memref<64xi32, strided<[2], offset: 13>, #pto.address_space<vec>>, index -> i32
+    return %read_value : i32
+  }
+  func.func @boundary_offset_memory(%p: memref<1024xi32, strided<[2], offset: 3>, #pto.address_space<vec>>) -> i32 {
+    %v = memref.subview %p[5] [64] [1] : memref<1024xi32, strided<[2], offset: 3>, #pto.address_space<vec>> to memref<64xi32, strided<[2], offset: 13>, #pto.address_space<vec>>
+    %read_zero = arith.constant 0 : index
+    %read_value = pto.load %v[%read_zero] : memref<64xi32, strided<[2], offset: 13>, #pto.address_space<vec>>, index -> i32
+    return %read_value : i32
+  }
+}
+
+// CHECK-LABEL: func.func @nested_subview(
+// CHECK-NOT: pto.addptr
+// CHECK: return %arg0
+
+// CHECK-LABEL: func.func @boundary_offset(
+// CHECK-NOT: pto.addptr
+// CHECK: return %arg0
+
+// CHECK-LABEL: func.func @nested_subview_memory
+// CHECK-DAG: %[[THREE:.*]] = arith.constant 3 : index
+// CHECK-DAG: %[[TEN:.*]] = arith.constant 10 : index
+// CHECK: %[[FIRST:.*]] = pto.addptr %arg0, %[[THREE]]
+// CHECK: %[[SECOND:.*]] = pto.addptr %[[FIRST]], %[[TEN]]
+// CHECK: pto.load %[[SECOND]]
+
+// CHECK-LABEL: func.func @boundary_offset_memory
+// CHECK: %[[OFFSET:.*]] = arith.constant 13 : index
+// CHECK: %[[PTR:.*]] = pto.addptr %arg0, %[[OFFSET]]
+// CHECK: pto.load %[[PTR]]

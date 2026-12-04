@@ -1,0 +1,25 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. See LICENSE in the root of the software repository.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
+
+// Slots1 supports a dynamic positive row stride and stores one byte per group.
+func.func @fp8_slots1(%v: !pto.vmi.vreg<2xf8E5M2, #pto.vmi.layout<num_groups = 2, slots = 1>>, %dst: !pto.ptr<f8E5M2, ub>, %off: index, %stride: index) {
+ pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 2 : i64} : !pto.vmi.vreg<2xf8E5M2, #pto.vmi.layout<num_groups = 2, slots = 1>>, !pto.ptr<f8E5M2, ub>, index
+ return
+}
+
+// CHECK-LABEL: func.func @fp8_slots1(
+// CHECK-SAME: %[[P0:[^,]+]]: !pto.vreg<256xf8E5M2>, %[[P1:[^,]+]]: !pto.vreg<256xf8E5M2>, %[[DST:[^,]+]]: !pto.ptr<f8E5M2, ub>, %[[OFF:[^,]+]]: index, %[[STRIDE:[^)]+]]: index
+// CHECK: %[[MASK0:.*]] = pto.pset_b8 "PAT_VL1"
+// CHECK: pto.vsts %[[P0]], %[[DST]][%[[OFF]]], %[[MASK0]] {dist = "1PT_B8"}
+// CHECK: %[[MASK1:.*]] = pto.pset_b8 "PAT_VL1"
+// CHECK: %[[FACTOR:.*]] = pto.constant 1 : index
+// CHECK: %[[DELTA:.*]] = pto.muli %[[STRIDE]], %[[FACTOR]] : index
+// CHECK: %[[NEXT:.*]] = pto.addi %[[OFF]], %[[DELTA]] : index
+// CHECK: pto.vsts %[[P1]], %[[DST]][%[[NEXT]]], %[[MASK1]] {dist = "1PT_B8"}
+// CHECK: return

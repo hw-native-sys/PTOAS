@@ -14,7 +14,10 @@ module {
       %base: !pto.ptr<f32, ub>,
       %mask: !pto.vmi.mask<256xpred>,
       %dst: !pto.ptr<f32, ub>,
-      %off: index) {
+      %offset_units: index) {
+    // Eight f32 elements make the dynamic byte offset a multiple of 32.
+    %c8 = arith.constant 8 : index
+    %off = arith.muli %offset_units, %c8 : index
     %c1 = arith.constant 1 : index
     %stride40 = arith.constant 40 : index
     %x = pto.vmi.vload %base[%off], %stride40 {group = 8}
@@ -38,29 +41,53 @@ module {
   }
 }
 
-// LOWER-DAG: pto.pset_b32
-// LOWER-DAG: pto.vsldb
-// LOWER-DAG: pto.vadd
-// LOWER-DAG: pto.vcgadd
-// LOWER-DAG: pto.vstus
-// LOWER-DAG: pto.vstas
-// LOWER-NOT: VMI-RESIDUAL-OP
-// LOWER-NOT: pto.vmi.
+// Aligned block loads preserve block4 through reduction, broadcast and multiply.
+// Each reduction produces eight sums in the group slots8 layout.
+// ASSIGN: %[[OFF:.*]] = arith.muli %arg3, %c8
+// ASSIGN: %[[RAW:.*]] = pto.vmi.group_load %arg0[%[[OFF]]], %c40
+// ASSIGN-SAME: -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 4>>
+// ASSIGN: %[[MASK:.*]] = pto.vmi.ensure_mask_layout %arg1
+// ASSIGN-SAME: -> !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 4>>
+// ASSIGN: %[[SUM:.*]] = pto.vmi.group_reduce_addf %[[RAW]], %[[MASK]]
+// ASSIGN-SAME: -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>
+// ASSIGN: %[[B:.*]] = pto.vmi.group_broadcast %[[SUM]]
+// ASSIGN-SAME: -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 4>>
+// ASSIGN: %[[Y:.*]] = pto.vmi.vmul %[[RAW]], %[[B]]
+// ASSIGN: %[[MASK2:.*]] = pto.vmi.ensure_mask_layout %arg1
+// ASSIGN: %[[YSUM:.*]] = pto.vmi.group_reduce_addf %[[Y]], %[[MASK2]]
+// ASSIGN: pto.vmi.group_store %[[YSUM]], %arg2[%[[OFF]]], %c1
 
-// ASSIGN-LABEL: func.func @vmi_layout_assignment_group_load_s32_stride_broadcast_reduce(
-// ASSIGN-SAME: %[[VAL_0:[a-zA-Z0-9_.$-]+]]: !pto.ptr<f32, ub>,
-// ASSIGN-SAME: %[[VAL_1:[a-zA-Z0-9_.$-]+]]: !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>,
-// ASSIGN-SAME: %[[VAL_2:[a-zA-Z0-9_.$-]+]]: !pto.ptr<f32, ub>,
-// ASSIGN-SAME: %[[VAL_3:[a-zA-Z0-9_.$-]+]]: index) {
-// ASSIGN-NEXT: %[[VAL_4:[a-zA-Z0-9_.$-]+]] = arith.constant 1 : index
-// ASSIGN-NEXT: %[[VAL_5:[a-zA-Z0-9_.$-]+]] = arith.constant 40 : index
-// ASSIGN-NEXT: %[[VAL_6:[a-zA-Z0-9_.$-]+]] = pto.vmi.group_load %[[VAL_0]]{{\[}}%[[VAL_3]]], %[[VAL_5]] {num_groups = 8 : i64} : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 4>>
-// ASSIGN-NEXT: %[[VAL_7:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_mask_layout %[[VAL_1]] : !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 4>>
-// ASSIGN-NEXT: %[[VAL_8:[a-zA-Z0-9_.$-]+]] = pto.vmi.group_reduce_addf %[[VAL_6]], %[[VAL_7]] {num_groups = 8 : i64, reassoc} : !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 4>>, !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 4>> -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>
-// ASSIGN-NEXT: %[[VAL_9:[a-zA-Z0-9_.$-]+]] = pto.vmi.group_broadcast %[[VAL_8]] {num_groups = 8 : i64} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>> -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 4>>
-// ASSIGN-NEXT: %[[VAL_10:[a-zA-Z0-9_.$-]+]] = pto.vmi.vmul %[[VAL_6]], %[[VAL_9]] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 4>>, !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 4>> -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 4>>
-// ASSIGN-NEXT: %[[VAL_11:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_mask_layout %[[VAL_1]] : !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 4>>
-// ASSIGN-NEXT: %[[VAL_12:[a-zA-Z0-9_.$-]+]] = pto.vmi.group_reduce_addf %[[VAL_10]], %[[VAL_11]] {num_groups = 8 : i64, reassoc} : !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 4>>, !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 4>> -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>
-// ASSIGN-NEXT: pto.vmi.group_store %[[VAL_12]], %[[VAL_2]]{{\[}}%[[VAL_3]]], %[[VAL_4]] {num_groups = 8 : i64} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<f32, ub>, index
-// ASSIGN-NEXT: return
-// ASSIGN-NEXT: }
+// LOWER: %[[OFF:.*]] = arith.muli %arg6, %c8
+// LOWER: %[[D0:.*]] = pto.vsldb
+// LOWER: %[[D1:.*]] = pto.vsldb
+// LOWER: %[[D2:.*]] = pto.vsldb
+// LOWER: %[[D3:.*]] = pto.vsldb
+// LOWER: %[[LIVE:.*]] = pto.pset_b32 "PAT_VL8"
+// LOWER: %[[S0:.*]] = pto.vcgadd %[[D0]],
+// LOWER: %[[S1:.*]] = pto.vcgadd %[[D1]],
+// LOWER: %[[S2:.*]] = pto.vcgadd %[[D2]],
+// LOWER: %[[S3:.*]] = pto.vcgadd %[[D3]],
+// LOWER: %[[A:.*]] = pto.vadd %[[S0]], %[[S1]], %[[LIVE]]
+// LOWER: %[[B:.*]] = pto.vadd %[[S2]], %[[S3]], %[[LIVE]]
+// LOWER: %[[SUM:.*]] = pto.vadd %[[A]], %[[B]], %[[LIVE]]
+// LOWER: %[[INDEX:.*]] = pto.vci
+// LOWER: %[[GROUP:.*]] = pto.vshrs %[[INDEX]],
+// LOWER: %[[BCAST0:.*]] = pto.vselr %[[SUM]], %[[GROUP]]
+// LOWER: %[[BCAST1:.*]] = pto.vselr %[[SUM]], %[[GROUP]]
+// LOWER: %[[BCAST2:.*]] = pto.vselr %[[SUM]], %[[GROUP]]
+// LOWER: %[[BCAST3:.*]] = pto.vselr %[[SUM]], %[[GROUP]]
+// LOWER: %[[Y0:.*]] = pto.vmul %[[D0]], %[[BCAST0]],
+// LOWER: %[[Y1:.*]] = pto.vmul %[[D1]], %[[BCAST1]],
+// LOWER: %[[Y2:.*]] = pto.vmul %[[D2]], %[[BCAST2]],
+// LOWER: %[[Y3:.*]] = pto.vmul %[[D3]], %[[BCAST3]],
+// LOWER: %[[EIGHT:.*]] = pto.pset_b32 "PAT_VL8"
+// LOWER: %[[R0:.*]] = pto.vcgadd %[[Y0]],
+// LOWER: %[[R1:.*]] = pto.vcgadd %[[Y1]],
+// LOWER: %[[R2:.*]] = pto.vcgadd %[[Y2]],
+// LOWER: %[[R3:.*]] = pto.vcgadd %[[Y3]],
+// LOWER: %[[RA:.*]] = pto.vadd %[[R0]], %[[R1]], %[[EIGHT]]
+// LOWER: %[[RB:.*]] = pto.vadd %[[R2]], %[[R3]], %[[EIGHT]]
+// LOWER: %[[FINAL:.*]] = pto.vadd %[[RA]], %[[RB]], %[[EIGHT]]
+// LOWER: %[[STOREMASK:.*]] = pto.pset_b32 "PAT_VL8"
+// LOWER: pto.vsts %[[FINAL]], %arg5[%[[OFF]]], %[[STOREMASK]]
+// LOWER: return

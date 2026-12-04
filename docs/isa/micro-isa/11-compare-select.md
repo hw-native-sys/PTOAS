@@ -125,8 +125,14 @@ for (int i = 0; i < N; i++)
 - **inputs:** `%src` is the source vector. `%idx` is the lane-index vector.
 - **outputs:** `%result` is the reordered vector.
 - **constraints and limitations:** `%idx` must use integer elements. `%idx`
-  must have the same lane count as `%src`, and its integer element width must
-  match the bit width of `%src` element type.
+  and `%result` have the same lane count; the `%src` lane count is independent.
+  Every `%idx` value must be a logical source lane in `[0, source_lane_count)`;
+  behavior is unspecified for an out-of-range index. The `%idx` integer
+  element width must match the bit width of the `%src` element type. The
+  operation uses the contiguous (Category C) representation. A non-contiguous
+  VMI source, index, or result annotation is bridged by an explicit
+  `pto.vmi.ensure_layout` at the boundary; it does not pin the physical
+  `pto.vselr` layout.
 
 ---
 

@@ -1,0 +1,36 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. See LICENSE in the root of the software repository.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --implicit-check-not=pto.vmi.
+func.func @vaddc(%a: !pto.vmi.vreg<2xui32, #pto.vmi.layout<deinterleaved = 2>>, %b: !pto.vmi.vreg<2xui32, #pto.vmi.layout<deinterleaved = 2>>, %m: !pto.vmi.mask<2xb32, #pto.vmi.layout<deinterleaved = 2>>) -> (!pto.vmi.vreg<2xui32, #pto.vmi.layout<deinterleaved = 2>>, !pto.vmi.mask<2xb32, #pto.vmi.layout<deinterleaved = 2>>) {
+ %r, %c = pto.vmi.vaddc %a, %b, %m : !pto.vmi.vreg<2xui32, #pto.vmi.layout<deinterleaved = 2>>, !pto.vmi.vreg<2xui32, #pto.vmi.layout<deinterleaved = 2>>, !pto.vmi.mask<2xb32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<2xui32, #pto.vmi.layout<deinterleaved = 2>>, !pto.vmi.mask<2xb32, #pto.vmi.layout<deinterleaved = 2>>
+ return %r, %c : !pto.vmi.vreg<2xui32, #pto.vmi.layout<deinterleaved = 2>>, !pto.vmi.mask<2xb32, #pto.vmi.layout<deinterleaved = 2>>
+}
+// CHECK-LABEL: func.func @vaddc
+// CHECK: pto.vaddc
+// CHECK: return
+func.func @vsubc(%a: !pto.vmi.vreg<4xui32, #pto.vmi.layout<num_groups = 4, slots = 8>>, %b: !pto.vmi.vreg<4xui32, #pto.vmi.layout<num_groups = 4, slots = 8>>, %m: !pto.vmi.mask<4xb32, #pto.vmi.layout<num_groups = 4, slots = 8>>) -> (!pto.vmi.vreg<4xui32, #pto.vmi.layout<num_groups = 4, slots = 8>>, !pto.vmi.mask<4xb32, #pto.vmi.layout<num_groups = 4, slots = 8>>) {
+ %r, %c = pto.vmi.vsubc %a, %b, %m : !pto.vmi.vreg<4xui32, #pto.vmi.layout<num_groups = 4, slots = 8>>, !pto.vmi.vreg<4xui32, #pto.vmi.layout<num_groups = 4, slots = 8>>, !pto.vmi.mask<4xb32, #pto.vmi.layout<num_groups = 4, slots = 8>> -> !pto.vmi.vreg<4xui32, #pto.vmi.layout<num_groups = 4, slots = 8>>, !pto.vmi.mask<4xb32, #pto.vmi.layout<num_groups = 4, slots = 8>>
+ return %r, %c : !pto.vmi.vreg<4xui32, #pto.vmi.layout<num_groups = 4, slots = 8>>, !pto.vmi.mask<4xb32, #pto.vmi.layout<num_groups = 4, slots = 8>>
+}
+// CHECK-LABEL: func.func @vsubc
+// CHECK: pto.vsubc
+// CHECK: return
+func.func @vaddcs(%a: !pto.vmi.vreg<256xui32, #pto.vmi.layout<block_deinterleaved = 4>>, %b: !pto.vmi.vreg<256xui32, #pto.vmi.layout<block_deinterleaved = 4>>, %cin: !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 4>>, %m: !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 4>>) -> (!pto.vmi.vreg<256xui32, #pto.vmi.layout<block_deinterleaved = 4>>, !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 4>>) {
+ %r, %c = pto.vmi.vaddcs %a, %b, %cin, %m : !pto.vmi.vreg<256xui32, #pto.vmi.layout<block_deinterleaved = 4>>, !pto.vmi.vreg<256xui32, #pto.vmi.layout<block_deinterleaved = 4>>, !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 4>>, !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 4>> -> !pto.vmi.vreg<256xui32, #pto.vmi.layout<block_deinterleaved = 4>>, !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 4>>
+ return %r, %c : !pto.vmi.vreg<256xui32, #pto.vmi.layout<block_deinterleaved = 4>>, !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 4>>
+}
+// CHECK-LABEL: func.func @vaddcs
+// CHECK: pto.vaddcs
+// CHECK: return
+func.func @vsubcs(%a: !pto.vmi.vreg<1xui32, #pto.vmi.layout<contiguous>>, %b: !pto.vmi.vreg<1xui32, #pto.vmi.layout<contiguous>>, %cin: !pto.vmi.mask<1xb32, #pto.vmi.layout<contiguous>>, %m: !pto.vmi.mask<1xb32, #pto.vmi.layout<contiguous>>) -> (!pto.vmi.vreg<1xui32, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<1xb32, #pto.vmi.layout<contiguous>>) {
+ %r, %c = pto.vmi.vsubcs %a, %b, %cin, %m : !pto.vmi.vreg<1xui32, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<1xui32, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<1xb32, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<1xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<1xui32, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<1xb32, #pto.vmi.layout<contiguous>>
+ return %r, %c : !pto.vmi.vreg<1xui32, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<1xb32, #pto.vmi.layout<contiguous>>
+}
+// CHECK-LABEL: func.func @vsubcs
+// CHECK: pto.vsubcs
+// CHECK: return

@@ -95,7 +95,7 @@ module attributes {pto.target_arch = "a5", pto.backend = "vpto"} {
   pto.vecscope {
     %full__ssa_v0 = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<64xpred>
     %lower__ssa_v0 = pto.vmi.create_mask %c32_index : index -> !pto.vmi.mask<64xpred>
-    %scale_mask__ssa_v0 = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<32xpred>
+    %scale_mask__ssa_v0 = pto.vmi.create_mask %c32_index : index -> !pto.vmi.mask<64xpred>
     %full16__ssa_v0 = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
     %lane__ssa_v0 = pto.vmi.vci %c0_ui32 {order = "ASC"} : ui32 -> !pto.vmi.vreg<64xui32>
     %group_indices__ssa_v0 = pto.vmi.vshrs %lane__ssa_v0, %c4_i16, %full__ssa_v0 {pmode = "zero"} :
@@ -119,19 +119,24 @@ module attributes {pto.target_arch = "a5", pto.backend = "vpto"} {
         pto.vmi.vstore %bf_max__ssa_v0, %maxima__ssa_v0_reg_ptr[%7] : !pto.vmi.vreg<8xbf16>, !pto.ptr<bf16, ub>, index
       }
       %8 = arith.muli %row__idx_v0, %c32_index : index
-      %t__tmp_v1 = pto.vmi.vload %maxima__ssa_v0_reg_ptr[%8] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<32xbf16>
-      %maximum__ssa_v0 = pto.vmi.vcvt %t__tmp_v1 : !pto.vmi.vreg<32xbf16> -> !pto.vmi.vreg<32xf32>
+      // A legal 64-lane carrier; only 32 scale values are consumed/stored.
+      // The extra load stays inside the allocated maxima scratch region.
+      %t__tmp_v1 = pto.vmi.vload %maxima__ssa_v0_reg_ptr[%8]
+          : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+      %maximum__ssa_v0 = pto.vmi.vcvt %t__tmp_v1 : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
       %t__tmp_v2 = pto.vmi.vmuls %maximum__ssa_v0, %cst_17, %scale_mask__ssa_v0 {pmode = "zero"} :
-        !pto.vmi.vreg<32xf32>, f32, !pto.vmi.mask<32xpred> -> !pto.vmi.vreg<32xf32>
+        !pto.vmi.vreg<64xf32>, f32, !pto.vmi.mask<64xpred> -> !pto.vmi.vreg<64xf32>
       %scale32__ssa_v0 = pto.vmi.vmaxs %t__tmp_v2, %cst_18, %scale_mask__ssa_v0 {pmode = "zero"} :
-        !pto.vmi.vreg<32xf32>, f32, !pto.vmi.mask<32xpred> -> !pto.vmi.vreg<32xf32>
+        !pto.vmi.vreg<64xf32>, f32, !pto.vmi.mask<64xpred> -> !pto.vmi.vreg<64xf32>
       %bf_scale__ssa_v0 = pto.vmi.vcvt %scale32__ssa_v0 {rounding = "R", saturate = "NOSAT"} :
-        !pto.vmi.vreg<32xf32> -> !pto.vmi.vreg<32xbf16>
+        !pto.vmi.vreg<64xf32> -> !pto.vmi.vreg<64xbf16>
       %9 = arith.muli %row__idx_v0, %c64_index : index
-      pto.vmi.vstore %bf_scale__ssa_v0, %factors__ssa_v0_reg_ptr[%9] : !pto.vmi.vreg<32xbf16>, !pto.ptr<bf16, ub>, index
-      %rscale = pto.vmi.vcvt %bf_scale__ssa_v0 : !pto.vmi.vreg<32xbf16> -> !pto.vmi.vreg<32xf32>
+      pto.vmi.vstore %bf_scale__ssa_v0, %factors__ssa_v0_reg_ptr[%9], %scale_mask__ssa_v0
+          : !pto.vmi.vreg<64xbf16>, !pto.ptr<bf16, ub>, index, !pto.vmi.mask<64xpred>
+      %rscale = pto.vmi.vcvt %bf_scale__ssa_v0 : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
       %10 = arith.muli %row__idx_v0, %c64_index : index
-      pto.vmi.vstore %rscale, %rounded_ptr[%10] : !pto.vmi.vreg<32xf32>, !pto.ptr<f32, ub>, index
+      pto.vmi.vstore %rscale, %rounded_ptr[%10], %scale_mask__ssa_v0
+          : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<64xpred>
       scf.for %segment__idx_v0 = %c0_index to %c8_index step %c1_index {
         %11 = arith.muli %row__idx_v0, %c512_index : index
         %12 = arith.muli %segment__idx_v0, %c64_index : index

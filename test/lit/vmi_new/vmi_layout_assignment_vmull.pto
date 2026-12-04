@@ -27,7 +27,8 @@ module {
   func.func @vmi_layout_assignment_vmull_consumer_conflict(
       %a: !pto.vmi.vreg<128xi32>,
       %b: !pto.vmi.vreg<128xi32>,
-      %mask: !pto.vmi.mask<128xpred>) {
+      %mask: !pto.vmi.mask<128xpred>)
+      -> (!pto.vmi.vreg<1xi32>, !pto.vmi.vreg<128xi32>, !pto.vmi.vreg<128xi32>) {
     %low, %high = pto.vmi.vmull %a, %b, %mask
         : !pto.vmi.vreg<128xi32>, !pto.vmi.vreg<128xi32>,
           !pto.vmi.mask<128xpred>
@@ -39,7 +40,7 @@ module {
         : !pto.vmi.vreg<128xi32>, !pto.vmi.vreg<128xi32>,
           !pto.vmi.mask<128xpred>
         -> !pto.vmi.vreg<128xi32>, !pto.vmi.vreg<128xi32>
-    return
+    return %sum, %even, %odd : !pto.vmi.vreg<1xi32>, !pto.vmi.vreg<128xi32>, !pto.vmi.vreg<128xi32>
   }
 }
 
@@ -56,13 +57,45 @@ module {
 // CHECK: return %[[LOW]], %[[HIGH]]
 
 // CHECK-LABEL: func.func @vmi_layout_assignment_vmull_consumer_conflict(
-// CHECK: pto.vmi.vmull
-// CHECK: pto.vmi.ensure_mask_layout
-// CHECK: pto.vmi.ensure_layout
+// CHECK: %[[CL:.*]], %[[CH:.*]] = pto.vmi.vmull %arg0, %arg1, %arg2
+// CHECK: %[[CS:.*]] = pto.vmi.group_reduce_addi %[[CL]], %arg2
+// CHECK: %[[CM:.*]] = pto.vmi.ensure_mask_layout %arg2
+// CHECK: %[[CD0:.*]] = pto.vmi.ensure_layout %[[CH]]
+// CHECK: %[[CD1:.*]] = pto.vmi.ensure_layout %[[CH]]
+// CHECK: %[[CE:.*]], %[[CO:.*]] = pto.vmi.vdintlv %[[CD0]], %[[CD1]], %[[CM]]
+// CHECK: return %[[CS]], %[[CE]], %[[CO]]
 
 // LOWER-LABEL: func.func @vmi_layout_assignment_vmull(
 // LOWER-SAME: !pto.vreg<64xi32>
 // LOWER-SAME: !pto.mask<b32>
-// LOWER: %[[LOW0:.*]], %[[HIGH0:.*]] = pto.vmull
-// LOWER: %[[LOW1:.*]], %[[HIGH1:.*]] = pto.vmull
+// LOWER: %[[LOW0:.*]], %[[HIGH0:.*]] = pto.vmull %arg0, %arg2, %arg4
+// LOWER: %[[LOW1:.*]], %[[HIGH1:.*]] = pto.vmull %arg1, %arg3, %arg5
 // LOWER: return %[[LOW0]], %[[LOW1]], %[[HIGH0]], %[[HIGH1]]
+
+// Keep both consumers observable so lowering cannot erase the conflict graph.
+// LOWER-LABEL: func.func @vmi_layout_assignment_vmull_consumer_conflict(
+// LOWER-NEXT: %[[FLOW_0:[a-zA-Z0-9_.$-]+]] = arith.constant 0 : i32
+// LOWER-NEXT: %[[FLOW_1:[a-zA-Z0-9_.$-]+]], %[[FLOW_2:[a-zA-Z0-9_.$-]+]] = pto.vmull %arg0, %arg2, %arg4 : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>, !pto.vreg<64xi32>
+// LOWER-NEXT: %[[FLOW_3:[a-zA-Z0-9_.$-]+]], %[[FLOW_4:[a-zA-Z0-9_.$-]+]] = pto.vmull %arg1, %arg3, %arg5 : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>, !pto.vreg<64xi32>
+// LOWER-NEXT: %[[FLOW_5:[a-zA-Z0-9_.$-]+]] = pto.vcadd %[[FLOW_1]], %arg4 : !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
+// LOWER-NEXT: %[[FLOW_6:[a-zA-Z0-9_.$-]+]] = pto.vcadd %[[FLOW_3]], %arg5 : !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
+// LOWER-NEXT: %[[FLOW_7:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_VL1" : !pto.mask<b32>
+// LOWER-NEXT: %[[FLOW_8:[a-zA-Z0-9_.$-]+]] = pto.vadd %[[FLOW_6]], %[[FLOW_5]], %[[FLOW_7]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
+// LOWER-NEXT: %[[FLOW_9:[a-zA-Z0-9_.$-]+]], %[[FLOW_10:[a-zA-Z0-9_.$-]+]] = pto.pdintlv_b32 %arg4, %arg5 : !pto.mask<b32>, !pto.mask<b32> -> !pto.mask<b32>, !pto.mask<b32>
+// LOWER-NEXT: %[[FLOW_11:[a-zA-Z0-9_.$-]+]], %[[FLOW_12:[a-zA-Z0-9_.$-]+]] = pto.vdintlv %[[FLOW_2]], %[[FLOW_4]] : !pto.vreg<64xi32>, !pto.vreg<64xi32> -> !pto.vreg<64xi32>, !pto.vreg<64xi32>
+// LOWER-NEXT: %[[FLOW_13:[a-zA-Z0-9_.$-]+]], %[[FLOW_14:[a-zA-Z0-9_.$-]+]] = pto.vdintlv %[[FLOW_2]], %[[FLOW_4]] : !pto.vreg<64xi32>, !pto.vreg<64xi32> -> !pto.vreg<64xi32>, !pto.vreg<64xi32>
+// LOWER-NEXT: %[[FLOW_15:[a-zA-Z0-9_.$-]+]], %[[FLOW_16:[a-zA-Z0-9_.$-]+]] = pto.pintlv_b32 %[[FLOW_9]], %[[FLOW_10]] : !pto.mask<b32>, !pto.mask<b32> -> !pto.mask<b32>, !pto.mask<b32>
+// LOWER-NEXT: %[[FLOW_17:[a-zA-Z0-9_.$-]+]], %[[FLOW_18:[a-zA-Z0-9_.$-]+]] = pto.pintlv_b32 %[[FLOW_9]], %[[FLOW_10]] : !pto.mask<b32>, !pto.mask<b32> -> !pto.mask<b32>, !pto.mask<b32>
+// LOWER-NEXT: %[[FLOW_19:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// LOWER-NEXT: %[[FLOW_20:[a-zA-Z0-9_.$-]+]] = pto.vdup %[[FLOW_0]], %[[FLOW_19]] : i32, !pto.mask<b32> -> !pto.vreg<64xi32>
+// LOWER-NEXT: %[[FLOW_21:[a-zA-Z0-9_.$-]+]] = pto.vsel %[[FLOW_11]], %[[FLOW_20]], %[[FLOW_15]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
+// LOWER-NEXT: %[[FLOW_22:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// LOWER-NEXT: %[[FLOW_23:[a-zA-Z0-9_.$-]+]] = pto.vdup %[[FLOW_0]], %[[FLOW_22]] : i32, !pto.mask<b32> -> !pto.vreg<64xi32>
+// LOWER-NEXT: %[[FLOW_24:[a-zA-Z0-9_.$-]+]] = pto.vsel %[[FLOW_13]], %[[FLOW_23]], %[[FLOW_16]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
+// LOWER-NEXT: %[[FLOW_25:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// LOWER-NEXT: %[[FLOW_26:[a-zA-Z0-9_.$-]+]] = pto.vdup %[[FLOW_0]], %[[FLOW_25]] : i32, !pto.mask<b32> -> !pto.vreg<64xi32>
+// LOWER-NEXT: %[[FLOW_27:[a-zA-Z0-9_.$-]+]] = pto.vsel %[[FLOW_12]], %[[FLOW_26]], %[[FLOW_17]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
+// LOWER-NEXT: %[[FLOW_28:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// LOWER-NEXT: %[[FLOW_29:[a-zA-Z0-9_.$-]+]] = pto.vdup %[[FLOW_0]], %[[FLOW_28]] : i32, !pto.mask<b32> -> !pto.vreg<64xi32>
+// LOWER-NEXT: %[[FLOW_30:[a-zA-Z0-9_.$-]+]] = pto.vsel %[[FLOW_14]], %[[FLOW_29]], %[[FLOW_18]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
+// LOWER-NEXT: return %[[FLOW_8]], %[[FLOW_21]], %[[FLOW_24]], %[[FLOW_27]], %[[FLOW_30]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.vreg<64xi32>

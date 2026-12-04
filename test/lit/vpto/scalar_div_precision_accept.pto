@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Accept the mainline scalar precision selectors; omitted precision uses the
+// default. Retired enum spellings are not part of the parser contract.
+// RUN: pto-test-opt %s
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @accepted_scalar_selectors(%a: f32, %b: f32) -> f32 {
+    %default = pto.divf %a, %b : f32
+    %intrinsic = pto.divf %a, %b {precisionType = #pto<div_precision intrinsic>} : f32
+    %mainline = pto.divf %a, %b {precisionType = #pto<div_precision precision_0ulp_ftz_true>} : f32
+    return %mainline : f32
+  }
+}

@@ -285,6 +285,16 @@ llvm::cl::opt<unsigned> vmiLayoutMaxTransitions(
                    "(must be positive)"),
     llvm::cl::init(VMILayoutPlannerOptions{}.maxTransitionsPerComponent));
 
+llvm::cl::opt<std::string> vmiLoadSafety(
+    "vmi-load-safety",
+    llvm::cl::desc("Physical read safety policy for generated VMI loads. "
+                   "'policy' (default) keeps Unknown-envelope graphs and "
+                   "reports a remark at lowering, 'warn' keeps them and "
+                   "reports a warning, 'error' requires a Proven read. "
+                   "Disproven reads always fail. Applied consistently to "
+                   "vmi-layout-assignment and vmi-to-vpto."),
+    llvm::cl::init("policy"));
+
 llvm::cl::opt<bool> planMemoryOrderBySize(
     "plan-memory-order-by-size",
     llvm::cl::desc("Plan larger local buffers first inside one AddressSpace "

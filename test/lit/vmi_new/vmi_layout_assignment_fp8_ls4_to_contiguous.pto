@@ -9,12 +9,21 @@
 // RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
 // RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=VPTO
 
-// Dense FP8 widening from a vload should prefer the compact ls4 -> contiguous
-// carrier.  The source lane stride selects the valid unpacked byte lane, so
-// widening needs P0 only and must not materialize P1/P2/P3 plus a merge.
+// Two dense FP8 widening boundaries are covered so the file name keeps its
+// original ls4 intent:
+//   * ls2 path: a stream vload keeps contiguous boundaries; an explicit
+//     ensure_layout materializes the lane_stride=2 carrier expected by the
+//     natural extf ls2->d2 relation, and a second ensure converts the d2
+//     result back to contiguous before the stream store.
+//   * ls4 path: the function argument itself is an explicit
+//     lane_stride=4 value.  The generated extf row is ls4->contiguous and
+//     lowering emits only P0 parts (two physical P0 halves for the split
+//     carrier), never P1/P3 merges.
+// The cast never relocates lanes by itself; every layout change is an
+// explicit ensure_layout or a declared cast carrier.
 
 module {
-  func.func @dense_fp8_ls4_widen(
+  func.func @dense_fp8_ls2_widen(
       %src: !pto.ptr<f8E4M3FN, ub>,
       %dst: !pto.ptr<f32, ub>,
       %off: index) {
@@ -26,18 +35,47 @@ module {
         : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
     return
   }
+
+  func.func @dense_fp8_ls4_widen(
+      %x: !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 4>>,
+      %dst: !pto.ptr<f32, ub>,
+      %off: index) {
+    %y = pto.vmi.vcvt %x
+        : !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 4>> -> !pto.vmi.vreg<128xf32>
+    pto.vmi.vstore %y, %dst[%off]
+        : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
+    return
+  }
 }
 
-// ASSIGN-LABEL: func.func @dense_fp8_ls4_widen(
-// ASSIGN: pto.vmi.load {{.*}} -> !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 2>>
-// ASSIGN: pto.vmi.extf {{.*}} : !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 2>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
+// ASSIGN-LABEL: func.func @dense_fp8_ls2_widen(
+// ASSIGN: %[[X:.*]] = pto.vmi.load %{{.*}} {{{.*}}} : !pto.ptr<f8E4M3FN, ub>, index -> !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>
+// ASSIGN: %[[XLS2:.*]] = pto.vmi.ensure_layout %[[X]] : !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// ASSIGN: %[[Y:.*]] = pto.vmi.extf %[[XLS2]] {{{.*}}} : !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 2>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
+// ASSIGN: %[[YC:.*]] = pto.vmi.ensure_layout %[[Y]] : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+// ASSIGN: pto.vmi.store %[[YC]], %{{.*}} {{{.*}}} : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>
 
-// VPTO-LABEL: func.func @dense_fp8_ls4_widen(
+// ASSIGN-LABEL: func.func @dense_fp8_ls4_widen(
+// ASSIGN-SAME: %[[LS4:.*]]: !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 4>>
+// ASSIGN: %[[Y4:.*]] = pto.vmi.extf %[[LS4]] {{{.*}}} : !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 4>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+// ASSIGN: pto.vmi.store %[[Y4]], %{{.*}} {{{.*}}} : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>
+
+// VPTO-LABEL: func.func @dense_fp8_ls2_widen(
 // VPTO: pto.vldus
 // VPTO: pto.vcvt {{.*}} {part = "P0"} : !pto.vreg<256xf8E4M3FN>, !pto.mask<b8> -> !pto.vreg<64xf32>
 // VPTO-NOT: part = "P1"
 // VPTO-NOT: part = "P3"
 // VPTO: pto.vcvt {{.*}} {part = "P2"} : !pto.vreg<256xf8E4M3FN>, !pto.mask<b8> -> !pto.vreg<64xf32>
 // VPTO: pto.vintlv
+// VPTO-NOT: pto.vmi.
+// VPTO-NOT: !pto.vmi.
+
+// VPTO-LABEL: func.func @dense_fp8_ls4_widen(
+// VPTO: %[[MASK4:.*]] = pto.pset_b8 "PAT_ALL" : !pto.mask<b8>
+// VPTO-COUNT-2: pto.vcvt {{.*}} {part = "P0"} : !pto.vreg<256xf8E4M3FN>, !pto.mask<b8> -> !pto.vreg<64xf32>
+// VPTO-NOT: part = "P1"
+// VPTO-NOT: part = "P3"
+// VPTO-COUNT-2: pto.vstus
+// VPTO-NOT: pto.vsstb
 // VPTO-NOT: pto.vmi.
 // VPTO-NOT: !pto.vmi.

@@ -53,6 +53,7 @@ module {
 // LOWER: %[[P2C1_BF16:.*]] = pto.vbitcast %[[P2C1]]
 // LOWER: %[[C1P2:.*]] = pto.vcvt %[[P2C1_BF16]], {{.*}} {part = "P2", rnd = "C"}
 // LOWER: %[[C1:.*]] = pto.vor %[[C1P0]], %[[C1P2]]
-// LOWER: pto.vsts %[[C0]], %[[DST]][{{.*}}], {{.*}} {dist = "PK_B16"}
-// LOWER: %[[OFF128:.*]] = arith.addi {{.*}}, %{{.*}} : index
+// LOWER: pto.vsts %[[C0]], %[[DST]][%[[BASE:[a-zA-Z0-9_]+]]], {{.*}} {dist = "PK_B16"}
+// LOWER: %[[STEP:.*]] = pto.constant 128 : index
+// LOWER: %[[OFF128:.*]] = pto.addi %[[BASE]], %[[STEP]] : index
 // LOWER: pto.vsts %[[C1]], %[[DST]][%[[OFF128]]], {{.*}} {dist = "PK_B16"}

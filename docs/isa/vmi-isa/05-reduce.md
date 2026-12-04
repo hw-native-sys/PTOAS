@@ -208,8 +208,9 @@ contains fewer instructions or runs faster. See the
 - **datatypes:** `i16`/`i32` (signless, signed, unsigned), `f16`/`f32`.
   The operation verifier rejects other floating types,
   including `bf16`, before checking `reassoc` or lowering to legacy operations.
-  A public full reduction is one logical group. The layout-assigned legacy
-  `reduce_addi` form retains its 32-bit integer input restriction.
+  A public full reduction is one logical group. Integer addition returns the
+  sum modulo the result element width, for both 16-bit and 32-bit inputs.
+  Inactive lanes contribute zero; an empty governing mask produces zero.
 - **lowering to `pto.mi`:**
 
   | Group / W | Category | Physical lowering | `#mi` | `dep` |

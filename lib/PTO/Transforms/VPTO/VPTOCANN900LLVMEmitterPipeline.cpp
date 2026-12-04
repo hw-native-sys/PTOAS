@@ -122,13 +122,44 @@ void configureVPTOOpLoweringTarget(ConversionTarget &target, StringRef march) {
   });
 }
 
-void populateVPTOStructuralTypePatterns(VPTOTypeConverter &typeConverter, RewritePatternSet &patterns,
-                                        ConversionTarget &target) {
-  scf::populateSCFStructuralTypeConversionsAndLegality(typeConverter, patterns, target);
-  populateFunctionOpInterfaceTypeConversionPattern<func::FuncOp>(patterns, typeConverter);
-  populateCallOpTypeConversionPattern(patterns, typeConverter);
-  populateBranchOpInterfaceTypeConversionPattern(patterns, typeConverter);
-  populateReturnOpTypeConversionPattern(patterns, typeConverter);
+namespace {
+struct ConvertExecuteRegionTypes : OpConversionPattern<scf::ExecuteRegionOp> {
+    using OpConversionPattern::OpConversionPattern;
+    LogicalResult matchAndRewrite(
+        scf::ExecuteRegionOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter) const override
+    {
+        SmallVector<Type> resultTypes;
+        if (failed(getTypeConverter()->convertTypes(op.getResultTypes(), resultTypes)) ||
+            failed(rewriter.convertRegionTypes(&op.getRegion(), *getTypeConverter()))) {
+            return failure();
+        }
+        auto replacement = rewriter.create<scf::ExecuteRegionOp>(op.getLoc(), resultTypes);
+        replacement->setAttrs(op->getAttrs());
+        rewriter.inlineRegionBefore(op.getRegion(), replacement.getRegion(), replacement.getRegion().end());
+        rewriter.replaceOp(op, replacement.getResults());
+        return success();
+    }
+};
+} // namespace
+
+void populateVPTOStructuralTypePatterns(
+    VPTOTypeConverter& typeConverter, RewritePatternSet& patterns, ConversionTarget& target)
+{
+    scf::populateSCFStructuralTypeConversionsAndLegality(typeConverter, patterns, target);
+    patterns.add<ConvertExecuteRegionTypes>(typeConverter, patterns.getContext());
+    target.addDynamicallyLegalOp<scf::ExecuteRegionOp>([&](scf::ExecuteRegionOp op) {
+        return typeConverter.isLegal(op.getResultTypes()) && typeConverter.isLegal(&op.getRegion());
+    });
+    target.addDynamicallyLegalOp<scf::YieldOp>([&](scf::YieldOp op) {
+        if (!isa<scf::ForOp, scf::IfOp, scf::WhileOp, scf::ExecuteRegionOp>(op->getParentOp())) {
+            return true;
+        }
+        return typeConverter.isLegal(op.getOperandTypes());
+    });
+    populateFunctionOpInterfaceTypeConversionPattern<func::FuncOp>(patterns, typeConverter);
+    populateCallOpTypeConversionPattern(patterns, typeConverter);
+    populateBranchOpInterfaceTypeConversionPattern(patterns, typeConverter);
+    populateReturnOpTypeConversionPattern(patterns, typeConverter);
 }
 
 void configureVPTOTypeLoweringTarget(ConversionTarget &target, VPTOTypeConverter &typeConverter) {

@@ -10,7 +10,10 @@
 
 module {
   func.func @vmi_layout_assignment_group_slot_load_slots8(
-      %src: !pto.ptr<f32, ub>, %off: index) -> !pto.vmi.vreg<8xf32> {
+      %src: !pto.ptr<f32, ub>, %offset_units: index) -> !pto.vmi.vreg<8xf32> {
+    // Eight f32 elements make the dynamic byte offset a multiple of 32.
+    %c8 = arith.constant 8 : index
+    %off = arith.muli %offset_units, %c8 : index
     %c1 = arith.constant 1 : index
     %out = pto.vmi.vload %src[%off], %c1 {group = 8}
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<8xf32>
@@ -27,7 +30,10 @@ module {
   }
 
   func.func @vmi_layout_assignment_group_slot_load_slots8_store(
-      %src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>, %off: index) {
+      %src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>, %offset_units: index) {
+    // Eight f32 elements make the dynamic byte offset a multiple of 32.
+    %c8 = arith.constant 8 : index
+    %off = arith.muli %offset_units, %c8 : index
     %c1 = arith.constant 1 : index
     %out = pto.vmi.vload %src[%off], %c1 {group = 8}
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<8xf32>
@@ -84,6 +90,7 @@ module {
 // CHECK-LABEL: func.func @vmi_layout_assignment_group_slot_load_slots8_store(
 // CHECK: %[[OUT:.*]] = pto.vmi.group_slot_load
 // CHECK-SAME: -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>
+// CHECK-NOT: pto.vmi.ensure_layout
 // CHECK: pto.vmi.group_store %[[OUT]]
 // CHECK-SAME: !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, {{(!pto\.ptr)?<f32, ub>}}
 
@@ -92,9 +99,9 @@ module {
 // CHECK: %[[NARROW:.*]] = pto.vmi.group_slot_load
 // CHECK-SAME: -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 8>>
 // CHECK: %[[STRIDED:.*]] = pto.vmi.ensure_layout %[[NARROW]]
-// CHECK-SAME: !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 8>> -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 4>>
+// CHECK-SAME: lane_stride = 4
 // CHECK: %[[WIDE:.*]] = pto.vmi.vcvt %[[STRIDED]]
-// CHECK-SAME: !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 4>> -> !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>
+// CHECK-SAME: -> !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>
 // CHECK: return %[[WIDE]]
 
 // CHECK-LABEL: func.func @vmi_layout_assignment_group_slot_load_extf(

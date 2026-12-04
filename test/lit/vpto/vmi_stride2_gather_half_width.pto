@@ -21,9 +21,8 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
   // CHECK: %[[PAIRS:[^ ]+]] = pto.vbitcast %[[ROW]]
   // CHECK: %[[HALVES:[^ ]+]] = pto.vbitcast %[[PAIRS]]
   // CHECK: %[[EVEN:[^,]+]], %[[ODD:[^ ]+]] = pto.vdintlv %[[HALVES]], %[[HALVES]]
-  // CHECK: %[[A:[^ ]+]] = pto.vbitcast %[[EVEN]]
-  // CHECK: %[[B:[^ ]+]] = pto.vbitcast %[[ODD]]
-  // CHECK: pto.vsub %[[A]], %[[B]]
+  // Both unzip results already use the f16 carrier required by vsub.
+  // CHECK: pto.vsub %[[EVEN]], %[[ODD]]
   // CHECK-NOT: pto.vgather2
   // CHECK: return
   func.func @gather_half_full() {

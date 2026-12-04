@@ -320,3 +320,82 @@ target_include_directories(PTOIR PRIVATE
 )
 
 add_subdirectory(Linx)
+# Generate both VMI artifacts from Python before compiling PTOIR or Transforms.
+# ODS exports op signatures; the Python arity expression supplies all ports.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(_ptoas_vmipat_dir ${PROJECT_SOURCE_DIR}/tools/vmipat-gen)
+set(_ptoas_vmipat_output_dir ${PROJECT_BINARY_DIR}/vmipat)
+set(_ptoas_vmipat_ods_json ${_ptoas_vmipat_output_dir}/PTOOps.json)
+set(_ptoas_vmi_arity_inc ${_ptoas_vmipat_output_dir}/VMIPhysicalArity.gen.inc)
+set(_ptoas_vmipat_representation_metadata
+  ${_ptoas_vmipat_output_dir}/VMIPATRepresentationMetadata.gen.inc)
+set(_ptoas_vmipat_sources
+  ${_ptoas_vmipat_dir}/vmipat_gen.py
+  ${_ptoas_vmipat_dir}/read_contract.py
+  ${_ptoas_vmipat_dir}/native_catalog.py
+  ${_ptoas_vmipat_dir}/native_conditions.py
+  ${_ptoas_vmipat_dir}/native_cost.py
+  ${_ptoas_vmipat_dir}/native_lowering.py
+  ${_ptoas_vmipat_dir}/native_lowering_metadata.py
+  ${_ptoas_vmipat_dir}/native_lowering_render.py
+  ${_ptoas_vmipat_dir}/native_lowering_types.py
+  ${_ptoas_vmipat_dir}/native_query.py
+  ${_ptoas_vmipat_dir}/catalog_schema.py
+  ${_ptoas_vmipat_dir}/port_metadata.py
+  ${_ptoas_vmipat_dir}/layout_metadata.py
+  ${_ptoas_vmipat_dir}/vmipat_framework.py
+  ${_ptoas_vmipat_dir}/pattern_registration.py
+  ${_ptoas_vmipat_dir}/arity_contract.py
+  ${_ptoas_vmipat_dir}/type_expansion.py)
+file(GLOB_RECURSE _ptoas_vmipat_patterns CONFIGURE_DEPENDS
+  "${_ptoas_vmipat_dir}/patterns/*.py")
+list(APPEND _ptoas_vmipat_sources ${_ptoas_vmipat_patterns})
+file(GLOB_RECURSE _ptoas_vmipat_ods_sources CONFIGURE_DEPENDS
+  ${PROJECT_SOURCE_DIR}/include/PTO/IR/*.td)
+set(_ptoas_vmipat_ods_includes -I ${PROJECT_SOURCE_DIR}/include)
+foreach(_inc ${MLIR_INCLUDE_DIRS})
+  list(APPEND _ptoas_vmipat_ods_includes -I ${_inc})
+  foreach(_builtin_td BuiltinOps.td BuiltinDialect.td)
+    if(EXISTS "${_inc}/mlir/IR/${_builtin_td}")
+      list(APPEND _ptoas_vmipat_ods_sources "${_inc}/mlir/IR/${_builtin_td}")
+    endif()
+  endforeach()
+endforeach()
+file(MAKE_DIRECTORY ${_ptoas_vmipat_output_dir})
+add_custom_command(
+  OUTPUT ${_ptoas_vmipat_ods_json}
+  COMMAND ${LLVM_TOOLS_BINARY_DIR}/llvm-tblgen --dump-json
+          ${_ptoas_vmipat_ods_includes}
+          ${_ptoas_vmipat_dir}/VMIPATEmissionOps.td
+          -o ${_ptoas_vmipat_ods_json}
+  DEPENDS ${_ptoas_vmipat_ods_sources} ${_ptoas_vmipat_dir}/VMIPATEmissionOps.td
+  COMMENT "Exporting PTO and builtin ODS records for vmipat"
+  VERBATIM)
+set(PTOAS_VMIPAT_JOBS "1" CACHE STRING "Number of VMIPAT graph generation workers")
+if(NOT PTOAS_VMIPAT_JOBS MATCHES "^[1-9][0-9]*$")
+  message(FATAL_ERROR "PTOAS_VMIPAT_JOBS must be a positive integer")
+endif()
+set(_ptoas_vmipat_generated
+  VMIPATCatalog.gen.inc VMIPATConditions.gen.inc VMIPATQuery.gen.inc
+  VMIPATNativeCost.gen.inc VMIPATPorts.gen.inc VMIPATQueryPorts.gen.inc
+  VMIPATBuilders.gen.inc VMIPATBuilderParams.gen.inc VMIPATBuilderMetadata.gen.inc)
+list(TRANSFORM _ptoas_vmipat_generated PREPEND "${_ptoas_vmipat_output_dir}/")
+add_custom_command(
+  OUTPUT ${_ptoas_vmi_arity_inc} ${_ptoas_vmipat_generated} ${_ptoas_vmipat_representation_metadata}
+  COMMAND ${Python3_EXECUTABLE} -S
+          ${_ptoas_vmipat_dir}/vmipat_gen.py
+          --ods-json ${_ptoas_vmipat_ods_json}
+          --jobs ${PTOAS_VMIPAT_JOBS}
+          --arity-output ${_ptoas_vmi_arity_inc}
+          --output-dir ${_ptoas_vmipat_output_dir}
+          --representation-metadata-output
+            ${_ptoas_vmipat_representation_metadata}
+  DEPENDS ${_ptoas_vmipat_ods_json} ${_ptoas_vmipat_sources}
+  COMMENT "Generating VMI arity, pattern, and representation metadata from Python"
+  VERBATIM)
+add_custom_target(PTO_VMIArtifactsGen
+  DEPENDS ${_ptoas_vmi_arity_inc} ${_ptoas_vmipat_generated} ${_ptoas_vmipat_representation_metadata})
+add_dependencies(PTOIR PTO_VMIArtifactsGen)
+target_include_directories(PTOIR PRIVATE ${_ptoas_vmipat_output_dir})
+set_source_files_properties(VMI/VMI.cpp
+  PROPERTIES OBJECT_DEPENDS ${_ptoas_vmi_arity_inc})

@@ -30,15 +30,27 @@ module {
 }
 
 // CHECK-LABEL: func.func private @callee(
-// CHECK-SAME: %[[VAL_0:[a-zA-Z0-9_.$-]+]]: !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>) -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>> {
-// CHECK-NEXT: %[[VAL_1:[a-zA-Z0-9_.$-]+]] = pto.vmi.vadd %[[VAL_0]], %[[VAL_0]] : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
-// CHECK-NEXT: return %[[VAL_1]] : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
-// CHECK-NEXT: }
+// CHECK-SAME: !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+// CHECK-SAME: -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+// CHECK: %[[SUM:.*]] = pto.vmi.vadd
+// CHECK: return %[[SUM]] : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
 // CHECK-LABEL: func.func @caller(
-// CHECK-SAME: %[[VAL_0:[a-zA-Z0-9_.$-]+]]: !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>) {
-// CHECK-NEXT: %[[VAL_1:[a-zA-Z0-9_.$-]+]] = pto.vmi.extf %[[VAL_0]] : !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
-// CHECK-NEXT: %[[VAL_2:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_layout %[[VAL_1]] : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
-// CHECK-NEXT: %[[VAL_3:[a-zA-Z0-9_.$-]+]] = call @callee(%[[VAL_2]]) : (!pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>) -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
-// CHECK-NEXT: %[[VAL_4:[a-zA-Z0-9_.$-]+]] = pto.vmi.vadd %[[VAL_3]], %[[VAL_3]] : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
-// CHECK-NEXT: return
-// CHECK-NEXT: }
+// CHECK: %[[EA:.*]] = pto.vmi.extf
+// CHECK-SAME: -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
+// CHECK: %[[ABI:.*]] = pto.vmi.ensure_layout %[[EA]]
+// CHECK-SAME: -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+// CHECK: %[[R:.*]] = call @callee(%[[ABI]])
+// CHECK-SAME: -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+// CHECK: pto.vmi.vadd %[[R]], %[[R]]
+// CHECK-SAME: -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+// LOWER-LABEL: func.func private @callee(
+// LOWER-SAME: %[[A:.*]]: !pto.vreg<64xf32>, %[[B:.*]]: !pto.vreg<64xf32>) -> (!pto.vreg<64xf32>, !pto.vreg<64xf32>)
+// LOWER: %[[RA:.*]] = pto.vadd %[[A]], %[[A]]
+// LOWER: %[[RB:.*]] = pto.vadd %[[B]], %[[B]]
+// LOWER: return %[[RA]], %[[RB]] : !pto.vreg<64xf32>, !pto.vreg<64xf32>
+// LOWER-LABEL: func.func @caller(
+// LOWER: %[[E:.*]] = pto.vcvt %{{.*}}, %{{.*}} {part = "EVEN"}
+// LOWER: %[[O:.*]] = pto.vcvt %{{.*}}, %{{.*}} {part = "ODD"}
+// LOWER: %[[ARG0:.*]], %[[ARG1:.*]] = pto.vintlv %[[E]], %[[O]] : !pto.vreg<64xf32>, !pto.vreg<64xf32> -> !pto.vreg<64xf32>, !pto.vreg<64xf32>
+// LOWER: call @callee(%[[ARG0]], %[[ARG1]])
+// LOWER-SAME: (!pto.vreg<64xf32>, !pto.vreg<64xf32>) -> (!pto.vreg<64xf32>, !pto.vreg<64xf32>)

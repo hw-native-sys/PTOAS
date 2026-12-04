@@ -1,0 +1,125 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: pto-test-opt %t/valid.pto -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=LOWER
+// RUN: not pto-test-opt %t/c_d2.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=INVALID
+// RUN: not pto-test-opt %t/d2_d4.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=INVALID
+// INVALID: VMI-UNSUPPORTED:
+// INVALID: pto.vmi.sitofp
+
+// LOWER-LABEL: func.func @same_c_64(
+// LOWER: pto.pset_b32 "PAT_ALL"
+// LOWER: pto.vcvt {{.*}} {rnd = "R"}
+// LOWER-LABEL: func.func @same_d2_64(
+// LOWER: pto.pset_b32 "PAT_ALL"
+// LOWER: pto.vcvt {{.*}} {rnd = "R"}
+// LOWER: pto.vcvt {{.*}} {rnd = "R"}
+// LOWER-LABEL: func.func @same_g8_noslots(
+// LOWER: pto.pset_b32 "PAT_ALL"
+// LOWER: pto.vcvt {{.*}} {rnd = "R"}
+// LOWER-LABEL: func.func @same_g8ls2_noslots(
+// LOWER: pto.pset_b32 "PAT_ALL"
+// LOWER: pto.vcvt {{.*}} {rnd = "R"}
+// LOWER-LABEL: func.func @widen_c_d2_64(
+// LOWER: pto.pset_b8 "PAT_ALL"
+// LOWER: pto.vcvt {{.*}} {part = "EVEN"}
+// LOWER: pto.vcvt {{.*}} {part = "ODD"}
+// LOWER-LABEL: func.func @widen_ls2_c_64(
+// LOWER: pto.pset_b8 "PAT_ALL"
+// LOWER: pto.vcvt {{.*}} {part = "EVEN"}
+// LOWER-LABEL: func.func @widen_g8s8ls2_8(
+// LOWER: pto.pset_b8 "PAT_ALL"
+// LOWER: pto.vcvt {{.*}} {part = "EVEN"}
+// LOWER-NOT: pto.vmi.sitofp
+// LOWER-NOT: pto.vdintlv
+
+//--- valid.pto
+module {
+  func.func @same_c_64(
+      %src: !pto.vmi.vreg<64xsi32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>> {
+    %r = pto.vmi.sitofp %src
+        : !pto.vmi.vreg<64xsi32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+    return %r : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @same_d2_64(
+      %src: !pto.vmi.vreg<64xsi32, #pto.vmi.layout<deinterleaved = 2>>)
+      -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>> {
+    %r = pto.vmi.sitofp %src
+        : !pto.vmi.vreg<64xsi32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>
+    return %r : !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>
+  }
+
+  func.func @same_g8_noslots(
+      %src: !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8>>)
+      -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8>> {
+    %r = pto.vmi.sitofp %src
+        : !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8>> -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8>>
+    return %r : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8>>
+  }
+
+  func.func @same_g8ls2_noslots(
+      %src: !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, lane_stride = 2>>)
+      -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, lane_stride = 2>> {
+    %r = pto.vmi.sitofp %src
+        : !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, lane_stride = 2>> -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, lane_stride = 2>>
+    return %r : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, lane_stride = 2>>
+  }
+
+  func.func @widen_c_d2_64(
+      %src: !pto.vmi.vreg<64xsi8, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<deinterleaved = 2>> {
+    %r = pto.vmi.sitofp %src
+        : !pto.vmi.vreg<64xsi8, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<deinterleaved = 2>>
+    return %r : !pto.vmi.vreg<64xf16, #pto.vmi.layout<deinterleaved = 2>>
+  }
+
+  func.func @widen_ls2_c_64(
+      %src: !pto.vmi.vreg<64xsi8, #pto.vmi.layout<contiguous, lane_stride = 2>>)
+      -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>> {
+    %r = pto.vmi.sitofp %src
+        : !pto.vmi.vreg<64xsi8, #pto.vmi.layout<contiguous, lane_stride = 2>> -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+    return %r : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @widen_g8s8ls2_8(
+      %src: !pto.vmi.vreg<8xsi8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>)
+      -> !pto.vmi.vreg<8xf16, #pto.vmi.layout<num_groups = 8, slots = 8>> {
+    %r = pto.vmi.sitofp %src
+        : !pto.vmi.vreg<8xsi8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>> -> !pto.vmi.vreg<8xf16, #pto.vmi.layout<num_groups = 8, slots = 8>>
+    return %r : !pto.vmi.vreg<8xf16, #pto.vmi.layout<num_groups = 8, slots = 8>>
+  }
+}
+
+//--- c_d2.pto
+module {
+  func.func @widen_c_d2_1(
+      %src: !pto.vmi.vreg<1xsi8, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<1xf16, #pto.vmi.layout<deinterleaved = 2>> {
+    %r = pto.vmi.sitofp %src
+        : !pto.vmi.vreg<1xsi8, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<1xf16, #pto.vmi.layout<deinterleaved = 2>>
+    return %r : !pto.vmi.vreg<1xf16, #pto.vmi.layout<deinterleaved = 2>>
+  }
+
+
+}
+
+//--- d2_d4.pto
+module {
+  func.func @widen_d2_d4_1(
+      %src: !pto.vmi.vreg<1xsi8, #pto.vmi.layout<deinterleaved = 2>>)
+      -> !pto.vmi.vreg<1xf16, #pto.vmi.layout<deinterleaved = 4>> {
+    %r = pto.vmi.sitofp %src
+        : !pto.vmi.vreg<1xsi8, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<1xf16, #pto.vmi.layout<deinterleaved = 4>>
+    return %r : !pto.vmi.vreg<1xf16, #pto.vmi.layout<deinterleaved = 4>>
+  }
+
+
+}

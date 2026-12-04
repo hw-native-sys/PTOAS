@@ -1,0 +1,37 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Surface CLI contract for the same missing-range read.  ptoas source input
+// accepts only surface VMI types: no #pto.vmi.layout annotation and
+// !pto.vmi.mask<Nxpred> for masks.  Layout assignment owns the physical
+// choice, so policy keeps the cheap full-chunk graph while error selects the
+// safe dense fallback.  The explicit-layout files above are the assigned-role
+// input and are intentionally not fed to ptoas source.
+//
+// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=policy | FileCheck %s --check-prefix=POLICY
+// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=error | FileCheck %s --check-prefix=SAFE
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --vmi-load-safety=error --emit-vpto-llvm-ir %s -o - | FileCheck %s --check-prefix=LLVM
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @surface_ptr_full_256(%source: !pto.ptr<tf32, ub>, %dst0: !pto.ptr<tf32, ub>) {
+    %c0 = arith.constant 0 : index
+    %cst = arith.constant 256 : index
+    %result = pto.vmi.group_load %source[%c0], %cst {num_groups = 1 : i64} : !pto.ptr<tf32, ub>, index -> !pto.vmi.vreg<256xtf32>
+    pto.vmi.store %result, %dst0[%c0] : !pto.vmi.vreg<256xtf32>, !pto.ptr<tf32, ub>, index
+    return
+  }
+
+}
+
+// Check layout assignment under both read-safety policies and LLVM emission
+// for the supported pointer input.
+// POLICY-LABEL: func.func @surface_ptr_full_256(
+// SAFE-LABEL: func.func @surface_ptr_full_256(
+// LLVM-LABEL: define void @surface_ptr_full_256{{.*}}
+// LLVM: llvm.hivm.vldsx2
+// LLVM-NOT: !pto.

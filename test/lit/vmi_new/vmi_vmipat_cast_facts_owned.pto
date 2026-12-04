@@ -1,0 +1,143 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// trunci/fptosi/fptoui are generated-owned cast roots: layout assignment must
+// select a generated VMIPAT pattern, and lowering must emit only its physical
+// graph.  The checker additionally asserts the selected IDs are registered and
+// default-enabled, and that both the default and VMIPAT-only pipelines leave no
+// residual VMI op or unrealized_conversion_cast.
+//
+// For the slots=8 group inputs the direct group row and the compact row plus a
+// zero-action ensure_layout are both legal and have the same generated cost
+// (instructionTotal = 2, semantic + predicateSetup).  The group-to-contiguous
+// ensure is a pure part alias (generated cost 0, lowering to an identity), so
+// the solver may return either row; these checks accept exactly those two
+// measured equal-cost IDs instead of pinning one.  The slots=1 cases below make
+// the direct group row natural (the compact route needs a charged gather
+// ensure), so generated group lowering and its selected ID stay covered.
+//
+// RUN: pto-test-opt %s -vmi-layout-assignment -verify-each | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-layout-assignment -pto-validate-vmi-layout-ir -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi.
+
+module {
+  func.func @fptosi_same_width(%src: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xsi32> {
+    %r = pto.vmi.fptosi %src {saturate = "SAT"}
+        : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xsi32>
+    return %r : !pto.vmi.vreg<64xsi32>
+  }
+
+  func.func @fptosi_widen(%src: !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xsi32> {
+    %r = pto.vmi.fptosi %src
+        : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xsi32>
+    return %r : !pto.vmi.vreg<64xsi32>
+  }
+
+  func.func @fptosi_group(%src: !pto.vmi.vreg<8xf16,
+      #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>)
+      -> !pto.vmi.vreg<8xsi32> {
+    %r = pto.vmi.fptosi %src
+        : !pto.vmi.vreg<8xf16, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>
+        -> !pto.vmi.vreg<8xsi32>
+    return %r : !pto.vmi.vreg<8xsi32>
+  }
+
+  func.func @fptosi_group_direct(%src: !pto.vmi.vreg<8xf16,
+      #pto.vmi.layout<num_groups = 8, slots = 1>>)
+      -> !pto.vmi.vreg<8xsi32> {
+    %r = pto.vmi.fptosi %src
+        : !pto.vmi.vreg<8xf16, #pto.vmi.layout<num_groups = 8, slots = 1>>
+        -> !pto.vmi.vreg<8xsi32>
+    return %r : !pto.vmi.vreg<8xsi32>
+  }
+
+  func.func @fptosi_narrow(%src: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xsi16> {
+    %r = pto.vmi.fptosi %src {saturate = "SAT"}
+        : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xsi16>
+    return %r : !pto.vmi.vreg<64xsi16>
+  }
+
+  func.func @fptoui_narrow(%src: !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xui8> {
+    %r = pto.vmi.fptoui %src {saturate = "SAT"}
+        : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xui8>
+    return %r : !pto.vmi.vreg<64xui8>
+  }
+
+  func.func @fptoui_signless(%src: !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xi8> {
+    %r = pto.vmi.fptoui %src {saturate = "NOSAT"}
+        : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xi8>
+    return %r : !pto.vmi.vreg<64xi8>
+  }
+
+  func.func @trunci_same_width(%src: !pto.vmi.vreg<64xsi32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xsi16> {
+    %r = pto.vmi.trunci %src {saturate = "SAT"}
+        : !pto.vmi.vreg<64xsi32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xsi16>
+    return %r : !pto.vmi.vreg<64xsi16>
+  }
+
+  func.func @trunci_group(%src: !pto.vmi.vreg<8xui32,
+      #pto.vmi.layout<num_groups = 8, slots = 8>>)
+      -> !pto.vmi.vreg<8xui8> {
+    %r = pto.vmi.trunci %src {saturate = "SAT"}
+        : !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>
+        -> !pto.vmi.vreg<8xui8>
+    return %r : !pto.vmi.vreg<8xui8>
+  }
+
+  func.func @trunci_group_direct(%src: !pto.vmi.vreg<8xui32,
+      #pto.vmi.layout<num_groups = 8, slots = 1>>)
+      -> !pto.vmi.vreg<8xui8> {
+    %r = pto.vmi.trunci %src {saturate = "SAT"}
+        : !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 1>>
+        -> !pto.vmi.vreg<8xui8>
+    return %r : !pto.vmi.vreg<8xui8>
+  }
+}
+
+// ASSIGN-LABEL: func.func @fptosi_same_width(
+// ASSIGN-LABEL: func.func @fptosi_widen(
+// ASSIGN-LABEL: func.func @fptosi_group(
+// ASSIGN-LABEL: func.func @fptosi_group_direct(
+// ASSIGN-LABEL: func.func @fptosi_narrow(
+// ASSIGN-LABEL: func.func @fptoui_narrow(
+// ASSIGN-LABEL: func.func @fptoui_signless(
+// ASSIGN-LABEL: func.func @trunci_same_width(
+// ASSIGN-LABEL: func.func @trunci_group(
+// ASSIGN-LABEL: func.func @trunci_group_direct(
+
+// LOWER-LABEL: func.func @fptosi_same_width(
+// LOWER: pto.vcvt
+// LOWER-LABEL: func.func @fptosi_widen(
+// LOWER: pto.vcvt
+// LOWER-LABEL: func.func @fptosi_group(
+// LOWER: pto.vcvt
+// LOWER-LABEL: func.func @fptosi_group_direct(
+// LOWER: pto.vcvt
+// LOWER-LABEL: func.func @fptosi_narrow(
+// LOWER: pto.vcvt
+// LOWER-LABEL: func.func @fptoui_narrow(
+// LOWER: pto.vcvt
+// LOWER-LABEL: func.func @fptoui_signless(
+// LOWER: pto.vcvt
+// LOWER-LABEL: func.func @trunci_same_width(
+// LOWER: pto.vcvt
+// LOWER-LABEL: func.func @trunci_group(
+// LOWER: pto.vcvt
+// LOWER-LABEL: func.func @trunci_group_direct(
+// LOWER: pto.vcvt

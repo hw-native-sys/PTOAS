@@ -6,182 +6,126 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-to-vpto | FileCheck %s
+// RUN: pto-test-opt %s -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --implicit-check-not=pto.vmi.
 
-module {
-  func.func @vmi_to_vpto_create_mask_dynamic_contiguous(%active: index)
-      -> (!pto.mask<b32>, !pto.mask<b32>) {
-    %mask = pto.vmi.create_mask %active
-        : index -> !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
-    %p0, %p1 = "pto.vmi.unpack"(%mask)
-        : (!pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>)
-        -> (!pto.mask<b32>, !pto.mask<b32>)
-    return %p0, %p1 : !pto.mask<b32>, !pto.mask<b32>
-  }
-
-  func.func @vmi_to_vpto_create_mask_dynamic_deint2(%active: index)
-      -> (!pto.mask<b32>, !pto.mask<b32>) {
-    %mask = pto.vmi.create_mask %active
-        : index -> !pto.vmi.mask<128xb32, #pto.vmi.layout<deinterleaved = 2>>
-    %p0, %p1 = "pto.vmi.unpack"(%mask)
-        : (!pto.vmi.mask<128xb32, #pto.vmi.layout<deinterleaved = 2>>)
-        -> (!pto.mask<b32>, !pto.mask<b32>)
-    return %p0, %p1 : !pto.mask<b32>, !pto.mask<b32>
-  }
-
-  func.func @vmi_to_vpto_create_mask_dynamic_block_deint2(%active: index)
-      -> (!pto.mask<b32>, !pto.mask<b32>) {
-    %mask = pto.vmi.create_mask %active
-        : index -> !pto.vmi.mask<64xb32,
-            #pto.vmi.layout<block_deinterleaved = 2>>
-    %p0, %p1 = "pto.vmi.unpack"(%mask)
-        : (!pto.vmi.mask<64xb32,
-            #pto.vmi.layout<block_deinterleaved = 2>>)
-        -> (!pto.mask<b32>, !pto.mask<b32>)
-    return %p0, %p1 : !pto.mask<b32>, !pto.mask<b32>
-  }
-
-  func.func @vmi_to_vpto_create_mask_dynamic_deint4(%active: index)
-      -> (!pto.mask<b32>, !pto.mask<b32>, !pto.mask<b32>, !pto.mask<b32>) {
-    %mask = pto.vmi.create_mask %active
-        : index -> !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 4>>
-    %p0, %p1, %p2, %p3 = "pto.vmi.unpack"(%mask)
-        : (!pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 4>>)
-        -> (!pto.mask<b32>, !pto.mask<b32>, !pto.mask<b32>, !pto.mask<b32>)
-    return %p0, %p1, %p2, %p3
-        : !pto.mask<b32>, !pto.mask<b32>, !pto.mask<b32>, !pto.mask<b32>
-  }
-
-  func.func @vmi_to_vpto_create_mask_dynamic_b8_contiguous(%active: index)
-      -> (!pto.mask<b8>, !pto.mask<b8>) {
-    %mask = pto.vmi.create_mask %active
-        : index -> !pto.vmi.mask<512xb8, #pto.vmi.layout<contiguous>>
-    %p0, %p1 = "pto.vmi.unpack"(%mask)
-        : (!pto.vmi.mask<512xb8, #pto.vmi.layout<contiguous>>)
-        -> (!pto.mask<b8>, !pto.mask<b8>)
-    return %p0, %p1 : !pto.mask<b8>, !pto.mask<b8>
-  }
-
-  func.func @vmi_to_vpto_create_mask_dynamic_b16_deint2(%active: index)
-      -> (!pto.mask<b16>, !pto.mask<b16>) {
-    %mask = pto.vmi.create_mask %active
-        : index -> !pto.vmi.mask<256xb16, #pto.vmi.layout<deinterleaved = 2>>
-    %p0, %p1 = "pto.vmi.unpack"(%mask)
-        : (!pto.vmi.mask<256xb16, #pto.vmi.layout<deinterleaved = 2>>)
-        -> (!pto.mask<b16>, !pto.mask<b16>)
-    return %p0, %p1 : !pto.mask<b16>, !pto.mask<b16>
-  }
-
-  func.func @dynamic_slot_packet(%active: index)
-      -> !pto.vmi.mask<192xb32, #pto.vmi.layout<num_groups = 192, slots = 96>> {
-    %mask = pto.vmi.create_mask %active
-        : index -> !pto.vmi.mask<192xb32, #pto.vmi.layout<num_groups = 192, slots = 96>>
-    return %mask : !pto.vmi.mask<192xb32, #pto.vmi.layout<num_groups = 192, slots = 96>>
-  }
+func.func @dynamic_contiguous(%active: index) -> !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>> {
+  %m = pto.vmi.create_mask %active : index -> !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
+  return %m : !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
 }
-
-// CHECK-LABEL: func.func @vmi_to_vpto_create_mask_dynamic_contiguous
-// CHECK: %[[ACTIVE:.*]] = arith.index_cast %arg0 : index to i32
-// CHECK: %[[NONNEG:.*]] = arith.maxsi %[[ACTIVE]], {{.*}} : i32
-// CHECK: %[[CLAMPED:.*]] = arith.minui %[[NONNEG]], {{.*}} : i32
-// CHECK: %[[P0:.*]], %[[REM:.*]] = pto.plt_b32 %[[CLAMPED]] : i32 -> !pto.mask<b32>, i32
-// CHECK: %[[P1:.*]], %{{.*}} = pto.plt_b32 %[[REM]] : i32 -> !pto.mask<b32>, i32
+// CHECK-LABEL: func.func @dynamic_contiguous(
+// CHECK: %[[CLAMP:.*]] = arith.minui
+// CHECK: %[[P0:[^,]+]], %[[REM:[^ ]+]] = pto.plt_b32 %[[CLAMP]]
+// CHECK: %[[P1:[^,]+]], {{.*}} = pto.plt_b32 %[[REM]]
 // CHECK: return %[[P0]], %[[P1]]
-// CHECK-NOT: pto.vmi.
-// CHECK-NOT: !pto.vmi.
-// CHECK-NOT: unrealized_conversion_cast
 
-// CHECK-LABEL: func.func @vmi_to_vpto_create_mask_dynamic_deint2
-// CHECK: %[[ACTIVE2:.*]] = arith.index_cast %arg0 : index to i32
-// CHECK: %[[NONNEG2:.*]] = arith.maxsi %[[ACTIVE2]], {{.*}} : i32
-// CHECK: %[[CLAMPED2:.*]] = arith.minui %[[NONNEG2]], {{.*}} : i32
-// CHECK: %[[BIAS2:.*]] = arith.addi %[[CLAMPED2]], {{.*}} : i32
-// CHECK: %[[PART0:.*]] = arith.divui %[[BIAS2]], {{.*}} : i32
-// CHECK: %[[P2_0:.*]], %{{.*}} = pto.plt_b32 %[[PART0]] : i32 -> !pto.mask<b32>, i32
-// CHECK: %[[PART1:.*]] = arith.divui %[[CLAMPED2]], {{.*}} : i32
-// CHECK: %[[P2_1:.*]], %{{.*}} = pto.plt_b32 %[[PART1]] : i32 -> !pto.mask<b32>, i32
-// CHECK: return %[[P2_0]], %[[P2_1]]
-// CHECK-NOT: pto.vmi.
-// CHECK-NOT: !pto.vmi.
-// CHECK-NOT: unrealized_conversion_cast
+func.func @dynamic_deint2(%active: index) -> !pto.vmi.mask<128xb32, #pto.vmi.layout<deinterleaved = 2>> {
+  %m = pto.vmi.create_mask %active : index -> !pto.vmi.mask<128xb32, #pto.vmi.layout<deinterleaved = 2>>
+  return %m : !pto.vmi.mask<128xb32, #pto.vmi.layout<deinterleaved = 2>>
+}
+// CHECK-LABEL: func.func @dynamic_deint2(
+// CHECK: %[[ACTIVE:.*]] = arith.minui
+// CHECK: %[[BIAS0:.*]] = pto.constant 1 : i32
+// CHECK: %[[SUM0:.*]] = pto.addi %[[ACTIVE]], %[[BIAS0]]
+// CHECK: %[[DENOM0:.*]] = pto.constant 2 : i32
+// CHECK: %[[PART0:.*]] = pto.divi %[[SUM0]], %[[DENOM0]] unsigned
+// CHECK: %[[P0:[^,]+]], {{.*}} = pto.plt_b32 %[[PART0]]
+// CHECK: %[[DENOM1:.*]] = pto.constant 2 : i32
+// CHECK: %[[PART1:.*]] = pto.divi %[[ACTIVE]], %[[DENOM1]] unsigned
+// CHECK: %[[P1:[^,]+]], {{.*}} = pto.plt_b32 %[[PART1]]
+// CHECK: return %[[P0]], %[[P1]]
 
-// CHECK-LABEL: func.func @vmi_to_vpto_create_mask_dynamic_block_deint2
-// CHECK: %[[ACTIVE_BD2:.*]] = arith.index_cast %arg0 : index to i32
-// CHECK: %[[NONNEG_BD2:.*]] = arith.maxsi %[[ACTIVE_BD2]], {{.*}} : i32
-// CHECK: %[[CLAMPED_BD2:.*]] = arith.minui %[[NONNEG_BD2]], {{.*}} : i32
-// CHECK: %[[CYCLES_BD2:.*]] = arith.divui %[[CLAMPED_BD2]], {{.*}} : i32
-// CHECK: %[[BASE_BD2:.*]] = arith.muli %[[CYCLES_BD2]], {{.*}} : i32
-// CHECK: %[[REM_BD2:.*]] = arith.remui %[[CLAMPED_BD2]], {{.*}} : i32
-// CHECK: %[[EXTRA0_BD2:.*]] = arith.minui %[[REM_BD2]], {{.*}} : i32
-// CHECK: %[[PART0_BD2:.*]] = arith.addi %[[BASE_BD2]], %[[EXTRA0_BD2]] : i32
-// CHECK: %[[P0_BD2:.*]], %{{.*}} = pto.plt_b32 %[[PART0_BD2]] : i32 -> !pto.mask<b32>, i32
-// CHECK: %[[CYCLES1_BD2:.*]] = arith.divui %[[CLAMPED_BD2]], {{.*}} : i32
-// CHECK: %[[BASE1_BD2:.*]] = arith.muli %[[CYCLES1_BD2]], {{.*}} : i32
-// CHECK: %[[REM1_BD2:.*]] = arith.remui %[[CLAMPED_BD2]], {{.*}} : i32
-// CHECK: %[[CLAMPED_REM1_BD2:.*]] = arith.maxui %[[REM1_BD2]], {{.*}} : i32
-// CHECK: %[[OFFSET_REM1_BD2:.*]] = arith.subi %[[CLAMPED_REM1_BD2]], {{.*}} : i32
-// CHECK: %[[EXTRA1_BD2:.*]] = arith.minui %[[OFFSET_REM1_BD2]], {{.*}} : i32
-// CHECK: %[[PART1_BD2:.*]] = arith.addi %[[BASE1_BD2]], %[[EXTRA1_BD2]] : i32
-// CHECK: %[[P1_BD2:.*]], %{{.*}} = pto.plt_b32 %[[PART1_BD2]] : i32 -> !pto.mask<b32>, i32
-// CHECK: return %[[P0_BD2]], %[[P1_BD2]]
-// CHECK-NOT: pto.vmi.
-// CHECK-NOT: !pto.vmi.
-// CHECK-NOT: unrealized_conversion_cast
+func.func @dynamic_block_deint2(%active: index) -> !pto.vmi.mask<64xb32, #pto.vmi.layout<block_deinterleaved = 2>> {
+  %m = pto.vmi.create_mask %active : index -> !pto.vmi.mask<64xb32, #pto.vmi.layout<block_deinterleaved = 2>>
+  return %m : !pto.vmi.mask<64xb32, #pto.vmi.layout<block_deinterleaved = 2>>
+}
+// CHECK-LABEL: func.func @dynamic_block_deint2(
+// CHECK: %[[ACTIVE:.*]] = arith.minui
+// CHECK: %[[CYCLES0:.*]] = pto.divi %[[ACTIVE]],
+// CHECK: %[[BASE0:.*]] = pto.muli %[[CYCLES0]],
+// CHECK: %[[TAIL0:.*]] = pto.remi %[[ACTIVE]],
+// CHECK: %[[OFFSET0:.*]] = pto.constant 0 : i32
+// CHECK: %[[LEFT0:.*]] = pto.subi %[[TAIL0]], %[[OFFSET0]]
+// CHECK: %[[POS0:.*]] = pto.maxi %[[LEFT0]],
+// CHECK: %[[EXTRA0:.*]] = pto.mini %[[POS0]],
+// CHECK: %[[LIVE0:.*]] = pto.addi %[[BASE0]], %[[EXTRA0]]
+// CHECK: %[[P0:[^,]+]], {{.*}} = pto.plt_b32 %[[LIVE0]]
+// CHECK: %[[CYCLES1:.*]] = pto.divi %[[ACTIVE]],
+// CHECK: %[[BASE1:.*]] = pto.muli %[[CYCLES1]],
+// CHECK: %[[TAIL1:.*]] = pto.remi %[[ACTIVE]],
+// CHECK: %[[OFFSET1:.*]] = pto.constant 8 : i32
+// CHECK: %[[LEFT1:.*]] = pto.subi %[[TAIL1]], %[[OFFSET1]]
+// CHECK: %[[POS1:.*]] = pto.maxi %[[LEFT1]],
+// CHECK: %[[EXTRA1:.*]] = pto.mini %[[POS1]],
+// CHECK: %[[LIVE1:.*]] = pto.addi %[[BASE1]], %[[EXTRA1]]
+// CHECK: %[[P1:[^,]+]], {{.*}} = pto.plt_b32 %[[LIVE1]]
+// CHECK: return %[[P0]], %[[P1]]
 
-// CHECK-LABEL: func.func @vmi_to_vpto_create_mask_dynamic_deint4
-// CHECK: %[[ACTIVE4:.*]] = arith.index_cast %arg0 : index to i32
-// CHECK: %[[NONNEG4:.*]] = arith.maxsi %[[ACTIVE4]], {{.*}} : i32
-// CHECK: %[[CLAMPED4:.*]] = arith.minui %[[NONNEG4]], {{.*}} : i32
-// CHECK: %[[BIAS4_0:.*]] = arith.addi %[[CLAMPED4]], {{.*}} : i32
-// CHECK: %[[PART4_0:.*]] = arith.divui %[[BIAS4_0]], {{.*}} : i32
-// CHECK: %[[P4_0:.*]], %{{.*}} = pto.plt_b32 %[[PART4_0]] : i32 -> !pto.mask<b32>, i32
-// CHECK: %[[BIAS4_1:.*]] = arith.addi %[[CLAMPED4]], {{.*}} : i32
-// CHECK: %[[PART4_1:.*]] = arith.divui %[[BIAS4_1]], {{.*}} : i32
-// CHECK: %[[P4_1:.*]], %{{.*}} = pto.plt_b32 %[[PART4_1]] : i32 -> !pto.mask<b32>, i32
-// CHECK: %[[BIAS4_2:.*]] = arith.addi %[[CLAMPED4]], {{.*}} : i32
-// CHECK: %[[PART4_2:.*]] = arith.divui %[[BIAS4_2]], {{.*}} : i32
-// CHECK: %[[P4_2:.*]], %{{.*}} = pto.plt_b32 %[[PART4_2]] : i32 -> !pto.mask<b32>, i32
-// CHECK: %[[PART4_3:.*]] = arith.divui %[[CLAMPED4]], {{.*}} : i32
-// CHECK: %[[P4_3:.*]], %{{.*}} = pto.plt_b32 %[[PART4_3]] : i32 -> !pto.mask<b32>, i32
-// CHECK: return %[[P4_0]], %[[P4_1]], %[[P4_2]], %[[P4_3]]
-// CHECK-NOT: pto.vmi.
-// CHECK-NOT: !pto.vmi.
-// CHECK-NOT: unrealized_conversion_cast
+func.func @dynamic_deint4(%active: index) -> !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 4>> {
+  %m = pto.vmi.create_mask %active : index -> !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 4>>
+  return %m : !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 4>>
+}
+// CHECK-LABEL: func.func @dynamic_deint4(
+// CHECK: %[[ACTIVE:.*]] = arith.minui
+// CHECK: %[[BIAS0:.*]] = pto.constant 3 : i32
+// CHECK: %[[SUM0:.*]] = pto.addi %[[ACTIVE]], %[[BIAS0]]
+// CHECK: %[[DENOM0:.*]] = pto.constant 4 : i32
+// CHECK: %[[PART0:.*]] = pto.divi %[[SUM0]], %[[DENOM0]] unsigned
+// CHECK: %[[P0:[^,]+]], {{.*}} = pto.plt_b32 %[[PART0]]
+// CHECK: %[[BIAS1:.*]] = pto.constant 2 : i32
+// CHECK: %[[SUM1:.*]] = pto.addi %[[ACTIVE]], %[[BIAS1]]
+// CHECK: %[[DENOM1:.*]] = pto.constant 4 : i32
+// CHECK: %[[PART1:.*]] = pto.divi %[[SUM1]], %[[DENOM1]] unsigned
+// CHECK: %[[P1:[^,]+]], {{.*}} = pto.plt_b32 %[[PART1]]
+// CHECK: %[[BIAS2:.*]] = pto.constant 1 : i32
+// CHECK: %[[SUM2:.*]] = pto.addi %[[ACTIVE]], %[[BIAS2]]
+// CHECK: %[[DENOM2:.*]] = pto.constant 4 : i32
+// CHECK: %[[PART2:.*]] = pto.divi %[[SUM2]], %[[DENOM2]] unsigned
+// CHECK: %[[P2:[^,]+]], {{.*}} = pto.plt_b32 %[[PART2]]
+// CHECK: %[[DENOM3:.*]] = pto.constant 4 : i32
+// CHECK: %[[PART3:.*]] = pto.divi %[[ACTIVE]], %[[DENOM3]] unsigned
+// CHECK: %[[P3:[^,]+]], {{.*}} = pto.plt_b32 %[[PART3]]
+// CHECK: return %[[P0]], %[[P1]], %[[P2]], %[[P3]]
 
-// CHECK-LABEL: func.func @vmi_to_vpto_create_mask_dynamic_b8_contiguous
-// CHECK: %[[ACTIVE8:.*]] = arith.index_cast %arg0 : index to i32
-// CHECK: %[[NONNEG8:.*]] = arith.maxsi %[[ACTIVE8]], {{.*}} : i32
-// CHECK: %[[CLAMPED8:.*]] = arith.minui %[[NONNEG8]], {{.*}} : i32
-// CHECK: %[[P8_0:.*]], %[[REM8:.*]] = pto.plt_b8 %[[CLAMPED8]] : i32 -> !pto.mask<b8>, i32
-// CHECK: %[[P8_1:.*]], %{{.*}} = pto.plt_b8 %[[REM8]] : i32 -> !pto.mask<b8>, i32
-// CHECK: return %[[P8_0]], %[[P8_1]]
-// CHECK-NOT: pto.vmi.
-// CHECK-NOT: !pto.vmi.
-// CHECK-NOT: unrealized_conversion_cast
+func.func @dynamic_b8_contiguous(%active: index) -> !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous>> {
+  %m = pto.vmi.create_mask %active : index -> !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous>>
+  return %m : !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous>>
+}
+// CHECK-LABEL: func.func @dynamic_b8_contiguous(
+// CHECK: %[[CLAMP:.*]] = arith.minui
+// CHECK: %[[P0:[^,]+]], {{.*}} = pto.plt_b8 %[[CLAMP]]
+// CHECK: return %[[P0]]
 
-// CHECK-LABEL: func.func @vmi_to_vpto_create_mask_dynamic_b16_deint2
-// CHECK: %[[ACTIVE16:.*]] = arith.index_cast %arg0 : index to i32
-// CHECK: %[[NONNEG16:.*]] = arith.maxsi %[[ACTIVE16]], {{.*}} : i32
-// CHECK: %[[CLAMPED16:.*]] = arith.minui %[[NONNEG16]], {{.*}} : i32
-// CHECK: %[[BIAS16:.*]] = arith.addi %[[CLAMPED16]], {{.*}} : i32
-// CHECK: %[[PART16_0:.*]] = arith.divui %[[BIAS16]], {{.*}} : i32
-// CHECK: %[[P16_0:.*]], %{{.*}} = pto.plt_b16 %[[PART16_0]] : i32 -> !pto.mask<b16>, i32
-// CHECK: %[[PART16_1:.*]] = arith.divui %[[CLAMPED16]], {{.*}} : i32
-// CHECK: %[[P16_1:.*]], %{{.*}} = pto.plt_b16 %[[PART16_1]] : i32 -> !pto.mask<b16>, i32
-// CHECK: return %[[P16_0]], %[[P16_1]]
-// CHECK-NOT: pto.vmi.
-// CHECK-NOT: !pto.vmi.
-// CHECK-NOT: unrealized_conversion_cast
+func.func @dynamic_b16_deint2(%active: index) -> !pto.vmi.mask<256xb16, #pto.vmi.layout<deinterleaved = 2>> {
+  %m = pto.vmi.create_mask %active : index -> !pto.vmi.mask<256xb16, #pto.vmi.layout<deinterleaved = 2>>
+  return %m : !pto.vmi.mask<256xb16, #pto.vmi.layout<deinterleaved = 2>>
+}
+// CHECK-LABEL: func.func @dynamic_b16_deint2(
+// CHECK: %[[ACTIVE:.*]] = arith.minui
+// CHECK: %[[BIAS0:.*]] = pto.constant 1 : i32
+// CHECK: %[[SUM0:.*]] = pto.addi %[[ACTIVE]], %[[BIAS0]]
+// CHECK: %[[DENOM0:.*]] = pto.constant 2 : i32
+// CHECK: %[[PART0:.*]] = pto.divi %[[SUM0]], %[[DENOM0]] unsigned
+// CHECK: %[[P0:[^,]+]], {{.*}} = pto.plt_b16 %[[PART0]]
+// CHECK: %[[DENOM1:.*]] = pto.constant 2 : i32
+// CHECK: %[[PART1:.*]] = pto.divi %[[ACTIVE]], %[[DENOM1]] unsigned
+// CHECK: %[[P1:[^,]+]], {{.*}} = pto.plt_b16 %[[PART1]]
+// CHECK: return %[[P0]], %[[P1]]
 
-// A count of 100 spans two 96-slot packets. Their physical masks must
-// activate 64, 32, 4, and 0 lanes, without consuming padding between packets.
+func.func @dynamic_slot_packet(%active: index) -> !pto.vmi.mask<2xb32, #pto.vmi.layout<num_groups = 2, slots = 1>> {
+  %m = pto.vmi.create_mask %active : index -> !pto.vmi.mask<2xb32, #pto.vmi.layout<num_groups = 2, slots = 1>>
+  return %m : !pto.vmi.mask<2xb32, #pto.vmi.layout<num_groups = 2, slots = 1>>
+}
 // CHECK-LABEL: func.func @dynamic_slot_packet(
-// CHECK: %[[TAIL_CAP:.*]] = arith.constant 32 : i32
-// CHECK: %[[M0:.*]], %[[REM0:.*]] = pto.plt_b32
-// CHECK: %[[USED:.*]] = arith.minui %[[REM0]], %[[TAIL_CAP]]
-// CHECK: %[[M1:.*]], %{{.*}} = pto.plt_b32 %[[USED]]
-// CHECK: %[[NEXT:.*]] = arith.subi %[[REM0]], %[[USED]]
-// CHECK: %[[M2:.*]], %[[REM2:.*]] = pto.plt_b32 %[[NEXT]]
-// CHECK: %[[USED2:.*]] = arith.minui %[[REM2]], %[[TAIL_CAP]]
-// CHECK: %[[M3:.*]], %{{.*}} = pto.plt_b32 %[[USED2]]
-// CHECK: return %[[M0]], %[[M1]], %[[M2]], %[[M3]]
+// Each packet holds one logical lane. At active=2 both predicates must
+// enable their first lane, leaving the other 63 lanes of each packet false.
+// CHECK: %[[CLAMP:.*]] = arith.minui
+// CHECK: %[[FIRST_CAP:.*]] = pto.constant 1 : i32
+// CHECK: %[[FIRST:.*]] = pto.mini {{.*}}, %[[FIRST_CAP]] unsigned
+// CHECK: %[[P0:[^,]+]], {{.*}} = pto.plt_b32 %[[FIRST]]
+// CHECK: %[[BEGIN:.*]] = pto.constant 1 : i32
+// CHECK: %[[LEFT:.*]] = pto.subi %[[CLAMP]], %[[BEGIN]]
+// CHECK: %[[POS:.*]] = pto.maxi %[[LEFT]], {{.*}} signed
+// CHECK: %[[CAP:.*]] = pto.constant 1 : i32
+// CHECK: %[[SECOND:.*]] = pto.mini %[[POS]], %[[CAP]] unsigned
+// CHECK: %[[P1:[^,]+]], {{.*}} = pto.plt_b32 %[[SECOND]]
+// CHECK: return %[[P0]], %[[P1]]

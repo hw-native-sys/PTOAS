@@ -6,7 +6,7 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: python3 %S/Inputs/check_vunzip_vzip_validation.py
+// RUN: python3 -S %S/Inputs/check_vunzip_vzip_validation.py
 
 // The public Python surface must reject unsupported vunzip/vzip shapes before
 // they reach the C++ verifier: source width outside 16/32, a half-width target

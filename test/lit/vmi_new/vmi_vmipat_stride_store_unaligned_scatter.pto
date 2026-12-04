@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --implicit-check-not=pto.vscatter --implicit-check-not=pto.vmi.
+
+// Match the mainline stride-store contract: preserve the original element
+// offset, block stride, value and predicate in a single physical block store.
+module {
+  func.func @unaligned_stride_store(%dst: !pto.ptr<f32, ub>,
+      %value: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+      %mask: !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>) {
+    %off = arith.constant 1 : index
+    %stride = arith.constant 1 : i16
+    pto.vmi.stride_store %value, %dst[%off], %stride, %mask
+      : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index,
+        i16, !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
+    return
+  }
+}
+// CHECK-LABEL: func.func @unaligned_stride_store(%arg0: !pto.ptr<f32, ub>, %arg1: !pto.vreg<64xf32>, %arg2: !pto.mask<b32>) {
+// CHECK-NEXT: %c1 = arith.constant 1 : index
+// CHECK-NEXT: %c1_i16 = arith.constant 1 : i16
+// CHECK-NEXT: %c0_i16 = arith.constant 0 : i16
+// CHECK-NEXT: %0 = pto.addptr %arg0, %c1 : <f32, ub>, index -> <f32, ub>
+// CHECK-NEXT: pto.vsstb %arg1, %0, %c1_i16, %c0_i16, %arg2 : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, i16, i16, !pto.mask<b32>
+// CHECK-NEXT: return
+// CHECK-NEXT: }

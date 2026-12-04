@@ -6,16 +6,17 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// This larger fused graph needs an explicit search budget; ordinary kernels
-// retain the smaller defaults. Check both default limits and reject zero.
-// RUN: not ptoas --pto-arch=a5 --pto-backend=vpto --vpto-scheduler=off --emit-vpto %s 2>&1 | FileCheck %s --check-prefix=DEFAULT-FRONTIER
-// RUN: not ptoas --pto-arch=a5 --pto-backend=vpto --vpto-scheduler=off --vmi-layout-max-frontier-entries=2048 --emit-vpto %s 2>&1 | FileCheck %s --check-prefix=DEFAULT-TRANSITIONS
+// A validated plan can still lower the kernel when exact search exhausts its budget.
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --vpto-scheduler=off --emit-vpto %s | FileCheck %s --check-prefix=BUDGET --implicit-check-not=pto.vmi.
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --vpto-scheduler=off --vmi-layout-max-frontier-entries=2048 --emit-vpto %s | FileCheck %s --check-prefix=BUDGET --implicit-check-not=pto.vmi.
 // RUN: not ptoas --pto-arch=a5 --pto-backend=vpto --vmi-layout-max-frontier-entries=0 --emit-vpto %s 2>&1 | FileCheck %s --check-prefix=INVALID
 // RUN: not ptoas --pto-arch=a5 --pto-backend=vpto --vmi-layout-max-transitions=0 --emit-vpto %s 2>&1 | FileCheck %s --check-prefix=INVALID
 // RUN: ptoas --pto-arch=a5 --pto-backend=vpto --enable-vecscope-mem-bar=false --vpto-scheduler=off --vmi-layout-max-frontier-entries=2048 --vmi-layout-max-transitions=32768 --emit-vpto %s | FileCheck %s --check-prefix=VPTO --implicit-check-not=pto.vmi. --implicit-check-not='!pto.vmi' --implicit-check-not=pto.pge_ --implicit-check-not=pto.pintlv --implicit-check-not=pto.pdintlv --implicit-check-not=pto.mem_bar --implicit-check-not=E2B_B16
 
-// DEFAULT-FRONTIER: VMI layout search frontier budget exhausted (limit=288)
-// DEFAULT-TRANSITIONS: VMI layout search transition budget exhausted (limit=16384)
+// BUDGET-LABEL: func.func @fused_qd_vmi_current(
+// BUDGET: pto.vcvt
+// BUDGET: pto.vsts
+// BUDGET: return
 // INVALID: VMI layout search budgets must be positive
 
 // Fused FP8 quantization and BF16 dequantization with dynamic double buffering.
@@ -25,7 +26,7 @@
 // dequantization, and EVEN/ODD rounded conversions reconstruct contiguous stores.
 
 // VPTO-LABEL: func.func @fused_qd_vmi_current
-// VPTO-DAG: pto.pset_b16 "PAT_ALL"
+// VPTO-DAG: %[[ALL_B16:[^ ]+]] = pto.pset_b16 "PAT_ALL"
 // VPTO: pto.pset_b16 "PAT_VL8"
 // VPTO: %[[ZERO:[^ ]+]] = pto.vdup {{.*}} : bf16,
 // Other stores in this loop are outside the isolated short-stream proof.
@@ -38,7 +39,7 @@
 // VPTO: %[[ABS_HIGH:[^ ]+]] = pto.vand %[[BITS_HIGH]],
 // VPTO: %[[REDUCE_MAX:[^ ]+]] = pto.vmax %[[ABS_LOW]], %[[ABS_HIGH]],
 // VPTO: pto.vcgmax %[[REDUCE_MAX]],
-// VPTO: pto.vcvt {{.*}} {part = "EVEN", sat = "SAT"}
+// VPTO: pto.vcvt {{%[^,]+}}, %[[ALL_B16]] {part = "EVEN", sat = "SAT"}
 // VPTO: %[[SCALE_ALIGN:.*]] = pto.init_align
 // VPTO: %[[SCALE_ALIGN_OUT:.*]], %[[SCALE_BASE_OUT:.*]] = pto.vstus %[[SCALE_ALIGN]],
 // VPTO: pto.vstas %[[SCALE_ALIGN_OUT]], %[[SCALE_BASE_OUT]],

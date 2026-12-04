@@ -1,0 +1,55 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Exercise memory, signed extension and compute in one assigned chain.
+// The short g4s8 value and contiguous value share their physical placement;
+// the boundary conversions around vabs therefore emit no instructions.
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi.
+
+module {
+  func.func @equal_cost_memory_cast_compute(
+      %src: !pto.ptr<si8, ub>, %dst: !pto.ptr<si32, ub>, %idx: index) {
+    %c1 = arith.constant 1 : index
+    %v = pto.vmi.group_slot_load %src[%idx], %c1 {num_groups = 4 : i64}
+        : !pto.ptr<si8, ub>, index -> !pto.vmi.vreg<4xsi8>
+    %w = pto.vmi.extsi %v
+        : !pto.vmi.vreg<4xsi8> -> !pto.vmi.vreg<4xsi32>
+    %a = pto.vmi.vabs %w
+        : !pto.vmi.vreg<4xsi32> -> !pto.vmi.vreg<4xsi32>
+    pto.vmi.group_store %a, %dst[%idx], %c1 {num_groups = 4 : i64}
+        : !pto.vmi.vreg<4xsi32>, !pto.ptr<si32, ub>, index
+    return
+  }
+}
+
+// ASSIGN-LABEL: func.func @equal_cost_memory_cast_compute(
+// ASSIGN: %[[LOAD:.*]] = pto.vmi.group_slot_load
+// ASSIGN-SAME: -> !pto.vmi.vreg<4xsi8, #pto.vmi.layout<num_groups = 4, slots = 8>>
+// ASSIGN: %[[CAST:.*]] = pto.vmi.extsi %[[LOAD]]
+// ASSIGN-SAME: -> !pto.vmi.vreg<4xsi32, #pto.vmi.layout<num_groups = 4, slots = 8>>
+// ASSIGN: %[[C:.*]] = pto.vmi.ensure_layout %[[CAST]]
+// ASSIGN-SAME: -> !pto.vmi.vreg<4xsi32, #pto.vmi.layout<contiguous>>
+// ASSIGN: %[[ABS:.*]] = pto.vmi.vabs %[[C]]
+// ASSIGN: %[[G:.*]] = pto.vmi.ensure_layout %[[ABS]]
+// ASSIGN-SAME: -> !pto.vmi.vreg<4xsi32, #pto.vmi.layout<num_groups = 4, slots = 8>>
+// ASSIGN: pto.vmi.group_store %[[G]]
+
+// LOWER-LABEL: func.func @equal_cost_memory_cast_compute(
+// LOWER: %[[LD:.*]] = pto.vsldb
+// LOWER: %[[ZERO:.*]] = pto.constant 0 : index
+// LOWER-NEXT: %[[W16:.*]] = pto.vsunpack %[[LD]], %[[ZERO]] : !pto.vreg<256xsi8> -> !pto.vreg<128xsi16>
+// LOWER-NEXT: %[[W32:.*]] = pto.vsunpack %[[W16]], %[[ZERO]] : !pto.vreg<128xsi16> -> !pto.vreg<64xsi32>
+// LOWER-NEXT: %[[ALL:.*]] = pto.pset_b32 "PAT_ALL"
+// LOWER-NEXT: %[[A:.*]] = pto.vabs %[[W32]], %[[ALL]]
+// LOWER: %[[DST:.*]] = pto.addptr %arg1, %arg2
+// LOWER-NEXT: %[[ALIGN:.*]] = pto.init_align
+// LOWER-NEXT: %[[AO:.*]], %[[BO:.*]] = pto.vstus %[[ALIGN]], %{{.*}}, %[[A]], %[[DST]]
+// LOWER-NEXT: pto.vstas %[[AO]], %[[BO]]
+// LOWER-NEXT: return

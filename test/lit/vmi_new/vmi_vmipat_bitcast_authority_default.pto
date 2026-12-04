@@ -1,0 +1,164 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// The generated bitcast catalog owns relation, cost and lowering for the
+// complete finite domain.  The assignment run must select a generated graph
+// without the test hard-coding a pattern id; the checker derives the legal id
+// from the assigned source/result types and the generated catalog.  The
+// lowering and LLVM runs then consume the assignment output, not a fresh
+// pipeline, so this is a real assignment -> lowering -> LLVM chain.
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -verify-each -o %t.surface.assign.mlir
+// RUN: pto-test-opt %t.surface.assign.mlir -pto-validate-vmi-layout-ir -vmi-to-vpto -verify-each -o %t.surface.vpto
+// RUN: FileCheck %s --check-prefix=LOWER --input-file=%t.surface.vpto --implicit-check-not=pto.vmi.
+// RUN: split-file %S/Inputs/bitcast_authority_kernel.pto %t.kernel
+// RUN: pto-test-opt %t.kernel/kernel.pto -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -verify-each -o %t.kernel.assign.mlir
+// RUN: pto-test-opt %t.kernel.assign.mlir -pto-validate-vmi-layout-ir -vmi-to-vpto -verify-each -o %t.kernel.vpto
+// RUN: FileCheck %s --check-prefix=KERNEL --input-file=%t.kernel.vpto --implicit-check-not=pto.vmi.
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto-llvm-ir %t.kernel.vpto -o %t.kernel.ll
+// RUN: FileCheck %s --check-prefix=LLVM --input-file=%t.kernel.ll
+// RUN: not pto-test-opt %t.kernel/invalid-group.pto -vmi-lower-unified-to-legacy -vmi-layout-assignment -verify-each 2>&1 | FileCheck %s --check-prefix=INVALID-GROUP
+// RUN: not pto-test-opt %t.kernel/invalid-block.pto -vmi-lower-unified-to-legacy -vmi-layout-assignment -verify-each 2>&1 | FileCheck %s --check-prefix=INVALID-BLOCK
+// INVALID-GROUP: error: VMI-{{UNSUPPORTED}}: {{.*}}hard-pinned memory result layout
+// INVALID-GROUP: pto.vmi.vload {{.*}}num_groups = 4, slots = 1, lane_stride = 2
+// INVALID-BLOCK: error: VMI-{{UNSUPPORTED}}: {{.*}}hard-pinned memory result layout
+// INVALID-BLOCK: pto.vmi.vload {{.*}}block_deinterleaved = 2
+
+module {
+  func.func @equal_contiguous(
+      %x: !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>> {
+    %r = "pto.vmi.bitcast"(%x)
+        : (!pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>)
+        -> !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>
+    return %r : !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @narrow_contiguous(
+      %x: !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<256xi8, #pto.vmi.layout<contiguous>> {
+    %r = "pto.vmi.bitcast"(%x)
+        : (!pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>)
+        -> !pto.vmi.vreg<256xi8, #pto.vmi.layout<contiguous>>
+    return %r : !pto.vmi.vreg<256xi8, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @widen_contiguous(
+      %x: !pto.vmi.vreg<256xi8, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>> {
+    %r = "pto.vmi.bitcast"(%x)
+        : (!pto.vmi.vreg<256xi8, #pto.vmi.layout<contiguous>>)
+        -> !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>
+    return %r : !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @equal_deinterleaved(
+      %x: !pto.vmi.vreg<128xf16, #pto.vmi.layout<deinterleaved = 2>>)
+      -> !pto.vmi.vreg<128xbf16, #pto.vmi.layout<deinterleaved = 2>> {
+    %r = "pto.vmi.bitcast"(%x)
+        : (!pto.vmi.vreg<128xf16, #pto.vmi.layout<deinterleaved = 2>>)
+        -> !pto.vmi.vreg<128xbf16, #pto.vmi.layout<deinterleaved = 2>>
+    return %r : !pto.vmi.vreg<128xbf16, #pto.vmi.layout<deinterleaved = 2>>
+  }
+
+  func.func @equal_lane_stride(
+      %x: !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous, lane_stride = 2>>)
+      -> !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>> {
+    %r = "pto.vmi.bitcast"(%x)
+        : (!pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous, lane_stride = 2>>)
+        -> !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+    return %r
+        : !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+  }
+
+  func.func @equal_group_slots(
+      %x: !pto.vmi.vreg<8xf16, #pto.vmi.layout<num_groups = 8, slots = 8>>)
+      -> !pto.vmi.vreg<8xbf16, #pto.vmi.layout<num_groups = 8, slots = 8>> {
+    %r = "pto.vmi.bitcast"(%x)
+        : (!pto.vmi.vreg<8xf16, #pto.vmi.layout<num_groups = 8, slots = 8>>)
+        -> !pto.vmi.vreg<8xbf16, #pto.vmi.layout<num_groups = 8, slots = 8>>
+    return %r
+        : !pto.vmi.vreg<8xbf16, #pto.vmi.layout<num_groups = 8, slots = 8>>
+  }
+
+  func.func @equal_group_slots_stride(
+      %x: !pto.vmi.vreg<4xf16,
+                        #pto.vmi.layout<num_groups = 4, slots = 1, lane_stride = 2>>)
+      -> !pto.vmi.vreg<4xbf16,
+                       #pto.vmi.layout<num_groups = 4, slots = 1, lane_stride = 2>> {
+    %r = "pto.vmi.bitcast"(%x)
+        : (!pto.vmi.vreg<4xf16,
+                         #pto.vmi.layout<num_groups = 4, slots = 1, lane_stride = 2>>)
+        -> !pto.vmi.vreg<4xbf16,
+                         #pto.vmi.layout<num_groups = 4, slots = 1, lane_stride = 2>>
+    return %r
+        : !pto.vmi.vreg<4xbf16,
+                        #pto.vmi.layout<num_groups = 4, slots = 1, lane_stride = 2>>
+  }
+
+  func.func @equal_block_deinterleaved(
+      %x: !pto.vmi.vreg<128xf16, #pto.vmi.layout<block_deinterleaved = 2>>)
+      -> !pto.vmi.vreg<128xbf16, #pto.vmi.layout<block_deinterleaved = 2>> {
+    %r = "pto.vmi.bitcast"(%x)
+        : (!pto.vmi.vreg<128xf16, #pto.vmi.layout<block_deinterleaved = 2>>)
+        -> !pto.vmi.vreg<128xbf16, #pto.vmi.layout<block_deinterleaved = 2>>
+    return %r
+        : !pto.vmi.vreg<128xbf16, #pto.vmi.layout<block_deinterleaved = 2>>
+  }
+}
+
+
+
+// LOWER-LABEL: func.func @equal_contiguous(
+// LOWER-COUNT-1: pto.vbitcast {{.*}} : !pto.vreg<128xf16> -> !pto.vreg<128xbf16>
+// LOWER-LABEL: func.func @narrow_contiguous(
+// LOWER-COUNT-1: pto.vbitcast {{.*}} : !pto.vreg<128xf16> -> !pto.vreg<256xi8>
+// LOWER-LABEL: func.func @widen_contiguous(
+// LOWER-COUNT-1: pto.vbitcast {{.*}} : !pto.vreg<256xi8> -> !pto.vreg<128xf16>
+// LOWER-LABEL: func.func @equal_deinterleaved(
+// LOWER-COUNT-2: pto.vbitcast
+// LOWER-LABEL: func.func @equal_lane_stride(
+// LOWER-COUNT-2: pto.vbitcast
+// LOWER-LABEL: func.func @equal_group_slots(
+// LOWER-COUNT-1: pto.vbitcast
+// LOWER-LABEL: func.func @equal_group_slots_stride(
+// LOWER-COUNT-4: pto.vbitcast
+// LOWER-LABEL: func.func @equal_block_deinterleaved(
+// LOWER-COUNT-2: pto.vbitcast
+
+// KERNEL-LABEL: func.func @equal_contiguous(
+// KERNEL: pto.vbitcast
+// KERNEL-LABEL: func.func @narrow_contiguous(
+// KERNEL: pto.vbitcast
+// KERNEL-LABEL: func.func @widen_contiguous(
+// KERNEL: pto.vbitcast
+// KERNEL-LABEL: func.func @equal_deinterleaved(
+// KERNEL: pto.vbitcast
+// KERNEL-LABEL: func.func @equal_lane_stride(
+// KERNEL: pto.vbitcast
+// KERNEL-LABEL: func.func @equal_group_slots(
+// KERNEL: pto.vbitcast
+
+// LLVM-LABEL: define void @equal_contiguous(
+// LLVM: llvm.hivm.
+// LLVM: ret void
+// LLVM-LABEL: define void @narrow_contiguous(
+// LLVM: llvm.hivm.
+// LLVM: ret void
+// LLVM-LABEL: define void @widen_contiguous(
+// LLVM: llvm.hivm.
+// LLVM: ret void
+// LLVM-LABEL: define void @equal_deinterleaved(
+// LLVM: llvm.hivm.
+// LLVM: ret void
+// LLVM-LABEL: define void @equal_lane_stride(
+// LLVM: llvm.hivm.
+// LLVM: ret void
+// LLVM-LABEL: define void @equal_group_slots(
+// LLVM: llvm.hivm.
+// LLVM: ret void

@@ -1,0 +1,138 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+// Native group-store memory access requires identity memrefs. Retain all
+// five descriptor-view cases and all three original producer kernels, without
+// forced pattern IDs, as independent assignment-to-lowering boundary tests.
+// RUN: split-file %s %t
+// RUN: not pto-test-opt %t/case0.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=STORE
+// RUN: not pto-test-opt %t/case1.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=STORE
+// RUN: not pto-test-opt %t/case2.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=STORE
+// RUN: not pto-test-opt %t/case3.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=STORE
+// RUN: not pto-test-opt %t/case4.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=STORE
+// RUN: not pto-test-opt %t/case5.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=STORE
+// RUN: not pto-test-opt %t/case6.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=STORE
+// RUN: not pto-test-opt %t/case7.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=LOAD
+
+// STORE: VMI-UNSUPPORTED:
+// STORE: pto.vmi.group_store
+// LOAD: VMI-UNSUPPORTED:
+// LOAD: pto.vmi.group_slot_load
+
+//--- case0.pto
+module {
+  func.func @aligned_view(%v: !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<128xi32, #pto.address_space<vec>>) {
+    %view = memref.subview %dst[8] [8] [1] : memref<128xi32, #pto.address_space<vec>> to memref<8xi32, strided<[1], offset: 8>, #pto.address_space<vec>>
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %view[%zero], %one {num_groups = 8 : i64} : !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<8xi32, strided<[1], offset: 8>, #pto.address_space<vec>>, index
+    return
+  }
+
+}
+
+//--- case1.pto
+module {
+  func.func @unaligned_view(%v: !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<128xi32, #pto.address_space<vec>>) {
+    %view = memref.subview %dst[3] [8] [1] : memref<128xi32, #pto.address_space<vec>> to memref<8xi32, strided<[1], offset: 3>, #pto.address_space<vec>>
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %view[%zero], %one {num_groups = 8 : i64} : !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<8xi32, strided<[1], offset: 3>, #pto.address_space<vec>>, index
+    return
+  }
+
+}
+
+//--- case2.pto
+module {
+  func.func @nested_view(%v: !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<128xi32, #pto.address_space<vec>>) {
+    %outer = memref.subview %dst[3] [64] [1] : memref<128xi32, #pto.address_space<vec>> to memref<64xi32, strided<[1], offset: 3>, #pto.address_space<vec>>
+    %view = memref.subview %outer[5] [8] [1] : memref<64xi32, strided<[1], offset: 3>, #pto.address_space<vec>> to memref<8xi32, strided<[1], offset: 8>, #pto.address_space<vec>>
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %view[%zero], %one {num_groups = 8 : i64} : !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<8xi32, strided<[1], offset: 8>, #pto.address_space<vec>>, index
+    return
+  }
+
+}
+
+//--- case3.pto
+module {
+  func.func @reinterpret_view(%v: !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<128xi32, #pto.address_space<vec>>) {
+    %outer = memref.subview %dst[3] [64] [1] : memref<128xi32, #pto.address_space<vec>> to memref<64xi32, strided<[1], offset: 3>, #pto.address_space<vec>>
+    %view = memref.reinterpret_cast %outer to offset: [5], sizes: [8], strides: [1] : memref<64xi32, strided<[1], offset: 3>, #pto.address_space<vec>> to memref<8xi32, strided<[1], offset: 5>, #pto.address_space<vec>>
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %view[%zero], %one {num_groups = 8 : i64} : !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<8xi32, strided<[1], offset: 5>, #pto.address_space<vec>>, index
+    return
+  }
+
+}
+
+//--- case4.pto
+module {
+  func.func @packed_byte_view(%v: !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<128xi8, #pto.address_space<vec>>) {
+    %view = memref.subview %dst[5] [8] [1] : memref<128xi8, #pto.address_space<vec>> to memref<8xi8, strided<[1], offset: 5>, #pto.address_space<vec>>
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %view[%zero], %one {num_groups = 8 : i64} : !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<8xi8, strided<[1], offset: 5>, #pto.address_space<vec>>, index
+    return
+  }
+}
+
+//--- case5.pto
+module {
+  func.func @optimized_group_store_view(
+      %base: i32,
+      %dst: memref<128xi32, #pto.address_space<vec>>) attributes {pto.kernel} {
+    %dst_view = memref.subview %dst[8] [8] [1] : memref<128xi32, #pto.address_space<vec>> to memref<8xi32, strided<[1], offset: 8>, #pto.address_space<vec>>
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %value = pto.vmi.iota %base : i32 -> !pto.vmi.vreg<8xi32>
+    pto.vmi.group_store %value, %dst_view[%zero], %one {num_groups = 8 : i64}
+        : !pto.vmi.vreg<8xi32>,
+          memref<8xi32, strided<[1], offset: 8>, #pto.address_space<vec>>, index
+    return
+  }
+
+
+}
+
+//--- case6.pto
+module {
+  func.func @optimized_packed_byte_view(
+      %base: i32,
+      %dst: memref<128xi8, #pto.address_space<vec>>) attributes {pto.kernel} {
+    %dst_view = memref.subview %dst[5] [8] [1] : memref<128xi8, #pto.address_space<vec>> to memref<8xi8, strided<[1], offset: 5>, #pto.address_space<vec>>
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %value = pto.vmi.iota %base : i32 -> !pto.vmi.vreg<8xi32>
+    pto.vmi.group_store %value, %dst_view[%zero], %one {num_groups = 8 : i64}
+        : !pto.vmi.vreg<8xi32>,
+          memref<8xi8, strided<[1], offset: 5>, #pto.address_space<vec>>, index
+    return
+  }
+
+
+}
+
+//--- case7.pto
+module {
+  func.func @exact_group_store_view(
+      %src: memref<8xi32, #pto.address_space<vec>>,
+      %dst: memref<128xi32, #pto.address_space<vec>>) attributes {pto.kernel} {
+    %dst_view = memref.subview %dst[8] [8] [1] : memref<128xi32, #pto.address_space<vec>> to memref<8xi32, strided<[1], offset: 8>, #pto.address_space<vec>>
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %value = pto.vmi.group_slot_load %src[%zero], %one {num_groups = 8 : i64}
+        : memref<8xi32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xi32>
+    pto.vmi.group_store %value, %dst_view[%zero], %one {num_groups = 8 : i64}
+        : !pto.vmi.vreg<8xi32>,
+          memref<8xi32, strided<[1], offset: 8>, #pto.address_space<vec>>, index
+    return
+  }
+}

@@ -1,0 +1,38 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// The finite VMIPAT layout contract permits slots 1 and 8 only. The
+// structural attribute verifier accepting slots 4 does not make it a legal
+// lowering layout. Both conversion directions must reject it.
+// RUN: not pto-test-opt %s -split-input-file -vmi-layout-assignment -vmi-to-vpto 2>&1 | FileCheck %s
+// CHECK: VMI-{{UNSUPPORTED}}: {{(no legal VMI layout relation is registered for pto.vmi.ensure_layout|VMIPAT-only root has no generated layout relation)}}
+
+module {
+  func.func @dense_to_group4_slots4(
+      %v: !pto.vmi.vreg<4xi32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<4xi32, #pto.vmi.layout<num_groups = 4, slots = 4>> {
+    %r = pto.vmi.ensure_layout %v
+        : !pto.vmi.vreg<4xi32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<4xi32, #pto.vmi.layout<num_groups = 4, slots = 4>>
+    return %r : !pto.vmi.vreg<4xi32, #pto.vmi.layout<num_groups = 4, slots = 4>>
+  }
+
+}
+
+// -----
+// CHECK: VMI-{{UNSUPPORTED}}: {{(no legal VMI layout relation is registered for pto.vmi.ensure_layout|VMIPAT-only root has no generated layout relation)}}
+module {
+  func.func @group4_slots4_to_dense(
+      %v: !pto.vmi.vreg<4xi32, #pto.vmi.layout<num_groups = 4, slots = 4>>)
+      -> !pto.vmi.vreg<4xi32, #pto.vmi.layout<contiguous>> {
+    %r = pto.vmi.ensure_layout %v
+        : !pto.vmi.vreg<4xi32, #pto.vmi.layout<num_groups = 4, slots = 4>>
+        -> !pto.vmi.vreg<4xi32, #pto.vmi.layout<contiguous>>
+    return %r : !pto.vmi.vreg<4xi32, #pto.vmi.layout<contiguous>>
+  }
+}

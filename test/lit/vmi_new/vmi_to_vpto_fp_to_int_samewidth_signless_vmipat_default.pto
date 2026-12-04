@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -pto-validate-vmi-layout-ir | FileCheck %s --check-prefix=SELECT
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -pto-validate-vmi-layout-ir -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+
+module {
+  func.func @samewidth_d4(%src: !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>)
+      -> !pto.vmi.vreg<256xsi32, #pto.vmi.layout<deinterleaved = 4>> {
+    %r = pto.vmi.fptosi %src {saturate = "SAT"}
+        : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+        -> !pto.vmi.vreg<256xsi32, #pto.vmi.layout<deinterleaved = 4>>
+    return %r : !pto.vmi.vreg<256xsi32, #pto.vmi.layout<deinterleaved = 4>>
+  }
+  func.func @samewidth_bd2(%src: !pto.vmi.vreg<256xf16, #pto.vmi.layout<block_deinterleaved = 2>>)
+      -> !pto.vmi.vreg<256xsi16, #pto.vmi.layout<block_deinterleaved = 2>> {
+    %r = pto.vmi.fptosi %src {rounding = "Z", saturate = "NOSAT"}
+        : !pto.vmi.vreg<256xf16, #pto.vmi.layout<block_deinterleaved = 2>>
+        -> !pto.vmi.vreg<256xsi16, #pto.vmi.layout<block_deinterleaved = 2>>
+    return %r : !pto.vmi.vreg<256xsi16, #pto.vmi.layout<block_deinterleaved = 2>>
+  }
+  func.func @signless_merged(%src: !pto.vmi.vreg<128xf16, #pto.vmi.layout<deinterleaved = 2>>)
+      -> !pto.vmi.vreg<128xi8, #pto.vmi.layout<contiguous>> {
+    %r = pto.vmi.fptoui %src {saturate = "SAT"}
+        : !pto.vmi.vreg<128xf16, #pto.vmi.layout<deinterleaved = 2>>
+        -> !pto.vmi.vreg<128xi8, #pto.vmi.layout<contiguous>>
+    return %r : !pto.vmi.vreg<128xi8, #pto.vmi.layout<contiguous>>
+  }
+  func.func @signless_packet(%src: !pto.vmi.vreg<8xf16, #pto.vmi.layout<num_groups = 8, slots = 8>>)
+      -> !pto.vmi.vreg<8xi8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>> {
+    %r = pto.vmi.fptoui %src {saturate = "NOSAT"}
+        : !pto.vmi.vreg<8xf16, #pto.vmi.layout<num_groups = 8, slots = 8>>
+        -> !pto.vmi.vreg<8xi8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>
+    return %r : !pto.vmi.vreg<8xi8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>
+  }
+}
+
+// SELECT-LABEL: func.func @samewidth_d4(
+// SELECT: pto.vmi.fptosi %{{.*}} {{{.*}}, saturate = "SAT"} : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>> -> !pto.vmi.vreg<256xsi32, #pto.vmi.layout<deinterleaved = 4>>
+// SELECT-LABEL: func.func @samewidth_bd2(
+// SELECT: pto.vmi.fptosi %{{.*}} {{{.*}}, rounding = "Z", saturate = "NOSAT"} : !pto.vmi.vreg<256xf16, #pto.vmi.layout<block_deinterleaved = 2>> -> !pto.vmi.vreg<256xsi16, #pto.vmi.layout<block_deinterleaved = 2>>
+// SELECT-LABEL: func.func @signless_merged(
+// SELECT: pto.vmi.fptoui %{{.*}} {{{.*}}, saturate = "SAT"} : !pto.vmi.vreg<128xf16, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<128xi8, #pto.vmi.layout<contiguous>>
+// SELECT-LABEL: func.func @signless_packet(
+// SELECT: pto.vmi.fptoui %{{.*}} {{{.*}}, saturate = "NOSAT"} : !pto.vmi.vreg<8xf16, #pto.vmi.layout<num_groups = 8, slots = 8>> -> !pto.vmi.vreg<8xi8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>
+
+// LOWER-LABEL: func.func @samewidth_d4(
+// LOWER: %[[M0:.*]] = pto.pset_b32 "PAT_ALL"
+// LOWER-COUNT-4: pto.vcvt {{.*}} %[[M0]] {rnd = "R", sat = "SAT"}
+// LOWER-LABEL: func.func @samewidth_bd2(
+// LOWER: %[[M1:.*]] = pto.pset_b16 "PAT_ALL"
+// LOWER-COUNT-2: pto.vcvt {{.*}} %[[M1]] {rnd = "Z", sat = "NOSAT"}
+// D2 carriers supply the EVEN and ODD byte lanes of one contiguous result.
+// LOWER-LABEL: func.func @signless_merged(
+// LOWER: %[[M16:.*]] = pto.pset_b16 "PAT_ALL"
+// LOWER: %[[M8:.*]] = pto.pset_b8 "PAT_ALL"
+// LOWER: %[[EVEN:.*]] = pto.vcvt %arg0, %[[M16]] {part = "EVEN", rnd = "R", sat = "SAT"} : {{.*}} -> !pto.vreg<256xi8>
+// LOWER: %[[ODD:.*]] = pto.vcvt %arg1, %[[M16]] {part = "ODD", rnd = "R", sat = "SAT"} : {{.*}} -> !pto.vreg<256xi8>
+// LOWER: %[[MERGED:.*]] = pto.vor %[[EVEN]], %[[ODD]], %[[M8]] : {{.*}} -> !pto.vreg<256xi8>
+// LOWER: return %[[MERGED]] : !pto.vreg<256xi8>
+// LOWER-LABEL: func.func @signless_packet(
+// LOWER: pto.vcvt {{.*}} {part = "EVEN", rnd = "R", sat = "NOSAT"} : {{.*}} -> !pto.vreg<256xi8>

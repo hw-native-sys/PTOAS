@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. See LICENSE in the root of the software repository.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s
+module {
+  func.func @compare_mask(%a: !pto.vmi.vreg<128xi32>, %b: !pto.vmi.vreg<128xi32>) -> !pto.vmi.mask<128xb32> {
+    %m = pto.vmi.cmpi "eq", %a, %b : !pto.vmi.vreg<128xi32>, !pto.vmi.vreg<128xi32> -> !pto.vmi.mask<128xb32>
+    %n = pto.vmi.mask_not %m : !pto.vmi.mask<128xb32> -> !pto.vmi.mask<128xb32>
+    return %n : !pto.vmi.mask<128xb32>
+  }
+}
+// CHECK-LABEL: func.func @compare_mask(
+// CHECK-COUNT-2: pto.vcmp
+// CHECK-COUNT-2: pto.pnot
+// CHECK-NOT: pto.vmi.
+// CHECK: return

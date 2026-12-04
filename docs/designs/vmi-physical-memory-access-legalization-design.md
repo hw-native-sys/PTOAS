@@ -400,8 +400,9 @@ struct VMIReadSafety {
 candidate physical read envelope <= proven readable envelope
 ```
 
-读与写采用不对称 policy，见 §6.4：读允许物理越界（默认不要求证明），写必须严格限制在
-semantic footprint 内。下面这段严格模型对应当前的 `load-safety=error` 模式。
+读与写采用不对称 policy，见 §6.4：读允许无法证明的物理越界（默认不要求证明），但
+`Disproven` 的静态越界读在所有策略下都被拒绝；写必须严格限制在 semantic footprint 内。
+下面这段严格模型对应当前的 `load-safety=error` 模式。
 
 在严格模型（`load-safety=error`）下，如果没有额外证明，只允许读取 semantic footprint。
 
@@ -450,14 +451,19 @@ W3  一致性：写指令的活跃 lane 数 / byte count 必须等于该 VMI 值
 读侧强度：
 
 ```text
-policy (默认)  读越界放行，不执行 safe-read 证明
-warn           执行证明；失败时给出 warning 并仍然放行（用于定位形状）
-error          证明失败即拒绝，即 6.3 描述的严格模型（用于验证与回归）
+policy (默认)  Proven/Unknown 均可选；Unknown 在 lowering 时给出 remark
+warn           Proven/Unknown 均可选；Unknown 在 lowering 时给出 warning（用于定位形状）
+error          只允许 Proven，即 6.3 描述的严格模型（用于验证与回归）
 ```
+
+`Disproven`（静态证明已知越界）在任何策略下都不是合法候选，不会进入布局选择或
+lowering。`policy`/`warn` 放宽的只是无法证明的 `Unknown`，不是已经证明越界的读域。
+`vmi-layout-assignment` 与 `vmi-to-vpto` 使用同一 `load-safety` 策略：直接使用 MLIR
+pass 时必须同时设置；`ptoas` 通过 `--vmi-load-safety` 将同一值传给两个 pass。
 
 因此 6.3 的“只允许读取 semantic footprint”是 `error` 模式的语义。硬件事实不变
 （`vldus` 读满一个 `V`，`vldas` 额外读 32B 对齐块）；选择更小 envelope 的 direct
-candidate 仍由 8.1 的候选顺序与成本偏好决定，但读安全不再是准入条件。
+candidate 在通过当前读安全策略的准入检查后，仍由 8.1 的候选顺序与成本偏好决定。
 
 配套约束：
 
@@ -546,7 +552,8 @@ otherwise           -> stateful continuous access
 ```
 
 在默认 `policy` 和 `warn` 模式下，load stateful 路径不以完整 VL read 的安全证明作为
-准入条件；`warn` 在证明失败时报告 warning。只有 `error` 模式要求完整 physical read
+准入条件，但静态证明越界的 Disproven 候选始终被拒绝；`warn` 对 Unknown 报告 warning。
+只有 `error` 模式要求完整 physical read
 envelope 可证明安全。无 extent 的 `!pto.ptr` 因而在 `policy`/`warn` 下可以进入该路径，
 在 `error` 下拒绝。store 可以用 `vstus` 精确写入 Dense/Prefix 的低位连续 payload。
 

@@ -6,7 +6,7 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: python3 %S/Inputs/check_integer_reduction_rejection.py pto-test-opt ptoas
+// RUN: python3 -S %S/Inputs/check_integer_reduction_rejection.py pto-test-opt ptoas
 
 // All three integer signedness variants and add/max/min must be rejected
 // before layout assignment, including singleton groups and L=1. Exercise

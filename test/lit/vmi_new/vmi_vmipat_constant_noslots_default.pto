@@ -1,0 +1,61 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// No-slots group aliases use the same typed splat lowering.
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
+
+module {
+  func.func @noslots_f32_g8()
+      -> (!pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8>>) {
+    %value = "pto.vmi.constant"() {value = dense<1.5> : tensor<8xf32>}
+        : () -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8>>
+    return %value : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8>>
+  }
+
+  func.func @noslots_i8_g8ls2()
+      -> (!pto.vmi.vreg<8xi8, #pto.vmi.layout<num_groups = 8, lane_stride = 2>>) {
+    %value = "pto.vmi.constant"() {value = dense<7> : tensor<8xi8>}
+        : () -> !pto.vmi.vreg<8xi8, #pto.vmi.layout<num_groups = 8, lane_stride = 2>>
+    return %value : !pto.vmi.vreg<8xi8, #pto.vmi.layout<num_groups = 8, lane_stride = 2>>
+  }
+
+  func.func @noslots_ui16_g4ls4()
+      -> (!pto.vmi.vreg<4xui16, #pto.vmi.layout<num_groups = 4, lane_stride = 4>>) {
+    %value = "pto.vmi.constant"() {value = dense<9> : tensor<4xui16>}
+        : () -> !pto.vmi.vreg<4xui16, #pto.vmi.layout<num_groups = 4, lane_stride = 4>>
+    return %value : !pto.vmi.vreg<4xui16, #pto.vmi.layout<num_groups = 4, lane_stride = 4>>
+  }
+
+  func.func @noslots_f16_g1()
+      -> (!pto.vmi.vreg<1xf16, #pto.vmi.layout<num_groups = 1>>) {
+    %value = "pto.vmi.constant"() {value = dense<1.0> : tensor<1xf16>}
+        : () -> !pto.vmi.vreg<1xf16, #pto.vmi.layout<num_groups = 1>>
+    return %value : !pto.vmi.vreg<1xf16, #pto.vmi.layout<num_groups = 1>>
+  }
+}
+
+// LOWER-LABEL: func.func @noslots_f32_g8
+// LOWER: %[[C0:.*]] = arith.constant 1.500000e+00 : f32
+// LOWER: %[[M0:.*]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// LOWER: %[[V0:.*]] = pto.vdup %[[C0]], %[[M0]] : f32, !pto.mask<b32> -> !pto.vreg<64xf32>
+// LOWER: return %[[V0]]
+// LOWER-LABEL: func.func @noslots_i8_g8ls2
+// LOWER: %[[C1:.*]] = arith.constant 7 : i8
+// LOWER: %[[M1:.*]] = pto.pset_b8 "PAT_ALL" : !pto.mask<b8>
+// LOWER: %[[V1:.*]] = pto.vdup %[[C1]], %[[M1]] : i8, !pto.mask<b8> -> !pto.vreg<256xi8>
+// LOWER: return %[[V1]]
+// LOWER-LABEL: func.func @noslots_ui16_g4ls4
+// LOWER: %[[C2:.*]] = arith.constant 9 : i16
+// LOWER: %[[M2:.*]] = pto.pset_b16 "PAT_ALL" : !pto.mask<b16>
+// LOWER: %[[V2:.*]] = pto.vdup %[[C2]], %[[M2]] : i16, !pto.mask<b16> -> !pto.vreg<128xui16>
+// LOWER: return %[[V2]]
+// LOWER-LABEL: func.func @noslots_f16_g1
+// LOWER: %[[C3:.*]] = arith.constant 1.000000e+00 : f16
+// LOWER: %[[M3:.*]] = pto.pset_b16 "PAT_ALL" : !pto.mask<b16>
+// LOWER: %[[V3:.*]] = pto.vdup %[[C3]], %[[M3]] : f16, !pto.mask<b16> -> !pto.vreg<128xf16>
+// LOWER: return %[[V3]]

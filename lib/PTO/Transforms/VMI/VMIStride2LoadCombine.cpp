@@ -162,13 +162,14 @@ GatherResults emitGatherLoads(OpBuilder& builder, VMIGatherOp gather, Value offs
     if (plan.shape == Stride2CombineShape::FullWidth) {
         return GatherResults{split.getLow(), split.getHigh()};
     }
-    SmallVector<int64_t> prefix;
-    for (int64_t lane = 0; lane < lanes; ++lane) {
-        prefix.push_back(lane);
-    }
-    auto indices = builder.getDenseI64ArrayAttr(prefix);
-    Value low = builder.create<VMIShuffleOp>(loc, type, split.getLow(), indices);
-    Value high = builder.create<VMIShuffleOp>(loc, type, split.getHigh(), indices);
+    // Select the logical prefix through the supported lane-selection operation.
+    // Its index/result lane count is independent of the full-row source count.
+    auto indexElement = builder.getIntegerType(getPTOStorageElemBitWidth(type.getElementType()));
+    auto indexType = VMIVRegType::get(builder.getContext(), lanes, indexElement, {});
+    Value zero = builder.create<arith::ConstantIntOp>(loc, 0, indexElement);
+    Value indices = builder.create<VMIIotaOp>(loc, indexType, zero, StringAttr());
+    Value low = builder.create<VMIVselrOp>(loc, type, split.getLow(), indices);
+    Value high = builder.create<VMIVselrOp>(loc, type, split.getHigh(), indices);
     return GatherResults{low, high};
 }
 

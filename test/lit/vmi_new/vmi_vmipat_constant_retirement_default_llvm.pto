@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: pto-test-opt %t/splat.pto -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
+// RUN: ptoas %t/splat.pto --pto-arch=a5 --pto-backend=vpto --emit-vpto-llvm-ir -o %t.ll
+// RUN: FileCheck %s --check-prefix=LLVM < %t.ll
+// RUN: not pto-test-opt %t/distinct.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=REJECT
+// LOWER-LABEL: func.func @constant_retirement_splat
+// LOWER: arith.constant 1.500000e+00 : f32
+// LOWER: pto.vdup
+// LOWER: pto.vst
+// LLVM-LABEL: define {{.*}}@constant_retirement_splat
+// LLVM: call {{.*}}@llvm.hivm
+// REJECT: error:
+// REJECT-SAME: {{unsupported|failed to|VMI-UNSUPPORTED}}
+
+//--- splat.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @constant_retirement_splat(%dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %v = "pto.vmi.constant"() {value = dense<1.5> : tensor<64xf32>}
+        : () -> !pto.vmi.vreg<64xf32>
+    pto.vmi.store %v, %dst[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+//--- distinct.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @constant_retirement_nonsplat(%dst: !pto.ptr<ui16, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %v = "pto.vmi.constant"() {value = dense<[0, 1, 2, 3, 32768, 65533, 65534, 65535]> : tensor<8xui16>}
+        : () -> !pto.vmi.vreg<8xui16>
+    pto.vmi.store %v, %dst[%c0] : !pto.vmi.vreg<8xui16>, !pto.ptr<ui16, ub>, index
+    return
+  }
+}
