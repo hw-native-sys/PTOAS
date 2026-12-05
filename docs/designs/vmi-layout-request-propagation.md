@@ -1669,7 +1669,7 @@ Failed: 0
 VMI simulator baseline:
 
 ```bash
-WORK_SPACE=/tmp/ptoas-vmi-baseline-latest/sim \
+WORK_SPACE=/tmp/ptoas-layout-baseline-latest/sim \
 CASE_PREFIX='vmi_new/' \
 JOBS=16 \
 test/vpto/scripts/run_host_vpto_validation_parallel.sh

@@ -1,0 +1,186 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --implicit-check-not=pto.vmi.
+
+// Every documented 8/16/32-bit integer pair must verify with a mask,
+// receive a layout, and lower without residual VMI operations. Narrowing includes the four
+// signed-byte NOSAT aliases as well as the native VCVTII pairs.
+module {
+  func.func @ui8_to_ui16(%src: !pto.vmi.vreg<128xui8>, %mask: !pto.vmi.mask<128xpred>)
+      -> !pto.vmi.vreg<128xui16> {
+    %result = pto.vmi.vcvt %src, %mask
+        : !pto.vmi.vreg<128xui8>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xui16>
+    return %result : !pto.vmi.vreg<128xui16>
+  }
+
+  func.func @si8_to_si16(%src: !pto.vmi.vreg<128xsi8>, %mask: !pto.vmi.mask<128xpred>)
+      -> !pto.vmi.vreg<128xsi16> {
+    %result = pto.vmi.vcvt %src, %mask
+        : !pto.vmi.vreg<128xsi8>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xsi16>
+    return %result : !pto.vmi.vreg<128xsi16>
+  }
+
+  func.func @ui8_to_ui32(%src: !pto.vmi.vreg<128xui8>, %mask: !pto.vmi.mask<128xpred>)
+      -> !pto.vmi.vreg<128xui32> {
+    %result = pto.vmi.vcvt %src, %mask
+        : !pto.vmi.vreg<128xui8>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xui32>
+    return %result : !pto.vmi.vreg<128xui32>
+  }
+
+  func.func @si8_to_si32(%src: !pto.vmi.vreg<128xsi8>, %mask: !pto.vmi.mask<128xpred>)
+      -> !pto.vmi.vreg<128xsi32> {
+    %result = pto.vmi.vcvt %src, %mask
+        : !pto.vmi.vreg<128xsi8>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xsi32>
+    return %result : !pto.vmi.vreg<128xsi32>
+  }
+
+  func.func @ui16_to_ui32(%src: !pto.vmi.vreg<128xui16>, %mask: !pto.vmi.mask<128xpred>)
+      -> !pto.vmi.vreg<128xui32> {
+    %result = pto.vmi.vcvt %src, %mask
+        : !pto.vmi.vreg<128xui16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xui32>
+    return %result : !pto.vmi.vreg<128xui32>
+  }
+
+  func.func @si16_to_ui32(%src: !pto.vmi.vreg<128xsi16>, %mask: !pto.vmi.mask<128xpred>)
+      -> !pto.vmi.vreg<128xui32> {
+    %result = pto.vmi.vcvt %src, %mask
+        : !pto.vmi.vreg<128xsi16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xui32>
+    return %result : !pto.vmi.vreg<128xui32>
+  }
+
+  func.func @si16_to_si32(%src: !pto.vmi.vreg<128xsi16>, %mask: !pto.vmi.mask<128xpred>)
+      -> !pto.vmi.vreg<128xsi32> {
+    %result = pto.vmi.vcvt %src, %mask
+        : !pto.vmi.vreg<128xsi16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xsi32>
+    return %result : !pto.vmi.vreg<128xsi32>
+  }
+
+  func.func @ui16_to_ui8(%src: !pto.vmi.vreg<128xui16>, %mask: !pto.vmi.mask<128xpred>)
+      -> !pto.vmi.vreg<128xui8> {
+    %result = pto.vmi.vcvt %src, %mask {saturate = "NOSAT"}
+        : !pto.vmi.vreg<128xui16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xui8>
+    return %result : !pto.vmi.vreg<128xui8>
+  }
+
+  func.func @si16_to_ui8(%src: !pto.vmi.vreg<128xsi16>, %mask: !pto.vmi.mask<128xpred>)
+      -> !pto.vmi.vreg<128xui8> {
+    %result = pto.vmi.vcvt %src, %mask {saturate = "NOSAT"}
+        : !pto.vmi.vreg<128xsi16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xui8>
+    return %result : !pto.vmi.vreg<128xui8>
+  }
+
+  func.func @ui32_to_ui16(%src: !pto.vmi.vreg<128xui32>, %mask: !pto.vmi.mask<128xpred>)
+      -> !pto.vmi.vreg<128xui16> {
+    %result = pto.vmi.vcvt %src, %mask {saturate = "NOSAT"}
+        : !pto.vmi.vreg<128xui32>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xui16>
+    return %result : !pto.vmi.vreg<128xui16>
+  }
+
+  func.func @ui32_to_si16(%src: !pto.vmi.vreg<128xui32>, %mask: !pto.vmi.mask<128xpred>)
+      -> !pto.vmi.vreg<128xsi16> {
+    %result = pto.vmi.vcvt %src, %mask {saturate = "NOSAT"}
+        : !pto.vmi.vreg<128xui32>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xsi16>
+    return %result : !pto.vmi.vreg<128xsi16>
+  }
+
+  func.func @si32_to_ui16(%src: !pto.vmi.vreg<128xsi32>, %mask: !pto.vmi.mask<128xpred>)
+      -> !pto.vmi.vreg<128xui16> {
+    %result = pto.vmi.vcvt %src, %mask {saturate = "NOSAT"}
+        : !pto.vmi.vreg<128xsi32>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xui16>
+    return %result : !pto.vmi.vreg<128xui16>
+  }
+
+  func.func @si32_to_si16(%src: !pto.vmi.vreg<128xsi32>, %mask: !pto.vmi.mask<128xpred>)
+      -> !pto.vmi.vreg<128xsi16> {
+    %result = pto.vmi.vcvt %src, %mask {saturate = "NOSAT"}
+        : !pto.vmi.vreg<128xsi32>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xsi16>
+    return %result : !pto.vmi.vreg<128xsi16>
+  }
+
+  func.func @ui32_to_ui8(%src: !pto.vmi.vreg<128xui32>, %mask: !pto.vmi.mask<128xpred>)
+      -> !pto.vmi.vreg<128xui8> {
+    %result = pto.vmi.vcvt %src, %mask {saturate = "NOSAT"}
+        : !pto.vmi.vreg<128xui32>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xui8>
+    return %result : !pto.vmi.vreg<128xui8>
+  }
+
+  func.func @si32_to_ui8(%src: !pto.vmi.vreg<128xsi32>, %mask: !pto.vmi.mask<128xpred>)
+      -> !pto.vmi.vreg<128xui8> {
+    %result = pto.vmi.vcvt %src, %mask {saturate = "NOSAT"}
+        : !pto.vmi.vreg<128xsi32>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xui8>
+    return %result : !pto.vmi.vreg<128xui8>
+  }
+
+  func.func @si16_to_si8(%src: !pto.vmi.vreg<128xsi16>, %mask: !pto.vmi.mask<128xpred>)
+      -> !pto.vmi.vreg<128xsi8> {
+    %result = pto.vmi.vcvt %src, %mask {saturate = "NOSAT"}
+        : !pto.vmi.vreg<128xsi16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xsi8>
+    return %result : !pto.vmi.vreg<128xsi8>
+  }
+
+  func.func @ui16_to_si8(%src: !pto.vmi.vreg<128xui16>, %mask: !pto.vmi.mask<128xpred>)
+      -> !pto.vmi.vreg<128xsi8> {
+    %result = pto.vmi.vcvt %src, %mask {saturate = "NOSAT"}
+        : !pto.vmi.vreg<128xui16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xsi8>
+    return %result : !pto.vmi.vreg<128xsi8>
+  }
+
+  func.func @si32_to_si8(%src: !pto.vmi.vreg<128xsi32>, %mask: !pto.vmi.mask<128xpred>)
+      -> !pto.vmi.vreg<128xsi8> {
+    %result = pto.vmi.vcvt %src, %mask {saturate = "NOSAT"}
+        : !pto.vmi.vreg<128xsi32>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xsi8>
+    return %result : !pto.vmi.vreg<128xsi8>
+  }
+
+  func.func @ui32_to_si8(%src: !pto.vmi.vreg<128xui32>, %mask: !pto.vmi.mask<128xpred>)
+      -> !pto.vmi.vreg<128xsi8> {
+    %result = pto.vmi.vcvt %src, %mask {saturate = "NOSAT"}
+        : !pto.vmi.vreg<128xui32>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xsi8>
+    return %result : !pto.vmi.vreg<128xsi8>
+  }
+}
+
+// CHECK-LABEL: func.func @ui8_to_ui16(
+// CHECK: pto.vcvt
+// CHECK-LABEL: func.func @si8_to_si16(
+// CHECK: pto.vcvt
+// CHECK-LABEL: func.func @ui8_to_ui32(
+// CHECK: pto.vcvt
+// CHECK-LABEL: func.func @si8_to_si32(
+// CHECK: pto.vcvt
+// CHECK-LABEL: func.func @ui16_to_ui32(
+// CHECK: pto.vcvt
+// CHECK-LABEL: func.func @si16_to_ui32(
+// CHECK: pto.vcvt
+// CHECK-LABEL: func.func @si16_to_si32(
+// CHECK: pto.vcvt
+// CHECK-LABEL: func.func @ui16_to_ui8(
+// CHECK: pto.vsel
+// CHECK-LABEL: func.func @si16_to_ui8(
+// CHECK: pto.vsel
+// CHECK-LABEL: func.func @ui32_to_ui16(
+// CHECK: pto.vsel
+// CHECK-LABEL: func.func @ui32_to_si16(
+// CHECK: pto.vsel
+// CHECK-LABEL: func.func @si32_to_ui16(
+// CHECK: pto.vsel
+// CHECK-LABEL: func.func @si32_to_si16(
+// CHECK: pto.vsel
+// CHECK-LABEL: func.func @ui32_to_ui8(
+// CHECK: pto.vsel
+// CHECK-LABEL: func.func @si32_to_ui8(
+// CHECK: pto.vsel
+// CHECK-LABEL: func.func @si16_to_si8(
+// CHECK: pto.vsel
+// CHECK-LABEL: func.func @ui16_to_si8(
+// CHECK: pto.vsel
+// CHECK-LABEL: func.func @si32_to_si8(
+// CHECK: pto.vsel
+// CHECK-LABEL: func.func @ui32_to_si8(
+// CHECK: pto.vsel

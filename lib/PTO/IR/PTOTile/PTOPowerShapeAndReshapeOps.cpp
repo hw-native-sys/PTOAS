@@ -239,7 +239,7 @@ static LogicalResult verifyMxScaleTReshape(TReshapeOp op, TileBufType srcTb,
 }
 
 // Tile-config constraints of the packed E8M0 scale storage view: vec storage
-// and byte-preserving views across the boxed/non-boxed boundary.
+// and byte-preserving views on either side of the boxed/non-boxed boundary.
 static LogicalResult verifyPackedE8M0ScaleViewA5(TReshapeOp op,
     TileBufType srcTb, TileBufType dstTb)
 {
@@ -357,12 +357,16 @@ mlir::LogicalResult mlir::pto::TReshapeOp::verify()
             "cannot reshape between boxed and non-boxed tile layouts");
     }
 
-    // The MX scale transpose view keeps its dedicated constraints; every other
-    // byte-preserving view only needs the generic checks above.
-    if (isMxScale && !isPackedE8M0ScaleView) {
+    // E8M0 scale codes are plain bytes in vec storage, so a vec view of them
+    // only aliases the bytes whether or not it crosses the boxed boundary.
+    // The mat transpose view keeps its dedicated constraints.
+    auto srcLoc = getPTOMemorySpaceEnum(srcTb);
+    const bool isVecMxScaleView =
+        isMxScale && srcLoc && *srcLoc == pto::AddressSpace::VEC;
+    if (isMxScale && !isPackedE8M0ScaleView && !isVecMxScaleView) {
         return verifyMxScaleTReshape(*this, srcTb, dstTb);
     }
-    if (isPackedE8M0ScaleView) {
+    if (isPackedE8M0ScaleView || isVecMxScaleView) {
         return verifyPackedE8M0ScaleViewTReshape(*this, srcTb, dstTb);
     }
     return success();

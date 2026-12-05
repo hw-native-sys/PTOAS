@@ -50,15 +50,18 @@ struct PTOAddressExpr {
 /// Prove that a pointer plus an element offset is aligned to the requested
 /// byte boundary. Pointer block arguments are assumed to satisfy their
 /// address-space ABI alignment; derived addptr/cast expressions are accepted
-/// only when their byte remainder can be proven.
+/// only when their byte remainder can be proven. Disable the ABI assumption
+/// when introducing a stricter alignment requirement on an existing access.
 bool isKnownAddressAligned(Value pointer, Value elementOffset,
-                           Type elementType, int64_t alignmentBytes);
+                           Type elementType, int64_t alignmentBytes,
+                           bool assumeAlignedBlockArguments = true);
 
 /// Return the proven byte remainder of a pointer plus an element offset for
 /// the requested byte boundary. Unknown remainders return std::nullopt.
 std::optional<int64_t>
 getKnownAddressRemainderBytes(Value pointer, Value elementOffset,
-                              Type elementType, int64_t alignmentBytes);
+                              Type elementType, int64_t alignmentBytes,
+                              bool assumeAlignedBlockArguments = true);
 
 /// Return the proven byte difference `to - from` for pointers with the same
 /// element type and root pointer. Unknown or non-affine differences return

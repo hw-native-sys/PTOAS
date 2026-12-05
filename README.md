@@ -183,11 +183,6 @@ from ptoas.mlir.dialects import pto as mlir_pto
 
 > 说明：
 > - `ptoas` wheel 会同时安装 PTODSL，并提供可直接调用的 `ptoas` CLI。
-> - VMI release 线仍然复用 `ptoas` CLI 名称；对应的 `ptoas --version` 会显示
->   `ptoas vmi A.B.C`。
-> - `ptoas` 与 `ptoas-vmi` 两个 release wheel **互斥**：它们都会安装同名的顶层
->   `ptoas` Python 包和 `ptoas` console script，**不要**在同一个 Python 环境里同时安装；
->   混装会互相覆盖文件，卸载其中一个也可能破坏另一个。
 > - `ptoas-bin-*.tar.gz` 这类 compiler-only 二进制 tarball 只提供 CLI/toolchain，
 >   **不是** PTODSL-capable Python distribution；仅解压 tarball 不能保证
 >   `import ptodsl` 可用。
@@ -216,12 +211,8 @@ from ptoas.mlir.dialects import pto as mlir_pto
 >   注意：上面 3.2 的 `pybind11<3` 约束针对的是**从源码构建** LLVM/MLIR 与 PTOAS
 >   的构建机（该场景解释器固定，家族必须能编译）；此处是**目标机在线重编**的运行
 >   期约束，两者场景不同，不要混淆。
-> - release tag 约定：`ptoas-vX.Y` 发布主工具链，`vmi-vA.B.C` 发布
->   `ptoas-vmi` distribution。创建 VMI release tag 前，应通过发布 PR 将
->   `packaging/ptoas-vmi/pyproject.toml.patch` 中的版本更新为相同的 `A.B.C`。
->   VMI 发布流程会从当前 Git revision 导出完整源码快照，只在 staging tree
->   中应用该 metadata patch，再直接从 staging tree 构建 wheel；不会修改工作区
->   根目录的 `pyproject.toml`，也不会在普通门禁或 release 中生成、发布 sdist。
+> - release tag 约定：`ptoas-vX.Y` 发布主工具链；兼容旧格式 `vX.Y`。
+>   wheel 直接从仓库源码构建，版本与顶层 `CMakeLists.txt` 一致。
 
 ---
 

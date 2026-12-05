@@ -790,8 +790,28 @@ static std::optional<WalkResult> verifySupportedVMIFloatConversionOp(Operation* 
     return std::nullopt;
 }
 
+static std::optional<WalkResult> verifySupportedVMIIntegerCvtOp(VMICvtOp vcvt)
+{
+    auto sourceType = cast<VMIVRegType>(vcvt.getSource().getType());
+    auto resultType = cast<VMIVRegType>(vcvt.getResult().getType());
+    bool integerTypes = isa<IntegerType>(sourceType.getElementType()) && isa<IntegerType>(resultType.getElementType());
+    if (integerTypes) {
+        unsigned sourceBits = pto::getPTOStorageElemBitWidth(sourceType.getElementType());
+        unsigned resultBits = pto::getPTOStorageElemBitWidth(resultType.getElementType());
+        if (sourceBits <= 32 && resultBits <= 32) {
+            return verifySupportedShapeOp(
+                vcvt, checkSupportedIntegerCvtShape,
+                "pto.vmi.vcvt integer conversion requires a supported assigned layout pair (");
+        }
+    }
+    return std::nullopt;
+}
+
 static std::optional<WalkResult> verifySupportedVMIIntegerConversionOp(Operation* op)
 {
+    if (auto vcvt = dyn_cast<VMICvtOp>(op)) {
+        return verifySupportedVMIIntegerCvtOp(vcvt);
+    }
     if (auto extsi = dyn_cast<VMIExtSIOp>(op)) {
         return verifySupportedShapeOp(
             extsi, checkSupportedExtSIShape,
@@ -1092,6 +1112,20 @@ std::optional<WalkResult> verifySupportedVMIFloatOp(Operation* op, bool enableVm
 
 std::optional<WalkResult> verifySupportedVMIBasicMiscOp(Operation* op)
 {
+    if (auto mask = dyn_cast<VMICreateGroupMaskOp>(op)) {
+        if (mask.getActiveElemsPerGroup().getDefiningOp<arith::ConstantOp>()) {
+            return WalkResult::advance();
+        }
+        auto type = cast<VMIMaskType>(mask.getResult().getType());
+        VMILayoutAttr layout;
+        std::string reason;
+        if (failed(checkDynamicGroupMaskLayout(mask, type, &layout, &reason))) {
+            mask.emitOpError() << kVMIDiagUnsupportedPrefix << "runtime count for " << type.getGranularity()
+                               << " predicate: " << reason << "; use a constant count instead";
+            return WalkResult::interrupt();
+        }
+        return WalkResult::advance();
+    }
     if (auto constant = dyn_cast<VMIConstantOp>(op)) {
         auto denseAttr = dyn_cast<DenseElementsAttr>(constant.getValue());
         if (!denseAttr || !denseAttr.isSplat()) {

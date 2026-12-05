@@ -18,6 +18,7 @@
 // (vmi.ensure_mask_layout), priced here through the mask port's own
 // buildOperand() query in the cost graph.
 #include "VMILayoutRelations.h"
+#include "PTO/IR/IntegerVcvtContract.h"
 #include "PTO/Transforms/VMIFastmathState.h"
 #include "PTO/Transforms/VMILayoutPropagation.h"
 #include "llvm/ADT/TypeSwitch.h"
@@ -51,6 +52,17 @@ bool VMILayoutRelations::isAdmissibleCastFact(const VMICastLayoutFact& fact) con
     auto resultType = dyn_cast<VMIVRegType>(op->getResult(0).getType());
     if (!sourceType || !resultType) {
         return true;
+    }
+    if (isa<VMICvtOp>(op)) {
+        bool directIntegerVcvt =
+            isDirectIntegerVcvtWidthChange(sourceType.getElementType(), resultType.getElementType());
+        if (directIntegerVcvt &&
+            !isIntegerVcvtGroupSlotLayoutSupported(
+                pto::getPTOStorageElemBitWidth(sourceType.getElementType()),
+                pto::getPTOStorageElemBitWidth(resultType.getElementType()), fact.sourceLayout,
+                fact.resultLayout)) {
+            return false;
+        }
     }
     // Sparse cast predicates require a wider physical granularity. Hardware
     // predicates stop at b32, including when the data relation itself is legal.

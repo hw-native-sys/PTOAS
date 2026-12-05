@@ -32,6 +32,16 @@ namespace mlir::pto {
 /// lanes are 0..G-1.
 bool isVMISingleCarrierGroupSlots(VMILayoutAttr layout, int64_t lanesPerPart);
 
+/// True when a group-slot layout pair can represent a direct integer VCVTII
+/// conversion without changing the authored lane order.  The physical
+/// conversion selects one even/odd or packed-four sub-lane, so slots=8 packets
+/// carry the widening stride on the narrow source and the narrowing stride on
+/// the narrow result.  The one-slot form is handled by the active-group mask.
+bool isIntegerVcvtGroupSlotLayoutSupported(unsigned sourceBits,
+                                           unsigned resultBits,
+                                           VMILayoutAttr sourceLayout,
+                                           VMILayoutAttr resultLayout);
+
 /// Same as isVMISingleCarrierGroupSlots with the lane stride spelled out: the
 /// packet places logical lane i at {part 0, chunk i / S, lane (i % S) * LS}.
 /// A lane stride other than 1 is only meaningful for sub-32-bit elements, whose

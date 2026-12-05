@@ -85,6 +85,53 @@ bool isVMISingleCarrierGroupSlots(VMILayoutAttr layout, int64_t lanesPerPart) {
   return isVMISingleCarrierGroupSlotsWithStride(layout, lanesPerPart, 1);
 }
 
+bool isIntegerVcvtGroupSlotLayoutSupported(
+    unsigned sourceBits, unsigned resultBits, VMILayoutAttr sourceLayout, VMILayoutAttr resultLayout)
+{
+    bool sourceGroupSlots = sourceLayout && sourceLayout.isGroupSlots();
+    bool resultGroupSlots = resultLayout && resultLayout.isGroupSlots();
+    if (!sourceGroupSlots && !resultGroupSlots) {
+        return true;
+    }
+    // Mixed dense/group-slot pairs use the dense carrier lowering and its own
+    // layout contract.
+    if (sourceGroupSlots != resultGroupSlots) {
+        return true;
+    }
+    bool sameGroupAndSlotCount = sourceLayout.getNumGroups() == resultLayout.getNumGroups() &&
+                                 sourceLayout.getSlots() == resultLayout.getSlots();
+    if (!sameGroupAndSlotCount) {
+        return false;
+    }
+    if (sourceBits == 0 || resultBits == 0) {
+        return false;
+    }
+    if (sourceBits == resultBits) {
+        return true;
+    }
+    if (sourceBits % resultBits != 0 && resultBits % sourceBits != 0) {
+        return false;
+    }
+    unsigned largerBits = sourceBits > resultBits ? sourceBits : resultBits;
+    unsigned smallerBits = sourceBits < resultBits ? sourceBits : resultBits;
+    unsigned factor = largerBits / smallerBits;
+    if (factor != 2 && factor != 4) {
+        return false;
+    }
+
+    int64_t slots = sourceLayout.getSlots();
+    if (slots == 1) {
+        return sourceLayout.getLaneStride() == 1 && resultLayout.getLaneStride() == 1;
+    }
+    if (slots != kValue8) {
+        return false;
+    }
+    if (sourceBits < resultBits) {
+        return sourceLayout.getLaneStride() == factor && resultLayout.getLaneStride() == 1;
+    }
+    return sourceLayout.getLaneStride() == 1 && resultLayout.getLaneStride() == factor;
+}
+
 bool needsVMIDenseLaneStrideGroupSlotBridge(VMILayoutAttr sourceLayout,
                                             VMILayoutAttr resultLayout,
                                             Type elementType,

@@ -71,6 +71,13 @@ module {
         -> (!pto.mask<b16>, !pto.mask<b16>)
     return %p0, %p1 : !pto.mask<b16>, !pto.mask<b16>
   }
+
+  func.func @dynamic_slot_packet(%active: index)
+      -> !pto.vmi.mask<192xb32, #pto.vmi.layout<num_groups = 192, slots = 96>> {
+    %mask = pto.vmi.create_mask %active
+        : index -> !pto.vmi.mask<192xb32, #pto.vmi.layout<num_groups = 192, slots = 96>>
+    return %mask : !pto.vmi.mask<192xb32, #pto.vmi.layout<num_groups = 192, slots = 96>>
+  }
 }
 
 // CHECK-LABEL: func.func @vmi_to_vpto_create_mask_dynamic_contiguous
@@ -165,3 +172,16 @@ module {
 // CHECK-NOT: pto.vmi.
 // CHECK-NOT: !pto.vmi.
 // CHECK-NOT: unrealized_conversion_cast
+
+// A count of 100 spans two 96-slot packets. Their physical masks must
+// activate 64, 32, 4, and 0 lanes, without consuming padding between packets.
+// CHECK-LABEL: func.func @dynamic_slot_packet(
+// CHECK: %[[TAIL_CAP:.*]] = arith.constant 32 : i32
+// CHECK: %[[M0:.*]], %[[REM0:.*]] = pto.plt_b32
+// CHECK: %[[USED:.*]] = arith.minui %[[REM0]], %[[TAIL_CAP]]
+// CHECK: %[[M1:.*]], %{{.*}} = pto.plt_b32 %[[USED]]
+// CHECK: %[[NEXT:.*]] = arith.subi %[[REM0]], %[[USED]]
+// CHECK: %[[M2:.*]], %[[REM2:.*]] = pto.plt_b32 %[[NEXT]]
+// CHECK: %[[USED2:.*]] = arith.minui %[[REM2]], %[[TAIL_CAP]]
+// CHECK: %[[M3:.*]], %{{.*}} = pto.plt_b32 %[[USED2]]
+// CHECK: return %[[M0]], %[[M1]], %[[M2]], %[[M3]]

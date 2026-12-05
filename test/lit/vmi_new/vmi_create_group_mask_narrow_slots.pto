@@ -1,0 +1,41 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+// RUN: split-file %s %t
+// RUN: not pto-test-opt %t/dynamic8.pto -vmi-to-vpto 2>&1 | FileCheck %s --check-prefix=DYN8
+// RUN: not pto-test-opt %t/dynamic16.pto -vmi-to-vpto 2>&1 | FileCheck %s --check-prefix=DYN16
+// RUN: pto-test-opt %t/constant.pto -vmi-to-vpto | FileCheck %s --check-prefix=CONST --implicit-check-not=pto.vmi.
+
+// DYN8: VMI-UNSUPPORTED{{:}} runtime count for b8 predicate: narrow dynamic group masks require a dense layout; use a constant count instead
+//--- dynamic8.pto
+func.func @slots(%n: index) -> !pto.vmi.mask<32xb8, #pto.vmi.layout<num_groups = 32, slots = 16>> {
+  %m = pto.vmi.create_group_mask %n {num_groups = 2, group_size = 16} : index -> !pto.vmi.mask<32xb8, #pto.vmi.layout<num_groups = 32, slots = 16>>
+  return %m : !pto.vmi.mask<32xb8, #pto.vmi.layout<num_groups = 32, slots = 16>>
+}
+
+// DYN16: VMI-UNSUPPORTED{{:}} runtime count for b16 predicate: narrow dynamic group masks require a dense layout; use a constant count instead
+//--- dynamic16.pto
+func.func @slots(%n: index) -> !pto.vmi.mask<32xb16, #pto.vmi.layout<num_groups = 32, slots = 16>> {
+  %m = pto.vmi.create_group_mask %n {num_groups = 2, group_size = 16} : index -> !pto.vmi.mask<32xb16, #pto.vmi.layout<num_groups = 32, slots = 16>>
+  return %m : !pto.vmi.mask<32xb16, #pto.vmi.layout<num_groups = 32, slots = 16>>
+}
+
+//--- constant.pto
+// CONST-LABEL: func.func @constant8
+// CONST-COUNT-2: pto.plt_b8
+func.func @constant8() -> !pto.vmi.mask<32xb8, #pto.vmi.layout<num_groups = 32, slots = 16>> {
+  %c = arith.constant 7 : index
+  %m = pto.vmi.create_group_mask %c {num_groups = 2, group_size = 16} : index -> !pto.vmi.mask<32xb8, #pto.vmi.layout<num_groups = 32, slots = 16>>
+  return %m : !pto.vmi.mask<32xb8, #pto.vmi.layout<num_groups = 32, slots = 16>>
+}
+// CONST-LABEL: func.func @constant16
+// CONST-COUNT-2: pto.plt_b16
+func.func @constant16() -> !pto.vmi.mask<32xb16, #pto.vmi.layout<num_groups = 32, slots = 16>> {
+  %c = arith.constant 7 : index
+  %m = pto.vmi.create_group_mask %c {num_groups = 2, group_size = 16} : index -> !pto.vmi.mask<32xb16, #pto.vmi.layout<num_groups = 32, slots = 16>>
+  return %m : !pto.vmi.mask<32xb16, #pto.vmi.layout<num_groups = 32, slots = 16>>
+}

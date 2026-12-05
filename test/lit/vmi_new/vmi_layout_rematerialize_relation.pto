@@ -151,11 +151,11 @@ module {
 
 // REMAT-LABEL: func.func @vmi_layout_rematerialize_trunci_source_ensure(
 // REMAT-SAME: %[[X32_D4:.*]]: !pto.vmi.vreg<256xi32, #pto.vmi.layout<deinterleaved = 4>>
-// REMAT: %[[Y16_D2:.*]] = pto.vmi.trunci %[[X32_D4]]
-// REMAT-SAME: !pto.vmi.vreg<256xi32, #pto.vmi.layout<deinterleaved = 4>> -> !pto.vmi.vreg<256xui16, #pto.vmi.layout<deinterleaved = 2>>
-// REMAT: pto.vmi.ensure_layout %[[Y16_D2]]
-// REMAT-SAME: !pto.vmi.vreg<256xui16, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<256xui16, #pto.vmi.layout<contiguous>>
-// REMAT-NOT: !pto.vmi.vreg<256xi32, #pto.vmi.layout<deinterleaved = 4>> -> !pto.vmi.vreg<256xi32, #pto.vmi.layout<deinterleaved = 2>>
+// REMAT: %[[X32_D2:.*]] = pto.vmi.ensure_layout %[[X32_D4]]
+// REMAT-SAME: !pto.vmi.vreg<256xi32, #pto.vmi.layout<deinterleaved = 4>> -> !pto.vmi.vreg<256xi32, #pto.vmi.layout<deinterleaved = 2>>
+// REMAT: %[[Y16_D2:.*]] = pto.vmi.vcvt %[[X32_D2]] {saturate = "SAT"}
+// REMAT-SAME: !pto.vmi.vreg<256xi32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<256xui16, #pto.vmi.layout<contiguous>>
+// REMAT: return %[[Y16_D2]]
 
 // LOWER-LABEL: func.func @vmi_layout_rematerialize_direct_ext(
 // LOWER: pto.vlds

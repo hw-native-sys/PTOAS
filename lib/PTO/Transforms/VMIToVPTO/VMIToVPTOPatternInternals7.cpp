@@ -650,46 +650,31 @@ static void populateVMIArithmeticPatterns(
 static void populateVMIReductionAndConversionPatterns(
     VMIToVPTOTypeConverter &typeConverter, RewritePatternSet &patterns,
     bool enableVmiFastmath) {
-  patterns.add<
-      OneToNVMIReduceAddIOpPattern, OneToNVMIReduceAddFOpPattern,
-      OneToNVMIGroupBroadcastOpPattern, OneToNVMIVdhistOpPattern,
-      OneToNVMIVchistOpPattern,
-      OneToNVMIReduceMinMaxOpPattern<VMIReduceMaxFOp, VcmaxOp, VmaxOp>,
-      OneToNVMIReduceMinMaxOpPattern<VMIReduceMinFOp, VcminOp, VminOp>,
-      OneToNVMIReduceMinMaxOpPattern<VMIReduceMaxIOp, VcmaxOp, VmaxOp>,
-      OneToNVMIReduceMinMaxOpPattern<VMIReduceMinIOp, VcminOp, VminOp>,
-      OneToNVMIExtFOpPattern,
-      OneToNVMIDeinterleaveExtfOpPattern,
-      OneToNVMIVUnzipOpPattern, OneToNVMIVZipOpPattern,
-      OneToNVMIExtIOpPattern<VMIExtSIOp>, OneToNVMIExtIOpPattern<VMIExtUIOp>,
-      OneToNVMITruncIOpPattern, OneToNVMIFPToSIOpPattern,
-      OneToNVMIFPToUIOpPattern,
-      OneToNVMISIToFPOpPattern, OneToNVMIBitcastOpPattern,
-      OneToNVMIInterleaveOpPattern<VMIVintlvOp, VintlvOp>,
-      OneToNVMIInterleaveOpPattern<VMIVdintlvOp, VdintlvOp>,
-      OneToNVMIChannelSplitOpPattern, OneToNVMIChannelMergeOpPattern,
-      OneToNVMIShuffleOpPattern>(typeConverter, patterns.getContext());
-  patterns.add<OneToNVMITruncFOpPattern>(typeConverter,
-                                         patterns.getContext(),
-                                         enableVmiFastmath);
-  patterns.add<OneToNVMIGroupBroadcastLoadOpPattern>(
-      typeConverter, patterns.getContext());
-  patterns.add<
-      OneToNVMIGroupReduceOpPattern<VMIGroupReduceAddFOp, VcgaddOp, VcaddOp,
-                                    VaddOp>,
-      OneToNVMIGroupReduceOpPattern<VMIGroupReduceAddIOp, VcgaddOp, VcaddOp,
-                                    VaddOp>,
-      OneToNVMIGroupReduceOpPattern<VMIGroupReduceMaxIOp, VcgmaxOp, VcmaxOp,
-                                    VmaxOp>,
-      OneToNVMIGroupReduceOpPattern<VMIGroupReduceMaxFOp, VcgmaxOp, VcmaxOp,
-                                    VmaxOp>,
-      OneToNVMIGroupReduceOpPattern<VMIGroupReduceMinIOp, VcgminOp, VcminOp,
-                                    VminOp>,
-      OneToNVMIGroupReduceOpPattern<VMIGroupReduceMinFOp, VcgminOp, VcminOp,
-                                    VminOp>>(typeConverter,
-                                             patterns.getContext());
-  patterns.add<OneToNVMIEnsureMaskGranularityOpPattern>(
-      typeConverter, patterns.getContext());
+    patterns.add<
+        OneToNVMIReduceAddIOpPattern, OneToNVMIReduceAddFOpPattern, OneToNVMIGroupBroadcastOpPattern,
+        OneToNVMIVdhistOpPattern, OneToNVMIVchistOpPattern,
+        OneToNVMIReduceMinMaxOpPattern<VMIReduceMaxFOp, VcmaxOp, VmaxOp>,
+        OneToNVMIReduceMinMaxOpPattern<VMIReduceMinFOp, VcminOp, VminOp>,
+        OneToNVMIReduceMinMaxOpPattern<VMIReduceMaxIOp, VcmaxOp, VmaxOp>,
+        OneToNVMIReduceMinMaxOpPattern<VMIReduceMinIOp, VcminOp, VminOp>, OneToNVMIExtFOpPattern,
+        OneToNVMIDeinterleaveExtfOpPattern, OneToNVMIVUnzipOpPattern, OneToNVMIVZipOpPattern,
+        OneToNVMIExtIOpPattern<VMIExtSIOp>, OneToNVMIExtIOpPattern<VMIExtUIOp>, OneToNVMIExtIOpPattern<VMICvtOp>,
+        OneToNVMITruncIOpPattern<VMITruncIOp>, OneToNVMITruncIOpPattern<VMICvtOp>, OneToNVMIFPToSIOpPattern,
+        OneToNVMIFPToUIOpPattern, OneToNVMISIToFPOpPattern, OneToNVMIBitcastOpPattern,
+        OneToNVMIInterleaveOpPattern<VMIVintlvOp, VintlvOp>, OneToNVMIInterleaveOpPattern<VMIVdintlvOp, VdintlvOp>,
+        OneToNVMIChannelSplitOpPattern, OneToNVMIChannelMergeOpPattern, OneToNVMIShuffleOpPattern>(
+        typeConverter, patterns.getContext());
+    patterns.add<OneToNVMITruncFOpPattern>(typeConverter, patterns.getContext(), enableVmiFastmath);
+    patterns.add<OneToNVMIGroupBroadcastLoadOpPattern>(typeConverter, patterns.getContext());
+    patterns.add<
+        OneToNVMIGroupReduceOpPattern<VMIGroupReduceAddFOp, VcgaddOp, VcaddOp, VaddOp>,
+        OneToNVMIGroupReduceOpPattern<VMIGroupReduceAddIOp, VcgaddOp, VcaddOp, VaddOp>,
+        OneToNVMIGroupReduceOpPattern<VMIGroupReduceMaxIOp, VcgmaxOp, VcmaxOp, VmaxOp>,
+        OneToNVMIGroupReduceOpPattern<VMIGroupReduceMaxFOp, VcgmaxOp, VcmaxOp, VmaxOp>,
+        OneToNVMIGroupReduceOpPattern<VMIGroupReduceMinIOp, VcgminOp, VcminOp, VminOp>,
+        OneToNVMIGroupReduceOpPattern<VMIGroupReduceMinFOp, VcgminOp, VcminOp, VminOp>>(
+        typeConverter, patterns.getContext());
+    patterns.add<OneToNVMIEnsureMaskGranularityOpPattern>(typeConverter, patterns.getContext());
 }
 
 void populateVMIConversionPatterns(VMIToVPTOTypeConverter &typeConverter,
@@ -840,6 +825,34 @@ LogicalResult checkSupportedTruncIShape(VMITruncIOp op,
     return failure();
   }
   return success();
+}
+
+LogicalResult checkSupportedIntegerCvtShape(VMICvtOp op, std::string* reason = nullptr)
+{
+    auto sourceType = cast<VMIVRegType>(op.getSource().getType());
+    auto resultType = cast<VMIVRegType>(op.getResult().getType());
+    VMILayoutAttr sourceLayout = sourceType.getLayoutAttr();
+    VMILayoutAttr resultLayout = resultType.getLayoutAttr();
+    if (!sourceLayout || !resultLayout) {
+        if (reason) {
+            *reason = "requires assigned source/result layouts";
+        }
+        return failure();
+    }
+    if (!isIntegerVcvtGroupSlotLayoutSupported(
+        pto::getPTOStorageElemBitWidth(sourceType.getElementType()),
+        pto::getPTOStorageElemBitWidth(resultType.getElementType()), sourceLayout, resultLayout)) {
+        if (reason) {
+            *reason = "group-slot integer vcvt requires slots=1 with unit stride, or "
+                      "slots=8 with the native conversion part stride on the narrow side";
+        }
+        return failure();
+    }
+    if (failed(VMILayoutSupport().getCastLayoutFactForLayouts(
+        sourceType, resultType, sourceLayout, resultLayout, reason))) {
+        return failure();
+    }
+    return success();
 }
 
 static LogicalResult checkSameWidthConversionArity(
@@ -1774,16 +1787,6 @@ static LogicalResult checkGroupBroadcastResultShape(
   };
   bool laneStridedDense =
       resultLayout.isDense() && resultLayout.getLaneStride() > 1;
-  if (!laneStridedDense && !compact) {
-    std::string fullChunkReason;
-    if (failed(checkFullDataPhysicalChunks(resultType, &fullChunkReason))) {
-      return fail(Twine("requires full result physical chunks; ") +
-                  fullChunkReason);
-    }
-  }
-  if (resultFactor == 1) {
-    return success();
-  }
   FailureOr<int64_t> resultBlockElems =
       getVMILayoutBlockElems(resultType);
   bool blockFragmentSmallGroup =
@@ -1794,7 +1797,27 @@ static LogicalResult checkGroupBroadcastResultShape(
       groupSize < lanesPerPart && groupSize >= resultFactor &&
       groupSize % resultFactor == 0 &&
       lanesPerPart % (groupSize / resultFactor) == 0;
-  if (blockFragmentSmallGroup || deinterleavedSmallGroup) {
+  // These predicates decide whether a chunk-local selector ramp exists; the
+  // lowering builds that ramp in chooseGroupBroadcastSelectorPlan()
+  // (VMIToVPTOPatternInternals1.cpp), which needs the layout fact and a
+  // rewriter, so the acceptance predicate is kept here in sync with it.
+  // A small-group split result can leave padding lanes in a physical chunk.
+  // Those lanes are not logical lanes: the per-chunk check skips them and
+  // proves every non-padding lane selects the group the chunk's ramp picks
+  // before it emits any vselr, so such a shape needs no padding-free chunk.
+  bool hasChunkLocalSelectorPlan =
+      blockFragmentSmallGroup || deinterleavedSmallGroup;
+  if (!laneStridedDense && !compact && !hasChunkLocalSelectorPlan) {
+    std::string fullChunkReason;
+    if (failed(checkFullDataPhysicalChunks(resultType, &fullChunkReason))) {
+      return fail(Twine("requires full result physical chunks; ") +
+                  fullChunkReason);
+    }
+  }
+  if (resultFactor == 1) {
+    return success();
+  }
+  if (hasChunkLocalSelectorPlan) {
     return success();
   }
   int64_t logicalSpanPerResultChunk = lanesPerPart * resultFactor;

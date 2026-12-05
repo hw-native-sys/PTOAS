@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt --split-input-file --verify-diagnostics %s
+
+// A vec E8M0 scale view that stays on one side of the boxed/non-boxed boundary
+// follows the packed scale view rules: the generic byte checks still hold, the
+// result must be a legal vec tile, and the view remains A5-only.
+
+// A2/A3 target keeps the packed E8M0 scale view disabled.
+module attributes {pto.target_arch = "a3"} {
+  func.func @a3_flat_view(%src: !pto.tile_buf<vec, 128x32x!pto.f8E8M0, blayout=row_major, slayout=none_box>) {
+    // expected-error@+1 {{expects packed E8M0 scale treshape to target A5}}
+    %view = pto.treshape %src : !pto.tile_buf<vec, 128x32x!pto.f8E8M0, blayout=row_major, slayout=none_box> -> !pto.tile_buf<vec, 1x4096x!pto.f8E8M0, blayout=row_major, slayout=none_box>
+    return
+  }
+}
+
+// -----
+
+// Byte size must still match.
+module attributes {pto.target_arch = "a5"} {
+  func.func @unequal_bytes(%src: !pto.tile_buf<vec, 128x32x!pto.f8E8M0, blayout=row_major, slayout=none_box>) {
+    // expected-error@+1 {{expects src and dst to have the same total byte size}}
+    %view = pto.treshape %src : !pto.tile_buf<vec, 128x32x!pto.f8E8M0, blayout=row_major, slayout=none_box> -> !pto.tile_buf<vec, 1x2048x!pto.f8E8M0, blayout=row_major, slayout=none_box>
+    return
+  }
+}
+
+// -----
+
+// The flat view must resolve to positive static valid extents.
+module attributes {pto.target_arch = "a5"} {
+  func.func @dynamic_result_valid(%src: !pto.tile_buf<vec, 128x32x!pto.f8E8M0, blayout=row_major, slayout=none_box>) {
+    // expected-error@+1 {{expects packed E8M0 scale treshape result valid extents to be positive and static}}
+    %view = pto.treshape %src : !pto.tile_buf<vec, 128x32x!pto.f8E8M0, blayout=row_major, slayout=none_box> -> !pto.tile_buf<vec, 1x4096x!pto.f8E8M0, valid=?x4096, blayout=row_major, slayout=none_box>
+    return
+  }
+}
+
+// -----
+
+// The result still has to be a legal vec tile: a none_box row covers whole
+// 32-byte blocks, so a 2-byte row cannot be produced by a view either.
+module attributes {pto.target_arch = "a5"} {
+  func.func @narrow_none_box_result(%src: !pto.tile_buf<vec, 1x256x!pto.f8E8M0, blayout=row_major, slayout=none_box>) {
+    // expected-error@+1 {{expects dst row-major none_box tile row byte size (cols * sizeof(dtype)) to be 32-byte aligned, but got 2 bytes}}
+    %view = pto.treshape %src : !pto.tile_buf<vec, 1x256x!pto.f8E8M0, blayout=row_major, slayout=none_box> -> !pto.tile_buf<vec, 128x2x!pto.f8E8M0, blayout=row_major, slayout=none_box>
+    return
+  }
+}
+
+// -----
+
+// mat storage keeps the dedicated transpose view only: [128, 2] -> [1, 256]
+// on mat is not a byte-preserving flatten.
+module attributes {pto.target_arch = "a5"} {
+  func.func @mat_flatten(%src: !pto.tile_buf<mat, 128x2x!pto.f8E8M0, slayout=row_major, fractal=32>) {
+    // expected-error@+1 {{expects E8M0 scale treshape to transpose RR and CC layouts}}
+    %view = pto.treshape %src : !pto.tile_buf<mat, 128x2x!pto.f8E8M0, slayout=row_major, fractal=32> -> !pto.tile_buf<mat, 1x256x!pto.f8E8M0, slayout=row_major, fractal=32>
+    return
+  }
+}

@@ -173,8 +173,8 @@ struct GeneratedMaskStagingPattern {
 };
 
 static constexpr GeneratedMaskStagingPattern kGeneratedMaskStagingPatterns[] = {
-    {GeneratedMaskKind::GroupDynamic, d(2), c()},
-    {GeneratedMaskKind::GroupDynamic, d(4), c()},
+    {GeneratedMaskKind::GroupDynamic, d(2), d(2)},
+    {GeneratedMaskKind::GroupDynamic, d(4), d(4)},
     {GeneratedMaskKind::GroupDynamic, bd(4), bd(4)},
     {GeneratedMaskKind::GroupConstant, bd(4), bd(4)},
 };

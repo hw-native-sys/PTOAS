@@ -10,13 +10,9 @@
 
 // RUN: not pto-test-opt %s -split-input-file -vmi-to-vpto 2>&1 | FileCheck %s
 
-// Every masked VMI cast forwards its predicate to the conversion instruction it
-// emits (issue #1671).  A handful of sub-paths do not emit any conversion
-// instruction at all -- they forward or unpack the carrier and let the consumer
-// narrow it -- so there is nowhere to attach the predicate.  Those paths keep a
-// precise diagnostic instead of silently dropping the mask.  The unified
-// pto.vmi.vcvt has a similar hard stop: it must be expanded into the legacy
-// casts before its predicate can be lowered.
+// Cast paths without a predicate-preserving conversion or selection keep a
+// precise diagnostic instead of silently dropping the mask. Floating-point
+// pto.vmi.vcvt must be expanded into the legacy casts before this pass.
 
 // Dense group-slot extension widens with vsunpack/vzunpack only.
 module {
@@ -36,37 +32,6 @@ module {
 
 // -----
 
-// The saturate = "NOSAT" 16-bit to 8-bit group-slot path forwards the bytes
-// with a bitcast.
-module {
-  func.func @masked_trunci_group_slot_nosat(
-      %src: !pto.vmi.vreg<8xui16, #pto.vmi.layout<num_groups = 8, slots = 1>>,
-      %mask: !pto.vmi.mask<8xb16, #pto.vmi.layout<num_groups = 8, slots = 1>>)
-      -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 1>> {
-    %0 = pto.vmi.trunci %src, %mask {saturate = "NOSAT"} : !pto.vmi.vreg<8xui16, #pto.vmi.layout<num_groups = 8, slots = 1>>, !pto.vmi.mask<8xb16, #pto.vmi.layout<num_groups = 8, slots = 1>> -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 1>>
-    return %0 : !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 1>>
-  }
-}
-
-// CHECK: error: VMI-UNSUPPORTED
-// CHECK-SAME: masked pto.vmi.trunci cannot carry its predicate on the saturate = "NOSAT" 16-bit to 8-bit group-slot path: the bytes are forwarded with a bitcast and no conversion instruction (issue #1671)
-
-// -----
-
-// The saturate = "NOSAT" dense lane-stride path forwards the wide carrier and
-// lets the consumer read the low bytes.
-module {
-  func.func @masked_trunci_dense_nosat(
-      %src: !pto.vmi.vreg<128xsi32, #pto.vmi.layout<contiguous>>,
-      %mask: !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>)
-      -> !pto.vmi.vreg<128xsi16, #pto.vmi.layout<contiguous, lane_stride = 2>> {
-    %0 = pto.vmi.trunci %src, %mask {saturate = "NOSAT"} : !pto.vmi.vreg<128xsi32, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xsi16, #pto.vmi.layout<contiguous, lane_stride = 2>>
-    return %0 : !pto.vmi.vreg<128xsi16, #pto.vmi.layout<contiguous, lane_stride = 2>>
-  }
-}
-
-// CHECK: error: VMI-UNSUPPORTED
-// CHECK-SAME: masked pto.vmi.trunci cannot carry its predicate on the saturate = "NOSAT" dense lane-stride path: the carrier is forwarded with a bitcast and no conversion instruction (issue #1671)
 // -----
 
 // The unified conversion must be expanded into a legacy cast before this pass
@@ -82,4 +47,3 @@ module {
 }
 
 // CHECK: error: masked pto.vmi.vcvt must be expanded by -vmi-lower-unified-to-legacy before VMI-to-VPTO conversion (issue #1671)
-

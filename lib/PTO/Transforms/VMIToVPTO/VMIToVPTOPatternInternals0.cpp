@@ -1622,7 +1622,7 @@ private:
   }
   LogicalResult lowerDynamicCreateMask(
       VMICreateMaskOp op, OpAdaptor adaptor, VMIMaskType resultVMIType,
-      VMILayoutAttr layout,
+      VMILayoutAttr layout, int64_t lanesPerPart,
       OneToNPatternRewriter &rewriter) const {
     FailureOr<Value> active = getSingleValue(
         op, adaptor.getActiveLanes(),
@@ -1635,7 +1635,7 @@ private:
       return failure();
     }
     SmallVector<Value> results;
-    if (failed(lowerDynamicMask(op, *active, resultVMIType, layout,
+    if (failed(lowerDynamicMask(op, *active, resultVMIType, layout, lanesPerPart,
                                 *maybeResultTypes, rewriter, results))) {
       return failure();
     }
@@ -1661,7 +1661,7 @@ private:
   }
   LogicalResult lowerDynamicMask(
       VMICreateMaskOp op, Value active, VMIMaskType resultVMIType,
-      VMILayoutAttr layout, TypeRange resultTypes,
+      VMILayoutAttr layout, int64_t lanesPerPart, TypeRange resultTypes,
       OneToNPatternRewriter &rewriter,
       SmallVectorImpl<Value> &results) const {
     int64_t factor = layout.isDenseSplit() ? layout.getFactor() : 1;
@@ -1678,6 +1678,7 @@ private:
     int64_t chunksPerPart = resultTypes.size() / factor;
     Value activeI32 = clampDynamicActiveLanes(
         op.getLoc(), active, resultVMIType.getElementCount(), rewriter);
+    bool hasSlotPackets = layout.isGroupSlots() && layout.getSlots() > 0;
     results.reserve(resultTypes.size());
     for (int64_t part = 0; part < factor; ++part) {
       FailureOr<Value> partitioned = createLayoutPartitionActiveLanes(
@@ -1689,8 +1690,17 @@ private:
       Value remaining = *partitioned;
       for (int64_t chunk = 0; chunk < chunksPerPart; ++chunk) {
         Type resultType = resultTypes[part * chunksPerPart + chunk];
+        int64_t capacity = lanesPerPart;
+        if (hasSlotPackets) {
+          auto first = mapPhysicalLaneToLogical(resultVMIType, part, chunk, 0);
+          if (failed(first)) {
+            return rewriter.notifyMatchFailure(op, "failed to map first lane of group-slot mask chunk");
+          }
+          int64_t packetRemaining = layout.getSlots() - *first % layout.getSlots();
+          capacity = std::min(lanesPerPart, packetRemaining);
+        }
         FailureOr<std::pair<Value, Value>> maskAndRemaining =
-            buildDynamicMaskChunk(op, resultType, remaining, rewriter);
+            buildDynamicMaskChunk(op, resultType, remaining, capacity, lanesPerPart, rewriter);
         if (failed(maskAndRemaining)) {
           return failure();
         }
@@ -1730,17 +1740,25 @@ private:
     return std::make_pair(anyLane, activeInChunk);
   }
   FailureOr<std::pair<Value, Value>> buildDynamicMaskChunk(
-      VMICreateMaskOp op, Type resultType, Value remaining,
-      OneToNPatternRewriter &rewriter) const {
+      VMICreateMaskOp op, Type resultType, Value remaining, int64_t capacity,
+      int64_t lanesPerPart, OneToNPatternRewriter &rewriter) const {
     auto maskType = dyn_cast<MaskType>(resultType);
     if (!maskType) {
       return rewriter.notifyMatchFailure(op, "create_mask result must be mask");
     }
-    FailureOr<std::pair<Value, Value>> maskAndRemaining =
-        createRuntimePrefixMask(op.getLoc(), maskType, remaining, rewriter);
+    // PLT consumes a full register. A padded packet tail consumes only its valid prefix.
+    Location loc = op.getLoc();
+    Value active = remaining;
+    if (capacity < lanesPerPart) {
+      active = rewriter.create<arith::MinUIOp>(loc, remaining, createI32Constant(loc, capacity, rewriter));
+    }
+    auto maskAndRemaining = createRuntimePrefixMask(loc, maskType, active, rewriter);
     if (failed(maskAndRemaining)) {
       return rewriter.notifyMatchFailure(
           op, "unsupported mask type for dynamic create_mask");
+    }
+    if (capacity < lanesPerPart) {
+      maskAndRemaining->second = rewriter.create<arith::SubIOp>(loc, remaining, active);
     }
     return *maskAndRemaining;
   }
@@ -1838,7 +1856,7 @@ public:
     }
     if (!activeConstant) {
       return lowerDynamicCreateMask(op, adaptor, resultVMIType, layout,
-                                    rewriter);
+                                    *lanesPerPart, rewriter);
     }
     auto activeAttr = dyn_cast<IntegerAttr>(activeConstant.getValue());
     if (!activeAttr) {
@@ -1895,42 +1913,21 @@ private:
     return results;
   }
   LogicalResult lowerDynamicMask(
-      VMICreateGroupMaskOp op, OpAdaptor adaptor,
-      OneToNPatternRewriter &rewriter, VMIMaskType resultVMIType,
-      VMILayoutAttr resultLayout, ArrayRef<Type> resultTypes) const {
-    FailureOr<Value> active = getSingleValue(
-        op, adaptor.getActiveElemsPerGroup(),
-        "create_group_mask active_elems_per_group must convert to one value",
-        rewriter);
-    if (failed(active)) {
-      return failure();
-    }
-    if (resultLayout && resultLayout.isDeinterleaved()) {
-      VMILayoutAttr contiguousLayout =
-          VMILayoutAttr::getContiguous(op.getContext());
-      auto contiguousType = VMIMaskType::get(
-          op.getContext(), resultVMIType.getElementCount(),
-          resultVMIType.getGranularity(), contiguousLayout);
-      FailureOr<SmallVector<Value>> contiguousParts =
-          materializeDynamicGroupMaskForType(op, *active, contiguousType,
-                                             resultTypes, rewriter);
-      if (failed(contiguousParts)) {
-        return failure();
+      VMICreateGroupMaskOp op, OpAdaptor adaptor, OneToNPatternRewriter& rewriter, VMIMaskType resultVMIType,
+      ArrayRef<Type> resultTypes) const
+  {
+      FailureOr<Value> active = getSingleValue(
+          op, adaptor.getActiveElemsPerGroup(), "create_group_mask active_elems_per_group must convert to one value",
+          rewriter);
+      if (failed(active)) {
+          return failure();
       }
-      return replaceMaterializedResults(
-          rewriter, op,
-          materializeMaskLayoutConversion(op, *contiguousParts, resultTypes,
-                                          contiguousLayout, resultLayout,
-                                          rewriter),
-          *this->getTypeConverter());
-    }
-    FailureOr<SmallVector<Value>> results = materializeDynamicGroupMaskForType(
-        op, *active, resultVMIType, resultTypes, rewriter);
-    if (failed(results)) {
-      return failure();
-    }
-    return replaceMaterializedResults(rewriter, op, std::move(results),
-                                      *this->getTypeConverter());
+      FailureOr<SmallVector<Value>> results =
+          materializeDynamicGroupMaskForType(op, *active, resultVMIType, resultTypes, rewriter);
+      if (failed(results)) {
+          return failure();
+      }
+      return replaceMaterializedResults(rewriter, op, std::move(results), *this->getTypeConverter());
   }
   LogicalResult lowerConstantMask(
       VMICreateGroupMaskOp op, OneToNPatternRewriter &rewriter,
@@ -1953,24 +1950,21 @@ private:
     return success();
   }
 public:
-  LogicalResult
-  matchAndRewrite(VMICreateGroupMaskOp op, OpAdaptor adaptor,
-                  OneToNPatternRewriter &rewriter) const override {
-    FailureOr<SmallVector<Type>> maybe_resultTypes =
-        getConvertedResultTypesOrFailure(op, *this->getTypeConverter());
-    bool failedResultTypeConversion = failed(maybe_resultTypes);
-    if (failedResultTypeConversion) {
-      return failure();
+    LogicalResult matchAndRewrite(
+        VMICreateGroupMaskOp op, OpAdaptor adaptor, OneToNPatternRewriter& rewriter) const override
+    {
+        FailureOr<SmallVector<Type>> maybe_resultTypes =
+            getConvertedResultTypesOrFailure(op, *this->getTypeConverter());
+        bool failedResultTypeConversion = failed(maybe_resultTypes);
+        if (failedResultTypeConversion) {
+            return failure();
+        }
+        SmallVector<Type> resultTypes = std::move(*maybe_resultTypes);
+        auto resultVMIType = cast<VMIMaskType>(op.getResult().getType());
+        auto activeConstant = op.getActiveElemsPerGroup().getDefiningOp<arith::ConstantOp>();
+        if (!activeConstant) {
+            return lowerDynamicMask(op, adaptor, rewriter, resultVMIType, resultTypes);
+        }
+        return lowerConstantMask(op, rewriter, resultTypes);
     }
-    SmallVector<Type> resultTypes = std::move(*maybe_resultTypes);
-    auto resultVMIType = cast<VMIMaskType>(op.getResult().getType());
-    VMILayoutAttr resultLayout = resultVMIType.getLayoutAttr();
-    auto activeConstant =
-        op.getActiveElemsPerGroup().getDefiningOp<arith::ConstantOp>();
-    if (!activeConstant) {
-      return lowerDynamicMask(op, adaptor, rewriter, resultVMIType,
-                              resultLayout, resultTypes);
-    }
-    return lowerConstantMask(op, rewriter, resultTypes);
-  }
 };

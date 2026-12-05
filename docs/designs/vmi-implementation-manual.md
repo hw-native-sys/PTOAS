@@ -3278,9 +3278,17 @@ pto.vmi.group_broadcast:
     source must carry #pto.vmi.layout<num_groups = G, slots = K> with one
     logical lane per group
     result may be contiguous with full physical chunks
-    result may also be deinterleaved when S is large enough that every physical
-    result chunk stays inside one logical group, for example N=512, G=2, S=256,
-    L=64, deinterleaved=4.  If the source is
+    result may also be deinterleaved or block_deinterleaved with full physical
+    chunks when every physical result chunk stays inside one logical group, for
+    example N=512, G=2, S=256, L=64, deinterleaved=4
+    a small-group split result (S < L) is accepted as well.  A split with
+    factor f keeps N / f logical lanes in each L-lane physical chunk, so when
+    N / f is smaller than L the rest of that chunk is padding, for example
+    N=128, G=4, S=32, L=64, deinterleaved=4 (f=4) holds 32 logical lanes and
+    32 padding lanes per chunk.  Padding lanes are not logical lanes: the
+    per-chunk lowering skips them and verifies every mapped non-padding lane
+    against the chunk's group selector ramp, so partial/tail physical chunks
+    are accepted for these layouts.  If the source is
     #pto.vmi.layout<num_groups = G, slots = 1>, the source physical part is
     selected by group id rather than by source chunk id.
     derived group size S must divide or be a multiple of L for canonical
@@ -3289,13 +3297,17 @@ pto.vmi.group_broadcast:
     slots. Lower by
     creating an index vector [0...0, 1...1, ...] and applying pto.vselr to the
     corresponding source chunk.
+    if result is deinterleaved or block_deinterleaved, lower each physical
+    result chunk with pto.vselr over a group selector ramp.
     if S >= L and each result physical chunk belongs to one group, lower by
     duplicating the first lane of that group's source chunk with pto.vdup LOWEST.
   unsupported cases:
-    partial/tail physical chunks
+    a contiguous result with partial/tail physical chunks: a dense result maps
+    one logical lane per physical lane, so its padding lanes have no selector
+    plan
     derived group size S that neither divides nor is a multiple of L
     deinterleaved small-group broadcast where one physical result chunk needs
-    values from multiple source chunks
+    values from multiple source chunks; the per-chunk mapping check rejects it
 
 pto.vmi.reduce_maxf / reduce_minf / reduce_maxi / reduce_mini:
   semantic:

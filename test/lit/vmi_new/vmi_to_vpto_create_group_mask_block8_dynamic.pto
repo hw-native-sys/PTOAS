@@ -7,6 +7,7 @@
 // See LICENSE in the root of the software repository for the full text of the License.
 
 // RUN: pto-test-opt %s -vmi-to-vpto | FileCheck %s
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto | FileCheck %s
 
 module {
   func.func @vmi_to_vpto_create_group_mask_block8_dynamic(%active: index)
@@ -16,6 +17,37 @@ module {
         : index -> !pto.vmi.mask<128xb32, #pto.vmi.layout<block_deinterleaved = 2>>
     return %mask
         : !pto.vmi.mask<128xb32, #pto.vmi.layout<block_deinterleaved = 2>>
+  }
+  func.func @slots(%n: index) -> !pto.vmi.mask<16xb32, #pto.vmi.layout<num_groups = 16, slots = 8>> {
+    %m = pto.vmi.create_group_mask %n {num_groups = 1, group_size = 16}
+        : index -> !pto.vmi.mask<16xb32, #pto.vmi.layout<num_groups = 16, slots = 8>>
+    return %m : !pto.vmi.mask<16xb32, #pto.vmi.layout<num_groups = 16, slots = 8>>
+  }
+  func.func @wide_slots(%n: index) -> !pto.vmi.mask<256xb32, #pto.vmi.layout<num_groups = 256, slots = 128>> {
+    %m = pto.vmi.create_group_mask %n {num_groups = 1, group_size = 256}
+        : index -> !pto.vmi.mask<256xb32, #pto.vmi.layout<num_groups = 256, slots = 128>>
+    return %m : !pto.vmi.mask<256xb32, #pto.vmi.layout<num_groups = 256, slots = 128>>
+  }
+  func.func @partial_packet() -> !pto.vmi.mask<192xb32, #pto.vmi.layout<num_groups = 192, slots = 96>> {
+    %n = arith.constant 100 : index
+    %m = pto.vmi.create_group_mask %n {num_groups = 1, group_size = 192}
+        : index -> !pto.vmi.mask<192xb32, #pto.vmi.layout<num_groups = 192, slots = 96>>
+    return %m : !pto.vmi.mask<192xb32, #pto.vmi.layout<num_groups = 192, slots = 96>>
+  }
+  func.func @even_odd(%n: index) -> !pto.vmi.mask<128xb16, #pto.vmi.layout<deinterleaved = 2>> {
+    %m = pto.vmi.create_group_mask %n {num_groups = 8, group_size = 16}
+        : index -> !pto.vmi.mask<128xb16, #pto.vmi.layout<deinterleaved = 2>>
+    return %m : !pto.vmi.mask<128xb16, #pto.vmi.layout<deinterleaved = 2>>
+  }
+  func.func @uneven_parts(%n: index) -> !pto.vmi.mask<513xb8, #pto.vmi.layout<deinterleaved = 2>> {
+    %m = pto.vmi.create_group_mask %n {num_groups = 513, group_size = 1}
+        : index -> !pto.vmi.mask<513xb8, #pto.vmi.layout<deinterleaved = 2>>
+    return %m : !pto.vmi.mask<513xb8, #pto.vmi.layout<deinterleaved = 2>>
+  }
+  func.func @uneven_four_parts(%n: index) -> !pto.vmi.mask<1025xb8, #pto.vmi.layout<deinterleaved = 4>> {
+    %m = pto.vmi.create_group_mask %n {num_groups = 1025, group_size = 1}
+        : index -> !pto.vmi.mask<1025xb8, #pto.vmi.layout<deinterleaved = 4>>
+    return %m : !pto.vmi.mask<1025xb8, #pto.vmi.layout<deinterleaved = 4>>
   }
 }
 
@@ -42,3 +74,60 @@ module {
 // CHECK-NOT: pto.vmi.
 // CHECK-NOT: !pto.vmi.
 // CHECK-NOT: unrealized_conversion_cast
+
+// CHECK-LABEL: func.func @slots(
+// CHECK-DAG: %[[ZERO:.*]] = arith.constant 0 : i32
+// CHECK-DAG: %[[EIGHT:.*]] = arith.constant 8 : i32
+// CHECK: pto.vci %[[ZERO]]
+// CHECK: %[[CMP0:.*]] = pto.vcmps
+// CHECK: %[[VALID0:.*]] = pto.pset_b32 "PAT_VL8"
+// CHECK: %[[MASK0:.*]] = pto.pand %[[CMP0]], %[[VALID0]],
+// CHECK: pto.vci %[[EIGHT]]
+// CHECK: %[[CMP1:.*]] = pto.vcmps
+// CHECK: %[[VALID1:.*]] = pto.pset_b32 "PAT_VL8"
+// CHECK: %[[MASK1:.*]] = pto.pand %[[CMP1]], %[[VALID1]],
+// CHECK: return %[[MASK0]], %[[MASK1]]
+
+// CHECK-LABEL: func.func @wide_slots(
+// CHECK-SAME: -> (!pto.mask<b32>, !pto.mask<b32>, !pto.mask<b32>, !pto.mask<b32>)
+// CHECK-DAG: %[[W0:.*]] = arith.constant 0 : i32
+// CHECK-DAG: %[[W64:.*]] = arith.constant 64 : i32
+// CHECK-DAG: %[[W128:.*]] = arith.constant 128 : i32
+// CHECK-DAG: %[[W192:.*]] = arith.constant 192 : i32
+// CHECK: pto.vci %[[W0]]
+// CHECK: pto.vci %[[W64]]
+// CHECK: pto.vci %[[W128]]
+// CHECK: pto.vci %[[W192]]
+
+// At count 100, the two 96-slot packets contain 96 and 4 active lanes.
+// CHECK-LABEL: func.func @partial_packet(
+// CHECK: %[[ALL:.*]] = pto.pset_b32 "PAT_ALL"
+// CHECK: %[[TAIL32:.*]] = pto.pset_b32 "PAT_VL32"
+// CHECK: %[[NEXT4:.*]] = pto.pset_b32 "PAT_VL4"
+// CHECK: %[[OFF:.*]] = pto.pset_b32 "PAT_ALLF"
+// CHECK: return %[[ALL]], %[[TAIL32]], %[[NEXT4]], %[[OFF]]
+
+// CHECK-LABEL: func.func @even_odd(
+// CHECK: arith.shrui
+// CHECK: pto.vand
+// CHECK: pto.vcmps
+// CHECK: pto.pset_b16 "PAT_VL64"
+// CHECK: %[[EVEN:.*]] = pto.pand
+// CHECK: arith.shrui
+// CHECK: pto.vand
+// CHECK: pto.vcmps
+// CHECK: pto.pset_b16 "PAT_VL64"
+// CHECK: %[[ODD:.*]] = pto.pand
+// CHECK: return %[[EVEN]], %[[ODD]]
+
+// CHECK-LABEL: func.func @uneven_parts(
+// CHECK-SAME: -> (!pto.mask<b8>, !pto.mask<b8>, !pto.mask<b8>)
+// CHECK: %[[VALID_TAIL:.*]] = pto.pset_b8 "PAT_VL1"
+// CHECK: %[[TAIL:.*]] = pto.pand %{{[^,]+}}, %[[VALID_TAIL]],
+// CHECK: return %{{[^,]+}}, %[[TAIL]], %{{[^ ]+}} :
+
+// CHECK-LABEL: func.func @uneven_four_parts(
+// CHECK-SAME: -> (!pto.mask<b8>, !pto.mask<b8>, !pto.mask<b8>, !pto.mask<b8>, !pto.mask<b8>)
+// CHECK: %[[VALID_TAIL4:.*]] = pto.pset_b8 "PAT_VL1"
+// CHECK: %[[TAIL4:.*]] = pto.pand %{{[^,]+}}, %[[VALID_TAIL4]],
+// CHECK: return %{{[^,]+}}, %[[TAIL4]], %{{[^,]+}}, %{{[^,]+}}, %{{[^ ]+}} :
