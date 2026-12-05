@@ -1,0 +1,60 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Explicit D2 layouts exercise direct lowering without pattern ID selection.
+// RUN: pto-test-opt %s -vmi-to-vpto -verify-each | FileCheck %s
+
+module {
+  func.func @forced_d2_f32(
+      %value: !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>,
+      %dst: !pto.ptr<f32, ub>, %off: index, %stride: index) {
+    pto.vmi.group_store %value, %dst[%off], %stride {num_groups = 1 : i64}
+        : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f32, ub>, index
+    return
+  }
+
+  func.func @forced_d2_i32(
+      %value: !pto.vmi.vreg<256xi32, #pto.vmi.layout<deinterleaved = 2>>,
+      %dst: !pto.ptr<i32, ub>, %off: index, %stride: index) {
+    pto.vmi.group_store %value, %dst[%off], %stride {num_groups = 2 : i64}
+        : !pto.vmi.vreg<256xi32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<i32, ub>, index
+    return
+  }
+
+  func.func @forced_d2_f16(
+      %value: !pto.vmi.vreg<256xf16, #pto.vmi.layout<deinterleaved = 2>>,
+      %dst: !pto.ptr<f16, ub>, %off: index, %stride: index) {
+    pto.vmi.group_store %value, %dst[%off], %stride {num_groups = 1 : i64}
+        : !pto.vmi.vreg<256xf16, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f16, ub>, index
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @forced_d2_f32(
+// CHECK: %[[M0:.*]] = pto.pset_b32 "PAT_ALL"
+// CHECK: pto.vstsx2 %arg0, %arg2, %arg4[%arg5], "INTLV_B32", %[[M0]]
+// CHECK: %[[M1:.*]] = pto.pset_b32 "PAT_ALL"
+// CHECK: %[[C128:.*]] = pto.constant 128 : index
+// CHECK: %[[OFF:.*]] = pto.addi %arg5, %[[C128]] : index
+// CHECK: pto.vstsx2 %arg1, %arg3, %arg4[%[[OFF]]], "INTLV_B32", %[[M1]]
+// CHECK: return
+
+// CHECK-LABEL: func.func @forced_d2_i32(
+// CHECK: %[[M2:.*]] = pto.pset_b32 "PAT_ALL"
+// CHECK: pto.vstsx2 %arg0, %arg2, %arg4[%arg5], "INTLV_B32", %[[M2]]
+// CHECK: %[[M3:.*]] = pto.pset_b32 "PAT_ALL"
+// CHECK: %[[FACTOR:.*]] = pto.constant 1 : index
+// CHECK: %[[DELTA:.*]] = pto.muli %arg6, %[[FACTOR]] : index
+// CHECK: %[[ROW:.*]] = pto.addi %arg5, %[[DELTA]] : index
+// CHECK: pto.vstsx2 %arg1, %arg3, %arg4[%[[ROW]]], "INTLV_B32", %[[M3]]
+// CHECK: return
+
+// CHECK-LABEL: func.func @forced_d2_f16(
+// CHECK: %[[M4:.*]] = pto.pset_b16 "PAT_ALL"
+// CHECK: pto.vstsx2 %arg0, %arg1, %arg2[%arg3], "INTLV_B16", %[[M4]]
+// CHECK: return

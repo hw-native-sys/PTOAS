@@ -8,24 +8,9 @@
 
 // RUN: pto-test-opt %s -pto-validate-vmi-layout-ir -vmi-to-vpto | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not=pto.vselr
 
-// An explicitly requested scalar lane-stride layout uses one BRC load per
-// physical carrier. No group-slot fallback or lane permutation is required.
+// An explicit scalar lane-stride layout loads one BRC per physical carrier.
+// N=512 is outside the VMI type domain; retain the legal f16/f32 cases.
 module {
-  func.func @scalar_brc_ls2_i8(%src: !pto.ptr<i8, ub>, %off: index,
-      %stride: index) -> !pto.vmi.vreg<512xi8, #pto.vmi.layout<contiguous, lane_stride = 2>> {
-    %out = pto.vmi.group_broadcast_load %src[%off], %stride {num_groups = 1 : i64}
-        : !pto.ptr<i8, ub>, index -> !pto.vmi.vreg<512xi8, #pto.vmi.layout<contiguous, lane_stride = 2>>
-    return %out : !pto.vmi.vreg<512xi8, #pto.vmi.layout<contiguous, lane_stride = 2>>
-  }
-
-// CHECK-LABEL: func.func @scalar_brc_ls2_i8(
-// CHECK-SAME: %[[SRC_i8:.*]]: !pto.ptr<i8, ub>, %[[OFF_i8:.*]]: index,
-// CHECK: %[[BRC_i8_0:.*]] = pto.vlds %[[SRC_i8]][%[[OFF_i8]]] {dist = "BRC_B8"} : !pto.ptr<i8, ub>, index -> !pto.vreg<256xi8>
-// CHECK-NEXT: %[[BRC_i8_1:.*]] = pto.vlds %[[SRC_i8]][%[[OFF_i8]]] {dist = "BRC_B8"} : !pto.ptr<i8, ub>, index -> !pto.vreg<256xi8>
-// CHECK-NEXT: %[[BRC_i8_2:.*]] = pto.vlds %[[SRC_i8]][%[[OFF_i8]]] {dist = "BRC_B8"} : !pto.ptr<i8, ub>, index -> !pto.vreg<256xi8>
-// CHECK-NEXT: %[[BRC_i8_3:.*]] = pto.vlds %[[SRC_i8]][%[[OFF_i8]]] {dist = "BRC_B8"} : !pto.ptr<i8, ub>, index -> !pto.vreg<256xi8>
-// CHECK-NEXT: return %[[BRC_i8_0]], %[[BRC_i8_1]], %[[BRC_i8_2]], %[[BRC_i8_3]] : !pto.vreg<256xi8>, !pto.vreg<256xi8>, !pto.vreg<256xi8>, !pto.vreg<256xi8>
-
   func.func @scalar_brc_ls2_f16(%src: !pto.ptr<f16, ub>, %off: index,
       %stride: index) -> !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous, lane_stride = 2>> {
     %out = pto.vmi.group_broadcast_load %src[%off], %stride {num_groups = 1 : i64}

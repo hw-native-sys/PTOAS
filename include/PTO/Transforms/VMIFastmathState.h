@@ -44,7 +44,8 @@ ModuleOp getVMIFastmathOwner(Operation* scope);
 /// The state recorded by the owning module (see getVMIFastmathOwner): the value
 /// of the outermost module's \c pto.vmi_fastmath.  A nested module's attribute
 /// is inert.  An absent attribute means enabled - the historical default - so IR
-/// that never states the pipeline configuration keeps its old meaning.
+/// that never states the pipeline configuration keeps its old meaning. An explicit
+/// attribute of the wrong type disables NaN-relaxed paths.
 bool getVMIFastmathState(Operation* scope);
 
 /// Record \p enable on \p module, replacing any previous value.  Callers that

@@ -1,0 +1,137 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// The A5 row/column expand divide templates share the tile-division selector
+// boundary. Column division rejects unsupported f16 selectors in its verifier;
+// row division follows mainline and rejects them during template expansion.
+// The f32 row form remains legal with its compatibility tmp operand.
+// RUN: split-file %s %t
+// RUN: pto-test-opt --split-input-file --verify-diagnostics %t/verify.pto
+// RUN: not ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto %t/row.pto 2>&1 | FileCheck %s --check-prefix=ROW
+
+// ROW: precision_0ulp_ftz_true is f32-only; f16 supports precision_1ulp_ftz_false or a native selector
+// ROW: failed to instantiate TileLib template for trowexpanddiv
+
+//--- verify.pto
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @f32_row_ulp0_false(
+      %a: !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %b: !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=1, v_row=4, v_col=1, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %dst: !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>) {
+    pto.trowexpanddiv ins(%a, %b : !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=1, v_row=4, v_col=1, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+                      outs(%dst : !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+                      {precisionType = #pto<div_precision precision_0ulp_ftz_false>}
+    return
+  }
+}
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @f32_col_ulp1_false(
+      %a: !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %b: !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=16, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %dst: !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>) {
+    pto.tcolexpanddiv ins(%a, %b : !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=16, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+                     outs(%dst : !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+                     {precisionType = #pto<div_precision precision_1ulp_ftz_false>}
+    return
+  }
+}
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @f16_col_ulp0_false(
+      %a: !pto.tile_buf<loc=vec, dtype=f16, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %b: !pto.tile_buf<loc=vec, dtype=f16, rows=1, cols=16, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %dst: !pto.tile_buf<loc=vec, dtype=f16, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>) {
+    // expected-error @+1 {{precision_0ulp_ftz_false is f32-only for A5 tile division; f16 supports precision_1ulp_ftz_false, diff_compensation, high_precision, or a native selector}}
+    pto.tcolexpanddiv ins(%a, %b : !pto.tile_buf<loc=vec, dtype=f16, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f16, rows=1, cols=16, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+                     outs(%dst : !pto.tile_buf<loc=vec, dtype=f16, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+                     {precisionType = #pto<div_precision precision_0ulp_ftz_false>}
+    return
+  }
+}
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @supported_f32_row_and_col(
+      %a: !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %rowb: !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=1, v_row=4, v_col=1, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %colb: !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=16, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %tmp: !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %dst: !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>) {
+    pto.trowexpanddiv ins(%a, %rowb, %tmp : !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=1, v_row=4, v_col=1, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+                      outs(%dst : !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+                      {precisionType = #pto<div_precision precision_0ulp_ftz_false>}
+    pto.trowexpanddiv ins(%a, %rowb : !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=1, v_row=4, v_col=1, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+                      outs(%dst : !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+                      {precisionType = #pto<div_precision diff_compensation>}
+    pto.trowexpanddiv ins(%a, %rowb : !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=1, v_row=4, v_col=1, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+                      outs(%dst : !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+                      {precisionType = #pto<div_precision intrinsic>}
+    pto.trowexpanddiv ins(%a, %rowb : !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=1, v_row=4, v_col=1, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+                      outs(%dst : !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+                      {precisionType = #pto<div_precision precision_1ulp_ftz_true>}
+    pto.tcolexpanddiv ins(%a, %colb : !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=16, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+                     outs(%dst : !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+                     {precisionType = #pto<div_precision precision_0ulp_ftz_true>}
+    return
+  }
+}
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @supported_f16_row_and_col(
+      %a: !pto.tile_buf<loc=vec, dtype=f16, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %rowb: !pto.tile_buf<loc=vec, dtype=f16, rows=4, cols=1, v_row=4, v_col=1, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %colb: !pto.tile_buf<loc=vec, dtype=f16, rows=1, cols=16, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %dst: !pto.tile_buf<loc=vec, dtype=f16, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>) {
+    pto.trowexpanddiv ins(%a, %rowb : !pto.tile_buf<loc=vec, dtype=f16, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f16, rows=4, cols=1, v_row=4, v_col=1, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+                      outs(%dst : !pto.tile_buf<loc=vec, dtype=f16, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+                      {precisionType = #pto<div_precision precision_1ulp_ftz_false>}
+    pto.trowexpanddiv ins(%a, %rowb : !pto.tile_buf<loc=vec, dtype=f16, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f16, rows=4, cols=1, v_row=4, v_col=1, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+                      outs(%dst : !pto.tile_buf<loc=vec, dtype=f16, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+                      {precisionType = #pto<div_precision diff_compensation>}
+    pto.tcolexpanddiv ins(%a, %colb : !pto.tile_buf<loc=vec, dtype=f16, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f16, rows=1, cols=16, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+                     outs(%dst : !pto.tile_buf<loc=vec, dtype=f16, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+                     {precisionType = #pto<div_precision diff_compensation>}
+    return
+  }
+}
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @integer_col_selector_is_accepted(
+      %a: !pto.tile_buf<loc=vec, dtype=i32, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %b: !pto.tile_buf<loc=vec, dtype=i32, rows=1, cols=16, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %dst: !pto.tile_buf<loc=vec, dtype=i32, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>) {
+    pto.tcolexpanddiv ins(%a, %b : !pto.tile_buf<loc=vec, dtype=i32, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=i32, rows=1, cols=16, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+                     outs(%dst : !pto.tile_buf<loc=vec, dtype=i32, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+                     {precisionType = #pto<div_precision precision_0ulp_ftz_false>}
+    return
+  }
+}
+
+//--- row.pto
+module attributes {pto.target_arch = "a5"} {
+  func.func @f16_row_ulp0_true(
+      %a: !pto.tile_buf<loc=vec, dtype=f16, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %b: !pto.tile_buf<loc=vec, dtype=f16, rows=4, cols=1, v_row=4, v_col=1, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %dst: !pto.tile_buf<loc=vec, dtype=f16, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>) {
+    pto.trowexpanddiv ins(%a, %b : !pto.tile_buf<loc=vec, dtype=f16, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f16, rows=4, cols=1, v_row=4, v_col=1, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+                      outs(%dst : !pto.tile_buf<loc=vec, dtype=f16, rows=4, cols=16, v_row=4, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+                      {precisionType = #pto<div_precision precision_0ulp_ftz_true>}
+    return
+  }
+}

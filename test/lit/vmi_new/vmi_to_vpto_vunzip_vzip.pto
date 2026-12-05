@@ -17,7 +17,7 @@
 //
 // The op is a pure layout pass-through: whichever side fixes a layout the
 // others follow, so the halves always carry the wide operand's layout and the
-// one lowering above covers every layout the assignment may pick -- here
+// the cases below check these explicitly assigned layouts -- here
 // contiguous, deinterleaved, lane strided and group-slotted.
 
 module {
@@ -140,15 +140,19 @@ module {
 // CHECK: %[[L1:.*]], %[[H1:.*]] = pto.vdintlv %[[C]], %[[D]]
 // CHECK: return %[[L0]], %[[L1]], %[[H0]], %[[H1]]
 
-// CHECK-LABEL: func.func @vunzip_group_slots_8
-// CHECK: %[[A:.*]] = pto.vbitcast {{.*}} : !pto.vreg<64xf32> -> !pto.vreg<128xui16>
-// CHECK: %[[LOW:.*]], %[[HIGH:.*]] = pto.vdintlv %[[A]], %[[A]] : !pto.vreg<128xui16>, !pto.vreg<128xui16> -> !pto.vreg<128xui16>, !pto.vreg<128xui16>
-// CHECK: return %[[LOW]], %[[HIGH]]
+// CHECK-LABEL: func.func @vunzip_group_slots_8(
+// CHECK-SAME: %[[SRC:[^:]+]]: !pto.vreg<64xf32>)
+// CHECK-NEXT: %[[A:.*]] = pto.vbitcast %[[SRC]] : !pto.vreg<64xf32> -> !pto.vreg<128xui16>
+// CHECK-NEXT: %[[B:.*]] = pto.vbitcast %[[SRC]] : !pto.vreg<64xf32> -> !pto.vreg<128xui16>
+// CHECK-NEXT: %[[LOW:.*]], %[[HIGH:.*]] = pto.vdintlv %[[A]], %[[B]] : !pto.vreg<128xui16>, !pto.vreg<128xui16> -> !pto.vreg<128xui16>, !pto.vreg<128xui16>
+// CHECK-NEXT: return %[[LOW]], %[[HIGH]]
 
-// CHECK-LABEL: func.func @vunzip_ui16_to_ui8_128
-// CHECK: %[[A:.*]] = pto.vbitcast {{.*}} : !pto.vreg<128xui16> -> !pto.vreg<256xui8>
-// CHECK: %[[LOW:.*]], %[[HIGH:.*]] = pto.vdintlv %[[A]], %[[A]] : !pto.vreg<256xui8>, !pto.vreg<256xui8> -> !pto.vreg<256xui8>, !pto.vreg<256xui8>
-// CHECK: return %[[LOW]], %[[HIGH]]
+// CHECK-LABEL: func.func @vunzip_ui16_to_ui8_128(
+// CHECK-SAME: %[[SRC:[^:]+]]: !pto.vreg<128xui16>)
+// CHECK-NEXT: %[[A:.*]] = pto.vbitcast %[[SRC]] : !pto.vreg<128xui16> -> !pto.vreg<256xui8>
+// CHECK-NEXT: %[[B:.*]] = pto.vbitcast %[[SRC]] : !pto.vreg<128xui16> -> !pto.vreg<256xui8>
+// CHECK-NEXT: %[[LOW:.*]], %[[HIGH:.*]] = pto.vdintlv %[[A]], %[[B]] : !pto.vreg<256xui8>, !pto.vreg<256xui8> -> !pto.vreg<256xui8>, !pto.vreg<256xui8>
+// CHECK-NEXT: return %[[LOW]], %[[HIGH]]
 
 // CHECK-LABEL: func.func @vunzip_ui16_to_ui8_256
 // CHECK: %[[A:.*]] = pto.vbitcast {{.*}} : !pto.vreg<128xui16> -> !pto.vreg<256xui8>

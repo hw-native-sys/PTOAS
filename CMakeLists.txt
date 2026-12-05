@@ -132,6 +132,10 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # 1. 显式寻找 LLVM (这是解决 tablegen 报错的关键)
 # =========================================================
 find_package(LLVM REQUIRED CONFIG)
+# Generated VMIPAT fragments use LLVM Support's zlib decoder.
+if(NOT LLVM_ENABLE_ZLIB)
+  message(FATAL_ERROR "VMIPAT catalogs require LLVM built with LLVM_ENABLE_ZLIB=ON")
+endif()
 message(STATUS "Found LLVM ${LLVM_PACKAGE_VERSION}")
 message(STATUS "LLVM CMake Dir: ${LLVM_CMAKE_DIR}")
 message(STATUS "LLVM Include Dir: ${LLVM_INCLUDE_DIRS}")

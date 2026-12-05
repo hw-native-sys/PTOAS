@@ -34,6 +34,12 @@ module attributes {pto.target_arch = "a5"} {
   }
 }
 
+// The vbrc results are 128-lane broadcasts.  After VMI lowering and
+// canonicalization the two-result scf.if folds into one arith.select over the
+// duplicated 64-lane broadcast part; the interleaved dual store writes that
+// part twice, which still reproduces the logical 128-lane broadcast.  The
+// condition therefore remains data flow that selects the whole vector, with no
+// residual VMI ops or unrealized conversion casts.
 // CHECK-LABEL: func.func @vmi_ptoas_cli_control_flow
 // CHECK: %[[LHS:.*]] = pto.vdup
 // CHECK: %[[RHS:.*]] = pto.vdup

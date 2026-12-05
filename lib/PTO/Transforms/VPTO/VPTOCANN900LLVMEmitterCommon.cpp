@@ -465,6 +465,17 @@ Type getLLVMCompatibleVectorType(ArrayRef<int64_t> shape,
 }
 
 Type normalizePayloadTypeForLLVMLowering(Type type, Builder &builder) {
+    // E8M0 is an opaque one-byte MX scale payload. LLVM19 has no numeric
+    // E8M0 type; preserve its storage bits across physical views and transport.
+    if (pto::isPTOF8E8M0Type(type)) {
+        return builder.getI8Type();
+    }
+    // TF32 has 32-bit storage but 19-bit numeric precision. LLVM 19 has no tf32
+    // type, so transport only the 32 storage bits and do not claim f32
+    // arithmetic semantics. Numeric tf32 callees still reject the type.
+    if (type.isTF32()) {
+        return builder.getI32Type();
+    }
   if (pto::isPTOHiFloat8x2Type(type)) {
     return getLLVMCompatibleVectorType(
         {2}, LLVM::LLVMHiFloat8Type::get(builder.getContext()));
@@ -549,10 +560,12 @@ Type normalizeGEPElementTypeForLLVMLowering(Type type,
 
 Type convertVPTOType(Type type, Builder &builder) {
   if (auto vecType = dyn_cast<pto::VRegType>(type)) {
-    Type elementType =
-        normalizePayloadTypeForLLVMLowering(vecType.getElementType(), builder);
-    return getLLVMCompatibleVectorType({vecType.getElementCount()},
-                                       elementType);
+      // A physical register stores packed pairs as 16-bit lanes. The scalar
+      // hif8x2 ABI remains vector<2 x hifloat8> for numeric scalar conversions.
+      Type elementType = pto::isPTOHiFloat8x2Type(vecType.getElementType()) ?
+                             builder.getI16Type() :
+                             normalizePayloadTypeForLLVMLowering(vecType.getElementType(), builder);
+        return getLLVMCompatibleVectorType({vecType.getElementCount()}, elementType);
   }
   if (isa<pto::MaskType>(type)) {
     return VectorType::get({256}, builder.getI1Type());

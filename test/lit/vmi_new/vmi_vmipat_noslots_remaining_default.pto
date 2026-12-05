@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Ordinary load has no group-layout row in the mainline contract.
+// Preserve each original kernel independently as a rejection regression.
+// RUN: split-file %s %t
+// RUN: not pto-test-opt %t/case0.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=ASSIGN
+// RUN: not pto-test-opt %t/case0.pto -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=DIRECT
+// RUN: not pto-test-opt %t/case1.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=ASSIGN
+// RUN: not pto-test-opt %t/case1.pto -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=DIRECT
+// RUN: not pto-test-opt %t/case2.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=ASSIGN
+// RUN: not pto-test-opt %t/case2.pto -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=DIRECT
+// RUN: not pto-test-opt %t/case3.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=ASSIGN
+// RUN: not pto-test-opt %t/case3.pto -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=DIRECT
+// RUN: not pto-test-opt %t/case4.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=ASSIGN
+// RUN: not pto-test-opt %t/case4.pto -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=DIRECT
+
+// ASSIGN: error: VMI-UNSUPPORTED{{:}} {{.*}}would rewrite a hard-pinned memory result layout
+// ASSIGN: pto.vmi.load
+// DIRECT: error: VMI-UNSUPPORTED{{:}} no complete generated VMIPAT read graph matches the signature
+// DIRECT: pto.vmi.load
+
+//--- case0.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @vadd_masked_cmp_g4ls4_i16(%lhs: !pto.ptr<i16, ub>, %rhs: !pto.ptr<i16, ub>, %dst: !pto.ptr<i16, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %a = pto.vmi.load %lhs[%c0] : !pto.ptr<i16, ub>, index -> !pto.vmi.vreg<4xi16, #pto.vmi.layout<num_groups = 4, lane_stride = 4>>
+    %b = pto.vmi.load %rhs[%c0] : !pto.ptr<i16, ub>, index -> !pto.vmi.vreg<4xi16, #pto.vmi.layout<num_groups = 4, lane_stride = 4>>
+    %m = pto.vmi.cmpi "slt", %a, %b : !pto.vmi.vreg<4xi16, #pto.vmi.layout<num_groups = 4, lane_stride = 4>>, !pto.vmi.vreg<4xi16, #pto.vmi.layout<num_groups = 4, lane_stride = 4>> -> !pto.vmi.mask<4xb16, #pto.vmi.layout<num_groups = 4, lane_stride = 4>>
+    %r = pto.vmi.vadd %a, %b, %m {pmode = "zero"} : !pto.vmi.vreg<4xi16, #pto.vmi.layout<num_groups = 4, lane_stride = 4>>, !pto.vmi.vreg<4xi16, #pto.vmi.layout<num_groups = 4, lane_stride = 4>>, !pto.vmi.mask<4xb16, #pto.vmi.layout<num_groups = 4, lane_stride = 4>> -> !pto.vmi.vreg<4xi16, #pto.vmi.layout<num_groups = 4, lane_stride = 4>>
+    pto.vmi.store %r, %dst[%c0] : !pto.vmi.vreg<4xi16, #pto.vmi.layout<num_groups = 4, lane_stride = 4>>, !pto.ptr<i16, ub>, index
+    return
+  }
+}
+
+//--- case1.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @vadds_masked_const_g2ls2_i16(%src: !pto.ptr<i16, ub>, %dst: !pto.ptr<i16, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %scalar = arith.constant 3 : i16
+    %a = pto.vmi.load %src[%c0] : !pto.ptr<i16, ub>, index -> !pto.vmi.vreg<2xi16, #pto.vmi.layout<num_groups = 2, lane_stride = 2>>
+    %m = "pto.vmi.constant_mask"() {value = dense<[true, false]> : tensor<2xi1>} : () -> !pto.vmi.mask<2xb16, #pto.vmi.layout<num_groups = 2, lane_stride = 2>>
+    %r = pto.vmi.vadds %a, %scalar, %m : !pto.vmi.vreg<2xi16, #pto.vmi.layout<num_groups = 2, lane_stride = 2>>, i16, !pto.vmi.mask<2xb16, #pto.vmi.layout<num_groups = 2, lane_stride = 2>> -> !pto.vmi.vreg<2xi16, #pto.vmi.layout<num_groups = 2, lane_stride = 2>>
+    pto.vmi.store %r, %dst[%c0] : !pto.vmi.vreg<2xi16, #pto.vmi.layout<num_groups = 2, lane_stride = 2>>, !pto.ptr<i16, ub>, index
+    return
+  }
+}
+
+//--- case2.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @cmp_select_g4ls4_f16(%lhs: !pto.ptr<f16, ub>, %rhs: !pto.ptr<f16, ub>, %dst: !pto.ptr<f16, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %a = pto.vmi.load %lhs[%c0] : !pto.ptr<f16, ub>, index -> !pto.vmi.vreg<4xf16, #pto.vmi.layout<num_groups = 4, lane_stride = 4>>
+    %b = pto.vmi.load %rhs[%c0] : !pto.ptr<f16, ub>, index -> !pto.vmi.vreg<4xf16, #pto.vmi.layout<num_groups = 4, lane_stride = 4>>
+    %m = pto.vmi.cmpf "olt", %a, %b : !pto.vmi.vreg<4xf16, #pto.vmi.layout<num_groups = 4, lane_stride = 4>>, !pto.vmi.vreg<4xf16, #pto.vmi.layout<num_groups = 4, lane_stride = 4>> -> !pto.vmi.mask<4xb16, #pto.vmi.layout<num_groups = 4, lane_stride = 4>>
+    %r = pto.vmi.select %m, %a, %b : !pto.vmi.mask<4xb16, #pto.vmi.layout<num_groups = 4, lane_stride = 4>>, !pto.vmi.vreg<4xf16, #pto.vmi.layout<num_groups = 4, lane_stride = 4>>, !pto.vmi.vreg<4xf16, #pto.vmi.layout<num_groups = 4, lane_stride = 4>> -> !pto.vmi.vreg<4xf16, #pto.vmi.layout<num_groups = 4, lane_stride = 4>>
+    pto.vmi.store %r, %dst[%c0] : !pto.vmi.vreg<4xf16, #pto.vmi.layout<num_groups = 4, lane_stride = 4>>, !pto.ptr<f16, ub>, index
+    return
+  }
+}
+
+//--- case3.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @mask_and_select_g8ls4_b16(%src: !pto.ptr<i16, ub>, %other: !pto.ptr<i16, ub>, %dst: !pto.ptr<i16, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %a = pto.vmi.load %src[%c0] : !pto.ptr<i16, ub>, index -> !pto.vmi.vreg<8xi16, #pto.vmi.layout<num_groups = 8, lane_stride = 4>>
+    %b = pto.vmi.load %other[%c0] : !pto.ptr<i16, ub>, index -> !pto.vmi.vreg<8xi16, #pto.vmi.layout<num_groups = 8, lane_stride = 4>>
+    %m0 = "pto.vmi.constant_mask"() {value = dense<[true, false, true, false, true, false, true, false]> : tensor<8xi1>} : () -> !pto.vmi.mask<8xb16, #pto.vmi.layout<num_groups = 8, lane_stride = 4>>
+    %m1 = "pto.vmi.constant_mask"() {value = dense<[true, true, false, false, true, true, false, false]> : tensor<8xi1>} : () -> !pto.vmi.mask<8xb16, #pto.vmi.layout<num_groups = 8, lane_stride = 4>>
+    %m = pto.vmi.mask_and %m0, %m1 : !pto.vmi.mask<8xb16, #pto.vmi.layout<num_groups = 8, lane_stride = 4>>, !pto.vmi.mask<8xb16, #pto.vmi.layout<num_groups = 8, lane_stride = 4>> -> !pto.vmi.mask<8xb16, #pto.vmi.layout<num_groups = 8, lane_stride = 4>>
+    %r = pto.vmi.select %m, %a, %b : !pto.vmi.mask<8xb16, #pto.vmi.layout<num_groups = 8, lane_stride = 4>>, !pto.vmi.vreg<8xi16, #pto.vmi.layout<num_groups = 8, lane_stride = 4>>, !pto.vmi.vreg<8xi16, #pto.vmi.layout<num_groups = 8, lane_stride = 4>> -> !pto.vmi.vreg<8xi16, #pto.vmi.layout<num_groups = 8, lane_stride = 4>>
+    pto.vmi.store %r, %dst[%c0] : !pto.vmi.vreg<8xi16, #pto.vmi.layout<num_groups = 8, lane_stride = 4>>, !pto.ptr<i16, ub>, index
+    return
+  }
+}
+
+//--- case4.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @constant_mask_select_g4ls2_b32(%src: !pto.ptr<f32, ub>, %other: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %a = pto.vmi.load %src[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<num_groups = 4, lane_stride = 2>>
+    %b = pto.vmi.load %other[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<num_groups = 4, lane_stride = 2>>
+    %m = "pto.vmi.constant_mask"() {value = dense<[true, false, true, true]> : tensor<4xi1>} : () -> !pto.vmi.mask<4xb32, #pto.vmi.layout<num_groups = 4, lane_stride = 2>>
+    %r = pto.vmi.select %m, %a, %b : !pto.vmi.mask<4xb32, #pto.vmi.layout<num_groups = 4, lane_stride = 2>>, !pto.vmi.vreg<4xf32, #pto.vmi.layout<num_groups = 4, lane_stride = 2>>, !pto.vmi.vreg<4xf32, #pto.vmi.layout<num_groups = 4, lane_stride = 2>> -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<num_groups = 4, lane_stride = 2>>
+    pto.vmi.store %r, %dst[%c0] : !pto.vmi.vreg<4xf32, #pto.vmi.layout<num_groups = 4, lane_stride = 2>>, !pto.ptr<f32, ub>, index
+    return
+  }
+}

@@ -6,13 +6,8 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// Layout assignment is state-qualified too: with fastmath disabled the dense
-// same-layout BF16 narrowing relation is not a candidate at any size, so the
-// cost model has only the honest lane_stride relation to pick (ASSIGN/STRICT).
-// With fastmath enabled the dense relation is offered again (FAST), and the
-// K=1 case may select it.
-// The state is recorded once on the module (vmi-set-fastmath) and read back by
-// both vmi-layout-assignment and vmi-to-vpto.
+// The precise cast layout checks below run with fastmath explicitly disabled.
+// Default fastmath admits separate NaN-relaxed dense candidates at N=128/256.
 // RUN: pto-test-opt %s -vmi-set-fastmath=vmi-fastmath=false -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
 // RUN: pto-test-opt %s -vmi-set-fastmath=vmi-fastmath=false -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=STRICT --implicit-check-not=pto.vmi.
 // RUN: pto-test-opt %s -vmi-set-fastmath=vmi-fastmath=true -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=FAST --implicit-check-not=pto.vmi.
@@ -57,45 +52,63 @@ module {
   }
 }
 
-// Dense arguments cannot absorb lane stride in a load. The native d2 cast
-// avoids the internal interleave of same-layout BF16 widening.
+// ASSIGN-LABEL: func.func @bf16_f32_dense_cast_preference(
+// ASSIGN: %[[NARROW64:[^ ]+]] = pto.vmi.truncf %{{[^ ]+}}
+// ASSIGN-SAME: : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// ASSIGN: %[[WIDE64:[^ ]+]] = pto.vmi.extf %{{[^ ]+}}
+// ASSIGN-SAME: : !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+// ASSIGN: %[[NARROW128:[^ ]+]] = pto.vmi.truncf %{{[^ ]+}}
+// ASSIGN-SAME: : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// ASSIGN: %[[WIDE128:[^ ]+]] = pto.vmi.extf %{{[^ ]+}}
+// ASSIGN-SAME: : !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+// ASSIGN: %[[NARROW256:[^ ]+]] = pto.vmi.truncf %{{[^ ]+}}
+// ASSIGN-SAME: : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<256xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// ASSIGN: %[[WIDE256:[^ ]+]] = pto.vmi.extf %{{[^ ]+}}
+// ASSIGN-SAME: : !pto.vmi.vreg<256xbf16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+
+// N=8 slots8 and contiguous place valid elements in the same carrier lanes.
+// The zero-instruction aliases allow the dense cast chain; stores still use
+// slots8, with an actual pack only for the lane-strided BF16 result.
+// ASSIGN-LABEL: func.func @bf16_f32_group_slot_cast_preference(
+// ASSIGN: %[[SUM:[^ ]+]] = pto.vmi.group_reduce_addf
+// ASSIGN-SAME: -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>
+// ASSIGN: %[[SUMC:[^ ]+]] = pto.vmi.ensure_layout %[[SUM]] : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>> -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>
+// ASSIGN: %[[NARROW:[^ ]+]] = pto.vmi.truncf %[[SUMC]]
+// ASSIGN-SAME: rounding = "Z", saturate = "NOSAT"
+// ASSIGN-SAME: : !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<8xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// ASSIGN: %[[WIDE:[^ ]+]] = pto.vmi.extf %[[NARROW]]
+// ASSIGN-SAME: : !pto.vmi.vreg<8xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>> -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>
+// ASSIGN: %[[PACKED:[^ ]+]] = pto.vmi.ensure_layout %[[NARROW]] : !pto.vmi.vreg<8xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>> -> !pto.vmi.vreg<8xbf16, #pto.vmi.layout<num_groups = 8, slots = 8>>
+// ASSIGN: pto.vmi.group_store %[[PACKED]],
+// ASSIGN: %[[WIDE_GS:[^ ]+]] = pto.vmi.ensure_layout %[[WIDE]] : !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>
+// ASSIGN: pto.vmi.group_store %[[WIDE_GS]],
 
 // STRICT-LABEL: func.func @bf16_f32_group_slot_cast_preference(
-// STRICT: pto.vcvt
+// STRICT-COUNT-2: pto.vcgadd
+// STRICT: %[[SUM:[^ ]+]] = pto.vadd
+// STRICT: %[[MASK:[^ ]+]] = pto.pset_b32 "PAT_ALL"
+// STRICT: %[[NARROW:[^ ]+]] = pto.vcvt %[[SUM]], %[[MASK]] {part = "EVEN", rnd = "Z", sat = "NOSAT"}
+// STRICT: %[[WIDE:[^ ]+]] = pto.vcvt %[[NARROW]], {{.*}} {part = "EVEN"}
+// STRICT: %[[BITS:[^ ]+]] = pto.vbitcast %[[NARROW]]
+// STRICT: %[[PACKED:[^ ]+]] = pto.vpack %[[BITS]], "LOWER"
+// STRICT: %[[BF16:[^ ]+]] = pto.vbitcast %[[PACKED]]
+// STRICT: pto.vstus {{.*}}, %[[BF16]],
+// STRICT: pto.vstas
+// STRICT: pto.vstus {{.*}}, %[[WIDE]],
+// STRICT: pto.vstas
 
+// Fastmath uses high-half extraction followed by zero-half interleaving,
+// matching mainline's NaN-relaxed BF16 cast chain.
 // FAST-LABEL: func.func @bf16_f32_group_slot_cast_preference(
-// FAST: pto.vdintlv
-// FAST: pto.vintlv
-
-// ASSIGN-LABEL: func.func @bf16_f32_dense_cast_preference(
-// ASSIGN-SAME: %[[VAL_0:[a-zA-Z0-9_.$-]+]]: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
-// ASSIGN-SAME: %[[VAL_1:[a-zA-Z0-9_.$-]+]]: !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>>,
-// ASSIGN-SAME: %[[VAL_2:[a-zA-Z0-9_.$-]+]]: !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
-// ASSIGN-SAME: %[[VAL_3:[a-zA-Z0-9_.$-]+]]: !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>,
-// ASSIGN-SAME: %[[VAL_4:[a-zA-Z0-9_.$-]+]]: !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>,
-// ASSIGN-SAME: %[[VAL_5:[a-zA-Z0-9_.$-]+]]: !pto.vmi.vreg<256xbf16, #pto.vmi.layout<contiguous>>) {
-// ASSIGN-NEXT: %[[VAL_6:[a-zA-Z0-9_.$-]+]] = pto.vmi.truncf %[[VAL_0]] {rounding = "Z", saturate = "NOSAT"} : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
-// ASSIGN-NEXT: %[[VAL_7:[a-zA-Z0-9_.$-]+]] = pto.vmi.extf %[[VAL_1]] : !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[VAL_8:[a-zA-Z0-9_.$-]+]] = pto.vmi.truncf %[[VAL_2]] {rounding = "Z", saturate = "NOSAT"} : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
-// ASSIGN-NEXT: %[[VAL_9:[a-zA-Z0-9_.$-]+]] = pto.vmi.extf %[[VAL_3]] : !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[VAL_10:[a-zA-Z0-9_.$-]+]] = pto.vmi.truncf %[[VAL_4]] {rounding = "Z", saturate = "NOSAT"} : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<256xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
-// ASSIGN-NEXT: %[[VAL_11:[a-zA-Z0-9_.$-]+]] = pto.vmi.extf %[[VAL_5]] : !pto.vmi.vreg<256xbf16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: return
-// ASSIGN-NEXT: }
-// ASSIGN-LABEL: func.func @bf16_f32_group_slot_cast_preference(
-// ASSIGN-SAME: %[[VAL_0:[a-zA-Z0-9_.$-]+]]: !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
-// ASSIGN-SAME: %[[VAL_1:[a-zA-Z0-9_.$-]+]]: !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>,
-// ASSIGN-SAME: %[[VAL_2:[a-zA-Z0-9_.$-]+]]: !pto.ptr<bf16, ub>,
-// ASSIGN-SAME: %[[VAL_3:[a-zA-Z0-9_.$-]+]]: !pto.ptr<f32, ub>,
-// ASSIGN-SAME: %[[VAL_4:[a-zA-Z0-9_.$-]+]]: index) {
-// ASSIGN-NEXT: %[[VAL_5:[a-zA-Z0-9_.$-]+]] = arith.constant 1 : index
-// ASSIGN-NEXT: %[[VAL_6:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_layout %[[VAL_0]] : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
-// ASSIGN-NEXT: %[[VAL_7:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_mask_layout %[[VAL_1]] : !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.mask<128xb32, #pto.vmi.layout<deinterleaved = 2>>
-// ASSIGN-NEXT: %[[VAL_8:[a-zA-Z0-9_.$-]+]] = pto.vmi.group_reduce_addf %[[VAL_6]], %[[VAL_7]] {num_groups = 8 : i64, reassoc} : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.vmi.mask<128xb32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>
-// ASSIGN-NEXT: %[[VAL_9:[a-zA-Z0-9_.$-]+]] = pto.vmi.truncf %[[VAL_8]] {rounding = "Z", saturate = "NOSAT"} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>> -> !pto.vmi.vreg<8xbf16, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>
-// ASSIGN-NEXT: %[[VAL_10:[a-zA-Z0-9_.$-]+]] = pto.vmi.extf %[[VAL_9]] : !pto.vmi.vreg<8xbf16, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>> -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>
-// ASSIGN-NEXT: %[[VAL_11:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_layout %[[VAL_9]] : !pto.vmi.vreg<8xbf16, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>> -> !pto.vmi.vreg<8xbf16, #pto.vmi.layout<num_groups = 8, slots = 8>>
-// ASSIGN-NEXT: pto.vmi.group_store %[[VAL_11]], %[[VAL_2]]{{\[}}%[[VAL_4]]], %[[VAL_5]] {num_groups = 8 : i64} : !pto.vmi.vreg<8xbf16, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<bf16, ub>, index
-// ASSIGN-NEXT: pto.vmi.group_store %[[VAL_10]], %[[VAL_3]]{{\[}}%[[VAL_4]]], %[[VAL_5]] {num_groups = 8 : i64} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<f32, ub>, index
-// ASSIGN-NEXT: return
-// ASSIGN-NEXT: }
+// FAST-COUNT-2: pto.vcgadd
+// FAST: %[[SUM:[^ ]+]] = pto.vadd
+// FAST: %[[BITS:[^ ]+]] = pto.vbitcast %[[SUM]]
+// FAST: %{{[^ ,]+}}, %[[HIGH:[^ ]+]] = pto.vdintlv %[[BITS]],
+// FAST: %[[NARROW:[^ ]+]] = pto.vbitcast %[[HIGH]]
+// FAST: %[[ZERO:[^ ]+]] = pto.vdup
+// FAST: %[[LOW:[^ ,]+]], %{{[^ ]+}} = pto.vintlv %[[ZERO]], %[[NARROW]]
+// FAST: %[[WIDE:[^ ]+]] = pto.vbitcast %[[LOW]]
+// FAST: pto.vstus {{.*}}, %[[NARROW]],
+// FAST: pto.vstas
+// FAST: pto.vstus {{.*}}, %[[WIDE]],
+// FAST: pto.vstas

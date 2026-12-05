@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Full-carrier pointer reads are safe; only dynamic memref offsets lack proof.
+// RUN: split-file %s %t
+// RUN: pto-test-opt %t/full.pto -split-input-file -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each | FileCheck %s --check-prefix=FULL
+// RUN: not pto-test-opt %t/unknown.pto -split-input-file -vmi-layout-assignment=load-safety=error 2>&1 | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %t/unknown.pto -split-input-file -vmi-layout-assignment=load-safety=policy -o %t.policy.vpto
+// RUN: not pto-test-opt %t.policy.vpto -split-input-file -vmi-to-vpto=load-safety=error 2>&1 | FileCheck %s --check-prefix=SELECTED
+
+// FULL-LABEL: func.func @probe_gload_tf32_c256_g1_full_256(
+// FULL-COUNT-4: pto.vlds
+// FULL-COUNT-4: pto.vsts
+// FULL: return
+// FULL-LABEL: func.func @probe_gload_f8E8M0_c256_g1_full_256(
+// FULL: pto.vlds
+// FULL: pto.vsts
+// FULL: return
+// ASSIGN-COUNT-2: error: VMI{{-}}UNSUPPORTED{{:}} VMI generated physical read is not proven safe: read envelope requires a proven offset range
+// SELECTED-COUNT-2: error: load-safety policy differs between vmi-layout-assignment ("policy") and vmi-to-vpto ("error")
+
+//--- full.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_gload_tf32_c256_g1_full_256(%source: !pto.ptr<tf32, ub>, %dst0: !pto.ptr<tf32, ub>) {
+    %c0 = arith.constant 0 : index
+    %cst = arith.constant 256 : index
+    %result = pto.vmi.group_load %source[%c0], %cst {num_groups = 1 : i64} : !pto.ptr<tf32, ub>, index -> !pto.vmi.vreg<256xtf32, #pto.vmi.layout<contiguous>>
+    pto.vmi.store %result, %dst0[%c0] : !pto.vmi.vreg<256xtf32, #pto.vmi.layout<contiguous>>, !pto.ptr<tf32, ub>, index
+    return
+  }
+}
+// -----
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_gload_f8E8M0_c256_g1_full_256(%source: !pto.ptr<!pto.f8E8M0, ub>, %dst0: !pto.ptr<!pto.f8E8M0, ub>) {
+    %c0 = arith.constant 0 : index
+    %cst = arith.constant 256 : index
+    %result = pto.vmi.group_load %source[%c0], %cst {num_groups = 1 : i64} : !pto.ptr<!pto.f8E8M0, ub>, index -> !pto.vmi.vreg<256x!pto.f8E8M0, #pto.vmi.layout<contiguous>>
+    pto.vmi.store %result, %dst0[%c0] : !pto.vmi.vreg<256x!pto.f8E8M0, #pto.vmi.layout<contiguous>>, !pto.ptr<!pto.f8E8M0, ub>, index
+    return
+  }
+}
+
+//--- unknown.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_gload_tf32_c256_g8_unit_stream_memref_256(%source: memref<8192xtf32, #pto.address_space<vec>>, %off: index, %dst0: !pto.ptr<tf32, ub>) {
+    %cst = arith.constant 32 : index
+    %c0 = arith.constant 0 : index
+    %result = pto.vmi.group_load %source[%off], %cst {num_groups = 8 : i64} : memref<8192xtf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<256xtf32, #pto.vmi.layout<contiguous>>
+    pto.vmi.store %result, %dst0[%c0] : !pto.vmi.vreg<256xtf32, #pto.vmi.layout<contiguous>>, !pto.ptr<tf32, ub>, index
+    return
+  }
+}
+// -----
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_gload_f8E8M0_c256_g8_unit_stream_memref_256(%source: memref<8192x!pto.f8E8M0, #pto.address_space<vec>>, %off: index, %dst0: !pto.ptr<!pto.f8E8M0, ub>) {
+    %cst = arith.constant 32 : index
+    %c0 = arith.constant 0 : index
+    %result = pto.vmi.group_load %source[%off], %cst {num_groups = 8 : i64} : memref<8192x!pto.f8E8M0, #pto.address_space<vec>>, index -> !pto.vmi.vreg<256x!pto.f8E8M0, #pto.vmi.layout<contiguous>>
+    pto.vmi.store %result, %dst0[%c0] : !pto.vmi.vreg<256x!pto.f8E8M0, #pto.vmi.layout<contiguous>>, !pto.ptr<!pto.f8E8M0, ub>, index
+    return
+  }
+}

@@ -1,0 +1,65 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -canonicalize | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -canonicalize -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+
+module {
+  func.func @vmi_layout_assignment_store_candidate(
+      %src: !pto.vmi.vreg<128xf16>,
+      %scale: f32,
+      %out1: !pto.ptr<f32, ub>,
+      %out2: !pto.ptr<f32, ub>,
+      %offset: index) {
+    %c8 = arith.constant 8 : index
+    %aligned_offset = arith.muli %offset, %c8 : index
+    %scale_v = pto.vmi.vbrc %scale
+        : f32 -> !pto.vmi.vreg<128xf32>
+    %wide = pto.vmi.vcvt %src
+        : !pto.vmi.vreg<128xf16> -> !pto.vmi.vreg<128xf32>
+    %prod = pto.vmi.vmul %wide, %scale_v
+        : !pto.vmi.vreg<128xf32>, !pto.vmi.vreg<128xf32>
+        -> !pto.vmi.vreg<128xf32>
+    pto.vmi.vstore %prod, %out1[%aligned_offset]
+        : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
+    pto.vmi.vstore %wide, %out2[%aligned_offset]
+        : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
+    return
+  }
+
+}
+
+// ASSIGN-LABEL: func.func @vmi_layout_assignment_store_candidate(
+// ASSIGN-SAME: %[[SRC:.*]]: !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>
+// ASSIGN: %[[SCALE:.*]] = pto.vmi.broadcast
+// ASSIGN-SAME: !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
+// ASSIGN: %[[WIDE:.*]] = pto.vmi.extf %[[SRC]]
+// ASSIGN-SAME: !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
+// ASSIGN: %[[PROD:.*]] = pto.vmi.vmul %[[WIDE]], %[[SCALE]]
+// ASSIGN-SAME: !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
+// ASSIGN-NOT: pto.vmi.ensure_layout
+// ASSIGN: pto.vmi.store %[[PROD]]
+// ASSIGN-SAME: !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
+// ASSIGN-NOT: pto.vmi.ensure_layout
+// ASSIGN: pto.vmi.store %[[WIDE]]
+// ASSIGN-SAME: !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
+// ASSIGN-NOT: pto.vmi.ensure_layout
+// ASSIGN: return
+
+// LOWER-LABEL: func.func @vmi_layout_assignment_store_candidate(
+// LOWER: %[[SCALE0:.*]] = pto.vdup
+// LOWER: %[[SCALE1:.*]] = pto.vdup
+// LOWER: %[[WIDE0:.*]] = pto.vcvt
+// LOWER: %[[WIDE1:.*]] = pto.vcvt
+// LOWER: %[[PROD0:.*]] = pto.vmul %[[WIDE0]], %[[SCALE0]]
+// LOWER: %[[PROD1:.*]] = pto.vmul %[[WIDE1]], %[[SCALE1]]
+// LOWER-NOT: pto.vintlv
+// LOWER: pto.vstsx2 %[[PROD0]], %[[PROD1]]
+// LOWER: pto.vstsx2 %[[WIDE0]], %[[WIDE1]]
+// LOWER-NOT: pto.vmi.
+// LOWER-NOT: !pto.vmi.

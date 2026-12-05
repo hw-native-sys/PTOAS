@@ -10,21 +10,46 @@
 
 module {
   func.func @vmi_to_vpto_group_slot_load_support(
-      %src: !pto.ptr<f32, ub>, %off: index) -> !pto.vreg<64xf32> {
+      %src: !pto.ptr<f32, ub>, %off: index) -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>> {
     %c1 = arith.constant 1 : index
     %out = pto.vmi.group_slot_load %src[%off], %c1 {num_groups = 8}
         : !pto.ptr<f32, ub>, index
         -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>
-    %part = "pto.vmi.unpack"(%out)
-        : (!pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>)
-        -> !pto.vreg<64xf32>
-    return %part : !pto.vreg<64xf32>
+    return %out : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>
+  }
+
+  func.func @vmi_to_vpto_group_slot_load_stride4(
+      %src: !pto.ptr<ui8, ub>, %off: index) -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 4>> {
+    %c1 = arith.constant 1 : index
+    %out = pto.vmi.group_slot_load %src[%off], %c1 {num_groups = 8}
+        : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<8xui8,
+            #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 4>>
+    return %out : !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 4>>
+  }
+
+  func.func @vmi_to_vpto_group_slot_load_one_group(
+      %src: !pto.ptr<f16, ub>, %off: index) -> !pto.vmi.vreg<1xf16, #pto.vmi.layout<num_groups = 1, slots = 8>> {
+    %c1 = arith.constant 1 : index
+    %out = pto.vmi.group_slot_load %src[%off], %c1 {num_groups = 1}
+        : !pto.ptr<f16, ub>, index
+        -> !pto.vmi.vreg<1xf16, #pto.vmi.layout<num_groups = 1, slots = 8>>
+    return %out : !pto.vmi.vreg<1xf16, #pto.vmi.layout<num_groups = 1, slots = 8>>
   }
 }
 
 // CHECK-LABEL: func.func @vmi_to_vpto_group_slot_load_support(
 // CHECK: pto.pset_b32 "PAT_VL8"
-// CHECK: pto.vsldb
-// CHECK-NOT: pto.vmi.
-// CHECK-NOT: !pto.vmi.
-// CHECK-NOT: unrealized_conversion_cast
+// CHECK: %[[LOAD:.*]] = pto.vsldb
+// CHECK: return %[[LOAD]] : !pto.vreg<64xf32>
+
+// CHECK-LABEL: func.func @vmi_to_vpto_group_slot_load_stride4(
+// CHECK: %[[LOAD:.*]] = pto.vsldb
+// CHECK: %[[HALF:.*]] = pto.vzunpack %[[LOAD]]
+// CHECK: %[[WORD:.*]] = pto.vzunpack %[[HALF]]
+// CHECK: %[[OUT:.*]] = pto.vbitcast %[[WORD]]
+// CHECK: return %[[OUT]]
+
+// CHECK-LABEL: func.func @vmi_to_vpto_group_slot_load_one_group(
+// CHECK: pto.vlds {{.*}} {dist = "BRC_B16"}
+// CHECK-NOT: pto.vlds
+// CHECK: return {{.*}} : !pto.vreg<128xf16>

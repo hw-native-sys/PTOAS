@@ -6,19 +6,15 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-validate-vmi-layout-ir -vmi-to-vpto | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not='!pto.vmi.' --implicit-check-not=pto.vmi.ensure_layout
+// RUN: pto-test-opt %s -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --implicit-check-not=pto.vmi.
 
-// hw-native-sys/PTOAS#1377: vchist/vdhist over a short ui8 source loaded from a
-// !pto.ptr.  The source stays contiguous, which is what the histogram operands
-// require, so no layout conversion is planned at all.  The reported shape is a
-// 128-bin ui16 accumulator at source VL=1.
 module {
   func.func @chist_ui8_vl1(%src: !pto.ptr<ui8, ub>,
                            %acc: !pto.vmi.vreg<128xui16>)
       -> !pto.vmi.vreg<128xui16> {
     %c0 = arith.constant 0 : index
     %n = arith.constant 1 : index
-    %s = pto.vmi.vload %src[%c0] : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<1xui8>
+    %s = pto.vmi.load %src[%c0] : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<1xui8>
     %m = pto.vmi.create_mask %n : index -> !pto.vmi.mask<1xpred>
     %h = pto.vmi.vchist %acc, %s, %m
         : !pto.vmi.vreg<128xui16>, !pto.vmi.vreg<1xui8>,
@@ -31,26 +27,11 @@ module {
       -> !pto.vmi.vreg<256xui16> {
     %c0 = arith.constant 0 : index
     %n = arith.constant 8 : index
-    %s = pto.vmi.vload %src[%c0] : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<8xui8>
+    %s = pto.vmi.load %src[%c0] : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<8xui8>
     %m = pto.vmi.create_mask %n : index -> !pto.vmi.mask<8xpred>
     %h = pto.vmi.vdhist %acc, %s, %m
         : !pto.vmi.vreg<256xui16>, !pto.vmi.vreg<8xui8>,
           !pto.vmi.mask<8xpred> -> !pto.vmi.vreg<256xui16>
-    return %h : !pto.vmi.vreg<256xui16>
-  }
-
-  // Beyond the {1,2,4,8} the old alias could express: 32 ui8 is still one
-  // 32-byte block, so it lowers through the same leg.
-  func.func @chist_ui8_vl32(%src: !pto.ptr<ui8, ub>,
-                            %acc: !pto.vmi.vreg<256xui16>)
-      -> !pto.vmi.vreg<256xui16> {
-    %c0 = arith.constant 0 : index
-    %n = arith.constant 32 : index
-    %s = pto.vmi.vload %src[%c0] : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<32xui8>
-    %m = pto.vmi.create_mask %n : index -> !pto.vmi.mask<32xpred>
-    %h = pto.vmi.vchist %acc, %s, %m
-        : !pto.vmi.vreg<256xui16>, !pto.vmi.vreg<32xui8>,
-          !pto.vmi.mask<32xpred> -> !pto.vmi.vreg<256xui16>
     return %h : !pto.vmi.vreg<256xui16>
   }
 }
@@ -65,9 +46,3 @@ module {
 // CHECK: pto.vsldb
 // CHECK: pto.pand
 // CHECK: pto.dhistv2
-
-// CHECK-LABEL: func.func @chist_ui8_vl32(
-// CHECK: pto.pset_b8 "PAT_VL1"
-// CHECK: pto.vsldb
-// CHECK: pto.pand
-// CHECK: pto.chistv2

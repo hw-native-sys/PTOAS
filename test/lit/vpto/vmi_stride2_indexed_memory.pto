@@ -162,13 +162,13 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
     return
   }
 
-  // CHECK-LABEL: func.func @gather_half_f32_masked_store(
+  // CHECK-LABEL: func.func @gather_short_f32_masked_store(
   // CHECK-NOT: pto.vgather2_bc
   // CHECK: pto.vlds {{.*}} -> !pto.vreg<64xf32>
   // CHECK: pto.vdintlv
   // CHECK-NOT: pto.vgather2_bc
   // CHECK: return
-  func.func @gather_half_f32_masked_store() {
+  func.func @gather_short_f32_masked_store() {
     %src_addr = arith.constant 0 : i64
     %dst_addr = arith.constant 16384 : i64
     %src = pto.castptr %src_addr : i64 -> !pto.ptr<f32, ub>
@@ -176,26 +176,26 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
     pto.vecscope {
       %offset = arith.constant 0 : index
       %second = arith.constant 32 : index
-      %count = arith.constant 17 : index
-      %m = pto.vmi.create_mask %count : index -> !pto.vmi.mask<32xpred>
+      %count = arith.constant 7 : index
+      %m = pto.vmi.create_mask %count : index -> !pto.vmi.mask<8xpred>
       %zero = arith.constant 0 : i32
       %one = arith.constant 1 : i32
-      %ramp = pto.vmi.vci %zero : i32 -> !pto.vmi.vreg<32xi32>
-      %ones = pto.vmi.vbrc %one : i32 -> !pto.vmi.vreg<32xi32>
+      %ramp = pto.vmi.vci %zero : i32 -> !pto.vmi.vreg<8xi32>
+      %ones = pto.vmi.vbrc %one : i32 -> !pto.vmi.vreg<8xi32>
       %two = arith.constant 2 : i32
-      %twos = pto.vmi.vbrc %two : i32 -> !pto.vmi.vreg<32xi32>
+      %twos = pto.vmi.vbrc %two : i32 -> !pto.vmi.vreg<8xi32>
       %even = pto.vmi.vmul %ramp, %twos, %m
-          : !pto.vmi.vreg<32xi32>, !pto.vmi.vreg<32xi32>, !pto.vmi.mask<32xpred> -> !pto.vmi.vreg<32xi32>
+          : !pto.vmi.vreg<8xi32>, !pto.vmi.vreg<8xi32>, !pto.vmi.mask<8xpred> -> !pto.vmi.vreg<8xi32>
       %odd = pto.vmi.vadd %even, %ones, %m
-          : !pto.vmi.vreg<32xi32>, !pto.vmi.vreg<32xi32>, !pto.vmi.mask<32xpred> -> !pto.vmi.vreg<32xi32>
+          : !pto.vmi.vreg<8xi32>, !pto.vmi.vreg<8xi32>, !pto.vmi.mask<8xpred> -> !pto.vmi.vreg<8xi32>
       %odd_values = pto.vmi.vgather %src, %odd, %m
-          : !pto.ptr<f32, ub>, !pto.vmi.vreg<32xi32>, !pto.vmi.mask<32xpred> -> !pto.vmi.vreg<32xf32>
+          : !pto.ptr<f32, ub>, !pto.vmi.vreg<8xi32>, !pto.vmi.mask<8xpred> -> !pto.vmi.vreg<8xf32>
       %even_values = pto.vmi.vgather %src, %even, %m
-          : !pto.ptr<f32, ub>, !pto.vmi.vreg<32xi32>, !pto.vmi.mask<32xpred> -> !pto.vmi.vreg<32xf32>
+          : !pto.ptr<f32, ub>, !pto.vmi.vreg<8xi32>, !pto.vmi.mask<8xpred> -> !pto.vmi.vreg<8xf32>
       pto.vmi.vstore %even_values, %dst[%offset], %m
-          : !pto.vmi.vreg<32xf32>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<32xpred>
+          : !pto.vmi.vreg<8xf32>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<8xpred>
       pto.vmi.vstore %odd_values, %dst[%second], %m
-          : !pto.vmi.vreg<32xf32>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<32xpred>
+          : !pto.vmi.vreg<8xf32>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<8xpred>
     }
     return
   }

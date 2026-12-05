@@ -15,12 +15,13 @@ from collections import Counter
 
 import pytest
 from ptoas.mlir.ir import InsertionPoint, Location, MLIRError, Module
-from ptodsl import pto
 from ptodsl._context import make_context
 from ptodsl.softlib._compiler_runtime import (
     _resolve_softlib_request,
     materialize,
 )
+
+from ptodsl import pto
 
 
 def test_scalar_div_precision_attribute():
@@ -63,6 +64,37 @@ def test_scalar_div_softlib_materializes():
     assert "pto.divi" in text
     assert "pto.select" in text
     assert "pto.divf" in text
+
+
+def test_scalar_div_0ulp_ftz_true_softlib_materializes():
+    module, entry = materialize(
+        "a5",
+        "pto.divf",
+        '{"dtype":"f32","precision":"precision_0ulp_ftz_true"}',
+        make_context(),
+    )
+    assert entry == "div_f32_soft"
+    assert module.operation.verify()
+    text = str(module)
+    assert "pto.divi" in text
+    assert "pto.select" in text
+    assert "pto.divf" in text
+
+
+def test_scalar_rejects_vector_only_software_selectors():
+    for token in (
+        "diff_compensation",
+        "precision_1ulp_ftz_true",
+        "precision_0ulp_ftz_false",
+        "precision_1ulp_ftz_false",
+    ):
+        specs = json.dumps({"dtype": "f32", "precision": token})
+        try:
+            materialize("a5", "pto.divf", specs, make_context())
+        except ValueError as error:
+            assert "not supported for scalar division" in str(error)
+        else:
+            raise AssertionError(f"unsupported scalar selector accepted: {token}")
 
 
 def test_reject_integer_precision():
@@ -126,11 +158,24 @@ SOFTWARE_DIV_ALGO_HELPERS = {
 }
 
 
+def _materialize_vector_div(token):
+    return materialize(
+        "a5",
+        "pto.vdiv",
+        json.dumps(
+            {
+                "dtype": "f32",
+                "lanes": 64,
+                "mask": "b32",
+                "precision": token,
+            }
+        ),
+        make_context(),
+    )
+
+
 def _vector_div_softop(token="precision_0ulp_ftz_true"):
-    module, entry = materialize("a5", "pto.vdiv", json.dumps({
-        "dtype": "f32", "lanes": 64, "mask": "b32",
-        "precision": token,
-    }), make_context())
+    module, entry = _materialize_vector_div(token)
     assert entry == SOFTWARE_DIV_ALGO_HELPERS[token]
     assert module.operation.verify()
     function = list(module.body.operations)[0]
@@ -194,8 +239,15 @@ def test_vector_precision_predicates_every_op_with_the_caller_mask():
     _module, block = _vector_div_softop()
     mask = block.arguments[2]
     predicated_names = {
-        "pto.vdiv", "pto.vmuls", "pto.vor", "pto.vcmps", "pto.por", "pto.vmula",
-        "pto.vabs", "pto.vadds", "pto.vcmp",
+        "pto.vdiv",
+        "pto.vmuls",
+        "pto.vor",
+        "pto.vcmps",
+        "pto.por",
+        "pto.vmula",
+        "pto.vabs",
+        "pto.vadds",
+        "pto.vcmp",
     }
     predicated = [op for op in block.operations if op.name in predicated_names]
     assert predicated
@@ -316,13 +368,11 @@ def test_diff_compensation_uses_the_compensated_implementation():
 
 
 def test_native_div_algos_have_no_softlib_expansion():
-    """intrinsic / diff_compensation / 1ulp_ftz_true stay a single vdiv."""
+    """intrinsic / 1ulp_ftz_true stay a single vdiv."""
     for token in NATIVE_DIV_ALGO_TOKENS:
         with make_context():
             try:
-                materialize("a5", "pto.vdiv", json.dumps({
-                    "dtype": "f32", "lanes": 64, "mask": "b32", "precision": token,
-                }), make_context())
+                _materialize_vector_div(token)
             except ValueError as error:
                 assert "no SoftOps implementation" in str(error)
             else:
@@ -330,9 +380,7 @@ def test_native_div_algos_have_no_softlib_expansion():
 
 
 def _ieee754_block(token):
-    module, entry = materialize("a5", "pto.vdiv", json.dumps({
-        "dtype": "f32", "lanes": 64, "mask": "b32", "precision": token,
-    }), make_context())
+    module, entry = _materialize_vector_div(token)
     assert module.operation.verify()
     # Keep the module alive: the block operations die with its MLIR context.
     return entry, module, module.body.operations[0].regions[0].blocks[0]
@@ -340,8 +388,10 @@ def _ieee754_block(token):
 
 def test_ieee754_divisions_share_the_normalisation_prologue():
     """Both FTZ-false algorithms normalize subnormals before dividing."""
-    for token, entry in (("precision_0ulp_ftz_false", "div_vf32_ulp0_ftz_false"),
-                         ("precision_1ulp_ftz_false", "div_vf32_ulp1_ftz_false")):
+    for token, entry in (
+        ("precision_0ulp_ftz_false", "div_vf32_ulp0_ftz_false"),
+        ("precision_1ulp_ftz_false", "div_vf32_ulp1_ftz_false"),
+    ):
         got_entry, _module, block = _ieee754_block(token)
         assert got_entry == entry
         counts = Counter(op.name for op in block.operations)
@@ -424,9 +474,7 @@ def test_scalar_division_forwards_the_requested_algorithm():
 
     for token in VECTOR_ONLY_DIV_ALGO_TOKENS:
         with pytest.raises(ValueError, match="not supported for scalar division"):
-            _resolve_softlib_request(
-                "a5", "pto.divf", {"dtype": "f32", "precision": token}
-            )
+            _resolve_softlib_request("a5", "pto.divf", {"dtype": "f32", "precision": token})
 
 
 def test_reject_unsupported_softlib_precision():
@@ -448,6 +496,8 @@ if __name__ == "__main__":
     test_scalar_div_precision_attribute()
     test_scalar_div_precision_normalizes_names_and_rejects_unknown_values()
     test_scalar_div_softlib_materializes()
+    test_scalar_div_0ulp_ftz_true_softlib_materializes()
+    test_scalar_rejects_vector_only_software_selectors()
     test_reject_integer_precision()
     test_vector_precision_attribute()
     test_vector_div_precision_normalizes_names_and_rejects_unknown_values()

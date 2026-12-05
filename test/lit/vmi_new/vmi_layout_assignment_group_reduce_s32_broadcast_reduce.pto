@@ -35,20 +35,23 @@ module {
   }
 }
 
+
+
+// Check the mainline dataflow after normalizing scalar builders and common masks.
+
 // ASSIGN-LABEL: func.func @vmi_layout_assignment_group_reduce_s32_broadcast_reduce(
 // ASSIGN-SAME: %[[VAL_0:[a-zA-Z0-9_.$-]+]]: !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>,
 // ASSIGN-SAME: %[[VAL_1:[a-zA-Z0-9_.$-]+]]: !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>,
 // ASSIGN-SAME: %[[VAL_2:[a-zA-Z0-9_.$-]+]]: !pto.ptr<f32, ub>,
 // ASSIGN-SAME: %[[VAL_3:[a-zA-Z0-9_.$-]+]]: index) {
 // ASSIGN-NEXT: %[[VAL_4:[a-zA-Z0-9_.$-]+]] = arith.constant 1 : index
-// ASSIGN-NEXT: %[[VAL_5:[a-zA-Z0-9_.$-]+]] = pto.vmi.group_reduce_addf %[[VAL_0]], %[[VAL_1]] {num_groups = 8 : i64, reassoc} : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 1>>
-// ASSIGN-NEXT: %[[VAL_6:[a-zA-Z0-9_.$-]+]] = pto.vmi.group_broadcast %[[VAL_5]] {num_groups = 8 : i64} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 1>> -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[VAL_7:[a-zA-Z0-9_.$-]+]] = pto.vmi.vmul %[[VAL_0]], %[[VAL_6]] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[VAL_8:[a-zA-Z0-9_.$-]+]] = pto.vmi.group_reduce_addf %[[VAL_7]], %[[VAL_1]] {num_groups = 8 : i64, reassoc} : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 1>>
-// ASSIGN-NEXT: pto.vmi.group_store %[[VAL_8]], %[[VAL_2]]{{\[}}%[[VAL_3]]], %[[VAL_4]] {num_groups = 8 : i64} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 1>>, !pto.ptr<f32, ub>, index
+// ASSIGN-NEXT: %[[VAL_5:[a-zA-Z0-9_.$-]+]] = pto.vmi.group_reduce_addf %[[VAL_0]], %[[VAL_1]] {num_groups = 8 : i64{{.*}}, reassoc} : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 1>>
+// ASSIGN-NEXT: %[[VAL_6:[a-zA-Z0-9_.$-]+]] = pto.vmi.group_broadcast %[[VAL_5]] {num_groups = 8 : i64{{.*}}} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 1>> -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_7:[a-zA-Z0-9_.$-]+]] = pto.vmi.vmul %[[VAL_0]], %[[VAL_6]]{{.*}} : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_8:[a-zA-Z0-9_.$-]+]] = pto.vmi.group_reduce_addf %[[VAL_7]], %[[VAL_1]] {num_groups = 8 : i64{{.*}}, reassoc} : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 1>>
+// ASSIGN-NEXT: pto.vmi.group_store %[[VAL_8]], %[[VAL_2]]{{\[}}%[[VAL_3]]], %[[VAL_4]] {num_groups = 8 : i64{{.*}}} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 1>>, !pto.ptr<f32, ub>, index
 // ASSIGN-NEXT: return
 // ASSIGN-NEXT: }
-
 // LOWER-LABEL: func.func @vmi_layout_assignment_group_reduce_s32_broadcast_reduce(
 // LOWER-SAME: %[[VAL_0:[a-zA-Z0-9_.$-]+]]: !pto.vreg<64xf32>,
 // LOWER-SAME: %[[VAL_1:[a-zA-Z0-9_.$-]+]]: !pto.vreg<64xf32>,
@@ -60,12 +63,6 @@ module {
 // LOWER-SAME: %[[VAL_7:[a-zA-Z0-9_.$-]+]]: !pto.mask<b32>,
 // LOWER-SAME: %[[VAL_8:[a-zA-Z0-9_.$-]+]]: !pto.ptr<f32, ub>,
 // LOWER-SAME: %[[VAL_9:[a-zA-Z0-9_.$-]+]]: index) {
-// LOWER-NEXT: %[[VAL_10:[a-zA-Z0-9_.$-]+]] = arith.constant 7 : index
-// LOWER-NEXT: %[[VAL_11:[a-zA-Z0-9_.$-]+]] = arith.constant 6 : index
-// LOWER-NEXT: %[[VAL_12:[a-zA-Z0-9_.$-]+]] = arith.constant 5 : index
-// LOWER-NEXT: %[[VAL_13:[a-zA-Z0-9_.$-]+]] = arith.constant 4 : index
-// LOWER-NEXT: %[[VAL_14:[a-zA-Z0-9_.$-]+]] = arith.constant 3 : index
-// LOWER-NEXT: %[[VAL_15:[a-zA-Z0-9_.$-]+]] = arith.constant 2 : index
 // LOWER-NEXT: %[[VAL_16:[a-zA-Z0-9_.$-]+]] = arith.constant 1 : index
 // LOWER-NEXT: %[[VAL_17:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_VL32" : !pto.mask<b32>
 // LOWER-NEXT: %[[VAL_18:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
@@ -207,25 +204,39 @@ module {
 // LOWER-NEXT: %[[VAL_154:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_VL1" : !pto.mask<b32>
 // LOWER-NEXT: pto.vsts %[[VAL_109]], %[[VAL_8]]{{\[}}%[[VAL_9]]], %[[VAL_154]] {dist = "1PT_B32"} : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
 // LOWER-NEXT: %[[VAL_155:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_VL1" : !pto.mask<b32>
-// LOWER-NEXT: %[[VAL_156:[a-zA-Z0-9_.$-]+]] = arith.addi %[[VAL_9]], %[[VAL_16]] : index
+// LOWER-NEXT: %[[GROUP_1:[a-zA-Z0-9_.$-]+]] = pto.constant 1 : index
+// LOWER-NEXT: %[[GROUP_1_DELTA:[a-zA-Z0-9_.$-]+]] = pto.muli %[[GROUP_1]], %[[VAL_16]] : index
+// LOWER-NEXT: %[[VAL_156:[a-zA-Z0-9_.$-]+]] = pto.addi %[[VAL_9]], %[[GROUP_1_DELTA]] : index
 // LOWER-NEXT: pto.vsts %[[VAL_117]], %[[VAL_8]]{{\[}}%[[VAL_156]]], %[[VAL_155]] {dist = "1PT_B32"} : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
 // LOWER-NEXT: %[[VAL_157:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_VL1" : !pto.mask<b32>
-// LOWER-NEXT: %[[VAL_158:[a-zA-Z0-9_.$-]+]] = arith.addi %[[VAL_9]], %[[VAL_15]] : index
+// LOWER-NEXT: %[[GROUP_2:[a-zA-Z0-9_.$-]+]] = pto.constant 2 : index
+// LOWER-NEXT: %[[GROUP_2_DELTA:[a-zA-Z0-9_.$-]+]] = pto.muli %[[GROUP_2]], %[[VAL_16]] : index
+// LOWER-NEXT: %[[VAL_158:[a-zA-Z0-9_.$-]+]] = pto.addi %[[VAL_9]], %[[GROUP_2_DELTA]] : index
 // LOWER-NEXT: pto.vsts %[[VAL_121]], %[[VAL_8]]{{\[}}%[[VAL_158]]], %[[VAL_157]] {dist = "1PT_B32"} : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
 // LOWER-NEXT: %[[VAL_159:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_VL1" : !pto.mask<b32>
-// LOWER-NEXT: %[[VAL_160:[a-zA-Z0-9_.$-]+]] = arith.addi %[[VAL_9]], %[[VAL_14]] : index
+// LOWER-NEXT: %[[GROUP_3:[a-zA-Z0-9_.$-]+]] = pto.constant 3 : index
+// LOWER-NEXT: %[[GROUP_3_DELTA:[a-zA-Z0-9_.$-]+]] = pto.muli %[[GROUP_3]], %[[VAL_16]] : index
+// LOWER-NEXT: %[[VAL_160:[a-zA-Z0-9_.$-]+]] = pto.addi %[[VAL_9]], %[[GROUP_3_DELTA]] : index
 // LOWER-NEXT: pto.vsts %[[VAL_129]], %[[VAL_8]]{{\[}}%[[VAL_160]]], %[[VAL_159]] {dist = "1PT_B32"} : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
 // LOWER-NEXT: %[[VAL_161:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_VL1" : !pto.mask<b32>
-// LOWER-NEXT: %[[VAL_162:[a-zA-Z0-9_.$-]+]] = arith.addi %[[VAL_9]], %[[VAL_13]] : index
+// LOWER-NEXT: %[[GROUP_4:[a-zA-Z0-9_.$-]+]] = pto.constant 4 : index
+// LOWER-NEXT: %[[GROUP_4_DELTA:[a-zA-Z0-9_.$-]+]] = pto.muli %[[GROUP_4]], %[[VAL_16]] : index
+// LOWER-NEXT: %[[VAL_162:[a-zA-Z0-9_.$-]+]] = pto.addi %[[VAL_9]], %[[GROUP_4_DELTA]] : index
 // LOWER-NEXT: pto.vsts %[[VAL_133]], %[[VAL_8]]{{\[}}%[[VAL_162]]], %[[VAL_161]] {dist = "1PT_B32"} : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
 // LOWER-NEXT: %[[VAL_163:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_VL1" : !pto.mask<b32>
-// LOWER-NEXT: %[[VAL_164:[a-zA-Z0-9_.$-]+]] = arith.addi %[[VAL_9]], %[[VAL_12]] : index
+// LOWER-NEXT: %[[GROUP_5:[a-zA-Z0-9_.$-]+]] = pto.constant 5 : index
+// LOWER-NEXT: %[[GROUP_5_DELTA:[a-zA-Z0-9_.$-]+]] = pto.muli %[[GROUP_5]], %[[VAL_16]] : index
+// LOWER-NEXT: %[[VAL_164:[a-zA-Z0-9_.$-]+]] = pto.addi %[[VAL_9]], %[[GROUP_5_DELTA]] : index
 // LOWER-NEXT: pto.vsts %[[VAL_141]], %[[VAL_8]]{{\[}}%[[VAL_164]]], %[[VAL_163]] {dist = "1PT_B32"} : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
 // LOWER-NEXT: %[[VAL_165:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_VL1" : !pto.mask<b32>
-// LOWER-NEXT: %[[VAL_166:[a-zA-Z0-9_.$-]+]] = arith.addi %[[VAL_9]], %[[VAL_11]] : index
+// LOWER-NEXT: %[[GROUP_6:[a-zA-Z0-9_.$-]+]] = pto.constant 6 : index
+// LOWER-NEXT: %[[GROUP_6_DELTA:[a-zA-Z0-9_.$-]+]] = pto.muli %[[GROUP_6]], %[[VAL_16]] : index
+// LOWER-NEXT: %[[VAL_166:[a-zA-Z0-9_.$-]+]] = pto.addi %[[VAL_9]], %[[GROUP_6_DELTA]] : index
 // LOWER-NEXT: pto.vsts %[[VAL_145]], %[[VAL_8]]{{\[}}%[[VAL_166]]], %[[VAL_165]] {dist = "1PT_B32"} : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
 // LOWER-NEXT: %[[VAL_167:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_VL1" : !pto.mask<b32>
-// LOWER-NEXT: %[[VAL_168:[a-zA-Z0-9_.$-]+]] = arith.addi %[[VAL_9]], %[[VAL_10]] : index
+// LOWER-NEXT: %[[GROUP_7:[a-zA-Z0-9_.$-]+]] = pto.constant 7 : index
+// LOWER-NEXT: %[[GROUP_7_DELTA:[a-zA-Z0-9_.$-]+]] = pto.muli %[[GROUP_7]], %[[VAL_16]] : index
+// LOWER-NEXT: %[[VAL_168:[a-zA-Z0-9_.$-]+]] = pto.addi %[[VAL_9]], %[[GROUP_7_DELTA]] : index
 // LOWER-NEXT: pto.vsts %[[VAL_153]], %[[VAL_8]]{{\[}}%[[VAL_168]]], %[[VAL_167]] {dist = "1PT_B32"} : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
 // LOWER-NEXT: return
 // LOWER-NEXT: }

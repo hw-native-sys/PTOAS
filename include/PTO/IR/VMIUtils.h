@@ -20,12 +20,58 @@
 
 namespace mlir::pto {
 
-inline bool isVMIUnspecifiedValue(Operation *op)
+inline bool containsNestedVMIType(Type type)
+{
+    if (isa<VMIVRegType, VMIMaskType>(type)) {
+        return true;
+    }
+    if (auto functionType = dyn_cast<FunctionType>(type)) {
+        return llvm::any_of(functionType.getInputs(), containsNestedVMIType) ||
+               llvm::any_of(functionType.getResults(), containsNestedVMIType);
+    }
+    if (auto shapedType = dyn_cast<ShapedType>(type)) {
+        return containsNestedVMIType(shapedType.getElementType());
+    }
+    return false;
+}
+
+/// Inspect type-bearing attributes and their array/dictionary containers.
+/// The caller supplies the type traversal policy; arbitrary attribute subelements
+/// are intentionally not walked.
+inline bool attributeContainsTypeMatching(Attribute attr, llvm::function_ref<bool(Type)> matches)
+{
+    if (!attr) {
+        return false;
+    }
+    if (auto typeAttr = dyn_cast<TypeAttr>(attr)) {
+        if (matches(typeAttr.getValue())) {
+            return true;
+        }
+    }
+    if (auto typedAttr = dyn_cast<TypedAttr>(attr)) {
+        if (matches(typedAttr.getType())) {
+            return true;
+        }
+    }
+    if (auto arrayAttr = dyn_cast<ArrayAttr>(attr)) {
+        return llvm::any_of(arrayAttr, [matches](Attribute element) {
+            return attributeContainsTypeMatching(element, matches);
+        });
+    }
+    if (auto dictAttr = dyn_cast<DictionaryAttr>(attr)) {
+        return llvm::any_of(dictAttr, [matches](NamedAttribute element) {
+            return attributeContainsTypeMatching(element.getValue(), matches);
+        });
+    }
+    return false;
+}
+
+inline bool isVMIUnspecifiedValue(Operation* op)
 {
     auto unspecifiedValue = dyn_cast_or_null<PTOUnspecifiedValueOp>(op);
-    return unspecifiedValue &&
-        isa<VMIVRegType, VMIMaskType>(unspecifiedValue.getResult().getType());
+    return unspecifiedValue && isa<VMIVRegType, VMIMaskType>(unspecifiedValue.getResult().getType());
 }
+bool isLegalVMILogicalLaneCount(int64_t count);
 
 inline bool isZeroPassthru(Value passthru)
 {
@@ -46,13 +92,11 @@ inline bool isZeroPassthru(Value passthru)
 }
 
 inline constexpr StringLiteral kVMIDiagUnsupported = "VMI-UNSUPPORTED";
-inline constexpr StringLiteral kVMIDiagLayoutContract =
-    "VMI-LAYOUT-CONTRACT";
+inline constexpr StringLiteral kVMIDiagLayoutContract = "VMI-LAYOUT-CONTRACT";
 inline constexpr StringLiteral kVMIDiagPassInvariant = "VMI-PASS-INVARIANT";
 inline constexpr StringLiteral kVMIDiagResidualOp = "VMI-RESIDUAL-OP";
 
-inline constexpr StringLiteral kVMIDiagUnsupportedPrefix =
-    "VMI-UNSUPPORTED: ";
+inline constexpr StringLiteral kVMIDiagUnsupportedPrefix = "VMI-UNSUPPORTED: ";
 inline constexpr StringLiteral kVMIDiagLayoutContractPrefix =
     "VMI-LAYOUT-CONTRACT: ";
 inline constexpr StringLiteral kVMIDiagPassInvariantPrefix =
@@ -107,10 +151,10 @@ FailureOr<int64_t> getDataLanesPerPart(Type elementType);
 FailureOr<int64_t> getMaskLanesPerPart(StringRef granularity);
 FailureOr<int64_t> getVMILayoutBlockElems(Type type);
 FailureOr<int64_t> getVMIPhysicalArity(Type type);
-FailureOr<VMIPhysicalLane> mapLogicalLaneToPhysical(Type type,
-                                                     int64_t logicalLane);
-FailureOr<int64_t> mapPhysicalLaneToLogical(Type type, int64_t part,
-                                             int64_t chunk, int64_t lane);
+FailureOr<int64_t> getVMIMaskPhysicalBitWidth(VMIMaskType type);
+FailureOr<int64_t> getVMIMaskResidualLaneStride(VMIMaskType type);
+FailureOr<VMIPhysicalLane> mapLogicalLaneToPhysical(Type type, int64_t logicalLane);
+FailureOr<int64_t> mapPhysicalLaneToLogical(Type type, int64_t part, int64_t chunk, int64_t lane);
 FailureOr<bool> isPaddingLane(Type type, int64_t part, int64_t chunk,
                               int64_t lane);
 
@@ -172,8 +216,7 @@ struct VMIFpToSiContract {
 
 /// Returns the FpToSi contract for the given src→dst element type pair,
 /// or nullopt if this float→signed-int path is not supported by the hardware.
-std::optional<VMIFpToSiContract>
-lookupVMIFpToSiContract(Type srcElem, Type dstElem);
+std::optional<VMIFpToSiContract> lookupVMIFpToSiContract(Type srcElem, Type dstElem);
 
 // ---------------------------------------------------------------------------
 // VMI FpToUi hardware contract (mirrors VPTO lookupVcvtContract).
@@ -187,8 +230,7 @@ struct VMIFpToUiContract {
 
 /// Returns the FpToUi contract for the given src→dst element type pair,
 /// or nullopt if this float→unsigned-int path is not supported by the hardware.
-std::optional<VMIFpToUiContract>
-lookupVMIFpToUIContract(Type srcElem, Type dstElem);
+std::optional<VMIFpToUiContract> lookupVMIFpToUIContract(Type srcElem, Type dstElem);
 
 // ---------------------------------------------------------------------------
 // VMI FpToFp hardware contract (VMI-owned; may diverge from VPTO).
@@ -205,8 +247,7 @@ struct VMIFpToFpContract {
 
 /// Returns the FpToFp contract for the given src->dst element type pair,
 /// or nullopt if this fp-to-fp path is not supported by the VMI contract.
-std::optional<VMIFpToFpContract>
-lookupVMIFpToFpContract(Type srcElem, Type dstElem);
+std::optional<VMIFpToFpContract> lookupVMIFpToFpContract(Type srcElem, Type dstElem);
 
 } // namespace mlir::pto
 

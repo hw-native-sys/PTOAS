@@ -30,6 +30,9 @@
           elem.isF16() || elem.isF32())) {
       return emitOpError("expects A5 tdivs element type to be i32/i16/i8/f16/f32");
     }
+    if (targetArch == PTOArch::A5 && failed(verifyA5TileDivPrecision(getOperation(), elem, getPrecisionType()))) {
+        return failure();
+    }
     return success();
   };
   auto verifyA2A3 = [&verifyByArch]() -> LogicalResult { return verifyByArch(PTOArch::A3); };

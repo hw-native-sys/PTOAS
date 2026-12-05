@@ -204,6 +204,8 @@ pointer operations define the actual partitioning policy.
   Pointer-to-pointer casts must preserve the PTO memory space. A memref with an
   explicit PTO memory space must be cast to the same space. The operation does
   not dereference the address and does not change the referenced bytes.
+  `tf32` is a supported pointer element type with four-byte storage. Casting
+  a `tf32` pointer preserves those storage bits and performs no numeric conversion.
 
 ```text
 result.address = input.address

@@ -78,10 +78,10 @@ module {
 // The predicate carries the source layout the conversion ended up with.
 // ASSIGN-LABEL: func.func @masked_fptosi(
 // ASSIGN-SAME: %{{.*}}: !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, %{{.*}}: !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>)
-// ASSIGN-NEXT: %{{.*}} = pto.vmi.fptosi %{{.*}}, %{{.*}} {saturate = "SAT"} : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xsi32, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %{{.*}} = pto.vmi.fptosi %{{.*}}, %{{.*}} {{{.*}}saturate = "SAT"} : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xsi32, #pto.vmi.layout<contiguous>>
 // ASSIGN-LABEL: func.func @masked_fptoui(
 // ASSIGN-SAME: %{{.*}}: !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>, %{{.*}}: !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>>)
-// ASSIGN-NEXT: %{{.*}} = pto.vmi.fptoui %{{.*}}, %{{.*}} {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// ASSIGN-NEXT: %{{.*}} = pto.vmi.fptoui %{{.*}}, %{{.*}} {{{.*}}rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
 // ASSIGN-LABEL: func.func @masked_sitofp(
 // ASSIGN-SAME: %{{.*}}: !pto.vmi.vreg<128xsi32, #pto.vmi.layout<contiguous>>, %{{.*}}: !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>)
 // ASSIGN-NEXT: %{{.*}} = pto.vmi.sitofp %{{.*}}, %{{.*}} : !pto.vmi.vreg<128xsi32, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
@@ -93,7 +93,7 @@ module {
 // ASSIGN-NEXT: %{{.*}} = pto.vmi.extui %{{.*}}, %{{.*}} : !pto.vmi.vreg<128xui8, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<128xb8, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xui32, #pto.vmi.layout<deinterleaved = 4>>
 // ASSIGN-LABEL: func.func @masked_trunci(
 // ASSIGN-SAME: %{{.*}}: !pto.vmi.vreg<128xsi32, #pto.vmi.layout<contiguous>>, %{{.*}}: !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>)
-// ASSIGN-NEXT: %{{.*}} = pto.vmi.trunci %{{.*}}, %{{.*}} {saturate = "SAT"} : !pto.vmi.vreg<128xsi32, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xsi16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// ASSIGN-NEXT: %{{.*}} = pto.vmi.trunci %{{.*}}, %{{.*}} {{{.*}}saturate = "SAT"} : !pto.vmi.vreg<128xsi32, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xsi16, #pto.vmi.layout<contiguous, lane_stride = 2>>
 
 // Each conversion keeps the authored predicate as its mask operand; the
 // per-part functions are the physical parts the layout planner split the source

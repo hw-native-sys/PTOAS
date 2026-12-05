@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: not pto-test-opt %s -vpto-ptr-normalize 2>&1 | FileCheck %s
+
+// Dynamic descriptors across region boundaries are not represented by the
+// current pointer-only ABI. Reject before mutating IR, rather than drifting.
+module {
+  func.func @loop_view(%p: memref<8192xi32, #pto.address_space<vec>>, %n: index, %offset: index) -> !pto.ptr<i32, vec> {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %a = memref.subview %p[%offset] [64] [1] : memref<8192xi32, #pto.address_space<vec>> to memref<64xi32, strided<[1], offset: ?>, #pto.address_space<vec>>
+    %b = scf.for %i = %zero to %n step %one iter_args(%v = %a) -> (memref<64xi32, strided<[1], offset: ?>, #pto.address_space<vec>>) {
+      %r = memref.reinterpret_cast %v to offset: [%offset], sizes: [64], strides: [1] : memref<64xi32, strided<[1], offset: ?>, #pto.address_space<vec>> to memref<64xi32, strided<[1], offset: ?>, #pto.address_space<vec>>
+      scf.yield %r : memref<64xi32, strided<[1], offset: ?>, #pto.address_space<vec>>
+    }
+    %ptr = "pto.castptr"(%b) : (memref<64xi32, strided<[1], offset: ?>, #pto.address_space<vec>>) -> !pto.ptr<i32, vec>
+    return %ptr : !pto.ptr<i32, vec>
+  }
+}
+
+// CHECK: cannot recover underlying pointer from a region-carried dynamic view offset; descriptor metadata must be preserved

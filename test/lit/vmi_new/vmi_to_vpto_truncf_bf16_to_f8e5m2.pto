@@ -8,6 +8,8 @@
 
 // RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-to-vpto | FileCheck %s
 
+// Layout assignment resolves the staged f32 intermediate; function conversion
+// produces the physical result directly, without a legacy unpack boundary.
 // Contract: A5 F2F has no direct bf16 -> f8E5M2 form, so the unified vcvt
 // stages through an exact f32 widen and the f32 -> f8E5M2 leg requires
 // rnd (allowed R/A/H/Z) + sat.  The default getTruncFRoundModeForResult
@@ -16,14 +18,11 @@
 module {
   func.func @vmi_to_vpto_truncf_bf16_to_f8e5m2(
       %wide: !pto.vmi.vreg<128xbf16, #pto.vmi.layout<deinterleaved = 2>>)
-      -> !pto.vreg<256xf8E5M2> {
+      -> !pto.vmi.vreg<128xf8E5M2, #pto.vmi.layout<contiguous>> {
     %packed = pto.vmi.vcvt %wide {saturate = "SAT"}
         : !pto.vmi.vreg<128xbf16, #pto.vmi.layout<deinterleaved = 2>>
         -> !pto.vmi.vreg<128xf8E5M2, #pto.vmi.layout<contiguous>>
-    %p = "pto.vmi.unpack"(%packed)
-        : (!pto.vmi.vreg<128xf8E5M2, #pto.vmi.layout<contiguous>>)
-        -> !pto.vreg<256xf8E5M2>
-    return %p : !pto.vreg<256xf8E5M2>
+    return %packed : !pto.vmi.vreg<128xf8E5M2, #pto.vmi.layout<contiguous>>
   }
 }
 

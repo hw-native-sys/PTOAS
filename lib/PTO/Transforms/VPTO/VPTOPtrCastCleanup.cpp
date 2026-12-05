@@ -6,6 +6,7 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
+#include "PTO/IR/PTO.h"
 #include "PTO/Transforms/Passes.h"
 
 #include "mlir/Dialect/MemRef/IR/MemRef.h"
@@ -68,6 +69,25 @@ struct CollapsePtrMemRefPtrBridgePattern
   }
 };
 
+// A same-type castptr is a pure identity: the element type, memory space and
+// element offset are unchanged.  The generated VMIPAT graphs may still carry
+// one (for example when a byte store views an already-byte pointer), and the
+// emission-stage legality check rejects every residual trivial castptr, so
+// forward the input instead of leaving a no-op scaffold for emission.
+struct FoldIdentityPtrCastPattern : public OpRewritePattern<pto::CastPtrOp> {
+    using OpRewritePattern::OpRewritePattern;
+
+    LogicalResult matchAndRewrite(pto::CastPtrOp op, PatternRewriter& rewriter) const override
+    {
+        const bool sameType = op.getInput().getType() == op.getResult().getType();
+        if (!sameType) {
+            return failure();
+        }
+        rewriter.replaceOp(op, op.getInput());
+        return success();
+    }
+};
+
 struct VPTOPtrCastCleanupPass
     : public pto::impl::VPTOPtrCastCleanupBase<VPTOPtrCastCleanupPass> {
   using pto::impl::VPTOPtrCastCleanupBase<
@@ -75,7 +95,7 @@ struct VPTOPtrCastCleanupPass
 
   void runOnOperation() override {
     RewritePatternSet patterns(&getContext());
-    patterns.add<CollapsePtrMemRefPtrBridgePattern>(&getContext());
+    patterns.add<CollapsePtrMemRefPtrBridgePattern, FoldIdentityPtrCastPattern>(&getContext());
     if (failed(applyPatternsAndFoldGreedily(getOperation(), std::move(patterns)))) {
       signalPassFailure();
     }

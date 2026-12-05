@@ -30,7 +30,7 @@
 // lack direct use/result constraints. Check the exact failure, not an arbitrary
 // nonzero exit. Replace each GAP assertion with a positive check when fixed.
 // Do not XFAIL the whole file: normalized controls must remain passing.
-// vgatherb remains a gap even after unified-to-legacy normalization.
+// VMI vgatherb is explicitly unsupported, including after normalization.
 
 // VCMPS-COVERED-LABEL: func.func @vcmps(
 // VCMPS-COVERED: pto.vmi.create_mask %{{.*}} : index -> !pto.vmi.mask<128xb32>

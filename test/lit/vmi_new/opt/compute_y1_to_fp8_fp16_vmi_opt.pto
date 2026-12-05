@@ -8,8 +8,7 @@
 
 // RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto %s | FileCheck %s --implicit-check-not=pto.vdintlv --implicit-check-not=pto.vpack
 
-// Check the current solver-selected ComputeY1ToFP8 FP16 layout plan and its
-// complete physical instruction stream, including scale loads and FP8 stores.
+// Mainline layout and physical dataflow; independent constants may be scheduled differently.
 
 module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
   func.func @ComputeY1ToFP8_fp16_e4m3_vmi(
@@ -103,15 +102,47 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
   }
 }
 
+// ASSIGN-LABEL: func.func @ComputeY1ToFP8_fp16_e4m3_vmi(
+// ASSIGN: %[[SCALE:.*]] = pto.vmi.group_slot_load
+// ASSIGN-SAME: -> !pto.vmi.vreg<8xf16, #pto.vmi.layout<num_groups = 8, slots = 8>>
+// ASSIGN: %[[BRC:.*]] = pto.vmi.group_broadcast %[[SCALE]]
+// ASSIGN-SAME: -> !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous>>
+// ASSIGN: %[[WIDE:.*]] = pto.vmi.extf %[[BRC]]
+// ASSIGN-SAME: -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>
+// ASSIGN: scf.for
+// ASSIGN: %[[X:.*]] = pto.vmi.load
+// ASSIGN-SAME: -> !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous>>
+// ASSIGN: %[[XF:.*]] = pto.vmi.extf %[[X]]
+// ASSIGN: %[[Q:.*]] = pto.vmi.vmul %[[XF]], %[[WIDE]]
+// ASSIGN: %[[Q8:.*]] = pto.vmi.truncf %[[Q]]
+// ASSIGN-SAME: -> !pto.vmi.vreg<256xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// ASSIGN: pto.vmi.store %[[Q8]]
+
+// ASSIGN-LABEL: func.func @ComputeY1ToFP8_fp16_e5m2_vmi(
+// ASSIGN: %[[SCALE:.*]] = pto.vmi.group_slot_load
+// ASSIGN-SAME: -> !pto.vmi.vreg<8xf16, #pto.vmi.layout<num_groups = 8, slots = 8>>
+// ASSIGN: %[[BRC:.*]] = pto.vmi.group_broadcast %[[SCALE]]
+// ASSIGN-SAME: -> !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous>>
+// ASSIGN: %[[WIDE:.*]] = pto.vmi.extf %[[BRC]]
+// ASSIGN-SAME: -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>
+// ASSIGN: scf.for
+// ASSIGN: %[[X:.*]] = pto.vmi.load
+// ASSIGN-SAME: -> !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous>>
+// ASSIGN: %[[XF:.*]] = pto.vmi.extf %[[X]]
+// ASSIGN: %[[Q:.*]] = pto.vmi.vmul %[[XF]], %[[WIDE]]
+// ASSIGN: %[[Q8:.*]] = pto.vmi.truncf %[[Q]]
+// ASSIGN-SAME: -> !pto.vmi.vreg<256xf8E5M2, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// ASSIGN: pto.vmi.store %[[Q8]]
+
 // CHECK-LABEL: module attributes {pto.backend = "vpto", pto.kernel_kind = #pto.kernel_kind<vector>, pto.target_arch = "a5"} {
 // CHECK-NEXT: func.func @ComputeY1ToFP8_fp16_e4m3_vmi(%[[VAL_0:[a-zA-Z0-9_.$-]+]]: i16) attributes {pto.kernel} {
-// CHECK-NEXT: %[[VAL_1:[a-zA-Z0-9_.$-]+]] = arith.constant 20480 : i64
-// CHECK-NEXT: %[[VAL_2:[a-zA-Z0-9_.$-]+]] = arith.constant 16384 : i64
-// CHECK-NEXT: %[[VAL_3:[a-zA-Z0-9_.$-]+]] = arith.constant 0 : i64
-// CHECK-NEXT: %[[VAL_4:[a-zA-Z0-9_.$-]+]] = arith.constant 256 : index
-// CHECK-NEXT: %[[VAL_5:[a-zA-Z0-9_.$-]+]] = arith.constant 1 : index
-// CHECK-NEXT: %[[VAL_6:[a-zA-Z0-9_.$-]+]] = arith.constant 0 : index
-// CHECK-NEXT: %[[VAL_7:[a-zA-Z0-9_.$-]+]] = arith.constant 128 : index
+// CHECK-DAG: %[[VAL_1:[a-zA-Z0-9_.$-]+]] = arith.constant 20480 : i64
+// CHECK-DAG: %[[VAL_2:[a-zA-Z0-9_.$-]+]] = arith.constant 16384 : i64
+// CHECK-DAG: %[[VAL_3:[a-zA-Z0-9_.$-]+]] = arith.constant 0 : i64
+// CHECK-DAG: %[[VAL_4:[a-zA-Z0-9_.$-]+]] = arith.constant 256 : index
+// CHECK-DAG: %[[VAL_5:[a-zA-Z0-9_.$-]+]] = arith.constant 1 : index
+// CHECK-DAG: %[[VAL_6:[a-zA-Z0-9_.$-]+]] = arith.constant 0 : index
+// CHECK-DAG: %[[VAL_7:[a-zA-Z0-9_.$-]+]] = arith.constant 128 : index
 // CHECK-NEXT: %[[VAL_8:[a-zA-Z0-9_.$-]+]] = pto.castptr %[[VAL_3]] : i64 -> !pto.ptr<f16, ub>
 // CHECK-NEXT: %[[VAL_9:[a-zA-Z0-9_.$-]+]] = pto.castptr %[[VAL_2]] : i64 -> !pto.ptr<f16, ub>
 // CHECK-NEXT: %[[VAL_10:[a-zA-Z0-9_.$-]+]] = pto.castptr %[[VAL_1]] : i64 -> !pto.ptr<f8E4M3FN, ub>
@@ -154,13 +185,13 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
 // CHECK-NEXT: return
 // CHECK-NEXT: }
 // CHECK-NEXT: func.func @ComputeY1ToFP8_fp16_e5m2_vmi(%[[VAL_41:[a-zA-Z0-9_.$-]+]]: i16) attributes {pto.kernel} {
-// CHECK-NEXT: %[[VAL_42:[a-zA-Z0-9_.$-]+]] = arith.constant 20480 : i64
-// CHECK-NEXT: %[[VAL_43:[a-zA-Z0-9_.$-]+]] = arith.constant 16384 : i64
-// CHECK-NEXT: %[[VAL_44:[a-zA-Z0-9_.$-]+]] = arith.constant 0 : i64
-// CHECK-NEXT: %[[VAL_45:[a-zA-Z0-9_.$-]+]] = arith.constant 256 : index
-// CHECK-NEXT: %[[VAL_46:[a-zA-Z0-9_.$-]+]] = arith.constant 1 : index
-// CHECK-NEXT: %[[VAL_47:[a-zA-Z0-9_.$-]+]] = arith.constant 0 : index
-// CHECK-NEXT: %[[VAL_48:[a-zA-Z0-9_.$-]+]] = arith.constant 128 : index
+// CHECK-DAG: %[[VAL_42:[a-zA-Z0-9_.$-]+]] = arith.constant 20480 : i64
+// CHECK-DAG: %[[VAL_43:[a-zA-Z0-9_.$-]+]] = arith.constant 16384 : i64
+// CHECK-DAG: %[[VAL_44:[a-zA-Z0-9_.$-]+]] = arith.constant 0 : i64
+// CHECK-DAG: %[[VAL_45:[a-zA-Z0-9_.$-]+]] = arith.constant 256 : index
+// CHECK-DAG: %[[VAL_46:[a-zA-Z0-9_.$-]+]] = arith.constant 1 : index
+// CHECK-DAG: %[[VAL_47:[a-zA-Z0-9_.$-]+]] = arith.constant 0 : index
+// CHECK-DAG: %[[VAL_48:[a-zA-Z0-9_.$-]+]] = arith.constant 128 : index
 // CHECK-NEXT: %[[VAL_49:[a-zA-Z0-9_.$-]+]] = pto.castptr %[[VAL_44]] : i64 -> !pto.ptr<f16, ub>
 // CHECK-NEXT: %[[VAL_50:[a-zA-Z0-9_.$-]+]] = pto.castptr %[[VAL_43]] : i64 -> !pto.ptr<f16, ub>
 // CHECK-NEXT: %[[VAL_51:[a-zA-Z0-9_.$-]+]] = pto.castptr %[[VAL_42]] : i64 -> !pto.ptr<f8E5M2, ub>

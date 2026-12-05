@@ -1,0 +1,101 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Direct pge coverage across the three stages that implement the default
+// pipeline: C4 normalization (pge -> create_mask/create_group_mask),
+// mask-granularity/layout assignment, and VMIPAT lowering.  The checks follow
+// the active SSA value and the two physical result parts instead of counting
+// operations, so a silent change in value flow or part ordering fails.
+//
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -verify-each | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
+
+module {
+  func.func @pge_vl_plain()
+      -> !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>> {
+    %m = pto.vmi.pge "PAT_VL25"
+        : !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
+    return %m : !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @pge_vl_cross_part()
+      -> !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>> {
+    %m = pto.vmi.pge "PAT_VL70"
+        : !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
+    return %m : !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @pge_group_tail_across_parts()
+      -> !pto.vmi.mask<8xb32, #pto.vmi.layout<deinterleaved = 2>> {
+    %m = pto.vmi.pge "PAT_VL2" {group = 2}
+        : !pto.vmi.mask<8xb32, #pto.vmi.layout<deinterleaved = 2>>
+    return %m : !pto.vmi.mask<8xb32, #pto.vmi.layout<deinterleaved = 2>>
+  }
+}
+
+// Plain PAT_VL: the active count becomes a create_mask operand; the selected
+// relation keeps the 25-lane active count.
+// ASSIGN-LABEL: func.func @pge_vl_plain(
+// ASSIGN: %[[PLAIN_ACTIVE:.*]] = arith.constant 25 : index
+// ASSIGN: %[[PLAIN_MASK:.*]] = pto.vmi.create_mask %[[PLAIN_ACTIVE]] {{{.*}}} : index -> !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
+// ASSIGN: return %[[PLAIN_MASK]]
+
+// Cross-part PAT_VL: 70 active lanes still normalize to one create_mask and
+// select the 70-lane relation.
+// ASSIGN-LABEL: func.func @pge_vl_cross_part(
+// ASSIGN: %[[CROSS_ACTIVE:.*]] = arith.constant 70 : index
+// ASSIGN: %[[CROSS_MASK:.*]] = pto.vmi.create_mask %[[CROSS_ACTIVE]] {{{.*}}} : index -> !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
+// ASSIGN: return %[[CROSS_MASK]]
+
+// Grouped PAT_VL: the group attribute becomes the create_group_mask
+// num_groups/group_size pair, and layout assignment keeps the deinterleaved
+// physical split.
+// ASSIGN-LABEL: func.func @pge_group_tail_across_parts(
+// ASSIGN: %[[GROUP_ACTIVE:.*]] = arith.constant 2 : index
+// ASSIGN: %[[GROUP_MASK:.*]] = pto.vmi.create_group_mask %[[GROUP_ACTIVE]] {group_size = 4 : i64, num_groups = 2 : i64, {{.*}}} : index -> !pto.vmi.mask<8xb32, #pto.vmi.layout<deinterleaved = 2>>
+// ASSIGN: return %[[GROUP_MASK]]
+// ASSIGN-NOT: pto.vmi.pge
+
+// The plain mask occupies two b32 parts: 25 lanes in part 0 and an all-false
+// part 1.  The returned part order is part 0 then part 1.
+// LOWER-LABEL: func.func @pge_vl_plain(
+// LOWER-SAME: -> (!pto.mask<b32>, !pto.mask<b32>)
+// LOWER: %[[PLAIN_C25:.*]] = arith.constant 25 : i32
+// LOWER: %[[PLAIN_P0:.*]], %[[PLAIN_P0_REM:.*]] = pto.plt_b32 %[[PLAIN_C25]] : i32 -> !pto.mask<b32>, i32
+// LOWER: %[[PLAIN_P1:.*]] = pto.pset_b32 "PAT_ALLF" : !pto.mask<b32>
+// LOWER: return %[[PLAIN_P0]], %[[PLAIN_P1]] : !pto.mask<b32>, !pto.mask<b32>
+
+// 70 active lanes cross the 64-lane physical part boundary: part 0 is fully
+// active and part 1 keeps the remaining 6-lane tail.  The split is proven by
+// the pset/plt pair feeding the returned parts in order.
+// LOWER-LABEL: func.func @pge_vl_cross_part(
+// LOWER-SAME: -> (!pto.mask<b32>, !pto.mask<b32>)
+// LOWER: %[[CROSS_REM:.*]] = arith.constant 6 : i32
+// LOWER: %[[CROSS_P0:.*]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// LOWER: %[[CROSS_P1:.*]], %[[CROSS_P1_REM:.*]] = pto.plt_b32 %[[CROSS_REM]] : i32 -> !pto.mask<b32>, i32
+// LOWER: return %[[CROSS_P0]], %[[CROSS_P1]] : !pto.mask<b32>, !pto.mask<b32>
+
+// Each D2 carrier repeats a two-lane group; a two-element group tail
+// enables positions 0 and 2. Check the prefix-mask construction for both parts.
+// LOWER-LABEL: func.func @pge_group_tail_across_parts(
+// LOWER-SAME: -> (!pto.mask<b32>, !pto.mask<b32>)
+// LOWER-DAG: %[[ONE0:.*]] = pto.pset_b32 "PAT_VL1"
+// LOWER-DAG: %[[THREE0:.*]] = pto.pset_b32 "PAT_VL3"
+// LOWER-DAG: %[[TWO0:.*]] = pto.pset_b32 "PAT_VL2"
+// LOWER-DAG: %[[ALL0:.*]] = pto.pset_b32 "PAT_ALL"
+// LOWER: %[[NOT0:.*]] = pto.pnot %[[TWO0]], %[[ALL0]]
+// LOWER: %[[BIT0:.*]] = pto.pand %[[THREE0]], %[[NOT0]], %[[ALL0]]
+// LOWER: %[[PART0:.*]] = pto.por %[[ONE0]], %[[BIT0]], %[[ALL0]]
+// LOWER-DAG: %[[ONE1:.*]] = pto.pset_b32 "PAT_VL1"
+// LOWER-DAG: %[[THREE1:.*]] = pto.pset_b32 "PAT_VL3"
+// LOWER-DAG: %[[TWO1:.*]] = pto.pset_b32 "PAT_VL2"
+// LOWER-DAG: %[[ALL1:.*]] = pto.pset_b32 "PAT_ALL"
+// LOWER: %[[NOT1:.*]] = pto.pnot %[[TWO1]], %[[ALL1]]
+// LOWER: %[[BIT1:.*]] = pto.pand %[[THREE1]], %[[NOT1]], %[[ALL1]]
+// LOWER: %[[PART1:.*]] = pto.por %[[ONE1]], %[[BIT1]], %[[ALL1]]
+// LOWER: return %[[PART0]], %[[PART1]] : !pto.mask<b32>, !pto.mask<b32>

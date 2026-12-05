@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -pto-validate-vmi-layout-ir | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -pto-validate-vmi-layout-ir -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+
+module {
+  func.func @truncf_f16_2(%src: !pto.vmi.vreg<2xf32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.mask<2xb16, #pto.vmi.layout<contiguous, lane_stride = 2>> {
+    %n = pto.vmi.truncf %src {saturate = "SAT"}
+        : !pto.vmi.vreg<2xf32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<2xf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+    %m = pto.vmi.cmpf "eq", %n, %n
+        : !pto.vmi.vreg<2xf16, #pto.vmi.layout<contiguous, lane_stride = 2>>,
+          !pto.vmi.vreg<2xf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+        -> !pto.vmi.mask<2xb16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+    return %m : !pto.vmi.mask<2xb16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+  }
+
+  func.func @truncf_bf16_256(%src: !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous, lane_stride = 2>> {
+    %n = pto.vmi.truncf %src {rounding = "Z", saturate = "NOSAT"}
+        : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<256xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+    %m = pto.vmi.cmpf "eq", %n, %n
+        : !pto.vmi.vreg<256xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>>,
+          !pto.vmi.vreg<256xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+        -> !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+    return %m : !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+  }
+}
+
+// ASSIGN-LABEL: func.func @truncf_f16_2(
+// The cast directly produces the stride-2 result consumed by cmpf.
+// ASSIGN-NOT: pto.vmi.ensure_layout
+// ASSIGN: %[[T0:.*]] = pto.vmi.truncf %arg0 {{{.*}}, saturate = "SAT"} : !pto.vmi.vreg<2xf32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<2xf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// ASSIGN-NOT: pto.vmi.ensure_layout
+// ASSIGN: pto.vmi.cmpf "eq", %[[T0]], %[[T0]] {{.*}} : !pto.vmi.vreg<2xf16, #pto.vmi.layout<contiguous, lane_stride = 2>>, !pto.vmi.vreg<2xf16, #pto.vmi.layout<contiguous, lane_stride = 2>> -> !pto.vmi.mask<2xb16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// ASSIGN-LABEL: func.func @truncf_bf16_256(
+// ASSIGN: %[[T1:.*]] = pto.vmi.truncf %arg0 {{{.*}}, rounding = "Z", saturate = "NOSAT"} : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<256xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// ASSIGN: pto.vmi.cmpf "eq", %[[T1]], %[[T1]] {{{.*}}} : !pto.vmi.vreg<256xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>>, !pto.vmi.vreg<256xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>> -> !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+
+// LOWER-LABEL: func.func @truncf_f16_2(
+// LOWER: %[[M0:.*]] = pto.pset_b32 "PAT_ALL"
+// LOWER: %[[H0:.*]] = pto.vcvt %arg0, %[[M0]] {part = "EVEN", rnd = "R", sat = "SAT"
+// LOWER-LABEL: func.func @truncf_bf16_256(
+// LOWER: %[[M1:.*]] = pto.pset_b32 "PAT_ALL"
+// LOWER-COUNT-4: pto.vcvt {{.*}} %[[M1]] {part = "EVEN", rnd = "Z", sat = "NOSAT"

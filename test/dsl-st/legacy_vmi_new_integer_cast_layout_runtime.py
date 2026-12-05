@@ -23,173 +23,389 @@ import numpy as np
 from common import auto_main
 from ptodsl import pto
 
-KERNEL_SOURCE = (
-    '// Copyright (c) 2026 Huawei Technologies Co., Ltd.\n// This program is free software, you can redistribute '
-    'it and/or modify it under the terms and conditions of\n// CANN Open Software License Agreement Version 2.0 ('
-    'the "License").\n// Please refer to the License for details. You may not use this file except in compliance '
-    'with the License.\n// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER '
-    'EXPRESS OR IMPLIED,\n// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PAR'
-    'TICULAR PURPOSE.\n// See LICENSE in the root of the software repository for the full text of the License.\n'
-    '\nmodule attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {\n  func.func @int'
-    'eger_cast_u8_kernel(\n      %src_gm: !pto.ptr<ui8, gm>, %dst16_gm: !pto.ptr<ui16, gm>,\n      %dst32_gm: !pt'
-    'o.ptr<ui32, gm>) attributes {pto.kernel} {\n    %c0 = arith.constant 0 : index\n    %c0_i64 = arith.constant'
-    ' 0 : i64\n    %c1_i64 = arith.constant 1 : i64\n    %c256_i64 = arith.constant 256 : i64\n    %c512_i64 = ar'
-    'ith.constant 512 : i64\n    %c1024_i64 = arith.constant 1024 : i64\n    %c4096_i64 = arith.constant 4096 : i'
-    '64\n    %c8192_i64 = arith.constant 8192 : i64\n    %ub_src = pto.castptr %c0_i64 : i64 -> !pto.ptr<ui8, ub>'
-    '\n    %ub_dst16 = pto.castptr %c4096_i64 : i64 -> !pto.ptr<ui16, ub>\n    %ub_dst32 = pto.castptr %c8192_i64'
-    ' : i64 -> !pto.ptr<ui32, ub>\n\n    pto.mte_gm_ub %src_gm, %ub_src, %c0_i64, %c256_i64\n      nburst(%c1_i64'
-    ', %c256_i64, %c256_i64)\n      : !pto.ptr<ui8, gm>, !pto.ptr<ui8, ub>, i64, i64, i64, i64, i64\n    pto.set_'
-    'flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]\n    pto.wait_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]\n    pto.vec'
-    'scope {\n      %src16 = pto.vmi.load %ub_src[%c0]\n          : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<256xui8>'
-    '\n      %dst16 = pto.vmi.extui %src16\n          : !pto.vmi.vreg<256xui8> -> !pto.vmi.vreg<256xui16>\n      %s'
-    'rc32 = pto.vmi.load %ub_src[%c0]\n          : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<256xui8>\n      %dst32 = p'
-    'to.vmi.extui %src32\n          : !pto.vmi.vreg<256xui8> -> !pto.vmi.vreg<256xui32>\n      pto.vmi.store %dst1'
-    '6, %ub_dst16[%c0]\n          : !pto.vmi.vreg<256xui16>, !pto.ptr<ui16, ub>, index\n      pto.vmi.store %dst32, %ub'
-    '_dst32[%c0]\n          : !pto.vmi.vreg<256xui32>, !pto.ptr<ui32, ub>, index\n    }\n    pto.set_flag["PIPE_V", "PI'
-    'PE_MTE3", "EVENT_ID0"]\n    pto.wait_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]\n    pto.mte_ub_gm %ub_dst16, %d'
-    'st16_gm, %c512_i64\n      nburst(%c1_i64, %c512_i64, %c512_i64)\n      : !pto.ptr<ui16, ub>, !pto.ptr<ui16, '
-    'gm>, i64, i64, i64, i64\n    pto.mte_ub_gm %ub_dst32, %dst32_gm, %c1024_i64\n      nburst(%c1_i64, %c1024_i6'
-    '4, %c1024_i64)\n      : !pto.ptr<ui32, ub>, !pto.ptr<ui32, gm>, i64, i64, i64, i64\n    pto.barrier #pto.pip'
-    'e<PIPE_ALL>\n    return\n  }\n\n  func.func @integer_cast_i8_kernel(\n      %src_gm: !pto.ptr<si8, gm>, %dst'
-    '16_gm: !pto.ptr<si16, gm>,\n      %dst32_gm: !pto.ptr<si32, gm>) attributes {pto.kernel} {\n    %c0 = arith.'
-    'constant 0 : index\n    %c0_i64 = arith.constant 0 : i64\n    %c1_i64 = arith.constant 1 : i64\n    %c256_i6'
-    '4 = arith.constant 256 : i64\n    %c512_i64 = arith.constant 512 : i64\n    %c1024_i64 = arith.constant 1024'
-    ' : i64\n    %c4096_i64 = arith.constant 4096 : i64\n    %c8192_i64 = arith.constant 8192 : i64\n    %ub_src '
-    '= pto.castptr %c0_i64 : i64 -> !pto.ptr<si8, ub>\n    %ub_dst16 = pto.castptr %c4096_i64 : i64 -> !pto.ptr<s'
-    'i16, ub>\n    %ub_dst32 = pto.castptr %c8192_i64 : i64 -> !pto.ptr<si32, ub>\n\n    pto.mte_gm_ub %src_gm, %'
-    'ub_src, %c0_i64, %c256_i64\n      nburst(%c1_i64, %c256_i64, %c256_i64)\n      : !pto.ptr<si8, gm>, !pto.ptr'
-    '<si8, ub>, i64, i64, i64, i64, i64\n    pto.set_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]\n    pto.wait_flag['
-    '"PIPE_MTE2", "PIPE_V", "EVENT_ID0"]\n    pto.vecscope {\n      %src16 = pto.vmi.load %ub_src[%c0]\n         '
-    ' : !pto.ptr<si8, ub>, index -> !pto.vmi.vreg<256xsi8>\n      %dst16 = pto.vmi.extsi %src16\n          : !pto.vmi.v'
-    'reg<256xsi8> -> !pto.vmi.vreg<256xsi16>\n      %src32 = pto.vmi.load %ub_src[%c0]\n          : !pto.ptr<si8, '
-    'ub>, index -> !pto.vmi.vreg<256xsi8>\n      %dst32 = pto.vmi.extsi %src32\n          : !pto.vmi.vreg<256xsi8> -> !'
-    'pto.vmi.vreg<256xsi32>\n      pto.vmi.store %dst16, %ub_dst16[%c0]\n          : !pto.vmi.vreg<256xsi16>, !pto'
-    '.ptr<si16, ub>, index\n      pto.vmi.store %dst32, %ub_dst32[%c0]\n          : !pto.vmi.vreg<256xsi32>, !pto.ptr<s'
-    'i32, ub>, index\n    }\n    pto.set_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]\n    pto.wait_flag["PIPE_V", "PIPE_MT'
-    'E3", "EVENT_ID0"]\n    pto.mte_ub_gm %ub_dst16, %dst16_gm, %c512_i64\n      nburst(%c1_i64, %c512_i64, %c512_i'
-    '64)\n      : !pto.ptr<si16, ub>, !pto.ptr<si16, gm>, i64, i64, i64, i64\n    pto.mte_ub_gm %ub_dst32, %dst32'
-    '_gm, %c1024_i64\n      nburst(%c1_i64, %c1024_i64, %c1024_i64)\n      : !pto.ptr<si32, ub>, !pto.ptr<si32, g'
-    'm>, i64, i64, i64, i64\n    pto.barrier #pto.pipe<PIPE_ALL>\n    return\n  }\n\n  func.func @integer_cast_u1'
-    '6_kernel(\n      %src_gm: !pto.ptr<ui16, gm>, %dst32_gm: !pto.ptr<ui32, gm>,\n      %dst8_gm: !pto.ptr<ui8, '
-    'gm>) attributes {pto.kernel} {\n    %c0 = arith.constant 0 : index\n    %c128 = arith.constant 128 : index\n'
-    '    %c0_i64 = arith.constant 0 : i64\n    %c1_i64 = arith.constant 1 : i64\n    %c128_i64 = arith.constant 1'
-    '28 : i64\n    %c256_i64 = arith.constant 256 : i64\n    %c512_i64 = arith.constant 512 : i64\n    %c4096_i64'
-    ' = arith.constant 4096 : i64\n    %c8192_i64 = arith.constant 8192 : i64\n    %c12288_i64 = arith.constant 1'
-    '2288 : i64\n    %ub_src = pto.castptr %c0_i64 : i64 -> !pto.ptr<ui16, ub>\n    %ub_dst32 = pto.castptr %c409'
-    '6_i64 : i64 -> !pto.ptr<ui32, ub>\n    %ub_dst8 = pto.castptr %c8192_i64 : i64 -> !pto.ptr<ui8, ub>\n    %ub'
-    '_scratch32 = pto.castptr %c12288_i64 : i64 -> !pto.ptr<ui32, ub>\n\n    pto.mte_gm_ub %src_gm, %ub_src, %c0_'
-    'i64, %c256_i64\n      nburst(%c1_i64, %c256_i64, %c256_i64)\n      : !pto.ptr<ui16, gm>, !pto.ptr<ui16, ub>,'
-    ' i64, i64, i64, i64, i64\n    pto.set_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]\n    pto.wait_flag["PIPE_MTE2'
-    '", "PIPE_V", "EVENT_ID0"]\n    pto.vecscope {\n      %src = pto.vmi.load %ub_src[%c0]\n          : !pto.ptr<'
-    'ui16, ub>, index -> !pto.vmi.vreg<128xui16>\n      %dst32 = pto.vmi.extui %src\n          : !pto.vmi.vreg<128xui16'
-    '>\n          -> !pto.vmi.vreg<128xui32>\n      %dst8 = pto.vmi.trunci %src {saturate = "NOSAT"}\n          : '
-    '!pto.vmi.vreg<128xui16>\n          -> !pto.vmi.vreg<128xui8>\n      pto.vmi.store %dst32, %ub_dst32[%c0]\n  '
-    '        : !pto.vmi.vreg<128xui32>, !pto.ptr<ui32, ub>, index\n      pto.vmi.store %dst8, %ub_dst8[%c0]\n          '
-    ': !pto.vmi.vreg<128xui8>, !pto.ptr<ui8, ub>, index\n      // One-block groups make the widening result contiguous '
-    'through layout assignment.\n      %mask = pto.vmi.create_mask %c128 : index -> !pto.vmi.mask<128xpred>\n      '
-    '%sum32 = pto.vmi.group_reduce_addi %dst32, %mask {num_groups = 16 : i64}\n          : !pto.vmi.vreg<128xui32'
-    '>, !pto.vmi.mask<128xpred>\n          -> !pto.vmi.vreg<16xui32>\n      %broadcast32 = pto.vmi.group_broadcas'
-    't %sum32 {num_groups = 16 : i64}\n          : !pto.vmi.vreg<16xui32> -> !pto.vmi.vreg<128xui32>\n      pto.v'
-    'mi.store %broadcast32, %ub_scratch32[%c0]\n          : !pto.vmi.vreg<128xui32>, !pto.ptr<ui32, ub>, index\n    }\n'
-    '    pto.set_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]\n    pto.wait_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]\n'
-    '    pto.mte_ub_gm %ub_dst32, %dst32_gm, %c512_i64\n      nburst(%c1_i64, %c512_i64, %c512_i64)\n      : !pto'
-    '.ptr<ui32, ub>, !pto.ptr<ui32, gm>, i64, i64, i64, i64\n    pto.mte_ub_gm %ub_dst8, %dst8_gm, %c128_i64\n   '
-    '   nburst(%c1_i64, %c128_i64, %c128_i64)\n      : !pto.ptr<ui8, ub>, !pto.ptr<ui8, gm>, i64, i64, i64, i64\n'
-    '    pto.barrier #pto.pipe<PIPE_ALL>\n    return\n  }\n\n  func.func @integer_cast_i16_kernel(\n      %src_gm'
-    ': !pto.ptr<si16, gm>, %dst32_gm: !pto.ptr<si32, gm>,\n      %dst8_gm: !pto.ptr<si8, gm>) attributes {pto.ker'
-    'nel} {\n    %c0 = arith.constant 0 : index\n    %c128 = arith.constant 128 : index\n    %c0_i64 = arith.cons'
-    'tant 0 : i64\n    %c1_i64 = arith.constant 1 : i64\n    %c128_i64 = arith.constant 128 : i64\n    %c256_i64 '
-    '= arith.constant 256 : i64\n    %c512_i64 = arith.constant 512 : i64\n    %c4096_i64 = arith.constant 4096 :'
-    ' i64\n    %c8192_i64 = arith.constant 8192 : i64\n    %c12288_i64 = arith.constant 12288 : i64\n    %ub_src '
-    '= pto.castptr %c0_i64 : i64 -> !pto.ptr<si16, ub>\n    %ub_dst32 = pto.castptr %c4096_i64 : i64 -> !pto.ptr<'
-    'si32, ub>\n    %ub_dst8 = pto.castptr %c8192_i64 : i64 -> !pto.ptr<si8, ub>\n    %ub_scratch32 = pto.castptr'
-    ' %c12288_i64 : i64 -> !pto.ptr<si32, ub>\n\n    pto.mte_gm_ub %src_gm, %ub_src, %c0_i64, %c256_i64\n      nb'
-    'urst(%c1_i64, %c256_i64, %c256_i64)\n      : !pto.ptr<si16, gm>, !pto.ptr<si16, ub>, i64, i64, i64, i64, i64'
-    '\n    pto.set_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]\n    pto.wait_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"'
-    ']\n    pto.vecscope {\n      %src = pto.vmi.load %ub_src[%c0]\n          : !pto.ptr<si16, ub>, index -> !pto.vmi.v'
-    'reg<128xsi16>\n      %dst32 = pto.vmi.extsi %src\n          : !pto.vmi.vreg<128xsi16>\n          -> !pto.vmi.'
-    'vreg<128xsi32>\n      %dst8 = pto.vmi.trunci %src {saturate = "NOSAT"}\n          : !pto.vmi.vreg<128xsi16>'
-    '\n          -> !pto.vmi.vreg<128xsi8>\n      pto.vmi.store %dst32, %ub_dst32[%c0]\n          : !pto.vmi.vreg'
-    '<128xsi32>, !pto.ptr<si32, ub>, index\n      pto.vmi.store %dst8, %ub_dst8[%c0]\n          : !pto.vmi.vreg<128xsi8'
-    '>, !pto.ptr<si8, ub>, index\n      // One-block groups make the widening result contiguous through layout assignme'
-    'nt.\n      %mask = pto.vmi.create_mask %c128 : index -> !pto.vmi.mask<128xpred>\n      %sum32 = pto.vmi.group_'
-    'reduce_addi %dst32, %mask {num_groups = 16 : i64}\n          : !pto.vmi.vreg<128xsi32>, !pto.vmi.mask<128xpr'
-    'ed>\n          -> !pto.vmi.vreg<16xsi32>\n      %broadcast32 = pto.vmi.group_broadcast %sum32 {num_groups = '
-    '16 : i64}\n          : !pto.vmi.vreg<16xsi32> -> !pto.vmi.vreg<128xsi32>\n      pto.vmi.store %broadcast32, '
-    '%ub_scratch32[%c0]\n          : !pto.vmi.vreg<128xsi32>, !pto.ptr<si32, ub>, index\n    }\n    pto.set_flag["PIPE_'
-    'V", "PIPE_MTE3", "EVENT_ID0"]\n    pto.wait_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]\n    pto.mte_ub_gm %ub_d'
-    'st32, %dst32_gm, %c512_i64\n      nburst(%c1_i64, %c512_i64, %c512_i64)\n      : !pto.ptr<si32, ub>, !pto.pt'
-    'r<si32, gm>, i64, i64, i64, i64\n    pto.mte_ub_gm %ub_dst8, %dst8_gm, %c128_i64\n      nburst(%c1_i64, %c12'
-    '8_i64, %c128_i64)\n      : !pto.ptr<si8, ub>, !pto.ptr<si8, gm>, i64, i64, i64, i64\n    pto.barrier #pto.pi'
-    'pe<PIPE_ALL>\n    return\n  }\n\n  func.func @integer_cast_u32_kernel(\n      %src_gm: !pto.ptr<ui32, gm>, %'
-    'dst16_gm: !pto.ptr<ui16, gm>,\n      %dst8_gm: !pto.ptr<ui8, gm>) attributes {pto.kernel} {\n    %c0 = arith'
-    '.constant 0 : index\n    %c0_i64 = arith.constant 0 : i64\n    %c1_i64 = arith.constant 1 : i64\n    %c64_i6'
-    '4 = arith.constant 64 : i64\n    %c128_i64 = arith.constant 128 : i64\n    %c256_i64 = arith.constant 256 : '
-    'i64\n    %c4096_i64 = arith.constant 4096 : i64\n    %c8192_i64 = arith.constant 8192 : i64\n    %ub_src = p'
-    'to.castptr %c0_i64 : i64 -> !pto.ptr<ui32, ub>\n    %ub_dst16 = pto.castptr %c4096_i64 : i64 -> !pto.ptr<ui1'
-    '6, ub>\n    %ub_dst8 = pto.castptr %c8192_i64 : i64 -> !pto.ptr<ui8, ub>\n\n    pto.mte_gm_ub %src_gm, %ub_s'
-    'rc, %c0_i64, %c256_i64\n      nburst(%c1_i64, %c256_i64, %c256_i64)\n      : !pto.ptr<ui32, gm>, !pto.ptr<ui'
-    '32, ub>, i64, i64, i64, i64, i64\n    pto.set_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]\n    pto.wait_flag["P'
-    'IPE_MTE2", "PIPE_V", "EVENT_ID0"]\n    pto.vecscope {\n      %src = pto.vmi.load %ub_src[%c0]\n          : !'
-    'pto.ptr<ui32, ub>, index -> !pto.vmi.vreg<64xui32>\n      %dst16 = pto.vmi.trunci %src {saturate = "NOSAT"}\n     '
-    '     : !pto.vmi.vreg<64xui32>\n          -> !pto.vmi.vreg<64xui16>\n      %dst8 = pto.vmi.trunci %src {satura'
-    'te = "NOSAT"}\n          : !pto.vmi.vreg<64xui32>\n          -> !pto.vmi.vreg<64xui8>\n      pto.vmi.store %'
-    'dst16, %ub_dst16[%c0]\n          : !pto.vmi.vreg<64xui16>, !pto.ptr<ui16, ub>, index\n      pto.vmi.store %dst8, %'
-    'ub_dst8[%c0]\n          : !pto.vmi.vreg<64xui8>, !pto.ptr<ui8, ub>, index\n    }\n    pto.set_flag["PIPE_V", "PIPE'
-    '_MTE3", "EVENT_ID0"]\n    pto.wait_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]\n    pto.mte_ub_gm %ub_dst16, %dst'
-    '16_gm, %c128_i64\n      nburst(%c1_i64, %c128_i64, %c128_i64)\n      : !pto.ptr<ui16, ub>, !pto.ptr<ui16, gm'
-    '>, i64, i64, i64, i64\n    pto.mte_ub_gm %ub_dst8, %dst8_gm, %c64_i64\n      nburst(%c1_i64, %c64_i64, %c64_'
-    'i64)\n      : !pto.ptr<ui8, ub>, !pto.ptr<ui8, gm>, i64, i64, i64, i64\n    pto.barrier #pto.pipe<PIPE_ALL>'
-    '\n    return\n  }\n\n  func.func @integer_cast_i32_kernel(\n      %src_gm: !pto.ptr<si32, gm>, %dst16_gm: !p'
-    'to.ptr<si16, gm>,\n      %dst8_gm: !pto.ptr<si8, gm>) attributes {pto.kernel} {\n    %c0 = arith.constant 0 '
-    ': index\n    %c0_i64 = arith.constant 0 : i64\n    %c1_i64 = arith.constant 1 : i64\n    %c64_i64 = arith.co'
-    'nstant 64 : i64\n    %c128_i64 = arith.constant 128 : i64\n    %c256_i64 = arith.constant 256 : i64\n    %c4'
-    '096_i64 = arith.constant 4096 : i64\n    %c8192_i64 = arith.constant 8192 : i64\n    %ub_src = pto.castptr %'
-    'c0_i64 : i64 -> !pto.ptr<si32, ub>\n    %ub_dst16 = pto.castptr %c4096_i64 : i64 -> !pto.ptr<si16, ub>\n    '
-    '%ub_dst8 = pto.castptr %c8192_i64 : i64 -> !pto.ptr<si8, ub>\n\n    pto.mte_gm_ub %src_gm, %ub_src, %c0_i64,'
-    ' %c256_i64\n      nburst(%c1_i64, %c256_i64, %c256_i64)\n      : !pto.ptr<si32, gm>, !pto.ptr<si32, ub>, i64'
-    ', i64, i64, i64, i64\n    pto.set_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]\n    pto.wait_flag["PIPE_MTE2", "'
-    'PIPE_V", "EVENT_ID0"]\n    pto.vecscope {\n      %src = pto.vmi.load %ub_src[%c0]\n          : !pto.ptr<si32'
-    ', ub>, index -> !pto.vmi.vreg<64xsi32>\n      %dst16 = pto.vmi.trunci %src {saturate = "NOSAT"}\n          : !pto.'
-    'vmi.vreg<64xsi32>\n          -> !pto.vmi.vreg<64xsi16>\n      %dst8 = pto.vmi.trunci %src {saturate = "NOSAT"'
-    '}\n          : !pto.vmi.vreg<64xsi32>\n          -> !pto.vmi.vreg<64xsi8>\n      pto.vmi.store %dst16, %ub_d'
-    'st16[%c0]\n          : !pto.vmi.vreg<64xsi16>, !pto.ptr<si16, ub>, index\n      pto.vmi.store %dst8, %ub_dst8[%c0]'
-    '\n          : !pto.vmi.vreg<64xsi8>, !pto.ptr<si8, ub>, index\n    }\n    pto.set_flag["PIPE_V", "PIPE_MTE3", "EVE'
-    'NT_ID0"]\n    pto.wait_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]\n    pto.mte_ub_gm %ub_dst16, %dst16_gm, %c12'
-    '8_i64\n      nburst(%c1_i64, %c128_i64, %c128_i64)\n      : !pto.ptr<si16, ub>, !pto.ptr<si16, gm>, i64, i64'
-    ', i64, i64\n    pto.mte_ub_gm %ub_dst8, %dst8_gm, %c64_i64\n      nburst(%c1_i64, %c64_i64, %c64_i64)\n     '
-    ' : !pto.ptr<si8, ub>, !pto.ptr<si8, gm>, i64, i64, i64, i64\n    pto.barrier #pto.pipe<PIPE_ALL>\n    return'
-    '\n  }\n\n  func.func @integer_cast_zero_gap_kernel(\n      %src8_gm: !pto.ptr<ui8, gm>, %src16_gm: !pto.ptr<'
-    'ui16, gm>,\n      %dst16_gm: !pto.ptr<ui16, gm>, %dst32_from8_gm: !pto.ptr<ui32, gm>,\n      %dst32_from16_g'
-    'm: !pto.ptr<ui32, gm>) attributes {pto.kernel} {\n    %c0 = arith.constant 0 : index\n    %c0_i64 = arith.co'
-    'nstant 0 : i64\n    %c1_i64 = arith.constant 1 : i64\n    %c128_i64 = arith.constant 128 : i64\n    %c256_i6'
-    '4 = arith.constant 256 : i64\n    %c4096_i64 = arith.constant 4096 : i64\n    %c8192_i64 = arith.constant 81'
-    '92 : i64\n    %c12288_i64 = arith.constant 12288 : i64\n    %c16384_i64 = arith.constant 16384 : i64\n    %u'
-    'b_src8 = pto.castptr %c0_i64 : i64 -> !pto.ptr<ui8, ub>\n    %ub_src16 = pto.castptr %c4096_i64 : i64 -> !pt'
-    'o.ptr<ui16, ub>\n    %ub_dst16 = pto.castptr %c8192_i64 : i64 -> !pto.ptr<ui16, ub>\n    %ub_dst32_from8 = p'
-    'to.castptr %c12288_i64 : i64 -> !pto.ptr<ui32, ub>\n    %ub_dst32_from16 = pto.castptr %c16384_i64 : i64 -> '
-    '!pto.ptr<ui32, ub>\n\n    pto.mte_gm_ub %src8_gm, %ub_src8, %c0_i64, %c128_i64\n      nburst(%c1_i64, %c128_'
-    'i64, %c128_i64)\n      : !pto.ptr<ui8, gm>, !pto.ptr<ui8, ub>, i64, i64, i64, i64, i64\n    pto.mte_gm_ub %s'
-    'rc16_gm, %ub_src16, %c0_i64, %c128_i64\n      nburst(%c1_i64, %c128_i64, %c128_i64)\n      : !pto.ptr<ui16, '
-    'gm>, !pto.ptr<ui16, ub>, i64, i64, i64, i64, i64\n    pto.set_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]\n    '
-    'pto.wait_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]\n    pto.vecscope {\n      %src8_ls2 = pto.vmi.load %ub_sr'
-    'c8[%c0]\n          : !pto.ptr<ui8, ub>, index\n          -> !pto.vmi.vreg<128xui8>\n      %dst16 = pto.vmi.extui %'
-    'src8_ls2\n          : !pto.vmi.vreg<128xui8> -> !pto.vmi.vreg<128xui16>\n      pto.vmi.store %dst16, %ub_dst1'
-    '6[%c0]\n          : !pto.vmi.vreg<128xui16>, !pto.ptr<ui16, ub>, index\n\n      %src8_ls4 = pto.vmi.load %ub_src8['
-    '%c0]\n          : !pto.ptr<ui8, ub>, index\n          -> !pto.vmi.vreg<64xui8>\n      %dst32_from8 = pto.vmi.extui'
-    ' %src8_ls4\n          : !pto.vmi.vreg<64xui8> -> !pto.vmi.vreg<64xui32>\n      pto.vmi.store %dst32_from8, %ub'
-    '_dst32_from8[%c0]\n          : !pto.vmi.vreg<64xui32>, !pto.ptr<ui32, ub>, index\n\n      %src16_ls2 = pto.vmi.loa'
-    'd %ub_src16[%c0]\n          : !pto.ptr<ui16, ub>, index\n          -> !pto.vmi.vreg<64xui16>\n      %dst32_from16 '
-    '= pto.vmi.extui %src16_ls2\n          : !pto.vmi.vreg<64xui16> -> !pto.vmi.vreg<64xui32>\n      pto.vmi.store '
-    '%dst32_from16, %ub_dst32_from16[%c0]\n          : !pto.vmi.vreg<64xui32>, !pto.ptr<ui32, ub>, index\n    }\n    pt'
-    'o.set_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]\n    pto.wait_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]\n    pt'
-    'o.mte_ub_gm %ub_dst16, %dst16_gm, %c256_i64\n      nburst(%c1_i64, %c256_i64, %c256_i64)\n      : !pto.ptr<u'
-    'i16, ub>, !pto.ptr<ui16, gm>, i64, i64, i64, i64\n    pto.mte_ub_gm %ub_dst32_from8, %dst32_from8_gm, %c256_'
-    'i64\n      nburst(%c1_i64, %c256_i64, %c256_i64)\n      : !pto.ptr<ui32, ub>, !pto.ptr<ui32, gm>, i64, i64, '
-    'i64, i64\n    pto.mte_ub_gm %ub_dst32_from16, %dst32_from16_gm, %c256_i64\n      nburst(%c1_i64, %c256_i64, '
-    '%c256_i64)\n      : !pto.ptr<ui32, ub>, !pto.ptr<ui32, gm>, i64, i64, i64, i64\n    pto.barrier #pto.pipe<PI'
-    'PE_ALL>\n    return\n  }\n}\n'
-)
+KERNEL_SOURCE = """// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @integer_cast_u8_kernel(
+      %src_gm: !pto.ptr<ui8, gm>, %dst16_gm: !pto.ptr<ui16, gm>,
+      %dst32_gm: !pto.ptr<ui32, gm>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %c0_i64 = arith.constant 0 : i64
+    %c1_i64 = arith.constant 1 : i64
+    %c256_i64 = arith.constant 256 : i64
+    %c512_i64 = arith.constant 512 : i64
+    %c1024_i64 = arith.constant 1024 : i64
+    %c4096_i64 = arith.constant 4096 : i64
+    %c8192_i64 = arith.constant 8192 : i64
+    %ub_src = pto.castptr %c0_i64 : i64 -> !pto.ptr<ui8, ub>
+    %ub_dst16 = pto.castptr %c4096_i64 : i64 -> !pto.ptr<ui16, ub>
+    %ub_dst32 = pto.castptr %c8192_i64 : i64 -> !pto.ptr<ui32, ub>
+
+    pto.mte_gm_ub %src_gm, %ub_src, %c0_i64, %c256_i64
+      nburst(%c1_i64, %c256_i64, %c256_i64)
+      : !pto.ptr<ui8, gm>, !pto.ptr<ui8, ub>, i64, i64, i64, i64, i64
+    pto.set_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]
+    pto.wait_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]
+    pto.vecscope {
+      %src16 = pto.vmi.load %ub_src[%c0]
+          : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<256xui8>
+      %dst16 = pto.vmi.extui %src16
+          : !pto.vmi.vreg<256xui8> -> !pto.vmi.vreg<256xui16>
+      %src32 = pto.vmi.load %ub_src[%c0]
+          : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<256xui8>
+      %dst32 = pto.vmi.extui %src32
+          : !pto.vmi.vreg<256xui8> -> !pto.vmi.vreg<256xui32>
+      pto.vmi.store %dst16, %ub_dst16[%c0]
+          : !pto.vmi.vreg<256xui16>, !pto.ptr<ui16, ub>, index
+      pto.vmi.store %dst32, %ub_dst32[%c0]
+          : !pto.vmi.vreg<256xui32>, !pto.ptr<ui32, ub>, index
+    }
+    pto.set_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]
+    pto.wait_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]
+    pto.mte_ub_gm %ub_dst16, %dst16_gm, %c512_i64
+      nburst(%c1_i64, %c512_i64, %c512_i64)
+      : !pto.ptr<ui16, ub>, !pto.ptr<ui16, gm>, i64, i64, i64, i64
+    pto.mte_ub_gm %ub_dst32, %dst32_gm, %c1024_i64
+      nburst(%c1_i64, %c1024_i64, %c1024_i64)
+      : !pto.ptr<ui32, ub>, !pto.ptr<ui32, gm>, i64, i64, i64, i64
+    pto.barrier #pto.pipe<PIPE_ALL>
+    return
+  }
+
+  func.func @integer_cast_i8_kernel(
+      %src_gm: !pto.ptr<si8, gm>, %dst16_gm: !pto.ptr<si16, gm>,
+      %dst32_gm: !pto.ptr<si32, gm>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %c0_i64 = arith.constant 0 : i64
+    %c1_i64 = arith.constant 1 : i64
+    %c256_i64 = arith.constant 256 : i64
+    %c512_i64 = arith.constant 512 : i64
+    %c1024_i64 = arith.constant 1024 : i64
+    %c4096_i64 = arith.constant 4096 : i64
+    %c8192_i64 = arith.constant 8192 : i64
+    %ub_src = pto.castptr %c0_i64 : i64 -> !pto.ptr<si8, ub>
+    %ub_dst16 = pto.castptr %c4096_i64 : i64 -> !pto.ptr<si16, ub>
+    %ub_dst32 = pto.castptr %c8192_i64 : i64 -> !pto.ptr<si32, ub>
+
+    pto.mte_gm_ub %src_gm, %ub_src, %c0_i64, %c256_i64
+      nburst(%c1_i64, %c256_i64, %c256_i64)
+      : !pto.ptr<si8, gm>, !pto.ptr<si8, ub>, i64, i64, i64, i64, i64
+    pto.set_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]
+    pto.wait_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]
+    pto.vecscope {
+      %src16 = pto.vmi.load %ub_src[%c0]
+          : !pto.ptr<si8, ub>, index -> !pto.vmi.vreg<256xsi8>
+      %dst16 = pto.vmi.extsi %src16
+          : !pto.vmi.vreg<256xsi8> -> !pto.vmi.vreg<256xsi16>
+      %src32 = pto.vmi.load %ub_src[%c0]
+          : !pto.ptr<si8, ub>, index -> !pto.vmi.vreg<256xsi8>
+      %dst32 = pto.vmi.extsi %src32
+          : !pto.vmi.vreg<256xsi8> -> !pto.vmi.vreg<256xsi32>
+      pto.vmi.store %dst16, %ub_dst16[%c0]
+          : !pto.vmi.vreg<256xsi16>, !pto.ptr<si16, ub>, index
+      pto.vmi.store %dst32, %ub_dst32[%c0]
+          : !pto.vmi.vreg<256xsi32>, !pto.ptr<si32, ub>, index
+    }
+    pto.set_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]
+    pto.wait_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]
+    pto.mte_ub_gm %ub_dst16, %dst16_gm, %c512_i64
+      nburst(%c1_i64, %c512_i64, %c512_i64)
+      : !pto.ptr<si16, ub>, !pto.ptr<si16, gm>, i64, i64, i64, i64
+    pto.mte_ub_gm %ub_dst32, %dst32_gm, %c1024_i64
+      nburst(%c1_i64, %c1024_i64, %c1024_i64)
+      : !pto.ptr<si32, ub>, !pto.ptr<si32, gm>, i64, i64, i64, i64
+    pto.barrier #pto.pipe<PIPE_ALL>
+    return
+  }
+
+  func.func @integer_cast_u16_kernel(
+      %src_gm: !pto.ptr<ui16, gm>, %dst32_gm: !pto.ptr<ui32, gm>,
+      %dst8_gm: !pto.ptr<ui8, gm>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %c128 = arith.constant 128 : index
+    %c0_i64 = arith.constant 0 : i64
+    %c1_i64 = arith.constant 1 : i64
+    %c128_i64 = arith.constant 128 : i64
+    %c256_i64 = arith.constant 256 : i64
+    %c512_i64 = arith.constant 512 : i64
+    %c4096_i64 = arith.constant 4096 : i64
+    %c8192_i64 = arith.constant 8192 : i64
+    %c12288_i64 = arith.constant 12288 : i64
+    %ub_src = pto.castptr %c0_i64 : i64 -> !pto.ptr<ui16, ub>
+    %ub_dst32 = pto.castptr %c4096_i64 : i64 -> !pto.ptr<ui32, ub>
+    %ub_dst8 = pto.castptr %c8192_i64 : i64 -> !pto.ptr<ui8, ub>
+    %ub_scratch32 = pto.castptr %c12288_i64 : i64 -> !pto.ptr<ui32, ub>
+
+    pto.mte_gm_ub %src_gm, %ub_src, %c0_i64, %c256_i64
+      nburst(%c1_i64, %c256_i64, %c256_i64)
+      : !pto.ptr<ui16, gm>, !pto.ptr<ui16, ub>, i64, i64, i64, i64, i64
+    pto.set_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]
+    pto.wait_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]
+    %c64 = arith.constant 64 : index
+    pto.vecscope {
+      scf.for %chunk = %c0 to %c128 step %c64 {
+      %src = pto.vmi.load %ub_src[%chunk]
+          : !pto.ptr<ui16, ub>, index -> !pto.vmi.vreg<64xui16>
+      %dst32 = pto.vmi.extui %src
+          : !pto.vmi.vreg<64xui16>
+          -> !pto.vmi.vreg<64xui32>
+      %dst8 = pto.vmi.trunci %src {saturate = "NOSAT"}
+          : !pto.vmi.vreg<64xui16>
+          -> !pto.vmi.vreg<64xui8>
+      pto.vmi.store %dst32, %ub_dst32[%chunk]
+          : !pto.vmi.vreg<64xui32>, !pto.ptr<ui32, ub>, index
+      pto.vmi.store %dst8, %ub_dst8[%chunk]
+          : !pto.vmi.vreg<64xui8>, !pto.ptr<ui8, ub>, index
+      // One-block groups make the widening result contiguous through layout assignment.
+      %mask = pto.vmi.create_mask %c64 : index -> !pto.vmi.mask<64xpred>
+      %sum32 = pto.vmi.group_reduce_addi %dst32, %mask {num_groups = 8 : i64}
+          : !pto.vmi.vreg<64xui32>, !pto.vmi.mask<64xpred>
+          -> !pto.vmi.vreg<8xui32>
+      %broadcast32 = pto.vmi.group_broadcast %sum32 {num_groups = 8 : i64}
+          : !pto.vmi.vreg<8xui32> -> !pto.vmi.vreg<64xui32>
+      pto.vmi.store %broadcast32, %ub_scratch32[%chunk]
+          : !pto.vmi.vreg<64xui32>, !pto.ptr<ui32, ub>, index
+      }
+    }
+    pto.set_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]
+    pto.wait_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]
+    pto.mte_ub_gm %ub_dst32, %dst32_gm, %c512_i64
+      nburst(%c1_i64, %c512_i64, %c512_i64)
+      : !pto.ptr<ui32, ub>, !pto.ptr<ui32, gm>, i64, i64, i64, i64
+    pto.mte_ub_gm %ub_dst8, %dst8_gm, %c128_i64
+      nburst(%c1_i64, %c128_i64, %c128_i64)
+      : !pto.ptr<ui8, ub>, !pto.ptr<ui8, gm>, i64, i64, i64, i64
+    pto.barrier #pto.pipe<PIPE_ALL>
+    return
+  }
+
+  func.func @integer_cast_i16_kernel(
+      %src_gm: !pto.ptr<si16, gm>, %dst32_gm: !pto.ptr<si32, gm>,
+      %dst8_gm: !pto.ptr<si8, gm>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %c128 = arith.constant 128 : index
+    %c0_i64 = arith.constant 0 : i64
+    %c1_i64 = arith.constant 1 : i64
+    %c128_i64 = arith.constant 128 : i64
+    %c256_i64 = arith.constant 256 : i64
+    %c512_i64 = arith.constant 512 : i64
+    %c4096_i64 = arith.constant 4096 : i64
+    %c8192_i64 = arith.constant 8192 : i64
+    %c12288_i64 = arith.constant 12288 : i64
+    %ub_src = pto.castptr %c0_i64 : i64 -> !pto.ptr<si16, ub>
+    %ub_dst32 = pto.castptr %c4096_i64 : i64 -> !pto.ptr<si32, ub>
+    %ub_dst8 = pto.castptr %c8192_i64 : i64 -> !pto.ptr<si8, ub>
+    %ub_scratch32 = pto.castptr %c12288_i64 : i64 -> !pto.ptr<si32, ub>
+
+    pto.mte_gm_ub %src_gm, %ub_src, %c0_i64, %c256_i64
+      nburst(%c1_i64, %c256_i64, %c256_i64)
+      : !pto.ptr<si16, gm>, !pto.ptr<si16, ub>, i64, i64, i64, i64, i64
+    pto.set_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]
+    pto.wait_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]
+    %c64 = arith.constant 64 : index
+    pto.vecscope {
+      scf.for %chunk = %c0 to %c128 step %c64 {
+      %src = pto.vmi.load %ub_src[%chunk]
+          : !pto.ptr<si16, ub>, index -> !pto.vmi.vreg<64xsi16>
+      %dst32 = pto.vmi.extsi %src
+          : !pto.vmi.vreg<64xsi16>
+          -> !pto.vmi.vreg<64xsi32>
+      %dst8 = pto.vmi.trunci %src {saturate = "NOSAT"}
+          : !pto.vmi.vreg<64xsi16>
+          -> !pto.vmi.vreg<64xsi8>
+      pto.vmi.store %dst32, %ub_dst32[%chunk]
+          : !pto.vmi.vreg<64xsi32>, !pto.ptr<si32, ub>, index
+      pto.vmi.store %dst8, %ub_dst8[%chunk]
+          : !pto.vmi.vreg<64xsi8>, !pto.ptr<si8, ub>, index
+      // One-block groups make the widening result contiguous through layout assignment.
+      %mask = pto.vmi.create_mask %c64 : index -> !pto.vmi.mask<64xpred>
+      %sum32 = pto.vmi.group_reduce_addi %dst32, %mask {num_groups = 8 : i64}
+          : !pto.vmi.vreg<64xsi32>, !pto.vmi.mask<64xpred>
+          -> !pto.vmi.vreg<8xsi32>
+      %broadcast32 = pto.vmi.group_broadcast %sum32 {num_groups = 8 : i64}
+          : !pto.vmi.vreg<8xsi32> -> !pto.vmi.vreg<64xsi32>
+      pto.vmi.store %broadcast32, %ub_scratch32[%chunk]
+          : !pto.vmi.vreg<64xsi32>, !pto.ptr<si32, ub>, index
+      }
+    }
+    pto.set_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]
+    pto.wait_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]
+    pto.mte_ub_gm %ub_dst32, %dst32_gm, %c512_i64
+      nburst(%c1_i64, %c512_i64, %c512_i64)
+      : !pto.ptr<si32, ub>, !pto.ptr<si32, gm>, i64, i64, i64, i64
+    pto.mte_ub_gm %ub_dst8, %dst8_gm, %c128_i64
+      nburst(%c1_i64, %c128_i64, %c128_i64)
+      : !pto.ptr<si8, ub>, !pto.ptr<si8, gm>, i64, i64, i64, i64
+    pto.barrier #pto.pipe<PIPE_ALL>
+    return
+  }
+
+  func.func @integer_cast_u32_kernel(
+      %src_gm: !pto.ptr<ui32, gm>, %dst16_gm: !pto.ptr<ui16, gm>,
+      %dst8_gm: !pto.ptr<ui8, gm>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %c0_i64 = arith.constant 0 : i64
+    %c1_i64 = arith.constant 1 : i64
+    %c64_i64 = arith.constant 64 : i64
+    %c128_i64 = arith.constant 128 : i64
+    %c256_i64 = arith.constant 256 : i64
+    %c4096_i64 = arith.constant 4096 : i64
+    %c8192_i64 = arith.constant 8192 : i64
+    %ub_src = pto.castptr %c0_i64 : i64 -> !pto.ptr<ui32, ub>
+    %ub_dst16 = pto.castptr %c4096_i64 : i64 -> !pto.ptr<ui16, ub>
+    %ub_dst8 = pto.castptr %c8192_i64 : i64 -> !pto.ptr<ui8, ub>
+
+    pto.mte_gm_ub %src_gm, %ub_src, %c0_i64, %c256_i64
+      nburst(%c1_i64, %c256_i64, %c256_i64)
+      : !pto.ptr<ui32, gm>, !pto.ptr<ui32, ub>, i64, i64, i64, i64, i64
+    pto.set_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]
+    pto.wait_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]
+    pto.vecscope {
+      %src = pto.vmi.load %ub_src[%c0]
+          : !pto.ptr<ui32, ub>, index -> !pto.vmi.vreg<64xui32>
+      %dst16 = pto.vmi.trunci %src {saturate = "NOSAT"}
+          : !pto.vmi.vreg<64xui32>
+          -> !pto.vmi.vreg<64xui16>
+      %dst8 = pto.vmi.trunci %src {saturate = "NOSAT"}
+          : !pto.vmi.vreg<64xui32>
+          -> !pto.vmi.vreg<64xui8>
+      pto.vmi.store %dst16, %ub_dst16[%c0]
+          : !pto.vmi.vreg<64xui16>, !pto.ptr<ui16, ub>, index
+      pto.vmi.store %dst8, %ub_dst8[%c0]
+          : !pto.vmi.vreg<64xui8>, !pto.ptr<ui8, ub>, index
+    }
+    pto.set_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]
+    pto.wait_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]
+    pto.mte_ub_gm %ub_dst16, %dst16_gm, %c128_i64
+      nburst(%c1_i64, %c128_i64, %c128_i64)
+      : !pto.ptr<ui16, ub>, !pto.ptr<ui16, gm>, i64, i64, i64, i64
+    pto.mte_ub_gm %ub_dst8, %dst8_gm, %c64_i64
+      nburst(%c1_i64, %c64_i64, %c64_i64)
+      : !pto.ptr<ui8, ub>, !pto.ptr<ui8, gm>, i64, i64, i64, i64
+    pto.barrier #pto.pipe<PIPE_ALL>
+    return
+  }
+
+  func.func @integer_cast_i32_kernel(
+      %src_gm: !pto.ptr<si32, gm>, %dst16_gm: !pto.ptr<si16, gm>,
+      %dst8_gm: !pto.ptr<si8, gm>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %c0_i64 = arith.constant 0 : i64
+    %c1_i64 = arith.constant 1 : i64
+    %c64_i64 = arith.constant 64 : i64
+    %c128_i64 = arith.constant 128 : i64
+    %c256_i64 = arith.constant 256 : i64
+    %c4096_i64 = arith.constant 4096 : i64
+    %c8192_i64 = arith.constant 8192 : i64
+    %ub_src = pto.castptr %c0_i64 : i64 -> !pto.ptr<si32, ub>
+    %ub_dst16 = pto.castptr %c4096_i64 : i64 -> !pto.ptr<si16, ub>
+    %ub_dst8 = pto.castptr %c8192_i64 : i64 -> !pto.ptr<si8, ub>
+
+    pto.mte_gm_ub %src_gm, %ub_src, %c0_i64, %c256_i64
+      nburst(%c1_i64, %c256_i64, %c256_i64)
+      : !pto.ptr<si32, gm>, !pto.ptr<si32, ub>, i64, i64, i64, i64, i64
+    pto.set_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]
+    pto.wait_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]
+    pto.vecscope {
+      %src = pto.vmi.load %ub_src[%c0]
+          : !pto.ptr<si32, ub>, index -> !pto.vmi.vreg<64xsi32>
+      %dst16 = pto.vmi.trunci %src {saturate = "NOSAT"}
+          : !pto.vmi.vreg<64xsi32>
+          -> !pto.vmi.vreg<64xsi16>
+      %dst8 = pto.vmi.trunci %src {saturate = "NOSAT"}
+          : !pto.vmi.vreg<64xsi32>
+          -> !pto.vmi.vreg<64xsi8>
+      pto.vmi.store %dst16, %ub_dst16[%c0]
+          : !pto.vmi.vreg<64xsi16>, !pto.ptr<si16, ub>, index
+      pto.vmi.store %dst8, %ub_dst8[%c0]
+          : !pto.vmi.vreg<64xsi8>, !pto.ptr<si8, ub>, index
+    }
+    pto.set_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]
+    pto.wait_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]
+    pto.mte_ub_gm %ub_dst16, %dst16_gm, %c128_i64
+      nburst(%c1_i64, %c128_i64, %c128_i64)
+      : !pto.ptr<si16, ub>, !pto.ptr<si16, gm>, i64, i64, i64, i64
+    pto.mte_ub_gm %ub_dst8, %dst8_gm, %c64_i64
+      nburst(%c1_i64, %c64_i64, %c64_i64)
+      : !pto.ptr<si8, ub>, !pto.ptr<si8, gm>, i64, i64, i64, i64
+    pto.barrier #pto.pipe<PIPE_ALL>
+    return
+  }
+
+  func.func @integer_cast_zero_gap_kernel(
+      %src8_gm: !pto.ptr<ui8, gm>, %src16_gm: !pto.ptr<ui16, gm>,
+      %dst16_gm: !pto.ptr<ui16, gm>, %dst32_from8_gm: !pto.ptr<ui32, gm>,
+      %dst32_from16_gm: !pto.ptr<ui32, gm>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %c0_i64 = arith.constant 0 : i64
+    %c1_i64 = arith.constant 1 : i64
+    %c128_i64 = arith.constant 128 : i64
+    %c256_i64 = arith.constant 256 : i64
+    %c4096_i64 = arith.constant 4096 : i64
+    %c8192_i64 = arith.constant 8192 : i64
+    %c12288_i64 = arith.constant 12288 : i64
+    %c16384_i64 = arith.constant 16384 : i64
+    %ub_src8 = pto.castptr %c0_i64 : i64 -> !pto.ptr<ui8, ub>
+    %ub_src16 = pto.castptr %c4096_i64 : i64 -> !pto.ptr<ui16, ub>
+    %ub_dst16 = pto.castptr %c8192_i64 : i64 -> !pto.ptr<ui16, ub>
+    %ub_dst32_from8 = pto.castptr %c12288_i64 : i64 -> !pto.ptr<ui32, ub>
+    %ub_dst32_from16 = pto.castptr %c16384_i64 : i64 -> !pto.ptr<ui32, ub>
+
+    pto.mte_gm_ub %src8_gm, %ub_src8, %c0_i64, %c128_i64
+      nburst(%c1_i64, %c128_i64, %c128_i64)
+      : !pto.ptr<ui8, gm>, !pto.ptr<ui8, ub>, i64, i64, i64, i64, i64
+    pto.mte_gm_ub %src16_gm, %ub_src16, %c0_i64, %c128_i64
+      nburst(%c1_i64, %c128_i64, %c128_i64)
+      : !pto.ptr<ui16, gm>, !pto.ptr<ui16, ub>, i64, i64, i64, i64, i64
+    pto.set_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]
+    pto.wait_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]
+    pto.vecscope {
+      %src8_ls2 = pto.vmi.load %ub_src8[%c0]
+          : !pto.ptr<ui8, ub>, index
+          -> !pto.vmi.vreg<128xui8>
+      %dst16 = pto.vmi.extui %src8_ls2
+          : !pto.vmi.vreg<128xui8> -> !pto.vmi.vreg<128xui16>
+      pto.vmi.store %dst16, %ub_dst16[%c0]
+          : !pto.vmi.vreg<128xui16>, !pto.ptr<ui16, ub>, index
+
+      %src8_ls4 = pto.vmi.load %ub_src8[%c0]
+          : !pto.ptr<ui8, ub>, index
+          -> !pto.vmi.vreg<64xui8>
+      %dst32_from8 = pto.vmi.extui %src8_ls4
+          : !pto.vmi.vreg<64xui8> -> !pto.vmi.vreg<64xui32>
+      pto.vmi.store %dst32_from8, %ub_dst32_from8[%c0]
+          : !pto.vmi.vreg<64xui32>, !pto.ptr<ui32, ub>, index
+
+      %src16_ls2 = pto.vmi.load %ub_src16[%c0]
+          : !pto.ptr<ui16, ub>, index
+          -> !pto.vmi.vreg<64xui16>
+      %dst32_from16 = pto.vmi.extui %src16_ls2
+          : !pto.vmi.vreg<64xui16> -> !pto.vmi.vreg<64xui32>
+      pto.vmi.store %dst32_from16, %ub_dst32_from16[%c0]
+          : !pto.vmi.vreg<64xui32>, !pto.ptr<ui32, ub>, index
+    }
+    pto.set_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]
+    pto.wait_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]
+    pto.mte_ub_gm %ub_dst16, %dst16_gm, %c256_i64
+      nburst(%c1_i64, %c256_i64, %c256_i64)
+      : !pto.ptr<ui16, ub>, !pto.ptr<ui16, gm>, i64, i64, i64, i64
+    pto.mte_ub_gm %ub_dst32_from8, %dst32_from8_gm, %c256_i64
+      nburst(%c1_i64, %c256_i64, %c256_i64)
+      : !pto.ptr<ui32, ub>, !pto.ptr<ui32, gm>, i64, i64, i64, i64
+    pto.mte_ub_gm %ub_dst32_from16, %dst32_from16_gm, %c256_i64
+      nburst(%c1_i64, %c256_i64, %c256_i64)
+      : !pto.ptr<ui32, ub>, !pto.ptr<ui32, gm>, i64, i64, i64, i64
+    pto.barrier #pto.pipe<PIPE_ALL>
+    return
+  }
+}
+"""
 
 def _golden_scope():
     _files = {}

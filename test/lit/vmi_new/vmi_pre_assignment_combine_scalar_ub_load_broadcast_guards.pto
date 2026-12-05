@@ -113,11 +113,14 @@ module {
 // CHECK: pto.store
 // CHECK: pto.vmi.broadcast
 
+// A disjoint store permits motion, but the fused op only supports pointer
+// sources. Preserve the memref load rather than create an unlowerable fusion.
 // CHECK-LABEL: func.func @vmi_load_with_noalias_store
-// CHECK-NOT: pto.vmi.load
+// CHECK: %[[LOADED:.*]] = pto.vmi.load
 // CHECK: pto.store
-// CHECK: pto.vmi.group_broadcast_load
-// CHECK-NOT: pto.vmi.broadcast
+// CHECK-NOT: pto.vmi.group_broadcast_load
+// CHECK: %[[BROADCAST:.*]] = pto.vmi.broadcast %[[LOADED]]
+// CHECK: return %[[BROADCAST]]
 
 // CHECK-LABEL: func.func @broadcast_aliased_store
 // CHECK: pto.load

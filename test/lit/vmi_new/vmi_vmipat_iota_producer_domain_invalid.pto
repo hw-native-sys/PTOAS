@@ -1,0 +1,78 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Direct producer boundaries from mainline: group_iota is unit-stride
+// contiguous; iota group slots must fit one physical carrier.
+// D/BD iota requires a physical result count divisible by the layout factor.
+// RUN: split-file %s %t
+// RUN: not pto-test-opt %t/group-ls2.pto -vmi-layout-assignment -vmi-to-vpto 2>&1 | FileCheck %s --check-prefix=GROUP
+// RUN: not pto-test-opt %t/group-ls4.pto -vmi-layout-assignment -vmi-to-vpto 2>&1 | FileCheck %s --check-prefix=GROUP
+// RUN: not pto-test-opt %t/no-slots.pto -vmi-layout-assignment -vmi-to-vpto 2>&1 | FileCheck %s --check-prefix=IOTA
+// RUN: not pto-test-opt %t/multi-carrier.pto -vmi-layout-assignment -vmi-to-vpto 2>&1 | FileCheck %s --check-prefix=IOTA
+// RUN: not pto-test-opt %t/short-d4.pto -vmi-layout-assignment -vmi-to-vpto 2>&1 | FileCheck %s --check-prefix=IOTA
+// RUN: not pto-test-opt %t/short-d2ls2.pto -vmi-layout-assignment -vmi-to-vpto 2>&1 | FileCheck %s --check-prefix=IOTA
+// RUN: not pto-test-opt %t/short-bd2.pto -vmi-layout-assignment -vmi-to-vpto 2>&1 | FileCheck %s --check-prefix=IOTA
+// GROUP: VMI-UNSUPPORTED{{:}} VMIPAT-only root has no generated layout relation
+// GROUP: "pto.vmi.group_iota"
+// IOTA: VMI-UNSUPPORTED{{:}} VMIPAT-only root has no generated layout relation
+// IOTA: "pto.vmi.iota"
+
+//--- group-ls2.pto
+module {
+  func.func @rejected(%base: i32) -> !pto.vmi.vreg<128xi32, #pto.vmi.layout<contiguous, lane_stride = 2>> {
+    %value = pto.vmi.group_iota %base {group = 2 : i64} : i32 -> !pto.vmi.vreg<128xi32, #pto.vmi.layout<contiguous, lane_stride = 2>>
+    return %value : !pto.vmi.vreg<128xi32, #pto.vmi.layout<contiguous, lane_stride = 2>>
+  }
+}
+//--- group-ls4.pto
+module {
+  func.func @rejected(%base: i32) -> !pto.vmi.vreg<128xi32, #pto.vmi.layout<contiguous, lane_stride = 4>> {
+    %value = pto.vmi.group_iota %base {group = 2 : i64} : i32 -> !pto.vmi.vreg<128xi32, #pto.vmi.layout<contiguous, lane_stride = 4>>
+    return %value : !pto.vmi.vreg<128xi32, #pto.vmi.layout<contiguous, lane_stride = 4>>
+  }
+}
+
+//--- no-slots.pto
+module {
+  func.func @rejected(%base: i32) -> !pto.vmi.vreg<4xi32, #pto.vmi.layout<num_groups = 4>> {
+    %value = pto.vmi.iota %base : i32 -> !pto.vmi.vreg<4xi32, #pto.vmi.layout<num_groups = 4>>
+    return %value : !pto.vmi.vreg<4xi32, #pto.vmi.layout<num_groups = 4>>
+  }
+}
+
+//--- multi-carrier.pto
+module {
+  func.func @rejected(%base: i32) -> !pto.vmi.vreg<4xi32, #pto.vmi.layout<num_groups = 4, slots = 1>> {
+    %value = pto.vmi.iota %base : i32 -> !pto.vmi.vreg<4xi32, #pto.vmi.layout<num_groups = 4, slots = 1>>
+    return %value : !pto.vmi.vreg<4xi32, #pto.vmi.layout<num_groups = 4, slots = 1>>
+  }
+}
+
+//--- short-d4.pto
+module {
+  func.func @rejected(%base: i32) -> !pto.vmi.vreg<2xi32, #pto.vmi.layout<deinterleaved = 4>> {
+    %value = pto.vmi.iota %base : i32 -> !pto.vmi.vreg<2xi32, #pto.vmi.layout<deinterleaved = 4>>
+    return %value : !pto.vmi.vreg<2xi32, #pto.vmi.layout<deinterleaved = 4>>
+  }
+}
+
+//--- short-d2ls2.pto
+module {
+  func.func @rejected(%base: i32) -> !pto.vmi.vreg<1xi32, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>> {
+    %value = pto.vmi.iota %base : i32 -> !pto.vmi.vreg<1xi32, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>
+    return %value : !pto.vmi.vreg<1xi32, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>
+  }
+}
+
+//--- short-bd2.pto
+module {
+  func.func @rejected(%base: i32) -> !pto.vmi.vreg<8xi32, #pto.vmi.layout<block_deinterleaved = 2>> {
+    %value = pto.vmi.iota %base : i32 -> !pto.vmi.vreg<8xi32, #pto.vmi.layout<block_deinterleaved = 2>>
+    return %value : !pto.vmi.vreg<8xi32, #pto.vmi.layout<block_deinterleaved = 2>>
+  }
+}

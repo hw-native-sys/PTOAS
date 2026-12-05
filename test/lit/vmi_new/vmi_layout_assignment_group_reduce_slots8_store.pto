@@ -26,6 +26,9 @@ module {
   }
 }
 
+// Native vcgadd produces slots=8 results consumed directly by group_store.
+
+
 // ASSIGN-LABEL: func.func @vmi_layout_assignment_group_reduce_slots8_store(
 // ASSIGN-SAME: %arg0: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
 // ASSIGN-SAME: %arg1: !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
@@ -33,7 +36,6 @@ module {
 // ASSIGN-SAME: -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>
 // ASSIGN: pto.vmi.group_store %[[SUM]]
 // ASSIGN-SAME: !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, {{(!pto\.ptr)?<f32, ub>}}
-
 // LOWER-LABEL: func.func @vmi_layout_assignment_group_reduce_slots8_store(
 // LOWER: %[[SUM:.*]] = pto.vcgadd %arg0, %arg1 : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>
 // LOWER: %[[ALIGN:.*]] = pto.init_align

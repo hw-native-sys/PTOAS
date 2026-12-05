@@ -7,7 +7,7 @@
 // See LICENSE in the root of the software repository for the full text of the License.
 
 // RUN: pto-test-opt %s -split-input-file -vmi-lower-unified-to-legacy \
-// RUN:   -vmi-mask-granularity-assignment -vmi-layout-assignment \
+// RUN:   -vmi-mask-granularity-assignment -vmi-layout-assignment=load-safety=error \
 // RUN:   -vmi-to-vpto=load-safety=error -verify-diagnostics
 
 // The logical 32B payload fits, but the unaligned stateful sequence accesses
@@ -16,7 +16,7 @@ module {
   func.func @unaligned_read_envelope_too_small(%src: memref<71xf32, #pto.address_space<vec>>)
       -> !pto.vmi.vreg<8xf32> {
     %off = arith.constant 1 : index
-    // expected-error@+1 {{load-safety=error requires a safe unaligned full-read proof}}
+    // expected-error@+1 {{physical read envelope exceeds static memref extent}}
     %v = pto.vmi.vload %src[%off] : memref<71xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xf32>
     return %v : !pto.vmi.vreg<8xf32>
   }
@@ -31,7 +31,7 @@ module {
     %addr = arith.constant 1024 : i64
     %src = pto.castptr %addr : i64 -> !pto.ptr<bf16, ub>
     %off = arith.constant 1 : index
-    // expected-error@+1 {{requires statically shaped memref source}}
+    // expected-error@+1 {{read envelope requires a static identity memref}}
     %v = pto.vmi.vload %src[%off] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<8xbf16>
     return %v : !pto.vmi.vreg<8xbf16>
   }

@@ -19,37 +19,75 @@ import numpy as np
 from common import auto_main
 from ptodsl import pto
 
-KERNEL_SOURCE = (
-    '// Copyright (c) 2026 Huawei Technologies Co., Ltd.\n// This program is free software, you can redistribute '
-    'it and/or modify it under the terms and conditions of\n// CANN Open Software License Agreement Version 2.0 ('
-    'the "License").\n// Please refer to the License for details. You may not use this file except in compliance '
-    'with the License.\n// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER '
-    'EXPRESS OR IMPLIED,\n// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PAR'
-    'TICULAR PURPOSE.\n// See LICENSE in the root of the software repository for the full text of the License.\n'
-    '\n// Regression for #1411 – integer lane-strided iota must use logical right shift.\n//\n// VL=32 i32: vload'
-    ' seeds lane_stride=2 because laneStrideSeedAllowed=true for 32-bit\n// (bitwidth != 8) and VL=32 < lanesPerP'
-    'art=64 (2048/32).\n// There is no preferred store pattern for 32-bit ls=2, so the vload is required.\n//\n//'
-    ' Lowering path exercised (createIotaLaneStrideIntRamp):\n//   vlds(UNPK_B32) → zeros (lane_stride=2 layout s'
-    'eeded)\n//   vci(0, ls=2) → physical [0..63] as i32 (even lanes = logical [0..31])\n//   vbitcast(→ui32) → v'
-    'shrs(>>1, logical) → vbitcast(→i32)\n//   vadd(zeros, iota) → [0..31]\n//   vsts(PK_B64) selects even physic'
-    'al lanes → 32 i32 values [0..31].\n//\n// Expected output: 32 i32 elements [0..31].\n\nmodule attributes {pt'
-    'o.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {\n  func.func @vmi_lane_stride_iota_i32_l'
-    's2_kernel(\n      %src_gm: !pto.ptr<i32, gm>,\n      %dst_gm: !pto.ptr<i32, gm>) attributes {pto.kernel} {\n'
-    '    %c0       = arith.constant 0   : index\n    %c0_i32   = arith.constant 0   : i32\n    %c0_i64   = arith.'
-    'constant 0   : i64\n    %c1_i64   = arith.constant 1   : i64\n    %c128_i64 = arith.constant 128 : i64\n\n  '
-    '  %ub_src = pto.castptr %c0_i64   : i64 -> !pto.ptr<i32, ub>\n    %ub_dst = pto.castptr %c128_i64 : i64 -> !'
-    'pto.ptr<i32, ub>\n\n    pto.mte_gm_ub %src_gm, %ub_src, %c0_i64, %c128_i64\n      nburst(%c1_i64, %c128_i64,'
-    ' %c128_i64)\n      : !pto.ptr<i32, gm>, !pto.ptr<i32, ub>, i64, i64, i64, i64, i64\n    pto.set_flag["PIPE_M'
-    'TE2", "PIPE_V", "EVENT_ID0"]\n    pto.wait_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]\n\n    pto.vecscope {\n '
-    '     // VL=32 i32: vload seeds lane_stride=2; layout propagates through vadd to vci.\n      %zeros = pto.vmi'
-    '.vload %ub_src[%c0]\n          : !pto.ptr<i32, ub>, index -> !pto.vmi.vreg<32xi32>\n      %iota  = pto.vmi.vci %c0'
-    '_i32\n          : i32 -> !pto.vmi.vreg<32xi32>\n      %result = pto.vmi.vadd %zeros, %iota\n          : !pto.'
-    'vmi.vreg<32xi32>, !pto.vmi.vreg<32xi32>\n          -> !pto.vmi.vreg<32xi32>\n      pto.vmi.vstore %result, %'
-    'ub_dst[%c0]\n          : !pto.vmi.vreg<32xi32>, !pto.ptr<i32, ub>, index\n    }\n\n    pto.set_flag["PIPE_V", "PIP'
-    'E_MTE3", "EVENT_ID0"]\n    pto.wait_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]\n    pto.mte_ub_gm %ub_dst, %dst'
-    '_gm, %c128_i64\n      nburst(%c1_i64, %c128_i64, %c128_i64)\n      : !pto.ptr<i32, ub>, !pto.ptr<i32, gm>, i'
-    '64, i64, i64, i64\n    pto.barrier #pto.pipe<PIPE_ALL>\n    return\n  }\n}\n'
-)
+KERNEL_SOURCE = """// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Regression for #1411 – integer lane-strided iota must use logical right shift.
+//
+// VL=32 i32: vload seeds lane_stride=2 because laneStrideSeedAllowed=true for 32-bit
+// (bitwidth != 8) and VL=32 < lanesPerPart=64 (2048/32).
+// There is no preferred store pattern for 32-bit ls=2, so the vload is required.
+//
+// Lowering path exercised (createIotaLaneStrideIntRamp):
+//   vlds(UNPK_B32) → zeros (lane_stride=2 layout seeded)
+//   vci(0, ls=2) → physical [0..63] as i32 (even lanes = logical [0..31])
+//   vbitcast(→ui32) → vshrs(>>1, logical) → vbitcast(→i32)
+//   vadd(zeros, iota) → [0..31]
+//   vsts(PK_B64) selects even physical lanes → 32 i32 values [0..31].
+//
+// Expected output: 32 i32 elements [0..31].
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @vmi_lane_stride_iota_i32_ls2_kernel(
+      %src_gm: !pto.ptr<i32, gm>,
+      %dst_gm: !pto.ptr<i32, gm>) attributes {pto.kernel} {
+    %c0       = arith.constant 0   : index
+    %c0_i32   = arith.constant 0   : i32
+    %c0_i64   = arith.constant 0   : i64
+    %c1_i64   = arith.constant 1   : i64
+    %c128_i64 = arith.constant 128 : i64
+
+    %ub_src = pto.castptr %c0_i64   : i64 -> !pto.ptr<i32, ub>
+    %ub_dst = pto.castptr %c128_i64 : i64 -> !pto.ptr<i32, ub>
+
+    pto.mte_gm_ub %src_gm, %ub_src, %c0_i64, %c128_i64
+      nburst(%c1_i64, %c128_i64, %c128_i64)
+      : !pto.ptr<i32, gm>, !pto.ptr<i32, ub>, i64, i64, i64, i64, i64
+    pto.set_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]
+    pto.wait_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]
+
+    pto.vecscope {
+      %c32 = arith.constant 32 : index
+      %c8 = arith.constant 8 : index
+      scf.for %chunk = %c0 to %c32 step %c8 {
+        %base_i32 = arith.index_cast %chunk : index to i32
+      %zeros = pto.vmi.vload %ub_src[%chunk]
+          : !pto.ptr<i32, ub>, index -> !pto.vmi.vreg<8xi32>
+      %iota  = pto.vmi.vci %base_i32
+          : i32 -> !pto.vmi.vreg<8xi32>
+      %result = pto.vmi.vadd %zeros, %iota
+          : !pto.vmi.vreg<8xi32>, !pto.vmi.vreg<8xi32>
+          -> !pto.vmi.vreg<8xi32>
+      pto.vmi.vstore %result, %ub_dst[%chunk]
+          : !pto.vmi.vreg<8xi32>, !pto.ptr<i32, ub>, index
+      }
+    }
+
+    pto.set_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]
+    pto.wait_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]
+    pto.mte_ub_gm %ub_dst, %dst_gm, %c128_i64
+      nburst(%c1_i64, %c128_i64, %c128_i64)
+      : !pto.ptr<i32, ub>, !pto.ptr<i32, gm>, i64, i64, i64, i64
+    pto.barrier #pto.pipe<PIPE_ALL>
+    return
+  }
+}
+"""
 
 def _golden_scope():
     _files = {}

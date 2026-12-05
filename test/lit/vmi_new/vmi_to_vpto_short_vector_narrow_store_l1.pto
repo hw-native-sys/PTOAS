@@ -7,14 +7,8 @@
 // See LICENSE in the root of the software repository for the full text of the License.
 
 // RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto %s -o - | FileCheck %s --check-prefix=STRIDE --implicit-check-not=pto.vmi. --implicit-check-not='!pto.vmi.'
-// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto --vmi-prefer-lane-stride-narrowing=false %s -o - | FileCheck %s --check-prefix=NOSTRIDE --implicit-check-not=pto.vmi. --implicit-check-not='!pto.vmi.'
 
-// The one-element case reaches the same single-carrier bridge on both paths.
-// A one-element narrowing cannot use the deinterleaved alternative the
-// preference would otherwise fall back to -- its logical lane count is smaller
-// than the deinterleave factor, so the trailing sub-parts are empty and neither
-// the deinterleaving read nor the narrowing plan has a form for it -- so the
-// preference must not switch this shape away from the lane-stride relation.
+// Only lane zero is observable: narrow it and store it directly without packing.
 module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
   func.func @short_narrow_store_f16_L1(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f16, ub>, %off: index) attributes {pto.kernel} {
     %c16 = arith.constant 16 : index
@@ -30,8 +24,9 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
 }
 
 // STRIDE-LABEL: func.func @short_narrow_store_f16_L1(
-// STRIDE: pto.vcvt
-// STRIDE: pto.vsts
-// NOSTRIDE-LABEL: func.func @short_narrow_store_f16_L1(
-// NOSTRIDE: pto.vcvt
-// NOSTRIDE: pto.vsts
+// STRIDE: %[[LOAD:.*]] = pto.vlds {{.*}} {dist = "BRC_B32"}
+// STRIDE: %[[CVT_MASK:.*]] = pto.pset_b32 "PAT_VL1"
+// STRIDE: %[[STORE_MASK:.*]] = pto.pset_b16 "PAT_VL1"
+// STRIDE: %[[NARROW:.*]] = pto.vcvt %[[LOAD]], %[[CVT_MASK]] {part = "EVEN", rnd = "R", sat = "SAT"}
+// STRIDE-NOT: pto.vpack
+// STRIDE: pto.vsts %[[NARROW]], {{.*}}, %[[STORE_MASK]] {dist = "1PT_B16"}

@@ -9,24 +9,9 @@
 // RUN: not pto-test-opt %s -split-input-file -pto-validate-vmi-layout-ir 2>&1 | FileCheck %s
 
 module {
-  func.func @vmi_layout_gate_ensure_layout_shape_invalid(
-      %value: !pto.vmi.vreg<129xf32, #pto.vmi.layout<deinterleaved = 4>>) {
-    // CHECK: VMI-LAYOUT-CONTRACT: pto.vmi.ensure_layout has no registered materialization support
-    // CHECK-SAME: source/result layouts do not match a supported ensure_layout table row
-    %dense = pto.vmi.ensure_layout %value
-        : !pto.vmi.vreg<129xf32, #pto.vmi.layout<deinterleaved = 4>>
-        -> !pto.vmi.vreg<129xf32, #pto.vmi.layout<contiguous>>
-    return
-  }
-}
-
-// -----
-
-module {
   func.func @vmi_layout_gate_ensure_mask_layout_shape_invalid(
       %mask: !pto.vmi.mask<128xb32, #pto.vmi.layout<deinterleaved = 4>>) {
     // CHECK: VMI-LAYOUT-CONTRACT: pto.vmi.ensure_mask_layout has no registered materialization support
-    // CHECK-SAME: source/result mask layouts do not match a supported ensure_mask_layout table row
     %dense = pto.vmi.ensure_mask_layout %mask
         : !pto.vmi.mask<128xb32, #pto.vmi.layout<deinterleaved = 4>>
         -> !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>

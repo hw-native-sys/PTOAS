@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Direct call preserves the annotated C ABI. The callee explicitly converts
+// its legal C->LS2 BF16 cast result back to C before returning.
+// C->C SAT narrowing itself is invalid (covered by the mixed-results test).
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -verify-each | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=LOWER
+
+
+module {
+  func.func @callee(%a: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>> {
+    %r = pto.vmi.truncf %a {saturate = "SAT"}
+        : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+    %out = pto.vmi.ensure_layout %r : !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>> -> !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>>
+    return %out : !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>>
+  }
+  func.func @caller(%a: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>> {
+    %r = call @callee(%a)
+        : (!pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>)
+        -> !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>>
+    return %r : !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>>
+  }
+}
+
+// ASSIGN-LABEL: func.func @callee(
+// ASSIGN-SAME: -> !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>> {
+// ASSIGN: %[[CAST:.*]] = pto.vmi.truncf %{{.*}} {{{.*}} -> !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// ASSIGN: %[[OUT:.*]] = pto.vmi.ensure_layout %[[CAST]] {{.*}}: !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>> -> !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>>
+// ASSIGN: return %[[OUT]] : !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>>
+// ASSIGN-LABEL: func.func @caller(
+// ASSIGN-SAME: -> !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>> {
+// ASSIGN: %[[CALL:.*]] = call @callee
+// ASSIGN: return %[[CALL]] : !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>>
+
+// LOWER-LABEL: func.func @callee(
+// LOWER-SAME: %[[SRC:.*]]: !pto.vreg<64xf32>) -> !pto.vreg<128xbf16>
+// LOWER: %[[MASK:.*]] = pto.pset_b32 "PAT_ALL"
+// LOWER: %[[CAST:.*]] = pto.vcvt %[[SRC]], %[[MASK]] {part = "EVEN", rnd = "R", sat = "SAT"}
+// LOWER: %[[BITS:.*]] = pto.vbitcast %[[CAST]] : !pto.vreg<128xbf16> -> !pto.vreg<64xui32>
+// LOWER: %[[PACK:.*]] = pto.vpack %[[BITS]], "LOWER"
+// LOWER: %[[OUT:.*]] = pto.vbitcast %[[PACK]] : !pto.vreg<128xui16> -> !pto.vreg<128xbf16>
+// LOWER: return %[[OUT]] : !pto.vreg<128xbf16>
+// LOWER-LABEL: func.func @caller(
+// LOWER-SAME: %[[SRC:.*]]: !pto.vreg<64xf32>) -> !pto.vreg<128xbf16>
+// LOWER: %[[CALL:.*]] = call @callee(%[[SRC]]) : (!pto.vreg<64xf32>) -> !pto.vreg<128xbf16>
+// LOWER: return %[[CALL]] : !pto.vreg<128xbf16>
