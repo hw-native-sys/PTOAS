@@ -84,6 +84,8 @@ namespace pto {
   SmallVector<std::pair<Value, Value>, kValue15>
   getSemanticNoAliasPairs(Operation *op);
   LogicalResult verifySemanticNoAliasRanges(func::FuncOp func);
+  // Conservative physical alias query for tile-level scheduling.
+  bool mayAliasTileRanges(Value lhs, Value rhs);
   std::optional<AddressSpaceAttr> GetBufferSpaceAttr(Value operand);
   bool isLocalBuffer(std::optional<AddressSpaceAttr> memorySpaceAttr);
   Value tracebackMemRef(Value memrefVal);

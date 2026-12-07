@@ -1,0 +1,120 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// A fusion group spans an ungrouped write to q. The later read from p must
+// stay after that write when the two distinct tile handles overlap physically.
+// RUN: pto-test-opt %s -pto-op-scheduling | FileCheck %s
+
+module {
+  func.func @same_address() {
+    %c0 = arith.constant 0 : i64
+    %c8192 = arith.constant 8192 : i64
+    %c12288 = arith.constant 12288 : i64
+    %c16384 = arith.constant 16384 : i64
+    %c24576 = arith.constant 24576 : i64
+    %c28672 = arith.constant 28672 : i64
+    %p = pto.alloc_tile addr = %c0 : !pto.tile_buf<vec, 32x32xf32>
+    %q = pto.alloc_tile addr = %c0 : !pto.tile_buf<vec, 32x32xf32>
+    %a = pto.alloc_tile addr = %c8192 : !pto.tile_buf<vec, 32x32xf32>
+    %b = pto.alloc_tile addr = %c12288 : !pto.tile_buf<vec, 32x32xf32>
+    %c = pto.alloc_tile addr = %c16384 : !pto.tile_buf<vec, 32x32xf32>
+    %x = pto.alloc_tile addr = %c24576 : !pto.tile_buf<vec, 32x32xf32>
+    %y = pto.alloc_tile addr = %c28672 : !pto.tile_buf<vec, 32x32xf32>
+    pto.tadd ins(%x, %y : !pto.tile_buf<vec, 32x32xf32>, !pto.tile_buf<vec, 32x32xf32>) outs(%a : !pto.tile_buf<vec, 32x32xf32>) {pto.fusion.group_id = 0 : i64, pto.fusion.order = 0 : i64, test.id = "A"}
+    pto.tadd ins(%x, %y : !pto.tile_buf<vec, 32x32xf32>, !pto.tile_buf<vec, 32x32xf32>) outs(%q : !pto.tile_buf<vec, 32x32xf32>) {test.id = "write"}
+    pto.tadd ins(%p, %x : !pto.tile_buf<vec, 32x32xf32>, !pto.tile_buf<vec, 32x32xf32>) outs(%b : !pto.tile_buf<vec, 32x32xf32>) {pto.fusion.group_id = 0 : i64, pto.fusion.order = 1 : i64, test.id = "read"}
+    pto.tadd ins(%a, %b : !pto.tile_buf<vec, 32x32xf32>, !pto.tile_buf<vec, 32x32xf32>) outs(%c : !pto.tile_buf<vec, 32x32xf32>) {pto.fusion.group_id = 0 : i64, pto.fusion.order = 2 : i64, test.id = "join"}
+    return
+  }
+
+  func.func @partial_overlap() {
+    %c0 = arith.constant 0 : i64
+    %c2048 = arith.constant 2048 : i64
+    %c8192 = arith.constant 8192 : i64
+    %c12288 = arith.constant 12288 : i64
+    %c16384 = arith.constant 16384 : i64
+    %c24576 = arith.constant 24576 : i64
+    %c28672 = arith.constant 28672 : i64
+    %p = pto.alloc_tile addr = %c0 : !pto.tile_buf<vec, 32x32xf32>
+    %q = pto.alloc_tile addr = %c2048 : !pto.tile_buf<vec, 32x32xf32>
+    %a = pto.alloc_tile addr = %c8192 : !pto.tile_buf<vec, 32x32xf32>
+    %b = pto.alloc_tile addr = %c12288 : !pto.tile_buf<vec, 32x32xf32>
+    %c = pto.alloc_tile addr = %c16384 : !pto.tile_buf<vec, 32x32xf32>
+    %x = pto.alloc_tile addr = %c24576 : !pto.tile_buf<vec, 32x32xf32>
+    %y = pto.alloc_tile addr = %c28672 : !pto.tile_buf<vec, 32x32xf32>
+    pto.tadd ins(%x, %y : !pto.tile_buf<vec, 32x32xf32>, !pto.tile_buf<vec, 32x32xf32>) outs(%a : !pto.tile_buf<vec, 32x32xf32>) {pto.fusion.group_id = 0 : i64, pto.fusion.order = 0 : i64, test.id = "A"}
+    pto.tadd ins(%x, %y : !pto.tile_buf<vec, 32x32xf32>, !pto.tile_buf<vec, 32x32xf32>) outs(%q : !pto.tile_buf<vec, 32x32xf32>) {test.id = "write"}
+    pto.tadd ins(%p, %x : !pto.tile_buf<vec, 32x32xf32>, !pto.tile_buf<vec, 32x32xf32>) outs(%b : !pto.tile_buf<vec, 32x32xf32>) {pto.fusion.group_id = 0 : i64, pto.fusion.order = 1 : i64, test.id = "read"}
+    pto.tadd ins(%a, %b : !pto.tile_buf<vec, 32x32xf32>, !pto.tile_buf<vec, 32x32xf32>) outs(%c : !pto.tile_buf<vec, 32x32xf32>) {pto.fusion.group_id = 0 : i64, pto.fusion.order = 2 : i64, test.id = "join"}
+    return
+  }
+
+  func.func @disjoint() {
+    %c0 = arith.constant 0 : i64
+    %c4096 = arith.constant 4096 : i64
+    %c8192 = arith.constant 8192 : i64
+    %c12288 = arith.constant 12288 : i64
+    %c16384 = arith.constant 16384 : i64
+    %c24576 = arith.constant 24576 : i64
+    %c28672 = arith.constant 28672 : i64
+    %p = pto.alloc_tile addr = %c0 : !pto.tile_buf<vec, 32x32xf32>
+    %q = pto.alloc_tile addr = %c4096 : !pto.tile_buf<vec, 32x32xf32>
+    %a = pto.alloc_tile addr = %c8192 : !pto.tile_buf<vec, 32x32xf32>
+    %b = pto.alloc_tile addr = %c12288 : !pto.tile_buf<vec, 32x32xf32>
+    %c = pto.alloc_tile addr = %c16384 : !pto.tile_buf<vec, 32x32xf32>
+    %x = pto.alloc_tile addr = %c24576 : !pto.tile_buf<vec, 32x32xf32>
+    %y = pto.alloc_tile addr = %c28672 : !pto.tile_buf<vec, 32x32xf32>
+    pto.tadd ins(%x, %y : !pto.tile_buf<vec, 32x32xf32>, !pto.tile_buf<vec, 32x32xf32>) outs(%a : !pto.tile_buf<vec, 32x32xf32>) {pto.fusion.group_id = 0 : i64, pto.fusion.order = 0 : i64, test.id = "A"}
+    pto.tadd ins(%x, %y : !pto.tile_buf<vec, 32x32xf32>, !pto.tile_buf<vec, 32x32xf32>) outs(%q : !pto.tile_buf<vec, 32x32xf32>) {test.id = "write"}
+    pto.tadd ins(%p, %x : !pto.tile_buf<vec, 32x32xf32>, !pto.tile_buf<vec, 32x32xf32>) outs(%b : !pto.tile_buf<vec, 32x32xf32>) {pto.fusion.group_id = 0 : i64, pto.fusion.order = 1 : i64, test.id = "read"}
+    pto.tadd ins(%a, %b : !pto.tile_buf<vec, 32x32xf32>, !pto.tile_buf<vec, 32x32xf32>) outs(%c : !pto.tile_buf<vec, 32x32xf32>) {pto.fusion.group_id = 0 : i64, pto.fusion.order = 2 : i64, test.id = "join"}
+    return
+  }
+
+  func.func @dynamic_address(%q_addr: i64) {
+    %c0 = arith.constant 0 : i64
+    %c8192 = arith.constant 8192 : i64
+    %c12288 = arith.constant 12288 : i64
+    %c16384 = arith.constant 16384 : i64
+    %c24576 = arith.constant 24576 : i64
+    %c28672 = arith.constant 28672 : i64
+    %p = pto.alloc_tile addr = %c0 : !pto.tile_buf<vec, 32x32xf32>
+    %q = pto.alloc_tile addr = %q_addr : !pto.tile_buf<vec, 32x32xf32>
+    %a = pto.alloc_tile addr = %c8192 : !pto.tile_buf<vec, 32x32xf32>
+    %b = pto.alloc_tile addr = %c12288 : !pto.tile_buf<vec, 32x32xf32>
+    %c = pto.alloc_tile addr = %c16384 : !pto.tile_buf<vec, 32x32xf32>
+    %x = pto.alloc_tile addr = %c24576 : !pto.tile_buf<vec, 32x32xf32>
+    %y = pto.alloc_tile addr = %c28672 : !pto.tile_buf<vec, 32x32xf32>
+    pto.tadd ins(%x, %y : !pto.tile_buf<vec, 32x32xf32>, !pto.tile_buf<vec, 32x32xf32>) outs(%a : !pto.tile_buf<vec, 32x32xf32>) {pto.fusion.group_id = 0 : i64, pto.fusion.order = 0 : i64, test.id = "A"}
+    pto.tadd ins(%x, %y : !pto.tile_buf<vec, 32x32xf32>, !pto.tile_buf<vec, 32x32xf32>) outs(%q : !pto.tile_buf<vec, 32x32xf32>) {test.id = "write"}
+    pto.tadd ins(%p, %x : !pto.tile_buf<vec, 32x32xf32>, !pto.tile_buf<vec, 32x32xf32>) outs(%b : !pto.tile_buf<vec, 32x32xf32>) {pto.fusion.group_id = 0 : i64, pto.fusion.order = 1 : i64, test.id = "read"}
+    pto.tadd ins(%a, %b : !pto.tile_buf<vec, 32x32xf32>, !pto.tile_buf<vec, 32x32xf32>) outs(%c : !pto.tile_buf<vec, 32x32xf32>) {pto.fusion.group_id = 0 : i64, pto.fusion.order = 2 : i64, test.id = "join"}
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @same_address(
+// CHECK: test.id = "write"
+// CHECK: test.id = "A"
+// CHECK: test.id = "read"
+// CHECK: test.id = "join"
+// CHECK-LABEL: func.func @partial_overlap(
+// CHECK: test.id = "write"
+// CHECK: test.id = "A"
+// CHECK: test.id = "read"
+// CHECK: test.id = "join"
+// CHECK-LABEL: func.func @disjoint(
+// CHECK: test.id = "A"
+// CHECK: test.id = "read"
+// CHECK: test.id = "join"
+// CHECK: test.id = "write"
+// CHECK-LABEL: func.func @dynamic_address(
+// CHECK: test.id = "A"
+// CHECK: test.id = "write"
+// CHECK: test.id = "read"
+// CHECK: test.id = "join"
