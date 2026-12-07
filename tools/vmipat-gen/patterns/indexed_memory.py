@@ -602,12 +602,11 @@ def register(pattern, vreg, mask_type, scalar_type, n, pto, physical_type):
                            offset: scalar_type[("index", "i32", "i64")], mask: predicate) -> ():
             base = pto.addptr(dst[0], offset[0], result=dst[0].type, role="scalar")
             _reset_ar(pto)
+            squeezed = _squeeze(pto, value[0], mask[0], count, physical,
+                                element, physical_type, store_coupled=True)
             align = pto.init_align(result="!pto.align", role="memorySetup")
-            for data, active in zip(value, mask):
-                squeezed = _squeeze(pto, data, active, count, physical,
-                                    element, physical_type, store_coupled=True)
-                align = pto.vstur(align, squeezed, base, mode="POST_UPDATE",
-                                  align_out="!pto.align", role="memoryWrite")
+            align = pto.vstur(align, squeezed, base, mode="POST_UPDATE",
+                              align_out="!pto.align", role="memoryWrite")
             pto.vstar(align, base, role="memoryWrite")
             return ()
 
@@ -640,9 +639,6 @@ def register(pattern, vreg, mask_type, scalar_type, n, pto, physical_type):
     for element in COMPRESS_ELEMENTS:
         compress(element, 2048 // STORAGE_BITS[element])
     for element in COMPRESS_NATIVE_ELEMENTS:
-        carrier = 2048 // STORAGE_BITS[element]
-        compress_store(element, carrier)
+        compress_store(element, 2048 // STORAGE_BITS[element])
         for count in sorted(LEGAL_ELEMENT_COUNTS):
-            if count > carrier:
-                compress_store(element, count)
             masked_prefix_store(element, count)

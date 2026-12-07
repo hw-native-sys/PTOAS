@@ -194,9 +194,10 @@ bool isVMIPATStaticPrefixMask(Value mask)
             } else if (auto constant = prefix.getActiveLanes().getDefiningOp<pto::ConstantOp>()) {
                 value = dyn_cast<IntegerAttr>(constant.getValue());
             }
-            if (value && !value.getValue().isNegative() &&
-                value.getValue().getLimitedValue() <=
-                    static_cast<uint64_t>(type.getElementCount())) {
+            bool knownPrefix = value && !value.getValue().isNegative();
+            uint64_t activeLanes = knownPrefix ? value.getValue().getLimitedValue() : 0;
+            uint64_t laneLimit = static_cast<uint64_t>(type.getElementCount());
+            if (knownPrefix && activeLanes <= laneLimit) {
                 return true;
             }
         }
