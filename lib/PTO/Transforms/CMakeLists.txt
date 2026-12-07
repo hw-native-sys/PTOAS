@@ -27,20 +27,7 @@ endif()
 # units (VMIToVPTO.cpp includes them inside its own anonymous namespace).
 set(_ptoas_vmi_split_units
   VMIToVPTO/VMIToVPTOConversionInternals.cpp
-  VMIToVPTO/VMIToVPTOMemoryInternals.cpp
   VMIToVPTO/VMIToVPTOMaskInternals.cpp
-  VMIToVPTO/VMIToVPTODataLayoutInternals.cpp
-  VMIToVPTO/VMIToVPTOMaskLayoutInternals.cpp
-  VMIToVPTO/VMIToVPTOUnifiedMaskInternals.cpp
-  VMIToVPTO/VMIToVPTOPatternInternals0.cpp
-  VMIToVPTO/VMIToVPTOPatternInternals1.cpp
-  VMIToVPTO/VMIToVPTOPatternInternals2.cpp
-  VMIToVPTO/VMIToVPTOPatternInternals3.cpp
-  VMIToVPTO/VMIToVPTOPatternInternals4.cpp
-  VMIToVPTO/VMIToVPTOPatternInternals5.cpp
-  VMIToVPTO/VMIToVPTOPatternInternals10.cpp
-  VMIToVPTO/VMIToVPTOPatternInternals6.cpp
-  VMIToVPTO/VMIToVPTOUnifiedPatternInternals.cpp
   VMIToVPTO/VMIToVPTOPatternInternals7.cpp
   VMIToVPTO/VMIToVPTOPatternInternals8.cpp
   VMIToVPTO/VMIToVPTOPatternInternals9.cpp
@@ -49,6 +36,11 @@ set_source_files_properties(${_ptoas_vmi_split_units} PROPERTIES HEADER_FILE_ONL
 
 add_mlir_dialect_library(PTOTransforms
   ENABLE_AGGREGATION
+
+  VMI/VMIPATPatterns.cpp
+  VMI/VMIPATNativeLowering.cpp
+  VMI/VMIPATCatalog.cpp
+  VMI/VMIPATRepresentationMetadata.cpp
 
   TileFusion/FusionAnalysis.cpp
   TileFusion/FusionOpSemantics.cpp
@@ -130,7 +122,6 @@ add_mlir_dialect_library(PTOTransforms
   Passes/PTOPromotePersistentFragmentLoopsPass.cpp
   Passes/PTOUnrollLoopsPass.cpp
   Passes/PTOValidateVMIIR.cpp
-  VMI/VMIExpandImplicitEnsureLayouts.cpp
   VMI/VMIBroadcastGatherCombine.cpp
   VMI/VMIPreAssignmentCombine.cpp
   VMI/VMIStride2Access.cpp
@@ -144,29 +135,15 @@ add_mlir_dialect_library(PTOTransforms
   VMI/VMILowerUnifiedToLegacy.cpp
   VMI/VMINormalizeSignlessIntToUnsigned.cpp
   VMI/Layout/VMILayoutRematerializeWeakProducers.cpp
-  VMI/Layout/VMILayoutStructuralAssignment.cpp
   VMI/Layout/VMILayoutAssignment.cpp
-  VMI/Layout/VMILayoutSpineAnalysis.cpp
-  VMI/Layout/VMILayoutFold.cpp
   VMI/Layout/VMILayoutPropagation.cpp
   VMI/Layout/VMILayoutConflictSolver.cpp
-  VMI/Layout/VMILayoutCostGraph.cpp
-  VMI/Layout/VMILayoutCostOperations.cpp
-  VMI/Layout/VMILayoutCostMaterialization.cpp
   VMI/Layout/VMILayoutCostModel.cpp
   VMI/LayoutSupport/VMILayoutSupport.cpp
-  VMI/LayoutSupport/VMILayoutSupportAlignment.cpp
-  VMI/LayoutSupport/VMILayoutSupportBF16.cpp
-  VMI/LayoutSupport/VMILayoutSupportGroupSlots.cpp
   VMI/Layout/VMILayoutRematerialize.cpp
   VMI/Layout/VMILayoutSinkMaterialization.cpp
   VMI/Layout/VMILayoutOpClasses.cpp
-  VMI/Layout/VMILayoutRelations.cpp
-  VMI/Layout/VMILayoutCasts.cpp
-  VMI/Layout/VMILayoutMemory.cpp
-  VMI/Layout/VMILayoutArithmetic.cpp
   VMI/Layout/VMILayoutPlanner.cpp
-  VMI/Layout/VMILayoutComponentGraph.cpp
   VMIToVPTO/VMIToVPTO.cpp
   ${_ptoas_vmi_split_units}
   VPTO/VPTOStatefulStreamFusion.cpp
@@ -363,6 +340,7 @@ add_mlir_dialect_library(PTOTransforms
   MLIRSCFUtils
   MLIRVectorDialect
   MLIRParser
+  MLIRRewrite
   MLIRArithTransforms
   MLIRSCFToEmitC
   MLIRSCFDialect
@@ -441,3 +419,10 @@ if(TARGET vfsim::ir_planner)
     target_compile_definitions(obj.PTOTransforms PRIVATE PTO_ENABLE_VFSIM_IR_PLANNER=1)
   endif()
 endif()
+
+foreach(_target PTOTransforms obj.PTOTransforms)
+  if(TARGET ${_target})
+    target_include_directories(${_target} PRIVATE ${PROJECT_BINARY_DIR}/vmipat)
+    add_dependencies(${_target} PTO_VMIArtifactsGen)
+  endif()
+endforeach()

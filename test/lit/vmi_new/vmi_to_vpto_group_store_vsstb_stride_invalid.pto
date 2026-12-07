@@ -6,10 +6,12 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
+// This one-block group store requires a representable 16-bit block stride.
+// No per-row stream alternative is part of the mainline supported domain.
 // RUN: not pto-test-opt %s -vmi-to-vpto 2>&1 | FileCheck %s
 
 module {
-  func.func @group_store_one_block_stride_overflow(
+  func.func @group_store_large_stride_rows(
       %value: !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>,
       %dst: !pto.ptr<bf16, ub>, %off: index) {
     %c1048576 = arith.constant 1048576 : index
@@ -21,6 +23,10 @@ module {
   }
 }
 
-// CHECK: VMI-UNSUPPORTED:
-// CHECK-SAME: pto.vmi.group_store
-// CHECK-SAME: block_stride exceeds the 16-bit vsstb control field
+// CHECK: error: VMI-UNSUPPORTED:
+// CHECK-SAME: no generated VMIPAT graph matches the signature
+// CHECK: pto.vmi.group_store %value, %dst[%off], %c1048576
+// CHECK: note: see current operation:
+// CHECK-SAME: "pto.vmi.group_store"
+// CHECK-SAME: num_groups = 8
+// CHECK-SAME: !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>

@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Both cast-layout alternatives must lower after the legacy preference is
+// retired: the result lane_stride=4 relation reads one physical source part and
+// emits one vcvt, while the compact deinterleaved-source relation emits four
+// parts and merges them with vor. The concrete layouts select the implementation;
+// assignment is covered by vmi_vmipat_cast_candidate_assignment.pto.
+//
+// RUN: pto-test-opt %s -pto-validate-vmi-layout-ir -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi. --implicit-check-not='!pto.vmi.'
+
+module {
+  func.func @truncf_lane_stride(
+      %src: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xf8E4M3, #pto.vmi.layout<contiguous, lane_stride = 4>> {
+    %r = pto.vmi.truncf %src {
+        saturate = "SAT"}
+        : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xf8E4M3, #pto.vmi.layout<contiguous, lane_stride = 4>>
+    return %r
+        : !pto.vmi.vreg<64xf8E4M3, #pto.vmi.layout<contiguous, lane_stride = 4>>
+  }
+
+  func.func @truncf_compact(
+      %src: !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 4>>)
+      -> !pto.vmi.vreg<64xf8E4M3, #pto.vmi.layout<contiguous>> {
+    %r = pto.vmi.truncf %src {
+        saturate = "SAT"}
+        : !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 4>>
+        -> !pto.vmi.vreg<64xf8E4M3, #pto.vmi.layout<contiguous>>
+    return %r : !pto.vmi.vreg<64xf8E4M3, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @trunci_lane_stride(
+      %src: !pto.vmi.vreg<64xui32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous, lane_stride = 4>> {
+    %r = pto.vmi.trunci %src {
+        saturate = "SAT"}
+        : !pto.vmi.vreg<64xui32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+    return %r
+        : !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+  }
+
+  func.func @trunci_compact(
+      %src: !pto.vmi.vreg<64xui32, #pto.vmi.layout<deinterleaved = 4>>)
+      -> !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>> {
+    %r = pto.vmi.trunci %src {
+        saturate = "SAT"}
+        : !pto.vmi.vreg<64xui32, #pto.vmi.layout<deinterleaved = 4>>
+        -> !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>
+    return %r : !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>
+  }
+}
+
+// LOWER-LABEL: func.func @truncf_lane_stride(
+// LOWER: pto.vcvt {{.*}} {part = "P0", rnd = "R", sat = "SAT"}
+// LOWER-NOT: pto.vor
+// LOWER-LABEL: func.func @truncf_compact(
+// LOWER-COUNT-4: pto.vcvt {{.*}} {part = "P{{[0-3]}}", rnd = "R", sat = "SAT"}
+// LOWER-COUNT-3: pto.vor
+// LOWER-LABEL: func.func @trunci_lane_stride(
+// LOWER: pto.vcvt {{.*}} {part = "P0", sat = "SAT"}
+// LOWER-NOT: pto.vor
+// LOWER-LABEL: func.func @trunci_compact(
+// LOWER-COUNT-4: pto.vcvt {{.*}} {part = "P{{[0-3]}}", sat = "SAT"}
+// LOWER-COUNT-3: pto.vor

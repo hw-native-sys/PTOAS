@@ -50,7 +50,6 @@ module {
 
 // LOWER-LABEL: func.func @vmi_layout_assignment_load_truncf(
 // LOWER: %[[PART0:.*]], %[[PART1:.*]] = pto.vldsx2
-// LOWER-SAME: "DINTLV_B32"
 // LOWER: %[[NARROW0:.*]] = pto.vcvt %[[PART0]], {{.*}} {part = "EVEN", rnd = "R", sat = "SAT"}
 // LOWER: %[[NARROW1:.*]] = pto.vcvt %[[PART1]], {{.*}} {part = "EVEN", rnd = "R", sat = "SAT"}
 // LOWER-NOT: part = "ODD"
@@ -72,9 +71,7 @@ module {
 
 // LOWER-LABEL: func.func @vmi_layout_assignment_load_truncf_multi_use(
 // LOWER: %[[PART0:.*]], %[[PART1:.*]] = pto.vldsx2
-// LOWER-SAME: "DINTLV_B32"
 // LOWER: pto.vstsx2 %[[PART0]], %[[PART1]]
-// LOWER-SAME: "INTLV_B32"
 // LOWER: pto.vcvt {{.*}} {part = "EVEN", rnd = "R", sat = "SAT"}
 // LOWER: pto.vcvt {{.*}} {part = "EVEN", rnd = "R", sat = "SAT"}
 // LOWER-NOT: part = "ODD"

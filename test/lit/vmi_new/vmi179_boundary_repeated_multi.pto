@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Repeated operand and multiple results: the same materialized value feeds
+// both vmull operands, and both function results keep the annotated ABI.  A
+// repeated operand must reuse one conversion instead of emitting one ensure
+// per use.
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN --implicit-check-not=pto.vdintlv
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi.
+
+module {
+  func.func @repeated_multi_result(
+      %a: !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>,
+      %mask: !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>)
+      -> (!pto.vmi.vreg<64xui32, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.vreg<64xui32, #pto.vmi.layout<contiguous>>) {
+    %ca = pto.vmi.extui %a
+        : !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xui32, #pto.vmi.layout<contiguous>>
+    %lo, %hi = pto.vmi.vmull %ca, %ca, %mask
+        : !pto.vmi.vreg<64xui32, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.vreg<64xui32, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xui32, #pto.vmi.layout<contiguous>>,
+           !pto.vmi.vreg<64xui32, #pto.vmi.layout<contiguous>>
+    return %lo, %hi
+        : !pto.vmi.vreg<64xui32, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.vreg<64xui32, #pto.vmi.layout<contiguous>>
+  }
+}
+
+// ASSIGN-LABEL: func.func @repeated_multi_result(
+// ASSIGN-SAME: ) -> (!pto.vmi.vreg<64xui32, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<64xui32, #pto.vmi.layout<contiguous>>) {
+// Both uses share the LS4 input conversion and its contiguous cast result.
+// ASSIGN: %[[INPUT:.*]] = pto.vmi.ensure_layout %arg0
+// ASSIGN-SAME: -> !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+// ASSIGN: %[[CAST:.*]] = pto.vmi.extui %[[INPUT]]
+// ASSIGN-SAME: -> !pto.vmi.vreg<64xui32, #pto.vmi.layout<contiguous>>
+// ASSIGN-NOT: pto.vmi.ensure_layout
+// ASSIGN: %[[LO:.*]], %[[HI:.*]] = pto.vmi.vmull %[[CAST]], %[[CAST]], %arg1
+// ASSIGN: return %[[LO]], %[[HI]] : !pto.vmi.vreg<64xui32, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<64xui32, #pto.vmi.layout<contiguous>>
+
+// LOWER-LABEL: func.func @repeated_multi_result(
+// LOWER: %[[WIDE16:.*]] = pto.vzunpack
+// LOWER: %[[WIDE32:.*]] = pto.vzunpack %[[WIDE16]],
+// LOWER-NOT: pto.vzunpack
+// LOWER: %[[VIEW:.*]] = pto.vbitcast %[[WIDE32]] : !pto.vreg<64xui32> -> !pto.vreg<256xui8>
+// LOWER: %[[ALL:.*]] = pto.pset_b8 "PAT_ALL"
+// LOWER: %[[CAST:.*]] = pto.vcvt %[[VIEW]], %[[ALL]] {part = "P0"}
+// LOWER-NOT: pto.vcvt
+// LOWER: %[[LO:.*]], %[[HI:.*]] = pto.vmull %[[CAST]], %[[CAST]],
+// LOWER: return %[[LO]], %[[HI]]

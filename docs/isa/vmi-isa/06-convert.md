@@ -18,7 +18,8 @@
   dispatches to one of seven kinds:
 
   1. **FpWiden** — `fp → fp`, `|dst| > |src|` (e.g. `f16 → f32`,
-     `bf16 → f32`, `fp8_e4m3 → f16`, `f4x2 → bf16x2`).
+     `bf16 → f32`, `fp8_e4m3 → f32`, `f4x2 → bf16x2`). An 8-bit source
+     widens to `f16`/`bf16` through an f32 intermediate.
 
   2. **FpNarrow** — `fp → fp`, `|dst| < |src|` (e.g. `f32 → f16`,
      `f32 → bf16`, `f32 → fp8_e4m3`, `bf16x2 → f4x2`). Same-width `fp → fp`
@@ -31,8 +32,8 @@
   4. **FpToUi** — `fp → unsigned int`. Supported pairs follow the contract
      table `lookupVMIFpToUIContract`: currently `f16→u8`.
 
-  5. **SiToFp** — `signed int → fp`. The currently supported pairs are
-     `si32 → f32` and `si8 → f16` (see the conversion contract matrix below).
+  5. **SiToFp** — `signed int → fp`. The supported pairs are `si8→f16`
+     and `si32→f32` (see the conversion contract matrix below).
 
   6. **IntWiden** — `int → int`, `|dst| > |src|`, restricted to the
      supported VCVTII type pairs. `si16 → ui32` clamps negative inputs to
@@ -73,7 +74,8 @@
   `{si32, si16, si8, i32, i16, i8, ui32, ui16, ui8}`. The explicitly signed
   `si*` types are required when an integer is converted to floating point
   (`SiToFp`). Signless `i*` and unsigned `ui*` types cannot be used as
-  `SiToFp` sources. Packed carrier types
+  `SiToFp` sources. Integer-to-integer `vcvt` treats signless operands and
+  results as unsigned when selecting the native conversion. Packed carrier types
   `{!pto.bf16x2, !pto.f4E1M2x2, !pto.f4E2M1x2}` are valid only for the
   bf16x2↔f4x2 fp-to-fp pair (see contract `lookupVMIFpToFpContract`).
   `bf16x2` is **conversion-only** — it may not appear as a compute element

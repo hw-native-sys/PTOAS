@@ -24,5 +24,5 @@ module {
 // CHECK-SAME: %[[MASK:.*]]: !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
 // CHECK-SAME: -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<num_groups = 1, slots = 1>>
 // CHECK: pto.vmi.group_reduce_addf %[[SRC]], %[[MASK]]
-// CHECK-SAME: {num_groups = 1 : i64, reassoc}
+// CHECK-SAME: {num_groups = 1 : i64{{[^}]*}}reassoc}
 // CHECK: return {{.*}} : !pto.vmi.vreg<1xf32, #pto.vmi.layout<num_groups = 1, slots = 1>>

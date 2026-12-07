@@ -1,0 +1,20 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s
+module {
+func.func @case_644_vmula_i32_128_d4ls4_0(%a0: !pto.vmi.vreg<128xi32, #pto.vmi.layout<deinterleaved = 4, lane_stride = 4>>, %a1: !pto.vmi.vreg<128xi32, #pto.vmi.layout<deinterleaved = 4, lane_stride = 4>>, %a2: !pto.vmi.vreg<128xi32, #pto.vmi.layout<deinterleaved = 4, lane_stride = 4>>) -> !pto.vmi.vreg<128xi32, #pto.vmi.layout<deinterleaved = 4, lane_stride = 4>> { %r = "pto.vmi.vmula"(%a0, %a1, %a2) : (!pto.vmi.vreg<128xi32, #pto.vmi.layout<deinterleaved = 4, lane_stride = 4>>, !pto.vmi.vreg<128xi32, #pto.vmi.layout<deinterleaved = 4, lane_stride = 4>>, !pto.vmi.vreg<128xi32, #pto.vmi.layout<deinterleaved = 4, lane_stride = 4>>) -> !pto.vmi.vreg<128xi32, #pto.vmi.layout<deinterleaved = 4, lane_stride = 4>> return %r : !pto.vmi.vreg<128xi32, #pto.vmi.layout<deinterleaved = 4, lane_stride = 4>> }
+func.func @case_1219_vmula_bf16_8_d2ls2_1(%a0: !pto.vmi.vreg<8xbf16, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>, %a1: !pto.vmi.vreg<8xbf16, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>, %a2: !pto.vmi.vreg<8xbf16, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>, %a3: !pto.vmi.mask<8xb16, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>) -> !pto.vmi.vreg<8xbf16, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>> { %r = "pto.vmi.vmula"(%a0, %a1, %a2, %a3) : (!pto.vmi.vreg<8xbf16, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>, !pto.vmi.vreg<8xbf16, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>, !pto.vmi.vreg<8xbf16, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>, !pto.vmi.mask<8xb16, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>) -> !pto.vmi.vreg<8xbf16, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>> return %r : !pto.vmi.vreg<8xbf16, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>> }
+func.func @case_1476_vaxpy_f16_4_g4s8ls2_1(%a0: !pto.vmi.vreg<4xf16, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>>, %a1: !pto.vmi.vreg<4xf16, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>>, %a2: f16, %a3: !pto.vmi.mask<4xb16, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>>) -> !pto.vmi.vreg<4xf16, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>> { %r = "pto.vmi.vaxpy"(%a0, %a1, %a2, %a3) : (!pto.vmi.vreg<4xf16, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>>, !pto.vmi.vreg<4xf16, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>>, f16, !pto.vmi.mask<4xb16, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>>) -> !pto.vmi.vreg<4xf16, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>> return %r : !pto.vmi.vreg<4xf16, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>> }
+func.func @case_1777_vprelu_f32_128_d2_1(%a0: !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>, %a1: !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>, %a2: !pto.vmi.mask<128xb32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>> { %r = "pto.vmi.vprelu"(%a0, %a1, %a2) : (!pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.vmi.mask<128xb32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>> return %r : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>> }
+}
+// CHECK: pto.vmula
+// CHECK: pto.vmula
+// CHECK: pto.vaxpy
+// CHECK: pto.vprelu
+// CHECK-NOT: pto.vmi.

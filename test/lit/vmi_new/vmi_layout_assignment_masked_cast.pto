@@ -78,7 +78,7 @@ module {
 // ASSIGN-SAME: %[[EXTF_SRC:[a-zA-Z0-9_.$-]+]]: !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>,
 // ASSIGN-SAME: %[[EXTF_MASK:[a-zA-Z0-9_.$-]+]]: !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>>)
 // ASSIGN-SAME: -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>> {
-// ASSIGN-NEXT: %[[EXTF:[a-zA-Z0-9_.$-]+]] = pto.vmi.extf %[[EXTF_SRC]], %[[EXTF_MASK]] : !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
+// ASSIGN-NEXT: %[[EXTF:[a-zA-Z0-9_.$-]+]] = pto.vmi.extf %[[EXTF_SRC]], %[[EXTF_MASK]] {{.*}}: !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
 // ASSIGN-NEXT: return
 // ASSIGN-NEXT: }
 
@@ -93,7 +93,7 @@ module {
 // ASSIGN-SAME: %[[NARROW_SRC:[a-zA-Z0-9_.$-]+]]: !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
 // ASSIGN-SAME: %[[NARROW_MASK:[a-zA-Z0-9_.$-]+]]: !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>)
 // ASSIGN-SAME: -> !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous, lane_stride = 2>> {
-// ASSIGN-NEXT: %[[NARROW:[a-zA-Z0-9_.$-]+]] = pto.vmi.truncf %[[NARROW_SRC]], %[[NARROW_MASK]] {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// ASSIGN-NEXT: %[[NARROW:[a-zA-Z0-9_.$-]+]] = pto.vmi.truncf %[[NARROW_SRC]], %[[NARROW_MASK]] {{{.*}}rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
 // ASSIGN-NEXT: return
 // ASSIGN-NEXT: }
 
@@ -108,9 +108,9 @@ module {
 // moves both the source and its predicate into the deinterleaved=2 carrier and
 // records the predicate conversion explicitly.
 // ASSIGN-LABEL: func.func @masked_extf_result_d4(
-// ASSIGN: %[[D4_SRC:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_layout %{{.*}} : !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf16, #pto.vmi.layout<deinterleaved = 2>>
-// ASSIGN-NEXT: %[[D4_MASK:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_mask_layout %{{.*}} : !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>> -> !pto.vmi.mask<128xb16, #pto.vmi.layout<deinterleaved = 2>>
-// ASSIGN-NEXT: %[[D4:[a-zA-Z0-9_.$-]+]] = pto.vmi.extf %[[D4_SRC]], %[[D4_MASK]] : !pto.vmi.vreg<128xf16, #pto.vmi.layout<deinterleaved = 2>>, !pto.vmi.mask<128xb16, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 4>>
+// ASSIGN-DAG: %[[D4_SRC:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_layout %{{.*}} : !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf16, #pto.vmi.layout<deinterleaved = 2>>
+// ASSIGN-DAG: %[[D4_MASK:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_mask_layout %{{.*}} : !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>> -> !pto.vmi.mask<128xb16, #pto.vmi.layout<deinterleaved = 2>>
+// ASSIGN-NEXT: %[[D4:[a-zA-Z0-9_.$-]+]] = pto.vmi.extf %[[D4_SRC]], %[[D4_MASK]] {{.*}}: !pto.vmi.vreg<128xf16, #pto.vmi.layout<deinterleaved = 2>>, !pto.vmi.mask<128xb16, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 4>>
 // ASSIGN-NEXT: return
 // ASSIGN-NEXT: }
 
@@ -118,14 +118,14 @@ module {
 // being replaced by an all-true seed.
 // LOWER-LABEL: func.func @masked_extf_result_d4(
 // LOWER-SAME: %[[L_D4_SRC:[a-zA-Z0-9_.$-]+]]: !pto.vreg<128xf16>, %[[L_D4_MASK:[a-zA-Z0-9_.$-]+]]: !pto.mask<b16>)
-// LOWER-NEXT: %{{.*}}, %{{.*}} = pto.vdintlv %[[L_D4_SRC]], %[[L_D4_SRC]] : !pto.vreg<128xf16>, !pto.vreg<128xf16> -> !pto.vreg<128xf16>, !pto.vreg<128xf16>
-// LOWER-NEXT: %{{.*}} = pto.pset_b16 "PAT_ALLF" : !pto.mask<b16>
-// LOWER-NEXT: %[[L_D4_MLO:[a-zA-Z0-9_.$-]+]], %[[L_D4_MHI:[a-zA-Z0-9_.$-]+]] = pto.pdintlv_b16 %[[L_D4_MASK]], %{{.*}} : !pto.mask<b16>, !pto.mask<b16> -> !pto.mask<b16>, !pto.mask<b16>
-// LOWER-NEXT: %{{.*}} = pto.vcvt %{{.*}}, %[[L_D4_MLO]] {part = "EVEN"} : !pto.vreg<128xf16>, !pto.mask<b16> -> !pto.vreg<64xf32>
-// LOWER-NEXT: %{{.*}} = pto.vcvt %{{.*}}, %[[L_D4_MHI]] {part = "EVEN"} : !pto.vreg<128xf16>, !pto.mask<b16> -> !pto.vreg<64xf32>
-// LOWER-NEXT: %{{.*}} = pto.vcvt %{{.*}}, %[[L_D4_MLO]] {part = "ODD"} : !pto.vreg<128xf16>, !pto.mask<b16> -> !pto.vreg<64xf32>
-// LOWER-NEXT: %{{.*}} = pto.vcvt %{{.*}}, %[[L_D4_MHI]] {part = "ODD"} : !pto.vreg<128xf16>, !pto.mask<b16> -> !pto.vreg<64xf32>
-// LOWER-NEXT: return
+// LOWER-DAG: %[[D4_FALSE:.*]] = pto.pset_b16 "PAT_ALLF" : !pto.mask<b16>
+// LOWER-DAG: %[[L_D4_MLO:.*]], %[[L_D4_MHI:.*]] = pto.pdintlv_b16 %[[L_D4_MASK]], %[[D4_FALSE]]
+// LOWER-DAG: %[[D4_FLO:.*]], %[[D4_FHI:.*]] = pto.vdintlv %[[L_D4_SRC]], %[[L_D4_SRC]] : !pto.vreg<128xf16>, !pto.vreg<128xf16> -> !pto.vreg<128xf16>, !pto.vreg<128xf16>
+// LOWER-NEXT: %[[D4_R0:.*]] = pto.vcvt %[[D4_FLO]], %[[L_D4_MLO]] {part = "EVEN"}
+// LOWER-NEXT: %[[D4_R1:.*]] = pto.vcvt %[[D4_FHI]], %[[L_D4_MHI]] {part = "EVEN"}
+// LOWER-NEXT: %[[D4_R2:.*]] = pto.vcvt %[[D4_FLO]], %[[L_D4_MLO]] {part = "ODD"}
+// LOWER-NEXT: %[[D4_R3:.*]] = pto.vcvt %[[D4_FHI]], %[[L_D4_MHI]] {part = "ODD"}
+// LOWER-NEXT: return %[[D4_R0]], %[[D4_R1]], %[[D4_R2]], %[[D4_R3]]
 
 // The predicate cannot follow a 128-lane b16 value into the lane-strided
 // carrier (no ensure_mask_layout row exists), so the masked widening keeps the
@@ -133,8 +133,8 @@ module {
 // seed.
 // ASSIGN-LABEL: func.func @masked_extf_of_truncf(
 // ASSIGN: %[[ROUND_SRC:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_layout %{{.*}} : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
-// ASSIGN-NEXT: %[[ROUND_NARROW:[a-zA-Z0-9_.$-]+]] = pto.vmi.truncf %[[ROUND_SRC]] {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[ROUND:[a-zA-Z0-9_.$-]+]] = pto.vmi.extf %[[ROUND_NARROW]], %{{.*}} : !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
+// ASSIGN-NEXT: %[[ROUND_NARROW:[a-zA-Z0-9_.$-]+]] = pto.vmi.truncf %[[ROUND_SRC]] {{{.*}}rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[ROUND:[a-zA-Z0-9_.$-]+]] = pto.vmi.extf %[[ROUND_NARROW]], %{{.*}} {{.*}}: !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
 // ASSIGN-NEXT: return
 // ASSIGN-NEXT: }
 

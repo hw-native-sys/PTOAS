@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Both public pass options and the ptoas CLI option validate the policy name.
+//
+// RUN: not pto-test-opt %s -vmi-layout-assignment=load-safety=bogus 2>&1 | FileCheck %s --check-prefix=ASSIGN
+// RUN: not pto-test-opt %s -vmi-to-vpto=load-safety=bogus 2>&1 | FileCheck %s --check-prefix=LOWER
+// RUN: not ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto --vmi-load-safety=bogus %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=CLI
+
+module {
+  func.func @safe_group_load(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) {
+    %c0 = arith.constant 0 : index
+    %row = arith.constant 8 : index
+    %x = pto.vmi.group_load %src[%c0], %row {num_groups = 1 : i64}
+        : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<8xf32>
+    pto.vmi.store %x, %dst[%c0]
+        : !pto.vmi.vreg<8xf32>, !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+// ASSIGN: error: invalid load-safety value "bogus"; expected "policy", "warn" or "error"
+// LOWER: error: invalid load-safety value "bogus"; expected "policy", "warn" or "error"
+// CLI: Error: invalid --vmi-load-safety value "bogus"; expected "policy", "warn" or "error".

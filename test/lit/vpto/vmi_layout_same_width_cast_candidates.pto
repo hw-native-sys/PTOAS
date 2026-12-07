@@ -13,7 +13,7 @@
 // seed the matching source candidate even when the source is unassigned.
 // ASSIGN-LABEL: func.func @fptosi_d2(
 // ASSIGN: %[[X:.*]] = pto.vmi.load{{.*}} -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
-// ASSIGN-NEXT: %[[Y:.*]] = pto.vmi.fptosi %[[X]] {saturate = "SAT"} : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<128xsi32, #pto.vmi.layout<deinterleaved = 2>>
+// ASSIGN-NEXT: %[[Y:.*]] = pto.vmi.fptosi %[[X]] {{.*}}saturate = "SAT"{{.*}} : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<128xsi32, #pto.vmi.layout<deinterleaved = 2>>
 // ASSIGN-NEXT: pto.vmi.store %[[Y]],
 // LOWER-LABEL: func.func @fptosi_d2(
 // LOWER: %[[X0:.*]], %[[X1:.*]] = pto.vldsx2{{.*}} "DINTLV_B32"
@@ -32,7 +32,7 @@ module {
 
 // ASSIGN-LABEL: func.func @fptosi_d4(
 // ASSIGN: %[[X:.*]] = pto.vmi.broadcast{{.*}} -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
-// ASSIGN-NEXT: %[[Y:.*]] = pto.vmi.fptosi %[[X]] {saturate = "SAT"} : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>> -> !pto.vmi.vreg<256xsi32, #pto.vmi.layout<deinterleaved = 4>>
+// ASSIGN-NEXT: %[[Y:.*]] = pto.vmi.fptosi %[[X]] {{.*}}saturate = "SAT"{{.*}} : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>> -> !pto.vmi.vreg<256xsi32, #pto.vmi.layout<deinterleaved = 4>>
 // ASSIGN-NEXT: return %[[Y]]
 // LOWER-LABEL: func.func @fptosi_d4(
 // LOWER-COUNT-4: pto.vdup
@@ -50,7 +50,7 @@ module {
 // flow through the cast without a standalone conversion before the add.
 // ASSIGN-LABEL: func.func @sitofp_component_d2(
 // ASSIGN: %[[X:.*]] = pto.vmi.load{{.*}} -> !pto.vmi.vreg<128xsi32, #pto.vmi.layout<deinterleaved = 2>>
-// ASSIGN-NEXT: %[[Y:.*]] = pto.vmi.sitofp %[[X]] : !pto.vmi.vreg<128xsi32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
+// ASSIGN-NEXT: %[[Y:.*]] = pto.vmi.sitofp %[[X]]{{.*}} : !pto.vmi.vreg<128xsi32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
 // ASSIGN: pto.vmi.vadd %[[Y]],
 // LOWER-LABEL: func.func @sitofp_component_d2(
 // LOWER: pto.vldsx2{{.*}} "DINTLV_B32"

@@ -1,0 +1,201 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Dense and whole-block memory paths retain end-to-end positive coverage.
+// BD2 data cannot convert to contiguous in the mainline ensure-layout table.
+// The memref block-load input additionally violates the pointer-only contract.
+// RUN: split-file %s %t
+// RUN: pto-test-opt %t/positive.pto -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %t/positive.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -o %t.vpto
+// RUN: FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast < %t.vpto
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto-llvm-ir %t.vpto -o - | FileCheck %s --check-prefix=LLVM
+// RUN: not pto-test-opt %t/negative0.pto -vmi-layout-assignment 2>&1 | FileCheck %s --check-prefix=NEG0
+// RUN: not pto-test-opt %t/negative1.pto -vmi-layout-assignment 2>&1 | FileCheck %s --check-prefix=NEG1
+// RUN: not pto-test-opt %t/negative2.pto -vmi-layout-assignment 2>&1 | FileCheck %s --check-prefix=NEG2
+
+
+// ASSIGN-LABEL: func.func @d2_load(
+// ASSIGN-LABEL: func.func @d2_store(
+// ASSIGN-LABEL: func.func @d4_load(
+// ASSIGN-LABEL: func.func @d4_store(
+// ASSIGN-LABEL: func.func @group_whole_block_g16(
+// ASSIGN-LABEL: func.func @group_whole_block_g32(
+// LOWER-LABEL: func.func @d2_load(
+// LOWER: pto.vlds
+// LOWER: pto.vdintlv
+// LOWER: pto.vintlv
+// LOWER: pto.vsts %{{.*}}, %{{.*}}[%{{.*}}], %{{.*}}
+// LOWER-LABEL: func.func @d2_store(
+// LOWER: pto.vintlv
+// LOWER: pto.vsts %{{.*}}, %{{.*}}[%{{.*}}], %{{.*}}
+// LOWER-LABEL: func.func @d4_load(
+// LOWER: pto.vlds
+// LOWER: pto.vdintlv
+// LOWER: pto.vintlv
+// LOWER: pto.vstsx2 %{{.*}}, %{{.*}}, %{{.*}}[%{{.*}}], "INTLV_B32", %{{.*}}
+// LOWER-LABEL: func.func @d4_store(
+// LOWER: pto.vintlv
+// LOWER: pto.vstsx2 %{{.*}}, %{{.*}}, %{{.*}}[%{{.*}}], "INTLV_B32", %{{.*}}
+// LOWER-LABEL: func.func @group_whole_block_g16(
+// LOWER-COUNT-2: pto.vsldb
+// LOWER-LABEL: func.func @group_whole_block_g32(
+// LOWER-COUNT-4: pto.vsldb
+
+// LLVM-LABEL: define void @d2_load_mix_aiv(ptr addrspace(6) %0, ptr addrspace(6) %1)
+// LLVM: llvm.hivm.vldsx1
+// LLVM: llvm.hivm.vdintlv
+// LLVM: llvm.hivm.vintlv
+// LLVM: llvm.hivm.vstsx1
+// LLVM-LABEL: define void @d2_store_mix_aiv(ptr addrspace(6) %0)
+// LLVM: llvm.hivm.vintlv
+// LLVM: llvm.hivm.vstsx1
+// LLVM-LABEL: define void @d4_load_mix_aiv(ptr addrspace(6) %0, ptr addrspace(6) %1)
+// LLVM: llvm.hivm.vldsx1
+// LLVM: llvm.hivm.vdintlv
+// LLVM: llvm.hivm.vintlv
+// LLVM: llvm.hivm.vstsx2
+// LLVM-LABEL: define void @d4_store_mix_aiv(ptr addrspace(6) %0)
+// LLVM: llvm.hivm.vintlv
+// LLVM: llvm.hivm.vstsx2
+// LLVM-LABEL: define void @group_whole_block_g16_mix_aiv(ptr addrspace(6) %0, ptr addrspace(6) %1)
+// LLVM-COUNT-2: llvm.hivm.vsldb
+// LLVM-LABEL: define void @group_whole_block_g32_mix_aiv(ptr addrspace(6) %0, ptr addrspace(6) %1)
+// LLVM-COUNT-4: llvm.hivm.vsldb
+
+// NEG0: error: VMI-UNSUPPORTED{{:}} VMIPAT-only root has no generated layout relation
+// NEG0: %c = pto.vmi.ensure_layout %x
+
+// NEG1: error: VMI-UNSUPPORTED{{:}} VMIPAT-only root has no generated layout relation
+// NEG1: %c = pto.vmi.ensure_layout %x
+
+// NEG2: error: VMI-UNSUPPORTED{{:}} generated operand constraint is not satisfied
+// NEG2: %x = pto.vmi.group_load
+
+//--- positive.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @d2_load(%src: memref<1024xf32, #pto.address_space<vec>>, %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %x = pto.vmi.load %src[%c0]
+        : memref<1024xf32, #pto.address_space<vec>>, index
+          -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>
+    pto.vmi.store %x, %dst[%c0]
+        : !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>,
+          !pto.ptr<f32, ub>, index
+    return
+  }
+
+  func.func @d2_store(%dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %v = "pto.vmi.constant"() {value = dense<0.0> : tensor<64xf32>} : () -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>
+    pto.vmi.store %v, %dst[%c0]
+        : !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>,
+          !pto.ptr<f32, ub>, index
+    return
+  }
+
+  func.func @d4_load(%src: memref<1024xf32, #pto.address_space<vec>>, %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %x = pto.vmi.load %src[%c0]
+        : memref<1024xf32, #pto.address_space<vec>>, index
+          -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 4>>
+    pto.vmi.store %x, %dst[%c0]
+        : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 4>>,
+          !pto.ptr<f32, ub>, index
+    return
+  }
+
+  func.func @d4_store(%dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %v = "pto.vmi.constant"() {value = dense<0.0> : tensor<128xf32>} : () -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 4>>
+    pto.vmi.store %v, %dst[%c0]
+        : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 4>>,
+          !pto.ptr<f32, ub>, index
+    return
+  }
+
+  // Retired whole-block f32 block-stride plan: group_size = 8 elements and
+  // num_groups 16/32.  The old plan required a pointer and row_stride > 8.
+  // The generated direct graph is cheaper than the scalar fallback for this
+  // aligned address, so it must win without a preferred/cost override; the
+  // same shapes keep scalar and unit-stride alternatives for other addresses.
+  func.func @group_whole_block_g16(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %row = arith.constant 64 : index
+    %x = pto.vmi.group_load %src[%c0], %row {num_groups = 16 : i64}
+        : !pto.ptr<f32, ub>, index
+          -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+    pto.vmi.store %x, %dst[%c0]
+        : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
+          !pto.ptr<f32, ub>, index
+    return
+  }
+
+  func.func @group_whole_block_g32(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %row = arith.constant 64 : index
+    %x = pto.vmi.group_load %src[%c0], %row {num_groups = 32 : i64}
+        : !pto.ptr<f32, ub>, index
+          -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+    pto.vmi.store %x, %dst[%c0]
+        : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>,
+          !pto.ptr<f32, ub>, index
+    return
+  }
+
+}
+
+//--- negative0.pto
+module {
+  func.func @group_bd2_aligned(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %row = arith.constant 16 : index
+    %x = pto.vmi.group_load %src[%c0], %row {num_groups = 16 : i64}
+        : !pto.ptr<f32, ub>, index
+          -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 2>>
+    %c = pto.vmi.ensure_layout %x
+        : !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 2>>
+          -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+    pto.vmi.store %c, %dst[%c0]
+        : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+//--- negative1.pto
+module {
+  func.func @group_bd2_scalar_ptr(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %c1 = arith.constant 1 : index
+    %row = arith.constant 64 : index
+    %x = pto.vmi.group_load %src[%c1], %row {num_groups = 16 : i64}
+        : !pto.ptr<f32, ub>, index
+          -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 2>>
+    %c = pto.vmi.ensure_layout %x
+        : !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 2>>
+          -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+    pto.vmi.store %c, %dst[%c1]
+        : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+//--- negative2.pto
+module {
+  func.func @group_bd2_scalar_memref(%src: memref<1024xf32, #pto.address_space<vec>>, %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %c1 = arith.constant 1 : index
+    %row = arith.constant 64 : index
+    %x = pto.vmi.group_load %src[%c1], %row {num_groups = 16 : i64}
+        : memref<1024xf32, #pto.address_space<vec>>, index
+          -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 2>>
+    %c = pto.vmi.ensure_layout %x
+        : !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 2>>
+          -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+    pto.vmi.store %c, %dst[%c1]
+        : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    return
+  }
+}

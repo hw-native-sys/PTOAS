@@ -1,0 +1,25 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not=pto.vstus --implicit-check-not=pto.vselr
+module {
+  func.func @block(%value: !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>, %dst: !pto.ptr<bf16, ub>, %off: index) {
+    %stride = arith.constant 32 : index
+    pto.vmi.group_store %value, %dst[%off], %stride {num_groups = 8 : i64}
+      : !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>, !pto.ptr<bf16, ub>, index
+    return
+  }
+}
+// The baseline one-block plan constrains row stride, not the dynamic offset.
+// CHECK-LABEL: func.func @block(
+// CHECK: %[[STRIDE:.*]] = arith.constant 2 : i16
+// CHECK: %[[ZERO:.*]] = arith.constant 0 : i16
+// CHECK: %[[MASK:.*]] = pto.pset_b16 "PAT_ALL" : !pto.mask<b16>
+// CHECK: %[[BASE:.*]] = pto.addptr %arg1, %arg2 : <bf16, ub>, index -> <bf16, ub>
+// CHECK: pto.vsstb %arg0, %[[BASE]], %[[STRIDE]], %[[ZERO]], %[[MASK]]
+// CHECK: return

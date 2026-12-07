@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under
+// the terms and conditions of the CANN Open Software License Agreement Version 2.0
+// (the "License"). Please refer to the License for details. You may not use
+// this file except in compliance with the License. THIS SOFTWARE IS PROVIDED ON
+// AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS
+// FOR A PARTICULAR PURPOSE. See LICENSE in the root of the software repository
+// for the full text of the License.
+
+// Forced compact VL4 witness for vmi_to_vpto_extui_compact_vl4.pto.
+// The graph is explicitly assigned (slots=8 group-slot load, group widening,
+// and a stateful group store) so it bypasses the natural solver and proves the
+// compact narrow/store path reaches VPTO and LLVM independently.
+
+module {
+  func.func @extui_compact_vl4_forced(
+      %src: !pto.ptr<ui8, ub>, %dst: !pto.ptr<ui32, ub>, %off: index) {
+    %c1 = arith.constant 1 : index
+    %value = pto.vmi.group_slot_load %src[%off], %c1
+        {num_groups = 4 : i64, pto.vmipat.selected = "gslot_ui8_g4s8l4_4"}
+        : !pto.ptr<ui8, ub>
+        -> !pto.vmi.vreg<4xui8, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 4>>
+    %wide = pto.vmi.extui %value
+        {pto.vmipat.selected = "extui_ui8_to_ui32_g8s8ls4_4"}
+        : !pto.vmi.vreg<4xui8, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 4>>
+        -> !pto.vmi.vreg<4xui32, #pto.vmi.layout<num_groups = 4, slots = 8>>
+    pto.vmi.group_store %wide, %dst[%off], %c1
+        {num_groups = 4 : i64, pto.vmipat.selected = "gstore_ui32_g4s8_stream_4"}
+        : !pto.vmi.vreg<4xui32, #pto.vmi.layout<num_groups = 4, slots = 8>>,
+          !pto.ptr<ui32, ub>
+    return
+  }
+
+  func.func @extui_compact_vl4_i16_forced(
+      %src: !pto.ptr<ui16, ub>, %dst: !pto.ptr<ui32, ub>, %off: index) {
+    %c1 = arith.constant 1 : index
+    %value = pto.vmi.group_slot_load %src[%off], %c1
+        {num_groups = 4 : i64, pto.vmipat.selected = "gslot_ui16_g4s8l2_4"}
+        : !pto.ptr<ui16, ub>
+        -> !pto.vmi.vreg<4xui16, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>>
+    %wide = pto.vmi.extui %value
+        {pto.vmipat.selected = "extui_ui16_to_ui32_g8s8ls2_4"}
+        : !pto.vmi.vreg<4xui16, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>>
+        -> !pto.vmi.vreg<4xui32, #pto.vmi.layout<num_groups = 4, slots = 8>>
+    pto.vmi.group_store %wide, %dst[%off], %c1
+        {num_groups = 4 : i64, pto.vmipat.selected = "gstore_ui32_g4s8_stream_4"}
+        : !pto.vmi.vreg<4xui32, #pto.vmi.layout<num_groups = 4, slots = 8>>,
+          !pto.ptr<ui32, ub>
+    return
+  }
+}

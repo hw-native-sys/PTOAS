@@ -8,14 +8,14 @@
 
 // RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-to-vpto | FileCheck %s --implicit-check-not=pto.vsel
 
-// Chunk sweep for physical block counts {1,2,4} x {static all-active, dynamic mask}.
-// C=4 is the ISA limit of four physical registers per VMI instruction.
+// Chunk sweep for 2/4 physical parts with static all-active or dynamic masks.
+// Return the logical result so assignment and OneToN handle the function ABI.
 
 module {
   func.func @gather_i32_i32_2chunk_allactive(
       %src: !pto.ptr<i32, ub>,
       %indices: !pto.vmi.vreg<128xi32, #pto.vmi.layout<contiguous>>)
-      -> (!pto.vreg<64xi32>, !pto.vreg<64xi32>) {
+      -> !pto.vmi.vreg<128xi32, #pto.vmi.layout<contiguous>> {
     %c128 = arith.constant 128 : index
     %mask = pto.vmi.create_mask %c128 : index -> !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
     %out = pto.vmi.vgather %src, %indices, %mask
@@ -23,32 +23,26 @@ module {
           !pto.vmi.vreg<128xi32, #pto.vmi.layout<contiguous>>,
           !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
         -> !pto.vmi.vreg<128xi32, #pto.vmi.layout<contiguous>>
-    %p0, %p1 = "pto.vmi.unpack"(%out)
-        : (!pto.vmi.vreg<128xi32, #pto.vmi.layout<contiguous>>)
-        -> (!pto.vreg<64xi32>, !pto.vreg<64xi32>)
-    return %p0, %p1 : !pto.vreg<64xi32>, !pto.vreg<64xi32>
+    return %out : !pto.vmi.vreg<128xi32, #pto.vmi.layout<contiguous>>
   }
 
   func.func @gather_i32_i32_2chunk_dynamic(
       %src: !pto.ptr<i32, ub>,
       %indices: !pto.vmi.vreg<128xi32, #pto.vmi.layout<contiguous>>,
       %mask: !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>)
-      -> (!pto.vreg<64xi32>, !pto.vreg<64xi32>) {
+      -> !pto.vmi.vreg<128xi32, #pto.vmi.layout<contiguous>> {
     %out = pto.vmi.vgather %src, %indices, %mask
         : !pto.ptr<i32, ub>,
           !pto.vmi.vreg<128xi32, #pto.vmi.layout<contiguous>>,
           !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
         -> !pto.vmi.vreg<128xi32, #pto.vmi.layout<contiguous>>
-    %p0, %p1 = "pto.vmi.unpack"(%out)
-        : (!pto.vmi.vreg<128xi32, #pto.vmi.layout<contiguous>>)
-        -> (!pto.vreg<64xi32>, !pto.vreg<64xi32>)
-    return %p0, %p1 : !pto.vreg<64xi32>, !pto.vreg<64xi32>
+    return %out : !pto.vmi.vreg<128xi32, #pto.vmi.layout<contiguous>>
   }
 
   func.func @gather_i32_i32_4chunk_allactive(
       %src: !pto.ptr<i32, ub>,
       %indices: !pto.vmi.vreg<256xi32, #pto.vmi.layout<contiguous>>)
-      -> (!pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.vreg<64xi32>) {
+      -> !pto.vmi.vreg<256xi32, #pto.vmi.layout<contiguous>> {
     %c256 = arith.constant 256 : index
     %mask = pto.vmi.create_mask %c256 : index -> !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>
     %out = pto.vmi.vgather %src, %indices, %mask
@@ -56,52 +50,53 @@ module {
           !pto.vmi.vreg<256xi32, #pto.vmi.layout<contiguous>>,
           !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>
         -> !pto.vmi.vreg<256xi32, #pto.vmi.layout<contiguous>>
-    %p0, %p1, %p2, %p3 = "pto.vmi.unpack"(%out)
-        : (!pto.vmi.vreg<256xi32, #pto.vmi.layout<contiguous>>)
-        -> (!pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.vreg<64xi32>)
-    return %p0, %p1, %p2, %p3 : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.vreg<64xi32>
+    return %out : !pto.vmi.vreg<256xi32, #pto.vmi.layout<contiguous>>
   }
 
   func.func @gather_i32_i32_4chunk_dynamic(
       %src: !pto.ptr<i32, ub>,
       %indices: !pto.vmi.vreg<256xi32, #pto.vmi.layout<contiguous>>,
       %mask: !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>)
-      -> (!pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.vreg<64xi32>) {
+      -> !pto.vmi.vreg<256xi32, #pto.vmi.layout<contiguous>> {
     %out = pto.vmi.vgather %src, %indices, %mask
         : !pto.ptr<i32, ub>,
           !pto.vmi.vreg<256xi32, #pto.vmi.layout<contiguous>>,
           !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>
         -> !pto.vmi.vreg<256xi32, #pto.vmi.layout<contiguous>>
-    %p0, %p1, %p2, %p3 = "pto.vmi.unpack"(%out)
-        : (!pto.vmi.vreg<256xi32, #pto.vmi.layout<contiguous>>)
-        -> (!pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.vreg<64xi32>)
-    return %p0, %p1, %p2, %p3 : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.vreg<64xi32>
+    return %out : !pto.vmi.vreg<256xi32, #pto.vmi.layout<contiguous>>
   }
 }
 
 // CHECK-LABEL: func.func @gather_i32_i32_2chunk_allactive(
-// CHECK: pto.vgather2_bc
-// CHECK: pto.vgather2_bc
-// CHECK: return
+// CHECK-SAME: %[[A0:[^:]+]]: !pto.ptr<i32, ub>, %[[A1:[^:]+]]: !pto.vreg<64xi32>, %[[A2:[^:]+]]: !pto.vreg<64xi32>)
+// CHECK-NEXT: %[[V3:.*]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// CHECK-NEXT: %[[V4:.*]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// CHECK-NEXT: %[[V5:.*]] = pto.vgather2_bc %[[A0]], %[[A1]], %[[V3]] : !pto.ptr<i32, ub>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
+// CHECK-NEXT: %[[V6:.*]] = pto.vgather2_bc %[[A0]], %[[A2]], %[[V4]] : !pto.ptr<i32, ub>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
+// CHECK-NEXT: return %[[V5]], %[[V6]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>
 
 // CHECK-LABEL: func.func @gather_i32_i32_2chunk_dynamic(
-// CHECK: pto.vgather2_bc
-// CHECK: pto.vgather2_bc
-// CHECK: return
+// CHECK-SAME: %[[A0:[^:]+]]: !pto.ptr<i32, ub>, %[[A1:[^:]+]]: !pto.vreg<64xi32>, %[[A2:[^:]+]]: !pto.vreg<64xi32>, %[[A3:[^:]+]]: !pto.mask<b32>, %[[A4:[^:]+]]: !pto.mask<b32>)
+// CHECK-NEXT: %[[V5:.*]] = pto.vgather2_bc %[[A0]], %[[A1]], %[[A3]] : !pto.ptr<i32, ub>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
+// CHECK-NEXT: %[[V6:.*]] = pto.vgather2_bc %[[A0]], %[[A2]], %[[A4]] : !pto.ptr<i32, ub>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
+// CHECK-NEXT: return %[[V5]], %[[V6]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>
 
 // CHECK-LABEL: func.func @gather_i32_i32_4chunk_allactive(
-// CHECK: pto.vgather2_bc
-// CHECK: pto.vgather2_bc
-// CHECK: pto.vgather2_bc
-// CHECK: pto.vgather2_bc
-// CHECK: return
+// CHECK-SAME: %[[A0:[^:]+]]: !pto.ptr<i32, ub>, %[[A1:[^:]+]]: !pto.vreg<64xi32>, %[[A2:[^:]+]]: !pto.vreg<64xi32>, %[[A3:[^:]+]]: !pto.vreg<64xi32>, %[[A4:[^:]+]]: !pto.vreg<64xi32>)
+// CHECK-NEXT: %[[V5:.*]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// CHECK-NEXT: %[[V6:.*]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// CHECK-NEXT: %[[V7:.*]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// CHECK-NEXT: %[[V8:.*]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// CHECK-NEXT: %[[V9:.*]] = pto.vgather2_bc %[[A0]], %[[A1]], %[[V5]] : !pto.ptr<i32, ub>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
+// CHECK-NEXT: %[[V10:.*]] = pto.vgather2_bc %[[A0]], %[[A2]], %[[V6]] : !pto.ptr<i32, ub>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
+// CHECK-NEXT: %[[V11:.*]] = pto.vgather2_bc %[[A0]], %[[A3]], %[[V7]] : !pto.ptr<i32, ub>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
+// CHECK-NEXT: %[[V12:.*]] = pto.vgather2_bc %[[A0]], %[[A4]], %[[V8]] : !pto.ptr<i32, ub>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
+// CHECK-NEXT: return %[[V9]], %[[V10]], %[[V11]], %[[V12]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.vreg<64xi32>
 
 // CHECK-LABEL: func.func @gather_i32_i32_4chunk_dynamic(
-// CHECK: pto.vgather2_bc
-// CHECK: pto.vgather2_bc
-// CHECK: pto.vgather2_bc
-// CHECK: pto.vgather2_bc
-// CHECK: return
-// CHECK-NOT: pto.vmi.
-// CHECK-NOT: !pto.vmi.
-// CHECK-NOT: unrealized_conversion_cast
+// CHECK-SAME: %[[A0:[^:]+]]: !pto.ptr<i32, ub>, %[[A1:[^:]+]]: !pto.vreg<64xi32>, %[[A2:[^:]+]]: !pto.vreg<64xi32>, %[[A3:[^:]+]]: !pto.vreg<64xi32>, %[[A4:[^:]+]]: !pto.vreg<64xi32>, %[[A5:[^:]+]]: !pto.mask<b32>, %[[A6:[^:]+]]: !pto.mask<b32>, %[[A7:[^:]+]]: !pto.mask<b32>, %[[A8:[^:]+]]: !pto.mask<b32>)
+// CHECK-NEXT: %[[V9:.*]] = pto.vgather2_bc %[[A0]], %[[A1]], %[[A5]] : !pto.ptr<i32, ub>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
+// CHECK-NEXT: %[[V10:.*]] = pto.vgather2_bc %[[A0]], %[[A2]], %[[A6]] : !pto.ptr<i32, ub>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
+// CHECK-NEXT: %[[V11:.*]] = pto.vgather2_bc %[[A0]], %[[A3]], %[[A7]] : !pto.ptr<i32, ub>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
+// CHECK-NEXT: %[[V12:.*]] = pto.vgather2_bc %[[A0]], %[[A4]], %[[A8]] : !pto.ptr<i32, ub>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
+// CHECK-NEXT: return %[[V9]], %[[V10]], %[[V11]], %[[V12]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.vreg<64xi32>

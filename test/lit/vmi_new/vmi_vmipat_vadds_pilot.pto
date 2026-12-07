@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. See LICENSE in the root of the software repository.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -verify-each | FileCheck %s --check-prefix=SELECT
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
+
+module {
+  func.func @f16_128(
+      %source: !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>,
+      %scalar: f16,
+      %mask: !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>> {
+    %result = pto.vmi.vadds %source, %scalar, %mask
+        : !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>, f16,
+          !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>
+    return %result : !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @f32_256(
+      %source: !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>,
+      %scalar: f32,
+      %mask: !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>> {
+    %result = pto.vmi.vadds %source, %scalar, %mask {pmode = "zero"}
+        : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>, f32,
+          !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+    return %result : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @i16_128(
+      %source: !pto.vmi.vreg<128xi16, #pto.vmi.layout<contiguous>>,
+      %scalar: i16,
+      %mask: !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<128xi16, #pto.vmi.layout<contiguous>> {
+    %result = pto.vmi.vadds %source, %scalar, %mask
+        : !pto.vmi.vreg<128xi16, #pto.vmi.layout<contiguous>>, i16,
+          !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<128xi16, #pto.vmi.layout<contiguous>>
+    return %result : !pto.vmi.vreg<128xi16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @i32_64(
+      %source: !pto.vmi.vreg<64xi32, #pto.vmi.layout<contiguous>>,
+      %scalar: i32,
+      %mask: !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xi32, #pto.vmi.layout<contiguous>> {
+    %result = pto.vmi.vadds %source, %scalar, %mask
+        : !pto.vmi.vreg<64xi32, #pto.vmi.layout<contiguous>>, i32,
+          !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xi32, #pto.vmi.layout<contiguous>>
+    return %result : !pto.vmi.vreg<64xi32, #pto.vmi.layout<contiguous>>
+  }
+}
+
+// SELECT-LABEL: func.func @f16_128(
+// SELECT: pto.vmi.vadds %arg0, %arg1, %arg2 {{.*}}{{.*}} : !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>, f16, !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>
+// SELECT-LABEL: func.func @f32_256(
+// SELECT: pto.vmi.vadds %arg0, %arg1, %arg2 {{.*}}!pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+// SELECT-LABEL: func.func @i16_128(
+// SELECT: pto.vmi.vadds %arg0, %arg1, %arg2 {{.*}}{{.*}} : !pto.vmi.vreg<128xi16, #pto.vmi.layout<contiguous>>, i16, !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xi16, #pto.vmi.layout<contiguous>>
+// SELECT-LABEL: func.func @i32_64(
+// SELECT: pto.vmi.vadds %arg0, %arg1, %arg2 {{.*}}{{.*}} : !pto.vmi.vreg<64xi32, #pto.vmi.layout<contiguous>>, i32, !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64xi32, #pto.vmi.layout<contiguous>>
+
+// LOWER-LABEL: func.func @f16_128(
+// LOWER: %[[R0:.*]] = pto.vadds %arg0, %arg1, %arg2 : !pto.vreg<128xf16>, f16, !pto.mask<b16> -> !pto.vreg<128xf16>
+// LOWER: return %[[R0]]
+// LOWER-LABEL: func.func @f32_256(
+// LOWER: %[[R0:.*]] = pto.vadds %arg0, %arg4, %arg5 : !pto.vreg<64xf32>, f32, !pto.mask<b32> -> !pto.vreg<64xf32>
+// LOWER: %[[R1:.*]] = pto.vadds %arg1, %arg4, %arg6 : !pto.vreg<64xf32>, f32, !pto.mask<b32> -> !pto.vreg<64xf32>
+// LOWER: %[[R2:.*]] = pto.vadds %arg2, %arg4, %arg7 : !pto.vreg<64xf32>, f32, !pto.mask<b32> -> !pto.vreg<64xf32>
+// LOWER: %[[R3:.*]] = pto.vadds %arg3, %arg4, %arg8 : !pto.vreg<64xf32>, f32, !pto.mask<b32> -> !pto.vreg<64xf32>
+// LOWER: return %[[R0]], %[[R1]], %[[R2]], %[[R3]]
+// LOWER-LABEL: func.func @i16_128(
+// LOWER: %[[R0:.*]] = pto.vadds %arg0, %arg1, %arg2 : !pto.vreg<128xi16>, i16, !pto.mask<b16> -> !pto.vreg<128xi16>
+// LOWER: return %[[R0]]
+// LOWER-LABEL: func.func @i32_64(
+// LOWER: %[[R0:.*]] = pto.vadds %arg0, %arg1, %arg2 : !pto.vreg<64xi32>, i32, !pto.mask<b32> -> !pto.vreg<64xi32>
+// LOWER: return %[[R0]]

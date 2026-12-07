@@ -33,9 +33,12 @@ module {
     return %r : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
   }
 }
+// Only valid D4 lanes are observable; duplicate carrier padding need not be zero.
 // CHECK-LABEL: func.func @load_short_deint4(
 // CHECK: %[[LOAD0:.*]] = pto.vlds %arg0[%c0]
-// CHECK: %[[LOAD1:.*]] = pto.vlds %arg0[%c64]
+// CHECK: %[[STEP:.*]] = pto.constant 64 : index
+// CHECK: %[[OFFSET:.*]] = pto.addi %[[STEP]], %c0 : index
+// CHECK: %[[LOAD1:.*]] = pto.vlds %arg0[%[[OFFSET]]]
 // CHECK-NOT: pto.vlds
 // CHECK-NOT: pto.vldsx2
 // CHECK: %[[ZERO:.*]] = pto.vdup

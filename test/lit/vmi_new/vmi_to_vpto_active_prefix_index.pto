@@ -6,6 +6,7 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
+// One full contiguous carrier lowers through the native prefix instruction.
 // RUN: pto-test-opt %s -vmi-to-vpto | FileCheck %s
 
 module {

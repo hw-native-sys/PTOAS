@@ -1,0 +1,193 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Mainline rejects these original no-slots memory layouts.
+// Keep every kernel independent to test each rejected combination.
+// RUN: split-file %s %t
+// RUN: not pto-test-opt %t/case0.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/case1.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/case2.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/case3.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/case4.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/case5.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/case6.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/case7.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/case8.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/case9.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/case10.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/case11.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+
+// CHECK: error: VMI-UNSUPPORTED{{:}} {{.*}}requires an operand layout conversion with no generated ensure_layout / ensure_mask_layout row
+// CHECK: pto.vmi.store
+
+//--- case0.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @noslots_vneg_i8_g1_masked(%source: !pto.ptr<i8, ub>, %destination: !pto.ptr<i8, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %mask = pto.vmi.create_mask %c1 : index -> !pto.vmi.mask<1xb8, #pto.vmi.layout<num_groups = 1>>
+    %v = pto.vmi.load %source[%c0] : !pto.ptr<i8, ub>, index -> !pto.vmi.vreg<1xi8, #pto.vmi.layout<num_groups = 1>>
+    %r = pto.vmi.vneg %v, %mask {pmode = "zero"} : !pto.vmi.vreg<1xi8, #pto.vmi.layout<num_groups = 1>>, !pto.vmi.mask<1xb8, #pto.vmi.layout<num_groups = 1>> -> !pto.vmi.vreg<1xi8, #pto.vmi.layout<num_groups = 1>>
+    pto.vmi.store %r, %destination[%c0] : !pto.vmi.vreg<1xi8, #pto.vmi.layout<num_groups = 1>>, !pto.ptr<i8, ub>, index
+    return
+  }
+
+}
+
+//--- case1.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @noslots_vneg_i8_g1ls2_masked(%source: !pto.ptr<i8, ub>, %destination: !pto.ptr<i8, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %mask = pto.vmi.create_mask %c1 : index -> !pto.vmi.mask<1xb8, #pto.vmi.layout<num_groups = 1, lane_stride = 2>>
+    %v = pto.vmi.load %source[%c0] : !pto.ptr<i8, ub>, index -> !pto.vmi.vreg<1xi8, #pto.vmi.layout<num_groups = 1, lane_stride = 2>>
+    %r = pto.vmi.vneg %v, %mask {pmode = "zero"} : !pto.vmi.vreg<1xi8, #pto.vmi.layout<num_groups = 1, lane_stride = 2>>, !pto.vmi.mask<1xb8, #pto.vmi.layout<num_groups = 1, lane_stride = 2>> -> !pto.vmi.vreg<1xi8, #pto.vmi.layout<num_groups = 1, lane_stride = 2>>
+    pto.vmi.store %r, %destination[%c0] : !pto.vmi.vreg<1xi8, #pto.vmi.layout<num_groups = 1, lane_stride = 2>>, !pto.ptr<i8, ub>, index
+    return
+  }
+
+}
+
+//--- case2.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @noslots_vneg_i8_g1ls4_masked(%source: !pto.ptr<i8, ub>, %destination: !pto.ptr<i8, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %mask = pto.vmi.create_mask %c1 : index -> !pto.vmi.mask<1xb8, #pto.vmi.layout<num_groups = 1, lane_stride = 4>>
+    %v = pto.vmi.load %source[%c0] : !pto.ptr<i8, ub>, index -> !pto.vmi.vreg<1xi8, #pto.vmi.layout<num_groups = 1, lane_stride = 4>>
+    %r = pto.vmi.vneg %v, %mask {pmode = "zero"} : !pto.vmi.vreg<1xi8, #pto.vmi.layout<num_groups = 1, lane_stride = 4>>, !pto.vmi.mask<1xb8, #pto.vmi.layout<num_groups = 1, lane_stride = 4>> -> !pto.vmi.vreg<1xi8, #pto.vmi.layout<num_groups = 1, lane_stride = 4>>
+    pto.vmi.store %r, %destination[%c0] : !pto.vmi.vreg<1xi8, #pto.vmi.layout<num_groups = 1, lane_stride = 4>>, !pto.ptr<i8, ub>, index
+    return
+  }
+
+}
+
+//--- case3.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @noslots_vneg_i8_g2_masked(%source: !pto.ptr<i8, ub>, %destination: !pto.ptr<i8, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %c2 = arith.constant 2 : index
+    %mask = pto.vmi.create_mask %c2 : index -> !pto.vmi.mask<2xb8, #pto.vmi.layout<num_groups = 2>>
+    %v = pto.vmi.load %source[%c0] : !pto.ptr<i8, ub>, index -> !pto.vmi.vreg<2xi8, #pto.vmi.layout<num_groups = 2>>
+    %r = pto.vmi.vneg %v, %mask {pmode = "zero"} : !pto.vmi.vreg<2xi8, #pto.vmi.layout<num_groups = 2>>, !pto.vmi.mask<2xb8, #pto.vmi.layout<num_groups = 2>> -> !pto.vmi.vreg<2xi8, #pto.vmi.layout<num_groups = 2>>
+    pto.vmi.store %r, %destination[%c0] : !pto.vmi.vreg<2xi8, #pto.vmi.layout<num_groups = 2>>, !pto.ptr<i8, ub>, index
+    return
+  }
+
+}
+
+//--- case4.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @noslots_vneg_i8_g2ls2_masked(%source: !pto.ptr<i8, ub>, %destination: !pto.ptr<i8, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %c2 = arith.constant 2 : index
+    %mask = pto.vmi.create_mask %c2 : index -> !pto.vmi.mask<2xb8, #pto.vmi.layout<num_groups = 2, lane_stride = 2>>
+    %v = pto.vmi.load %source[%c0] : !pto.ptr<i8, ub>, index -> !pto.vmi.vreg<2xi8, #pto.vmi.layout<num_groups = 2, lane_stride = 2>>
+    %r = pto.vmi.vneg %v, %mask {pmode = "zero"} : !pto.vmi.vreg<2xi8, #pto.vmi.layout<num_groups = 2, lane_stride = 2>>, !pto.vmi.mask<2xb8, #pto.vmi.layout<num_groups = 2, lane_stride = 2>> -> !pto.vmi.vreg<2xi8, #pto.vmi.layout<num_groups = 2, lane_stride = 2>>
+    pto.vmi.store %r, %destination[%c0] : !pto.vmi.vreg<2xi8, #pto.vmi.layout<num_groups = 2, lane_stride = 2>>, !pto.ptr<i8, ub>, index
+    return
+  }
+
+}
+
+//--- case5.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @noslots_vneg_i8_g2ls4_masked(%source: !pto.ptr<i8, ub>, %destination: !pto.ptr<i8, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %c2 = arith.constant 2 : index
+    %mask = pto.vmi.create_mask %c2 : index -> !pto.vmi.mask<2xb8, #pto.vmi.layout<num_groups = 2, lane_stride = 4>>
+    %v = pto.vmi.load %source[%c0] : !pto.ptr<i8, ub>, index -> !pto.vmi.vreg<2xi8, #pto.vmi.layout<num_groups = 2, lane_stride = 4>>
+    %r = pto.vmi.vneg %v, %mask {pmode = "zero"} : !pto.vmi.vreg<2xi8, #pto.vmi.layout<num_groups = 2, lane_stride = 4>>, !pto.vmi.mask<2xb8, #pto.vmi.layout<num_groups = 2, lane_stride = 4>> -> !pto.vmi.vreg<2xi8, #pto.vmi.layout<num_groups = 2, lane_stride = 4>>
+    pto.vmi.store %r, %destination[%c0] : !pto.vmi.vreg<2xi8, #pto.vmi.layout<num_groups = 2, lane_stride = 4>>, !pto.ptr<i8, ub>, index
+    return
+  }
+
+}
+
+//--- case6.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @noslots_vneg_i8_g4_masked(%source: !pto.ptr<i8, ub>, %destination: !pto.ptr<i8, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %c4 = arith.constant 4 : index
+    %mask = pto.vmi.create_mask %c4 : index -> !pto.vmi.mask<4xb8, #pto.vmi.layout<num_groups = 4>>
+    %v = pto.vmi.load %source[%c0] : !pto.ptr<i8, ub>, index -> !pto.vmi.vreg<4xi8, #pto.vmi.layout<num_groups = 4>>
+    %r = pto.vmi.vneg %v, %mask {pmode = "zero"} : !pto.vmi.vreg<4xi8, #pto.vmi.layout<num_groups = 4>>, !pto.vmi.mask<4xb8, #pto.vmi.layout<num_groups = 4>> -> !pto.vmi.vreg<4xi8, #pto.vmi.layout<num_groups = 4>>
+    pto.vmi.store %r, %destination[%c0] : !pto.vmi.vreg<4xi8, #pto.vmi.layout<num_groups = 4>>, !pto.ptr<i8, ub>, index
+    return
+  }
+
+}
+
+//--- case7.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @noslots_vneg_i8_g4ls2_masked(%source: !pto.ptr<i8, ub>, %destination: !pto.ptr<i8, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %c4 = arith.constant 4 : index
+    %mask = pto.vmi.create_mask %c4 : index -> !pto.vmi.mask<4xb8, #pto.vmi.layout<num_groups = 4, lane_stride = 2>>
+    %v = pto.vmi.load %source[%c0] : !pto.ptr<i8, ub>, index -> !pto.vmi.vreg<4xi8, #pto.vmi.layout<num_groups = 4, lane_stride = 2>>
+    %r = pto.vmi.vneg %v, %mask {pmode = "zero"} : !pto.vmi.vreg<4xi8, #pto.vmi.layout<num_groups = 4, lane_stride = 2>>, !pto.vmi.mask<4xb8, #pto.vmi.layout<num_groups = 4, lane_stride = 2>> -> !pto.vmi.vreg<4xi8, #pto.vmi.layout<num_groups = 4, lane_stride = 2>>
+    pto.vmi.store %r, %destination[%c0] : !pto.vmi.vreg<4xi8, #pto.vmi.layout<num_groups = 4, lane_stride = 2>>, !pto.ptr<i8, ub>, index
+    return
+  }
+
+}
+
+//--- case8.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @noslots_vneg_i8_g4ls4_masked(%source: !pto.ptr<i8, ub>, %destination: !pto.ptr<i8, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %c4 = arith.constant 4 : index
+    %mask = pto.vmi.create_mask %c4 : index -> !pto.vmi.mask<4xb8, #pto.vmi.layout<num_groups = 4, lane_stride = 4>>
+    %v = pto.vmi.load %source[%c0] : !pto.ptr<i8, ub>, index -> !pto.vmi.vreg<4xi8, #pto.vmi.layout<num_groups = 4, lane_stride = 4>>
+    %r = pto.vmi.vneg %v, %mask {pmode = "zero"} : !pto.vmi.vreg<4xi8, #pto.vmi.layout<num_groups = 4, lane_stride = 4>>, !pto.vmi.mask<4xb8, #pto.vmi.layout<num_groups = 4, lane_stride = 4>> -> !pto.vmi.vreg<4xi8, #pto.vmi.layout<num_groups = 4, lane_stride = 4>>
+    pto.vmi.store %r, %destination[%c0] : !pto.vmi.vreg<4xi8, #pto.vmi.layout<num_groups = 4, lane_stride = 4>>, !pto.ptr<i8, ub>, index
+    return
+  }
+
+}
+
+//--- case9.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @noslots_vneg_i8_g8_masked(%source: !pto.ptr<i8, ub>, %destination: !pto.ptr<i8, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %c8 = arith.constant 8 : index
+    %mask = pto.vmi.create_mask %c8 : index -> !pto.vmi.mask<8xb8, #pto.vmi.layout<num_groups = 8>>
+    %v = pto.vmi.load %source[%c0] : !pto.ptr<i8, ub>, index -> !pto.vmi.vreg<8xi8, #pto.vmi.layout<num_groups = 8>>
+    %r = pto.vmi.vneg %v, %mask {pmode = "zero"} : !pto.vmi.vreg<8xi8, #pto.vmi.layout<num_groups = 8>>, !pto.vmi.mask<8xb8, #pto.vmi.layout<num_groups = 8>> -> !pto.vmi.vreg<8xi8, #pto.vmi.layout<num_groups = 8>>
+    pto.vmi.store %r, %destination[%c0] : !pto.vmi.vreg<8xi8, #pto.vmi.layout<num_groups = 8>>, !pto.ptr<i8, ub>, index
+    return
+  }
+
+}
+
+//--- case10.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @noslots_vneg_i8_g8ls2_masked(%source: !pto.ptr<i8, ub>, %destination: !pto.ptr<i8, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %c8 = arith.constant 8 : index
+    %mask = pto.vmi.create_mask %c8 : index -> !pto.vmi.mask<8xb8, #pto.vmi.layout<num_groups = 8, lane_stride = 2>>
+    %v = pto.vmi.load %source[%c0] : !pto.ptr<i8, ub>, index -> !pto.vmi.vreg<8xi8, #pto.vmi.layout<num_groups = 8, lane_stride = 2>>
+    %r = pto.vmi.vneg %v, %mask {pmode = "zero"} : !pto.vmi.vreg<8xi8, #pto.vmi.layout<num_groups = 8, lane_stride = 2>>, !pto.vmi.mask<8xb8, #pto.vmi.layout<num_groups = 8, lane_stride = 2>> -> !pto.vmi.vreg<8xi8, #pto.vmi.layout<num_groups = 8, lane_stride = 2>>
+    pto.vmi.store %r, %destination[%c0] : !pto.vmi.vreg<8xi8, #pto.vmi.layout<num_groups = 8, lane_stride = 2>>, !pto.ptr<i8, ub>, index
+    return
+  }
+
+}
+
+//--- case11.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @noslots_vneg_i8_g8ls4_masked(%source: !pto.ptr<i8, ub>, %destination: !pto.ptr<i8, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %c8 = arith.constant 8 : index
+    %mask = pto.vmi.create_mask %c8 : index -> !pto.vmi.mask<8xb8, #pto.vmi.layout<num_groups = 8, lane_stride = 4>>
+    %v = pto.vmi.load %source[%c0] : !pto.ptr<i8, ub>, index -> !pto.vmi.vreg<8xi8, #pto.vmi.layout<num_groups = 8, lane_stride = 4>>
+    %r = pto.vmi.vneg %v, %mask {pmode = "zero"} : !pto.vmi.vreg<8xi8, #pto.vmi.layout<num_groups = 8, lane_stride = 4>>, !pto.vmi.mask<8xb8, #pto.vmi.layout<num_groups = 8, lane_stride = 4>> -> !pto.vmi.vreg<8xi8, #pto.vmi.layout<num_groups = 8, lane_stride = 4>>
+    pto.vmi.store %r, %destination[%c0] : !pto.vmi.vreg<8xi8, #pto.vmi.layout<num_groups = 8, lane_stride = 4>>, !pto.ptr<i8, ub>, index
+    return
+  }
+}

@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-lower-generic-ops -canonicalize -cse -verify-each | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
+
+// An unassigned cast must acquire a three-port relation and keep the input
+// predicate on both native conversion parts.
+module {
+  func.func @masked_f16(%source: !pto.vmi.vreg<128xf16>,
+                        %mask: !pto.vmi.mask<128xb16>)
+      -> !pto.vmi.vreg<128xf32> {
+    %r = pto.vmi.extf %source, %mask
+        : !pto.vmi.vreg<128xf16>, !pto.vmi.mask<128xb16>
+       -> !pto.vmi.vreg<128xf32>
+    return %r : !pto.vmi.vreg<128xf32>
+  }
+}
+// CHECK-LABEL: func.func @masked_f16(
+// CHECK-SAME: %[[SOURCE:[a-zA-Z0-9_]+]]: !pto.vreg<128xf16>, %[[MASK:[a-zA-Z0-9_]+]]: !pto.mask<b16>)
+// CHECK: %[[EVEN:[a-zA-Z0-9_]+]] = pto.vcvt %[[SOURCE]], %[[MASK]] {part = "EVEN"}
+// CHECK: %[[ODD:[a-zA-Z0-9_]+]] = pto.vcvt %[[SOURCE]], %[[MASK]] {part = "ODD"}
+// CHECK: return %[[EVEN]], %[[ODD]]

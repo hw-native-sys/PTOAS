@@ -6,7 +6,14 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-layout-rematerialize -vmi-to-vpto | FileCheck %s
+// Original N=128 constant-mask rematerialization case.  Rematerialization
+// keeps the logical all-true mask but retypes it to the concrete b16 carrier
+// and the two b32 physical parts required by the two selects.  The generated
+// graph builds each carrier with vdup/vsel and narrows it with vcmps "ne" 0.
+// The N=8 supplement lives in
+// vmi_to_vpto_constant_mask_rematerialize_small.pto.
+//
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s
 
 module {
   func.func @vmi_to_vpto_constant_mask_rematerialize(

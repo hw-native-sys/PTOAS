@@ -1,5 +1,7 @@
 # VMIToVPTO 静态分析报告记录
 
+> 本文记录当时的测试结果。当前 VMIPAT 也支持多分片 partial-mask expand_load 和运行时 stride 的 group_broadcast_load。
+
 ## structured-load verifier 语义族拆分（2026-09-06）
 
 本轮将 `verifySupportedVMIStructuredLoadOp` 按 deinterleave、stride、group、group-slot 和

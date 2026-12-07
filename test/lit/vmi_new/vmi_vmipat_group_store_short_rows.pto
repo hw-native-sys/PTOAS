@@ -1,0 +1,39 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// These row-stride shapes are outside the mainline group-memory contract.
+// Retain the original inputs as independent assignment and lowering rejection tests.
+// RUN: not pto-test-opt %s -split-input-file -vmi-layout-assignment -verify-each 2>&1 | FileCheck %s --check-prefix=ASSIGN
+// RUN: not pto-test-opt %s -split-input-file -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=LOWER
+
+module {
+  func.func @short_rows(%value: !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>,
+                       %dst: !pto.ptr<f32, ub>) {
+    %one = arith.constant 1 : index
+    %stride = arith.constant 3 : index
+    pto.vmi.group_store %value, %dst[%one], %stride {num_groups = 4 : i64}
+      : !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    return
+  }
+}
+// ASSIGN: error: VMI-UNSUPPORTED:
+// LOWER: error: VMI-UNSUPPORTED:
+
+// -----
+module {
+  func.func @multi_carrier_rows(%value: !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>,
+                                %dst: memref<512xf32, #pto.address_space<vec>>) {
+    %one = arith.constant 1 : index
+    %stride = arith.constant 33 : index
+    pto.vmi.group_store %value, %dst[%one], %stride {num_groups = 8 : i64}
+      : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>, memref<512xf32, #pto.address_space<vec>>, index
+    return
+  }
+}
+// ASSIGN: error: VMI-UNSUPPORTED:
+// LOWER: error: VMI-UNSUPPORTED:

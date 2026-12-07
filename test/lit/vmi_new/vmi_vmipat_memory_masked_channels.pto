@@ -1,0 +1,65 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: not pto-test-opt %t/d4-short.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=REJECT
+// RUN: pto-test-opt %t/positive.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not=pto.vstsx2 --implicit-check-not=unrealized_conversion_cast
+// REJECT: VMI-UNSUPPORTED{{:}}
+// REJECT: pto.vmi.load
+
+//--- positive.pto
+module {
+ func.func @d2_n256(%src: memref<256xf32, #pto.address_space<vec>>, %dst: !pto.ptr<f32, ub>, %mask: !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 2>>) {
+  %zero = arith.constant 0 : index
+  %x = pto.vmi.load %src[%zero] : memref<256xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>
+  "pto.vmi.masked_store"(%x, %dst, %zero, %mask) : (!pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 2>>) -> ()
+  return
+ }
+ func.func @d4_n256(%src: memref<256xf32, #pto.address_space<vec>>, %dst: !pto.ptr<f32, ub>, %mask: !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 4>>) {
+  %zero = arith.constant 0 : index
+  %x = pto.vmi.load %src[%zero] : memref<256xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+  "pto.vmi.masked_store"(%x, %dst, %zero, %mask) : (!pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 4>>) -> ()
+  return
+ }
+}
+// Mask conversion and loads are independent. Check the mask SSA chain and
+// each store's predicate without imposing their relative scheduling order.
+// CHECK-LABEL: func.func @d2_n256
+// CHECK-DAG: %[[M0:.*]], %[[M1:.*]] = pto.pintlv_b32 %arg2, %arg4
+// CHECK-DAG: %[[M2:.*]], %[[M3:.*]] = pto.pintlv_b32 %arg3, %arg5
+// CHECK-DAG: pto.vldsx2 %{{.*}}[%{{.*}}], "DINTLV_B32"
+// CHECK-DAG: pto.vldsx2 %{{.*}}[%{{.*}}], "DINTLV_B32"
+// CHECK-DAG: pto.vintlv
+// CHECK: pto.vsts %{{.*}}, %{{.*}}[%{{.*}}], %[[M0]]
+// CHECK: pto.vsts %{{.*}}, %{{.*}}[%{{.*}}], %[[M1]]
+// CHECK: pto.vsts %{{.*}}, %{{.*}}[%{{.*}}], %[[M2]]
+// CHECK: pto.vsts %{{.*}}, %{{.*}}[%{{.*}}], %[[M3]]
+// CHECK-LABEL: func.func @d4_n256
+// CHECK-DAG: %[[A0:.*]], %[[A1:.*]] = pto.pintlv_b32 %arg2, %arg4
+// CHECK-DAG: %[[A2:.*]], %[[A3:.*]] = pto.pintlv_b32 %arg3, %arg5
+// CHECK-DAG: %[[M0:.*]], %[[M1:.*]] = pto.pintlv_b32 %[[A0]], %[[A2]]
+// CHECK-DAG: %[[M2:.*]], %[[M3:.*]] = pto.pintlv_b32 %[[A1]], %[[A3]]
+// CHECK-DAG: pto.vldsx2 %{{.*}}[%{{.*}}], "DINTLV_B32"
+// CHECK-DAG: pto.vldsx2 %{{.*}}[%{{.*}}], "DINTLV_B32"
+// CHECK-DAG: pto.vdintlv
+// CHECK-DAG: pto.vdintlv
+// CHECK-DAG: pto.vintlv
+// CHECK: pto.vsts %{{.*}}, %{{.*}}[%{{.*}}], %[[M0]]
+// CHECK: pto.vsts %{{.*}}, %{{.*}}[%{{.*}}], %[[M1]]
+// CHECK: pto.vsts %{{.*}}, %{{.*}}[%{{.*}}], %[[M2]]
+// CHECK: pto.vsts %{{.*}}, %{{.*}}[%{{.*}}], %[[M3]]
+
+//--- d4-short.pto
+module {
+ func.func @d4_n8(%src: memref<256xf32, #pto.address_space<vec>>, %dst: !pto.ptr<f32, ub>, %mask: !pto.vmi.mask<8xb32, #pto.vmi.layout<deinterleaved = 4>>) {
+  %zero = arith.constant 0 : index
+  %x = pto.vmi.load %src[%zero] : memref<256xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 4>>
+  "pto.vmi.masked_store"(%x, %dst, %zero, %mask) : (!pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<8xb32, #pto.vmi.layout<deinterleaved = 4>>) -> ()
+  return
+ }
+}

@@ -15,11 +15,15 @@
 #include "PTO/IR/PTOTypeUtils.h"
 #include "PTO/IR/VMIUtils.h"
 #include "PTO/IR/VPTOMemoryDist.h"
-#include "PTO/Transforms/Passes.h"
-#include "PTO/Transforms/VMILayoutSupport.h"
-#include "PTO/Transforms/VPTOLowering.h"
 #include "PTO/Support/CodeConstants.h"
+#include "PTO/Transforms/Passes.h"
+#include "PTO/Transforms/VMILayoutConflictSolver.h"
+#include "PTO/Transforms/VMILayoutSupport.h"
+#include "PTO/Transforms/VMILoadSafety.h"
+#include "PTO/Transforms/VMIPATPatterns.h"
+#include "PTO/Transforms/VPTOLowering.h"
 
+#include "mlir/AsmParser/AsmParser.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -30,8 +34,11 @@
 #include "mlir/Dialect/SCF/Transforms/Patterns.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/Operation.h"
+#include "mlir/IR/Verifier.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/DialectConversion.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/OneToNTypeConversion.h"
 #include "llvm/ADT/APFloat.h"
 #include "llvm/ADT/DenseMap.h"
@@ -41,11 +48,13 @@
 #include "llvm/Support/raw_ostream.h"
 #include <algorithm>
 #include <numeric>
-#include <type_traits>
+#include <optional>
 #include <tuple>
+#include <type_traits>
 #include <variant>
 
 #include "../VMI/VMIIndexUtils.h"
+#include "../VMI/VMIPATNativeLowering.h"
 
 #include "PTO/Transforms/VMIFastmathState.h"
 
@@ -57,21 +66,9 @@ namespace pto {
 namespace {
 
 #include "VMIToVPTOConversionInternals.cpp"
-#include "VMIToVPTOMemoryInternals.cpp"
 #include "VMIToVPTOMaskInternals.cpp"
-#include "VMIToVPTODataLayoutInternals.cpp"
-#include "VMIToVPTOMaskLayoutInternals.cpp"
-#include "VMIToVPTOUnifiedMaskInternals.cpp"
-#include "VMIToVPTOPatternInternals0.cpp"
-#include "VMIToVPTOPatternInternals1.cpp"
-#include "VMIToVPTOPatternInternals2.cpp"
-#include "VMIToVPTOPatternInternals3.cpp"
-#include "VMIToVPTOPatternInternals4.cpp"
-#include "VMIToVPTOPatternInternals5.cpp"
-#include "VMIToVPTOPatternInternals10.cpp"
-#include "VMIToVPTOPatternInternals6.cpp"
-#include "VMIToVPTOPatternInternals6b.cpp"
-#include "VMIToVPTOUnifiedPatternInternals.cpp"
+#include "VMIPATConversionFacts.inc"
+#include "VMIPATConversionPatterns.inc"
 #include "VMIToVPTOPatternInternals7.cpp"
 #include "VMIToVPTOPatternInternals8.cpp"
 #include "VMIToVPTOPatternInternals9.cpp"
@@ -84,7 +81,7 @@ std::unique_ptr<mlir::Pass> mlir::pto::createVMIToVPTOPass() {
   return createVMIToVPTOPass(VMIToVPTOOptions{});
 }
 
-std::unique_ptr<mlir::Pass> mlir::pto::createVMIToVPTOPass(
-    const VMIToVPTOOptions &options) {
-  return std::make_unique<mlir::pto::VMIToVPTOPass>(options);
+std::unique_ptr<mlir::Pass> mlir::pto::createVMIToVPTOPass(const VMIToVPTOOptions& options)
+{
+    return std::make_unique<mlir::pto::VMIToVPTOPass>(options);
 }

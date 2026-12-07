@@ -6,11 +6,8 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto %s -o - | FileCheck %s --check-prefix=DEFAULT --implicit-check-not=E2B_B32 --implicit-check-not=pto.vintlv --implicit-check-not=pto.vmi.
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-expand-implicit-ensure-layouts -vmi-to-vpto | FileCheck %s --check-prefix=EXPLICIT --implicit-check-not=BRC_B32 --implicit-check-not=pto.vmi.
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto %s -o - | FileCheck %s --implicit-check-not=BRC_B32 --implicit-check-not=pto.vmi.
 
-// The default pipeline preserves the solver's contiguous/BRC decision.
-// The compatibility expansion remains available when explicitly requested.
 module {
   func.func @broadcast_four_groups(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) {
     %c0 = arith.constant 0 : index
@@ -25,14 +22,8 @@ module {
   }
 }
 
-// DEFAULT-LABEL: func.func @broadcast_four_groups(
-// DEFAULT-COUNT-4: pto.vlds {{.*}} {dist = "BRC_B32"}
-// DEFAULT: pto.vsel
-// DEFAULT: pto.vsts
-// DEFAULT: return
-
-// EXPLICIT-LABEL: func.func @broadcast_four_groups(
-// EXPLICIT: pto.vlds {{.*}} {dist = "E2B_B32"}
-// EXPLICIT: pto.vintlv
-// EXPLICIT: pto.vsts
-// EXPLICIT: return
+// CHECK-LABEL: func.func @broadcast_four_groups(
+// CHECK: %[[DATA:[^ ]+]] = pto.vlds {{.*}} {dist = "E2B_B32"}
+// CHECK: %[[LOW:[^,]+]], {{%[^ ]+}} = pto.vintlv %[[DATA]], %[[DATA]] :
+// CHECK: pto.vstsx2 %[[LOW]], %[[LOW]], {{.*}}, "INTLV_B32",
+// CHECK: return

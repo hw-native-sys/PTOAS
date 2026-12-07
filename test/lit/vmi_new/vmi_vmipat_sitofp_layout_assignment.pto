@@ -1,0 +1,81 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// The source argument has a fixed layout; the result has no input layout.
+// Check that assignment propagates the cast relation before physical lowering.
+// RUN: pto-test-opt %s -vmi-layout-assignment -verify-each | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=LOWER
+// RUN: pto-test-opt %s -vmi-layout-assignment -pto-validate-vmi-layout-ir -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=LOWER
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=LOWER --implicit-check-not=[VMI-RE]
+
+module {
+  func.func @deinterleaved_result(
+      %src: !pto.vmi.vreg<64xsi32, #pto.vmi.layout<deinterleaved = 2>>)
+      -> !pto.vmi.vreg<64xf32> {
+    %result = pto.vmi.sitofp %src
+        : !pto.vmi.vreg<64xsi32, #pto.vmi.layout<deinterleaved = 2>>
+        -> !pto.vmi.vreg<64xf32>
+    return %result : !pto.vmi.vreg<64xf32>
+  }
+
+  func.func @contiguous_result(
+      %src: !pto.vmi.vreg<64xsi32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xf32> {
+    %result = pto.vmi.sitofp %src
+        : !pto.vmi.vreg<64xsi32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xf32>
+    return %result : !pto.vmi.vreg<64xf32>
+  }
+
+  func.func @widened_result(
+      %src: !pto.vmi.vreg<64xsi8, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xf16> {
+    %result = pto.vmi.sitofp %src
+        : !pto.vmi.vreg<64xsi8, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xf16>
+    return %result : !pto.vmi.vreg<64xf16>
+  }
+}
+
+// ASSIGN-LABEL: func.func @deinterleaved_result(
+// ASSIGN-SAME: -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>
+// ASSIGN: pto.vmi.sitofp %arg0
+// ASSIGN-SAME: -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>
+// ASSIGN-NOT: pto.vmi.ensure_layout
+
+// LOWER-LABEL: func.func @deinterleaved_result(
+// LOWER: %[[MASK:.*]] = pto.pset_b32 "PAT_ALL"
+// LOWER: %[[FIRST:.*]] = pto.vcvt %arg0, %[[MASK]] {rnd = "R"}
+// LOWER: %[[SECOND:.*]] = pto.vcvt %arg1, %[[MASK]] {rnd = "R"}
+// LOWER: return %[[FIRST]], %[[SECOND]]
+// LOWER-NOT: pto.vmi.
+
+// ASSIGN-LABEL: func.func @contiguous_result(
+// ASSIGN-SAME: -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+// ASSIGN: pto.vmi.sitofp %arg0
+// ASSIGN-SAME: -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+// ASSIGN-NOT: pto.vmi.ensure_layout
+
+// LOWER-LABEL: func.func @contiguous_result(
+// LOWER: %[[MASK:.*]] = pto.pset_b32 "PAT_ALL"
+// LOWER: %[[VALUE:.*]] = pto.vcvt %arg0, %[[MASK]] {rnd = "R"}
+// LOWER: return %[[VALUE]]
+// LOWER-NOT: pto.vmi.
+
+// ASSIGN-LABEL: func.func @widened_result(
+// ASSIGN-SAME: -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<deinterleaved = 2>>
+// ASSIGN: pto.vmi.sitofp %arg0
+// ASSIGN-SAME: -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<deinterleaved = 2>>
+// ASSIGN-NOT: pto.vmi.ensure_layout
+
+// LOWER-LABEL: func.func @widened_result(
+// LOWER: %[[MASK:.*]] = pto.pset_b8 "PAT_ALL"
+// LOWER: %[[EVEN:.*]] = pto.vcvt %arg0, %[[MASK]] {part = "EVEN"}
+// LOWER: %[[ODD:.*]] = pto.vcvt %arg0, %[[MASK]] {part = "ODD"}
+// LOWER: return %[[EVEN]], %[[ODD]]
+// LOWER-NOT: pto.vmi.

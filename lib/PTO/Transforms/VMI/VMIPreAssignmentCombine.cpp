@@ -11,7 +11,7 @@
 
 #include "PTO/IR/PTO.h"
 #include "PTO/IR/VMIUtils.h"
-#include "PTO/Transforms/VMILayoutSupport.h"
+#include "PTO/Transforms/VMILayoutPlanner.h"
 #include "VMIBroadcastGatherCombine.h"
 #include "VMIInternal.h"
 #include "VMIIndexUtils.h"
@@ -63,11 +63,9 @@ static void fuseMultiplyAdds(ModuleOp module)
 
         for (unsigned productIndex = 0; productIndex < kMultiplyOperandCount; ++productIndex) {
             auto multiply = add->getOperand(productIndex).getDefiningOp<VMIVmulOp>();
-            if (!multiply || !multiply.getResult().hasOneUse() ||
-                multiply.getResult().getType() != resultType ||
+            if (!multiply || !multiply.getResult().hasOneUse() || multiply.getResult().getType() != resultType ||
                 multiply.getLhs().getType() != resultType || multiply.getRhs().getType() != resultType ||
-                add->getOperand(1 - productIndex).getType() != resultType ||
-                multiply.getMask() != add.getMask()) {
+                add->getOperand(1 - productIndex).getType() != resultType || multiply.getMask() != add.getMask()) {
                 continue;
             }
             // Both operations must zero inactive lanes. A matching predicate
@@ -218,17 +216,22 @@ static std::optional<int64_t> getLoadBroadcastGroups(Operation* broadcast)
     return numGroups;
 }
 
-static bool supportsBroadcastLoad(VMIVRegType resultType, Value stride, int64_t numGroups)
+static bool hasBroadcastLayoutRelation(VMIGroupBroadcastLoadOp fused, OpBuilder& builder)
 {
-    VMILayoutSupport supports;
+    auto resultType = cast<VMIVRegType>(fused.getResult().getType());
     // Require a dense fallback when the result has no assigned layout. A table
     // row for a strided carrier alone does not guarantee legal consumer edges.
     if (!resultType.getLayoutAttr()) {
         resultType = VMIVRegType::get(
-            resultType.getContext(), resultType.getElementCount(), resultType.getElementType(),
-            VMILayoutAttr::getContiguous(resultType.getContext()));
+            builder.getContext(), resultType.getElementCount(), resultType.getElementType(),
+            VMILayoutAttr::getContiguous(builder.getContext()));
     }
-    return succeeded(supports.getGroupBroadcastLoadLayoutFact(resultType, stride, numGroups));
+    Type originalType = fused.getResult().getType();
+    fused.getResult().setType(resultType);
+    auto relations = VMILayoutRelationProvider().enumerateRelations(fused);
+    bool hasSupportedLayout = succeeded(relations) && !relations->empty();
+    fused.getResult().setType(originalType);
+    return hasSupportedLayout;
 }
 
 static void fuseVMILoadBroadcast(Operation* broadcast, int64_t numGroups)
@@ -239,13 +242,15 @@ static void fuseVMILoadBroadcast(Operation* broadcast, int64_t numGroups)
     // their existing zero-stride representation.
     auto stride = builder.create<arith::ConstantOp>(
         broadcast->getLoc(), builder.getIndexType(), builder.getIndexAttr(numGroups == 1 ? 0 : 1));
-    if (!supportsBroadcastLoad(cast<VMIVRegType>(broadcast->getResult(0).getType()), stride, numGroups)) {
-        stride.erase();
-        return;
-    }
     auto fused = builder.create<VMIGroupBroadcastLoadOp>(
         broadcast->getLoc(), broadcast->getResult(0).getType(), load.getSource(), load.getOffset(), stride,
         builder.getI64IntegerAttr(numGroups));
+    bool hasSupportedLayout = hasBroadcastLayoutRelation(fused, builder);
+    if (!hasSupportedLayout) {
+        fused.erase();
+        stride.erase();
+        return;
+    }
     broadcast->getResult(0).replaceAllUsesWith(fused.getResult());
     broadcast->erase();
     load.erase();
@@ -339,13 +344,15 @@ static LogicalResult fusePTOScalarUBLoadBroadcasts(ModuleOp module, AliasAnalysi
         builder.setInsertionPoint(broadcast);
         auto zeroStride =
             builder.create<arith::ConstantOp>(broadcast.getLoc(), builder.getIndexType(), builder.getIndexAttr(0));
-        if (!supportsBroadcastLoad(cast<VMIVRegType>(match->result.getType()), zeroStride, 1)) {
-            zeroStride.erase();
-            continue;
-        }
         auto fused = builder.create<VMIGroupBroadcastLoadOp>(
             broadcast.getLoc(), match->result.getType(), match->load.getPtr(), match->load.getOffset(), zeroStride,
             builder.getI64IntegerAttr(1));
+        bool hasSupportedLayout = hasBroadcastLayoutRelation(fused, builder);
+        if (!hasSupportedLayout) {
+            fused.erase();
+            zeroStride.erase();
+            continue;
+        }
         match->result.replaceAllUsesWith(fused.getResult());
         if (match->vectorCast) {
             match->vectorCast.erase();
@@ -407,7 +414,8 @@ static std::optional<VMIDeinterleaveExtfOp> tryEmitDeinterleaveExtf(
 {
     OpBuilder builder(anchor);
     auto fused = builder.create<VMIDeinterleaveExtfOp>(anchor->getLoc(), TypeRange{evenType, oddType}, source);
-    if (VMILayoutSupport().getDeinterleaveExtfLayoutFacts(fused).empty()) {
+    auto relations = VMILayoutRelationProvider().enumerateRelations(fused);
+    if (failed(relations) || relations->empty()) {
         fused.erase();
         return std::nullopt;
     }
@@ -603,6 +611,10 @@ static std::optional<DeinterleaveExtfFromIntlvMatch> matchDeinterleaveExtfFromIn
     auto loadType = cast<VMIVRegType>(first.getResult().getType());
     auto resultType = cast<VMIVRegType>(even.getResult().getType());
     int64_t laneCount = loadType.getElementCount();
+    // Check the 2N-lane intermediate before constructing the fused load.
+    if (!isLegalVMILogicalLaneCount(laneCount * 2)) {
+        return std::nullopt;
+    }
     bool supportedTypes = loadType.getElementType().isBF16() && resultType.getElementType().isF32() &&
                           resultType == odd.getResult().getType() && resultType.getElementCount() == laneCount;
     if (!supportedTypes) {

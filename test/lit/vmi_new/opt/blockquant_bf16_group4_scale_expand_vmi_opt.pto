@@ -16,8 +16,9 @@
 //   (same assignment rule as group_reduce_maxf_quant), truncf to bf16,
 //   then expand across one 128-lane VF strip via vbrc{group=4}.
 // That expand is group size 32 = two 32B blocks with slots=1 source, so it
-// requires kGroupBroadcastLayoutPatterns row {gb(2), gs(1), c()}. Without
-// the row tip rewrites toward slots=8 and fails ensure_layout.
+// requires the generated group_broadcast rule for a two-block group with a
+// one-slot source. Without that rule the tip rewrites toward slots=8 and fails
+// ensure_layout.
 // Sibling: opt/per_block_bf16_group8_quant_vmi_opt.pto (L=256 / G=8 path).
 
 module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {

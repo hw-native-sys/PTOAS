@@ -49,28 +49,35 @@ module {
   }
 }
 
-// Without fastmath both casts keep the lane_stride = 2 result the per-part
-// vcvt really produces, and one ensure_layout packs it for the group store.
+// Compact group/contiguous aliases do not move valid lanes.
+// Strict casts remain sparse and require packing; fast Z/NOSAT is dense.
 // ASSIGN-STRICT-LABEL: func.func @bf16_group_slot_narrow_rsat(
-// ASSIGN-STRICT: pto.vmi.group_reduce_addf {{.*}} -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>
-// ASSIGN-STRICT-NEXT: %[[RSAT:[a-zA-Z0-9_.$-]+]] = pto.vmi.truncf {{.*}} -> !pto.vmi.vreg<8xbf16, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>
-// ASSIGN-STRICT-NEXT: %[[RSAT_PACKED:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_layout %[[RSAT]] : !pto.vmi.vreg<8xbf16, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>> -> !pto.vmi.vreg<8xbf16, #pto.vmi.layout<num_groups = 8, slots = 8>>
-// ASSIGN-STRICT-NEXT: pto.vmi.group_store %[[RSAT_PACKED]]
-// ASSIGN-STRICT-LABEL: func.func @bf16_group_slot_narrow_znosat(
-// ASSIGN-STRICT: pto.vmi.group_reduce_addf {{.*}} -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>
-// ASSIGN-STRICT-NEXT: %[[ZNOSAT:[a-zA-Z0-9_.$-]+]] = pto.vmi.truncf {{.*}} -> !pto.vmi.vreg<8xbf16, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>
-// ASSIGN-STRICT-NEXT: %[[ZNOSAT_PACKED:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_layout %[[ZNOSAT]] : !pto.vmi.vreg<8xbf16, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>> -> !pto.vmi.vreg<8xbf16, #pto.vmi.layout<num_groups = 8, slots = 8>>
-// ASSIGN-STRICT-NEXT: pto.vmi.group_store %[[ZNOSAT_PACKED]]
+// ASSIGN-STRICT: %[[SUM:[^ ]+]] = pto.vmi.group_reduce_addf {{.*}} -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>
+// ASSIGN-STRICT-NEXT: %[[DENSE:[^ ]+]] = pto.vmi.ensure_layout %[[SUM]] : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>> -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>
+// ASSIGN-STRICT-NEXT: %[[CAST:[^ ]+]] = pto.vmi.truncf %[[DENSE]] {{.*}} -> !pto.vmi.vreg<8xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// ASSIGN-STRICT-NEXT: %[[STORE:[^ ]+]] = pto.vmi.ensure_layout %[[CAST]] : !pto.vmi.vreg<8xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>> -> !pto.vmi.vreg<8xbf16, #pto.vmi.layout<num_groups = 8, slots = 8>>
+// ASSIGN-STRICT-NEXT: pto.vmi.group_store %[[STORE]]
 
-// Fastmath only changes the Z/NOSAT relation: R/SAT still stays sparse, while
-// Z/NOSAT is dense and needs no packing.
+// ASSIGN-STRICT-LABEL: func.func @bf16_group_slot_narrow_znosat(
+// ASSIGN-STRICT: %[[SUM:[^ ]+]] = pto.vmi.group_reduce_addf {{.*}} -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>
+// ASSIGN-STRICT-NEXT: %[[DENSE:[^ ]+]] = pto.vmi.ensure_layout %[[SUM]] : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>> -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>
+// ASSIGN-STRICT-NEXT: %[[CAST:[^ ]+]] = pto.vmi.truncf %[[DENSE]] {{.*}} -> !pto.vmi.vreg<8xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// ASSIGN-STRICT-NEXT: %[[STORE:[^ ]+]] = pto.vmi.ensure_layout %[[CAST]] : !pto.vmi.vreg<8xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>> -> !pto.vmi.vreg<8xbf16, #pto.vmi.layout<num_groups = 8, slots = 8>>
+// ASSIGN-STRICT-NEXT: pto.vmi.group_store %[[STORE]]
+
 // ASSIGN-FAST-LABEL: func.func @bf16_group_slot_narrow_rsat(
-// ASSIGN-FAST: pto.vmi.truncf {{.*}} -> !pto.vmi.vreg<8xbf16, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>
-// ASSIGN-FAST: pto.vmi.ensure_layout
+// ASSIGN-FAST: %[[SUM:[^ ]+]] = pto.vmi.group_reduce_addf {{.*}} -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>
+// ASSIGN-FAST-NEXT: %[[DENSE:[^ ]+]] = pto.vmi.ensure_layout %[[SUM]] : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>> -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>
+// ASSIGN-FAST-NEXT: %[[CAST:[^ ]+]] = pto.vmi.truncf %[[DENSE]] {{.*}} -> !pto.vmi.vreg<8xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// ASSIGN-FAST-NEXT: %[[STORE:[^ ]+]] = pto.vmi.ensure_layout %[[CAST]] : !pto.vmi.vreg<8xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>> -> !pto.vmi.vreg<8xbf16, #pto.vmi.layout<num_groups = 8, slots = 8>>
+// ASSIGN-FAST-NEXT: pto.vmi.group_store %[[STORE]]
+
 // ASSIGN-FAST-LABEL: func.func @bf16_group_slot_narrow_znosat(
-// ASSIGN-FAST: %[[ZNOSAT_FAST:[a-zA-Z0-9_.$-]+]] = pto.vmi.truncf {{.*}} -> !pto.vmi.vreg<8xbf16, #pto.vmi.layout<num_groups = 8, slots = 8>>
-// ASSIGN-FAST-NOT: pto.vmi.ensure_layout
-// ASSIGN-FAST: pto.vmi.group_store %[[ZNOSAT_FAST]]
+// ASSIGN-FAST: %[[SUM:[^ ]+]] = pto.vmi.group_reduce_addf {{.*}} -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>
+// ASSIGN-FAST-NEXT: %[[DENSE:[^ ]+]] = pto.vmi.ensure_layout %[[SUM]] : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>> -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>
+// ASSIGN-FAST-NEXT: %[[CAST:[^ ]+]] = pto.vmi.truncf %[[DENSE]] {{.*}} -> !pto.vmi.vreg<8xbf16, #pto.vmi.layout<contiguous>>
+// ASSIGN-FAST-NEXT: %[[STORE:[^ ]+]] = pto.vmi.ensure_layout %[[CAST]] : !pto.vmi.vreg<8xbf16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<8xbf16, #pto.vmi.layout<num_groups = 8, slots = 8>>
+// ASSIGN-FAST-NEXT: pto.vmi.group_store %[[STORE]]
 
 // STRICT-LABEL: func.func @bf16_group_slot_narrow_rsat(
 // STRICT: pto.vcvt {{.*}} {part = "EVEN", rnd = "R", sat = "SAT"}

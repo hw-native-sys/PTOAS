@@ -1,0 +1,159 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vpto-ptr-normalize -canonicalize | FileCheck %s --implicit-check-not=memref --implicit-check-not=unrealized_conversion_cast
+
+module {
+  func.func @nested_reinterpret(%p: memref<8192xi32, #pto.address_space<vec>>) -> !pto.ptr<i32, vec> {
+    %a = memref.reinterpret_cast %p to offset: [3], sizes: [4096], strides: [2] : memref<8192xi32, #pto.address_space<vec>> to memref<4096xi32, strided<[2], offset: 3>, #pto.address_space<vec>>
+    %b = memref.reinterpret_cast %a to offset: [5], sizes: [1024], strides: [1] : memref<4096xi32, strided<[2], offset: 3>, #pto.address_space<vec>> to memref<1024xi32, strided<[1], offset: 5>, #pto.address_space<vec>>
+    %r = "pto.castptr"(%b) : (memref<1024xi32, strided<[1], offset: 5>, #pto.address_space<vec>>) -> !pto.ptr<i32, vec>
+    return %r : !pto.ptr<i32, vec>
+  }
+  func.func @subview_then_reinterpret(%p: memref<8192xi32, #pto.address_space<vec>>) -> !pto.ptr<i32, vec> {
+    %a = memref.subview %p[3] [4096] [2] : memref<8192xi32, #pto.address_space<vec>> to memref<4096xi32, strided<[2], offset: 3>, #pto.address_space<vec>>
+    %b = memref.reinterpret_cast %a to offset: [5], sizes: [1024], strides: [1] : memref<4096xi32, strided<[2], offset: 3>, #pto.address_space<vec>> to memref<1024xi32, strided<[1], offset: 5>, #pto.address_space<vec>>
+    %r = "pto.castptr"(%b) : (memref<1024xi32, strided<[1], offset: 5>, #pto.address_space<vec>>) -> !pto.ptr<i32, vec>
+    return %r : !pto.ptr<i32, vec>
+  }
+  func.func @reinterpret_then_subview(%p: memref<8192xi32, #pto.address_space<vec>>) -> !pto.ptr<i32, vec> {
+    %a = memref.reinterpret_cast %p to offset: [3], sizes: [4096], strides: [2] : memref<8192xi32, #pto.address_space<vec>> to memref<4096xi32, strided<[2], offset: 3>, #pto.address_space<vec>>
+    %b = memref.subview %a[5] [1024] [1] : memref<4096xi32, strided<[2], offset: 3>, #pto.address_space<vec>> to memref<1024xi32, strided<[2], offset: 13>, #pto.address_space<vec>>
+    %r = "pto.castptr"(%b) : (memref<1024xi32, strided<[2], offset: 13>, #pto.address_space<vec>>) -> !pto.ptr<i32, vec>
+    return %r : !pto.ptr<i32, vec>
+  }
+  func.func @dynamic_reinterpret(%p: memref<8192xi32, #pto.address_space<vec>>, %offset: index) -> !pto.ptr<i32, vec> {
+    %v = memref.reinterpret_cast %p to offset: [%offset], sizes: [64], strides: [1] : memref<8192xi32, #pto.address_space<vec>> to memref<64xi32, strided<[1], offset: ?>, #pto.address_space<vec>>
+    %r = "pto.castptr"(%v) : (memref<64xi32, strided<[1], offset: ?>, #pto.address_space<vec>>) -> !pto.ptr<i32, vec>
+    return %r : !pto.ptr<i32, vec>
+  }
+
+  func.func @loop_view(%p: memref<8192xi32, #pto.address_space<vec>>, %n: index) -> !pto.ptr<i32, vec> {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %a = memref.subview %p[3] [64] [1] : memref<8192xi32, #pto.address_space<vec>> to memref<64xi32, strided<[1], offset: 3>, #pto.address_space<vec>>
+    %b = scf.for %i = %zero to %n step %one iter_args(%v = %a) -> (memref<64xi32, strided<[1], offset: 3>, #pto.address_space<vec>>) {
+      %r = memref.reinterpret_cast %v to offset: [3], sizes: [64], strides: [1] : memref<64xi32, strided<[1], offset: 3>, #pto.address_space<vec>> to memref<64xi32, strided<[1], offset: 3>, #pto.address_space<vec>>
+      scf.yield %r : memref<64xi32, strided<[1], offset: 3>, #pto.address_space<vec>>
+    }
+    %ptr = "pto.castptr"(%b) : (memref<64xi32, strided<[1], offset: 3>, #pto.address_space<vec>>) -> !pto.ptr<i32, vec>
+    return %ptr : !pto.ptr<i32, vec>
+  }
+  func.func @boundary_reinterpret(%p: memref<8192xi32, strided<[1], offset: 7>, #pto.address_space<vec>>) -> !pto.ptr<i32, vec> {
+    %v = memref.reinterpret_cast %p to offset: [5], sizes: [64], strides: [1] : memref<8192xi32, strided<[1], offset: 7>, #pto.address_space<vec>> to memref<64xi32, strided<[1], offset: 5>, #pto.address_space<vec>>
+    %r = "pto.castptr"(%v) : (memref<64xi32, strided<[1], offset: 5>, #pto.address_space<vec>>) -> !pto.ptr<i32, vec>
+    return %r : !pto.ptr<i32, vec>
+  }
+
+  func.func @nested_reinterpret_memory(%p: memref<8192xi32, #pto.address_space<vec>>) -> i32 {
+    %a = memref.reinterpret_cast %p to offset: [3], sizes: [4096], strides: [2] : memref<8192xi32, #pto.address_space<vec>> to memref<4096xi32, strided<[2], offset: 3>, #pto.address_space<vec>>
+    %b = memref.reinterpret_cast %a to offset: [5], sizes: [1024], strides: [1] : memref<4096xi32, strided<[2], offset: 3>, #pto.address_space<vec>> to memref<1024xi32, strided<[1], offset: 5>, #pto.address_space<vec>>
+    %read_zero = arith.constant 0 : index
+    %read_value = pto.load %b[%read_zero] : memref<1024xi32, strided<[1], offset: 5>, #pto.address_space<vec>>, index -> i32
+    return %read_value : i32
+  }
+  func.func @subview_then_reinterpret_memory(%p: memref<8192xi32, #pto.address_space<vec>>) -> i32 {
+    %a = memref.subview %p[3] [4096] [2] : memref<8192xi32, #pto.address_space<vec>> to memref<4096xi32, strided<[2], offset: 3>, #pto.address_space<vec>>
+    %b = memref.reinterpret_cast %a to offset: [5], sizes: [1024], strides: [1] : memref<4096xi32, strided<[2], offset: 3>, #pto.address_space<vec>> to memref<1024xi32, strided<[1], offset: 5>, #pto.address_space<vec>>
+    %read_zero = arith.constant 0 : index
+    %read_value = pto.load %b[%read_zero] : memref<1024xi32, strided<[1], offset: 5>, #pto.address_space<vec>>, index -> i32
+    return %read_value : i32
+  }
+  func.func @reinterpret_then_subview_memory(%p: memref<8192xi32, #pto.address_space<vec>>) -> i32 {
+    %a = memref.reinterpret_cast %p to offset: [3], sizes: [4096], strides: [2] : memref<8192xi32, #pto.address_space<vec>> to memref<4096xi32, strided<[2], offset: 3>, #pto.address_space<vec>>
+    %b = memref.subview %a[5] [1024] [1] : memref<4096xi32, strided<[2], offset: 3>, #pto.address_space<vec>> to memref<1024xi32, strided<[2], offset: 13>, #pto.address_space<vec>>
+    %read_zero = arith.constant 0 : index
+    %read_value = pto.load %b[%read_zero] : memref<1024xi32, strided<[2], offset: 13>, #pto.address_space<vec>>, index -> i32
+    return %read_value : i32
+  }
+  func.func @dynamic_reinterpret_memory(%p: memref<8192xi32, #pto.address_space<vec>>, %offset: index) -> i32 {
+    %v = memref.reinterpret_cast %p to offset: [%offset], sizes: [64], strides: [1] : memref<8192xi32, #pto.address_space<vec>> to memref<64xi32, strided<[1], offset: ?>, #pto.address_space<vec>>
+    %read_zero = arith.constant 0 : index
+    %read_value = pto.load %v[%read_zero] : memref<64xi32, strided<[1], offset: ?>, #pto.address_space<vec>>, index -> i32
+    return %read_value : i32
+  }
+  func.func @loop_view_memory(%p: memref<8192xi32, #pto.address_space<vec>>, %n: index) -> i32 {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %a = memref.subview %p[3] [64] [1] : memref<8192xi32, #pto.address_space<vec>> to memref<64xi32, strided<[1], offset: 3>, #pto.address_space<vec>>
+    %b = scf.for %i = %zero to %n step %one iter_args(%v = %a) -> (memref<64xi32, strided<[1], offset: 3>, #pto.address_space<vec>>) {
+      %r = memref.reinterpret_cast %v to offset: [3], sizes: [64], strides: [1] : memref<64xi32, strided<[1], offset: 3>, #pto.address_space<vec>> to memref<64xi32, strided<[1], offset: 3>, #pto.address_space<vec>>
+      scf.yield %r : memref<64xi32, strided<[1], offset: 3>, #pto.address_space<vec>>
+    }
+    %read_zero = arith.constant 0 : index
+    %read_value = pto.load %b[%read_zero] : memref<64xi32, strided<[1], offset: 3>, #pto.address_space<vec>>, index -> i32
+    return %read_value : i32
+  }
+  func.func @boundary_reinterpret_memory(%p: memref<8192xi32, strided<[1], offset: 7>, #pto.address_space<vec>>) -> i32 {
+    %v = memref.reinterpret_cast %p to offset: [5], sizes: [64], strides: [1] : memref<8192xi32, strided<[1], offset: 7>, #pto.address_space<vec>> to memref<64xi32, strided<[1], offset: 5>, #pto.address_space<vec>>
+    %read_zero = arith.constant 0 : index
+    %read_value = pto.load %v[%read_zero] : memref<64xi32, strided<[1], offset: 5>, #pto.address_space<vec>>, index -> i32
+    return %read_value : i32
+  }
+}
+
+// CHECK-LABEL: func.func @nested_reinterpret(
+// CHECK-NOT: pto.addptr
+// CHECK: return %arg0
+
+// CHECK-LABEL: func.func @subview_then_reinterpret(
+// CHECK-NOT: pto.addptr
+// CHECK: return %arg0
+
+// CHECK-LABEL: func.func @reinterpret_then_subview(
+// CHECK-NOT: pto.addptr
+// CHECK: return %arg0
+
+// CHECK-LABEL: func.func @dynamic_reinterpret(
+// CHECK-NOT: pto.addptr
+// CHECK: return %arg0
+
+// CHECK-LABEL: func.func @loop_view(
+// CHECK: %[[NEG:.*]] = arith.constant -3 : index
+// CHECK: %[[RESULT:.*]] = scf.for
+// CHECK: %[[BASE:.*]] = pto.addptr %[[RESULT]], %[[NEG]]
+// CHECK: return %[[BASE]]
+
+// CHECK-LABEL: func.func @boundary_reinterpret(
+// CHECK-NOT: pto.addptr
+// CHECK: return %arg0
+
+// CHECK-LABEL: func.func @nested_reinterpret_memory
+// CHECK: %[[OFFSET:.*]] = arith.constant 5 : index
+// CHECK: %[[PTR:.*]] = pto.addptr %arg0, %[[OFFSET]]
+// CHECK: pto.load %[[PTR]]
+
+// CHECK-LABEL: func.func @subview_then_reinterpret_memory
+// CHECK: %[[OFFSET:.*]] = arith.constant 5 : index
+// CHECK: %[[PTR:.*]] = pto.addptr %arg0, %[[OFFSET]]
+// CHECK: pto.load %[[PTR]]
+
+// CHECK-LABEL: func.func @reinterpret_then_subview_memory
+// CHECK-DAG: %[[THREE:.*]] = arith.constant 3 : index
+// CHECK-DAG: %[[TEN:.*]] = arith.constant 10 : index
+// CHECK: %[[FIRST:.*]] = pto.addptr %arg0, %[[THREE]]
+// CHECK: %[[SECOND:.*]] = pto.addptr %[[FIRST]], %[[TEN]]
+// CHECK: pto.load %[[SECOND]]
+
+// CHECK-LABEL: func.func @dynamic_reinterpret_memory
+// CHECK: %[[PTR:.*]] = pto.addptr %arg0, %arg1
+// CHECK: pto.load %[[PTR]]
+
+// CHECK-LABEL: func.func @loop_view_memory
+// CHECK-DAG: %[[NEG:.*]] = arith.constant -3 : index
+// CHECK-DAG: %[[POS:.*]] = arith.constant 3 : index
+// CHECK: scf.for
+// CHECK: %[[BASE:.*]] = pto.addptr %{{.*}}, %[[NEG]]
+// CHECK: %[[VIEW:.*]] = pto.addptr %[[BASE]], %[[POS]]
+// CHECK: scf.yield %[[VIEW]]
+// CHECK: pto.load
+
+// CHECK-LABEL: func.func @boundary_reinterpret_memory
+// CHECK: %[[OFFSET:.*]] = arith.constant 5 : index
+// CHECK: %[[PTR:.*]] = pto.addptr %arg0, %[[OFFSET]]
+// CHECK: pto.load %[[PTR]]

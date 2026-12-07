@@ -1,0 +1,112 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Issue #1653: the signless normalizer rewrites the vmaxs/vmins vector and
+// result to uiN but must also rewrite the matching signless scalar.  Without
+// that scalar half VMIMaxSOp/VMIMinSOp fails its exact-type verifier.  This is
+// the full legal surface for the three supported integer widths and both
+// scalar max/min ops: normalizer, layout selection, and the emitted VPTO graph.
+
+// RUN: pto-test-opt %s -pto-vmi-normalize-signless-int-to-unsigned \
+// RUN:   -verify-each | FileCheck %s --check-prefix=NORM
+// RUN: pto-test-opt %s -pto-vmi-normalize-signless-int-to-unsigned \
+// RUN:   -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment \
+// RUN:   -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -pto-vmi-normalize-signless-int-to-unsigned \
+// RUN:   -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment \
+// RUN:   -vmi-layout-assignment -vmi-to-vpto -verify-each \
+// RUN:   | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi.
+
+module {
+  func.func @minmax_i8(
+      %src: !pto.vmi.vreg<256xi8, #pto.vmi.layout<contiguous>>,
+      %scalar: i8, %all_bits: i8,
+      %mask: !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<256xi8, #pto.vmi.layout<contiguous>> {
+    %max = pto.vmi.vmaxs %src, %scalar, %mask
+        : !pto.vmi.vreg<256xi8, #pto.vmi.layout<contiguous>>, i8,
+          !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<256xi8, #pto.vmi.layout<contiguous>>
+    %min = pto.vmi.vmins %max, %all_bits, %mask
+        : !pto.vmi.vreg<256xi8, #pto.vmi.layout<contiguous>>, i8,
+          !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<256xi8, #pto.vmi.layout<contiguous>>
+    return %min : !pto.vmi.vreg<256xi8, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @minmax_i16(
+      %src: !pto.vmi.vreg<128xi16, #pto.vmi.layout<contiguous>>,
+      %scalar: i16, %all_bits: i16,
+      %mask: !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<128xi16, #pto.vmi.layout<contiguous>> {
+    %max = pto.vmi.vmaxs %src, %scalar, %mask
+        : !pto.vmi.vreg<128xi16, #pto.vmi.layout<contiguous>>, i16,
+          !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<128xi16, #pto.vmi.layout<contiguous>>
+    %min = pto.vmi.vmins %max, %all_bits, %mask
+        : !pto.vmi.vreg<128xi16, #pto.vmi.layout<contiguous>>, i16,
+          !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<128xi16, #pto.vmi.layout<contiguous>>
+    return %min : !pto.vmi.vreg<128xi16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @minmax_i32(
+      %src: !pto.vmi.vreg<64xi32, #pto.vmi.layout<contiguous>>,
+      %scalar: i32, %all_bits: i32,
+      %mask: !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xi32, #pto.vmi.layout<contiguous>> {
+    %max = pto.vmi.vmaxs %src, %scalar, %mask
+        : !pto.vmi.vreg<64xi32, #pto.vmi.layout<contiguous>>, i32,
+          !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xi32, #pto.vmi.layout<contiguous>>
+    %min = pto.vmi.vmins %max, %all_bits, %mask
+        : !pto.vmi.vreg<64xi32, #pto.vmi.layout<contiguous>>, i32,
+          !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xi32, #pto.vmi.layout<contiguous>>
+    return %min : !pto.vmi.vreg<64xi32, #pto.vmi.layout<contiguous>>
+  }
+}
+
+// NORM-LABEL: func.func @minmax_i8(
+// NORM: builtin.unrealized_conversion_cast %{{.*}} : i8 to ui8
+// NORM: pto.vmi.vmaxs {{.*}} : !pto.vmi.vreg<256xui8{{.*}}, ui8,
+// NORM: pto.vmi.vmins {{.*}} : !pto.vmi.vreg<256xui8{{.*}}, ui8,
+// NORM-NOT: pto.vmi.vmaxs {{.*}}, i8,
+// NORM-NOT: pto.vmi.vmins {{.*}}, i8,
+// NORM-LABEL: func.func @minmax_i16(
+// NORM: builtin.unrealized_conversion_cast %{{.*}} : i16 to ui16
+// NORM: pto.vmi.vmaxs {{.*}} : !pto.vmi.vreg<128xui16{{.*}}, ui16,
+// NORM: pto.vmi.vmins {{.*}} : !pto.vmi.vreg<128xui16{{.*}}, ui16,
+// NORM-NOT: pto.vmi.vmaxs {{.*}}, i16,
+// NORM-NOT: pto.vmi.vmins {{.*}}, i16,
+// NORM-LABEL: func.func @minmax_i32(
+// NORM: builtin.unrealized_conversion_cast %{{.*}} : i32 to ui32
+// NORM: pto.vmi.vmaxs {{.*}} : !pto.vmi.vreg<64xui32{{.*}}, ui32,
+// NORM: pto.vmi.vmins {{.*}} : !pto.vmi.vreg<64xui32{{.*}}, ui32,
+// NORM-NOT: pto.vmi.vmaxs {{.*}}, i32,
+// NORM-NOT: pto.vmi.vmins {{.*}}, i32,
+
+// ASSIGN-LABEL: func.func @minmax_i8(
+// ASSIGN: pto.vmi.vmaxs {{.*}} : !pto.vmi.vreg<256xui8, {{.*}}, ui8,
+// ASSIGN: pto.vmi.vmins {{.*}} : !pto.vmi.vreg<256xui8, {{.*}}, ui8,
+// ASSIGN-LABEL: func.func @minmax_i16(
+// ASSIGN: pto.vmi.vmaxs {{.*}} : !pto.vmi.vreg<128xui16, {{.*}}, ui16,
+// ASSIGN: pto.vmi.vmins {{.*}} : !pto.vmi.vreg<128xui16, {{.*}}, ui16,
+// ASSIGN-LABEL: func.func @minmax_i32(
+// ASSIGN: pto.vmi.vmaxs {{.*}} : !pto.vmi.vreg<64xui32, {{.*}}, ui32,
+// ASSIGN: pto.vmi.vmins {{.*}} : !pto.vmi.vreg<64xui32, {{.*}}, ui32,
+
+// LOWER-LABEL: func.func @minmax_i8(
+// LOWER: pto.vmaxs {{.*}} : !pto.vreg<256xui8>, ui8, !pto.mask<b8>
+// LOWER: pto.vmins {{.*}} : !pto.vreg<256xui8>, ui8, !pto.mask<b8>
+// LOWER-LABEL: func.func @minmax_i16(
+// LOWER: pto.vmaxs {{.*}} : !pto.vreg<128xui16>, ui16, !pto.mask<b16>
+// LOWER: pto.vmins {{.*}} : !pto.vreg<128xui16>, ui16, !pto.mask<b16>
+// LOWER-LABEL: func.func @minmax_i32(
+// LOWER: pto.vmaxs {{.*}} : !pto.vreg<64xui32>, ui32, !pto.mask<b32>
+// LOWER: pto.vmins {{.*}} : !pto.vreg<64xui32>, ui32, !pto.mask<b32>

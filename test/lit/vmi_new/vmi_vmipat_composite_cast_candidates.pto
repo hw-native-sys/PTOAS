@@ -1,0 +1,129 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. See LICENSE in the root of the software repository.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// EITHER EXPRESS OR IMPLIED. See the License for the specific language governing permissions and
+// limitations under the License.
+
+// RUN: pto-test-opt %s -vmi-layout-assignment -verify-each | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-layout-assignment -pto-validate-vmi-layout-ir -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi.
+
+module {
+  func.func @roundtrip_f16_d4(%x: !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>)
+      -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>> {
+    %narrow = pto.vmi.truncf %x {saturate = "SAT"} : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>> -> !pto.vmi.vreg<256xf16>
+    %wide = pto.vmi.extf %narrow : !pto.vmi.vreg<256xf16> -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+    return %wide : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+  }
+  func.func @roundtrip_f8_d4(%x: !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>)
+      -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>> {
+    %narrow = pto.vmi.truncf %x {saturate = "SAT"} : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>> -> !pto.vmi.vreg<256xf8E4M3FN>
+    %wide = pto.vmi.extf %narrow : !pto.vmi.vreg<256xf8E4M3FN> -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+    return %wide : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+  }
+  func.func @roundtrip_f16_d2(%x: !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>)
+      -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>> {
+    %narrow = pto.vmi.truncf %x {saturate = "SAT"} : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<128xf16>
+    %wide = pto.vmi.extf %narrow : !pto.vmi.vreg<128xf16> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
+    return %wide : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
+  }
+  func.func @roundtrip_f8_d2(%x: !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>)
+      -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>> {
+    %narrow = pto.vmi.truncf %x {saturate = "SAT"} : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<128xf8E4M3FN>
+    %wide = pto.vmi.extf %narrow : !pto.vmi.vreg<128xf8E4M3FN> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
+    return %wide : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
+  }
+  func.func @roundtrip_bf16_d2(%x: !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>)
+      -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>> {
+    %narrow = pto.vmi.truncf %x {saturate = "SAT"} : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<128xbf16>
+    %wide = pto.vmi.extf %narrow : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
+    return %wide : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
+  }
+  func.func @roundtrip_f8e5m2_d4(%x: !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>)
+      -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>> {
+    %narrow = pto.vmi.truncf %x {saturate = "SAT"} : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>> -> !pto.vmi.vreg<256xf8E5M2>
+    %wide = pto.vmi.extf %narrow : !pto.vmi.vreg<256xf8E5M2> -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+    return %wide : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+  }
+  func.func @trunc_f16_d4(%x: !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>)
+      -> !pto.vmi.vreg<256xf16, #pto.vmi.layout<deinterleaved = 4, lane_stride = 2>> {
+    %y = pto.vmi.truncf %x {saturate = "SAT"} : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>> -> !pto.vmi.vreg<256xf16, #pto.vmi.layout<deinterleaved = 4, lane_stride = 2>>
+    return %y : !pto.vmi.vreg<256xf16, #pto.vmi.layout<deinterleaved = 4, lane_stride = 2>>
+  }
+  func.func @ext_f16_d4(%x: !pto.vmi.vreg<256xf16, #pto.vmi.layout<deinterleaved = 4, lane_stride = 2>>)
+      -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>> {
+    %y = pto.vmi.extf %x : !pto.vmi.vreg<256xf16, #pto.vmi.layout<deinterleaved = 4, lane_stride = 2>> -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+    return %y : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+  }
+  func.func @trunc_f8_d4(%x: !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>)
+      -> !pto.vmi.vreg<256xf8E4M3FN, #pto.vmi.layout<deinterleaved = 4, lane_stride = 4>> {
+    %y = pto.vmi.truncf %x {saturate = "SAT"} : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>> -> !pto.vmi.vreg<256xf8E4M3FN, #pto.vmi.layout<deinterleaved = 4, lane_stride = 4>>
+    return %y : !pto.vmi.vreg<256xf8E4M3FN, #pto.vmi.layout<deinterleaved = 4, lane_stride = 4>>
+  }
+  func.func @ext_f8_d4(%x: !pto.vmi.vreg<256xf8E4M3FN, #pto.vmi.layout<deinterleaved = 4, lane_stride = 4>>)
+      -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>> {
+    %y = pto.vmi.extf %x : !pto.vmi.vreg<256xf8E4M3FN, #pto.vmi.layout<deinterleaved = 4, lane_stride = 4>> -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+    return %y : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+  }
+}
+
+// ASSIGN-LABEL: func.func @roundtrip_f16_d4(
+// ASSIGN: pto.vmi.truncf
+// ASSIGN-SAME: -> !pto.vmi.vreg<256xf16, #pto.vmi.layout<deinterleaved = 4, lane_stride = 2>>
+// ASSIGN: pto.vmi.extf
+// ASSIGN-LABEL: func.func @roundtrip_f8_d4(
+// ASSIGN: pto.vmi.truncf
+// ASSIGN-SAME: -> !pto.vmi.vreg<256xf8E4M3FN, #pto.vmi.layout<deinterleaved = 4, lane_stride = 4>>
+// ASSIGN: pto.vmi.extf
+// ASSIGN-LABEL: func.func @roundtrip_f16_d2(
+// ASSIGN: pto.vmi.truncf
+// ASSIGN-SAME: -> !pto.vmi.vreg<128xf16, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>
+// ASSIGN: pto.vmi.extf
+// ASSIGN-LABEL: func.func @roundtrip_f8_d2(
+// ASSIGN: pto.vmi.truncf
+// ASSIGN-SAME: -> !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<deinterleaved = 2, lane_stride = 4>>
+// ASSIGN: pto.vmi.extf
+// ASSIGN-LABEL: func.func @roundtrip_bf16_d2(
+// ASSIGN: pto.vmi.truncf
+// ASSIGN-SAME: -> !pto.vmi.vreg<128xbf16, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>
+// ASSIGN: pto.vmi.extf
+// ASSIGN-LABEL: func.func @roundtrip_f8e5m2_d4(
+// ASSIGN: pto.vmi.truncf
+// ASSIGN-SAME: -> !pto.vmi.vreg<256xf8E5M2, #pto.vmi.layout<deinterleaved = 4, lane_stride = 4>>
+// ASSIGN: pto.vmi.extf
+// ASSIGN-LABEL: func.func @trunc_f16_d4(
+// ASSIGN: pto.vmi.truncf
+// ASSIGN-LABEL: func.func @ext_f16_d4(
+// ASSIGN: pto.vmi.extf
+// ASSIGN-LABEL: func.func @trunc_f8_d4(
+// ASSIGN: pto.vmi.truncf
+// ASSIGN-LABEL: func.func @ext_f8_d4(
+// ASSIGN: pto.vmi.extf
+
+// LOWER-LABEL: func.func @roundtrip_f16_d4(
+// LOWER: %[[F16_0:.*]] = pto.vcvt {{.*}} {part = "EVEN", rnd = "R", sat = "SAT"}
+// LOWER: pto.vcvt %[[F16_0]], {{.*}} {part = "EVEN"}
+// LOWER-LABEL: func.func @roundtrip_f8_d4(
+// LOWER: %[[F8_0:.*]] = pto.vcvt {{.*}} {part = "P0", rnd = "R", sat = "SAT"}
+// LOWER: pto.vcvt %[[F8_0]], {{.*}} {part = "P0"}
+// LOWER-LABEL: func.func @roundtrip_f16_d2(
+// LOWER: %[[F16_D2:.*]] = pto.vcvt {{.*}} {part = "EVEN", rnd = "R", sat = "SAT"}
+// LOWER: pto.vcvt %[[F16_D2]], {{.*}} {part = "EVEN"}
+// LOWER-LABEL: func.func @roundtrip_f8_d2(
+// LOWER: %[[F8_D2:.*]] = pto.vcvt {{.*}} {part = "P0", rnd = "R", sat = "SAT"}
+// LOWER: pto.vcvt %[[F8_D2]], {{.*}} {part = "P0"}
+// LOWER-LABEL: func.func @roundtrip_bf16_d2(
+// LOWER: %[[BF16_D2:.*]] = pto.vcvt {{.*}} {part = "EVEN", rnd = "R", sat = "SAT"}
+// LOWER: pto.vcvt %[[BF16_D2]], {{.*}} {part = "EVEN"}
+// LOWER-LABEL: func.func @roundtrip_f8e5m2_d4(
+// LOWER: %[[F8E5_D4:.*]] = pto.vcvt {{.*}} {part = "P0", rnd = "R", sat = "SAT"}
+// LOWER: pto.vcvt %[[F8E5_D4]], {{.*}} {part = "P0"}
+// LOWER-LABEL: func.func @trunc_f16_d4(
+// LOWER: pto.vcvt {{.*}} {part = "EVEN", rnd = "R", sat = "SAT"}
+// LOWER-LABEL: func.func @ext_f16_d4(
+// LOWER: pto.vcvt {{.*}} {part = "EVEN"}
+// LOWER-LABEL: func.func @trunc_f8_d4(
+// LOWER: pto.vcvt {{.*}} {part = "P0", rnd = "R", sat = "SAT"}
+// LOWER-LABEL: func.func @ext_f8_d4(
+// LOWER: pto.vcvt {{.*}} {part = "P0"}

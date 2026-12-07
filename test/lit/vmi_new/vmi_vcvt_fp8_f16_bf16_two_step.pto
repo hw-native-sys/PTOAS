@@ -1,0 +1,250 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// A5 has no single vcvt that widens a float8 to f16/bf16.  The documented
+// radix-2 pair is accepted by the unified vcvt, expanded before layout
+// assignment into float8 -> f32 followed by f32 -> f16/bf16, and then matched
+// by the existing ExtF/TruncF VMIPAT graphs.  The result layouts are left
+// unassigned so layout assignment selects the legal physical graph.
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -verify-each \
+// RUN:   | FileCheck %s --check-prefix=EXPAND
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy \
+// RUN:   -vmi-mask-granularity-assignment -vmi-layout-assignment \
+// RUN:   | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy \
+// RUN:   -vmi-mask-granularity-assignment -vmi-layout-assignment \
+// RUN:   -vmi-to-vpto -verify-each \
+// RUN:   | FileCheck %s --check-prefix=VPTO --implicit-check-not=pto.vmi.
+
+module {
+  func.func @f8e4m3_to_f16(
+      %src: !pto.vmi.vreg<64xf8E4M3, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xf16> {
+    %r = pto.vmi.vcvt %src
+        : !pto.vmi.vreg<64xf8E4M3, #pto.vmi.layout<contiguous>>
+       -> !pto.vmi.vreg<64xf16>
+    return %r : !pto.vmi.vreg<64xf16>
+  }
+
+  func.func @f8e4m3_to_bf16(
+      %src: !pto.vmi.vreg<64xf8E4M3, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xbf16> {
+    %r = pto.vmi.vcvt %src
+        : !pto.vmi.vreg<64xf8E4M3, #pto.vmi.layout<contiguous>>
+       -> !pto.vmi.vreg<64xbf16>
+    return %r : !pto.vmi.vreg<64xbf16>
+  }
+
+  func.func @f8e5m2_to_f16(
+      %src: !pto.vmi.vreg<64xf8E5M2, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xf16> {
+    %r = pto.vmi.vcvt %src
+        : !pto.vmi.vreg<64xf8E5M2, #pto.vmi.layout<contiguous>>
+       -> !pto.vmi.vreg<64xf16>
+    return %r : !pto.vmi.vreg<64xf16>
+  }
+
+  func.func @f8e5m2_to_bf16(
+      %src: !pto.vmi.vreg<64xf8E5M2, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xbf16> {
+    %r = pto.vmi.vcvt %src
+        : !pto.vmi.vreg<64xf8E5M2, #pto.vmi.layout<contiguous>>
+       -> !pto.vmi.vreg<64xbf16>
+    return %r : !pto.vmi.vreg<64xbf16>
+  }
+
+  func.func @hif8_to_f16(
+      %src: !pto.vmi.vreg<64x!pto.hif8, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xf16> {
+    %r = pto.vmi.vcvt %src
+        : !pto.vmi.vreg<64x!pto.hif8, #pto.vmi.layout<contiguous>>
+       -> !pto.vmi.vreg<64xf16>
+    return %r : !pto.vmi.vreg<64xf16>
+  }
+
+  func.func @hif8_to_bf16(
+      %src: !pto.vmi.vreg<64x!pto.hif8, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xbf16> {
+    %r = pto.vmi.vcvt %src
+        : !pto.vmi.vreg<64x!pto.hif8, #pto.vmi.layout<contiguous>>
+       -> !pto.vmi.vreg<64xbf16>
+    return %r : !pto.vmi.vreg<64xbf16>
+  }
+
+  func.func @f8e4m3_to_f32_stays_single(
+      %src: !pto.vmi.vreg<64xf8E4M3, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xf32> {
+    %r = pto.vmi.vcvt %src
+        : !pto.vmi.vreg<64xf8E4M3, #pto.vmi.layout<contiguous>>
+       -> !pto.vmi.vreg<64xf32>
+    return %r : !pto.vmi.vreg<64xf32>
+  }
+}
+
+// EXPAND-LABEL: func.func @f8e4m3_to_f16(
+// EXPAND: pto.vmi.extf {{.*}} -> !pto.vmi.vreg<64xf32>
+// EXPAND: pto.vmi.truncf {{.*}} -> !pto.vmi.vreg<64xf16>
+// EXPAND-NOT: pto.vmi.extf {{.*}} -> !pto.vmi.vreg<64xf16>
+// EXPAND-LABEL: func.func @f8e4m3_to_bf16(
+// EXPAND: pto.vmi.extf {{.*}} -> !pto.vmi.vreg<64xf32>
+// EXPAND: pto.vmi.truncf {{.*}} -> !pto.vmi.vreg<64xbf16>
+// EXPAND-NOT: pto.vmi.extf {{.*}} -> !pto.vmi.vreg<64xbf16>
+
+// EXPAND-LABEL: func.func @f8e5m2_to_f16(
+// EXPAND: pto.vmi.extf {{.*}} -> !pto.vmi.vreg<64xf32>
+// EXPAND: pto.vmi.truncf {{.*}} -> !pto.vmi.vreg<64xf16>
+// EXPAND-NOT: pto.vmi.extf {{.*}} -> !pto.vmi.vreg<64xf16>
+// EXPAND-LABEL: func.func @f8e5m2_to_bf16(
+// EXPAND: pto.vmi.extf {{.*}} -> !pto.vmi.vreg<64xf32>
+// EXPAND: pto.vmi.truncf {{.*}} -> !pto.vmi.vreg<64xbf16>
+// EXPAND-NOT: pto.vmi.extf {{.*}} -> !pto.vmi.vreg<64xbf16>
+
+// EXPAND-LABEL: func.func @hif8_to_f16(
+// EXPAND: pto.vmi.extf {{.*}} -> !pto.vmi.vreg<64xf32>
+// EXPAND: pto.vmi.truncf {{.*}} -> !pto.vmi.vreg<64xf16>
+// EXPAND-NOT: pto.vmi.extf {{.*}} -> !pto.vmi.vreg<64xf16>
+// EXPAND-LABEL: func.func @hif8_to_bf16(
+// EXPAND: pto.vmi.extf {{.*}} -> !pto.vmi.vreg<64xf32>
+// EXPAND: pto.vmi.truncf {{.*}} -> !pto.vmi.vreg<64xbf16>
+// EXPAND-NOT: pto.vmi.extf {{.*}} -> !pto.vmi.vreg<64xbf16>
+// EXPAND-LABEL: func.func @f8e4m3_to_f32_stays_single(
+// EXPAND: pto.vmi.extf {{.*}} -> !pto.vmi.vreg<64xf32>
+// EXPAND-NOT: pto.vmi.truncf
+
+// Both routes have mainline primary cost 3: C->LS2 (one unpack) then
+// two widening conversions, or C->LS4 (two unpacks) then one widening.
+// Check the staged SSA chain without requiring one equal-cost layout.
+// ASSIGN-LABEL: func.func @f8e4m3_to_f16(
+// ASSIGN: %[[S0:.*]] = pto.vmi.ensure_layout
+// ASSIGN-SAME: -> [[ST0:!pto.vmi.vreg<64xf8E4M3, #pto.vmi.layout<contiguous, lane_stride = [24]>>]]
+// ASSIGN: %[[W0:.*]] = pto.vmi.extf %[[S0]]
+// ASSIGN-SAME: : [[ST0]] -> [[WT0:!pto.vmi.vreg<64xf32, #pto.vmi.layout<(contiguous|deinterleaved = 2)>>]]
+// ASSIGN: %[[R0:.*]] = pto.vmi.truncf %[[W0]]
+// ASSIGN-SAME: : [[WT0]] -> [[RT0:!pto.vmi.vreg<64xf16, #pto.vmi.layout<(contiguous|deinterleaved = 2), lane_stride = 2>>]]
+// ASSIGN: return %[[R0]] : [[RT0]]
+
+// ASSIGN-LABEL: func.func @f8e4m3_to_bf16(
+// ASSIGN: %[[S1:.*]] = pto.vmi.ensure_layout
+// ASSIGN-SAME: -> [[ST1:!pto.vmi.vreg<64xf8E4M3, #pto.vmi.layout<contiguous, lane_stride = [24]>>]]
+// ASSIGN: %[[W1:.*]] = pto.vmi.extf %[[S1]]
+// ASSIGN-SAME: : [[ST1]] -> [[WT1:!pto.vmi.vreg<64xf32, #pto.vmi.layout<(contiguous|deinterleaved = 2)>>]]
+// ASSIGN: %[[R1:.*]] = pto.vmi.truncf %[[W1]]
+// ASSIGN-SAME: : [[WT1]] -> [[RT1:!pto.vmi.vreg<64xbf16, #pto.vmi.layout<(contiguous|deinterleaved = 2), lane_stride = 2>>]]
+// ASSIGN: return %[[R1]] : [[RT1]]
+
+// ASSIGN-LABEL: func.func @f8e5m2_to_f16(
+// ASSIGN: %[[S2:.*]] = pto.vmi.ensure_layout
+// ASSIGN-SAME: -> [[ST2:!pto.vmi.vreg<64xf8E5M2, #pto.vmi.layout<contiguous, lane_stride = [24]>>]]
+// ASSIGN: %[[W2:.*]] = pto.vmi.extf %[[S2]]
+// ASSIGN-SAME: : [[ST2]] -> [[WT2:!pto.vmi.vreg<64xf32, #pto.vmi.layout<(contiguous|deinterleaved = 2)>>]]
+// ASSIGN: %[[R2:.*]] = pto.vmi.truncf %[[W2]]
+// ASSIGN-SAME: : [[WT2]] -> [[RT2:!pto.vmi.vreg<64xf16, #pto.vmi.layout<(contiguous|deinterleaved = 2), lane_stride = 2>>]]
+// ASSIGN: return %[[R2]] : [[RT2]]
+
+// ASSIGN-LABEL: func.func @f8e5m2_to_bf16(
+// ASSIGN: %[[S3:.*]] = pto.vmi.ensure_layout
+// ASSIGN-SAME: -> [[ST3:!pto.vmi.vreg<64xf8E5M2, #pto.vmi.layout<contiguous, lane_stride = [24]>>]]
+// ASSIGN: %[[W3:.*]] = pto.vmi.extf %[[S3]]
+// ASSIGN-SAME: : [[ST3]] -> [[WT3:!pto.vmi.vreg<64xf32, #pto.vmi.layout<(contiguous|deinterleaved = 2)>>]]
+// ASSIGN: %[[R3:.*]] = pto.vmi.truncf %[[W3]]
+// ASSIGN-SAME: : [[WT3]] -> [[RT3:!pto.vmi.vreg<64xbf16, #pto.vmi.layout<(contiguous|deinterleaved = 2), lane_stride = 2>>]]
+// ASSIGN: return %[[R3]] : [[RT3]]
+
+// ASSIGN-LABEL: func.func @hif8_to_f16(
+// ASSIGN: %[[S4:.*]] = pto.vmi.ensure_layout
+// ASSIGN-SAME: -> [[ST4:!pto.vmi.vreg<64x!pto.hif8, #pto.vmi.layout<contiguous, lane_stride = [24]>>]]
+// ASSIGN: %[[W4:.*]] = pto.vmi.extf %[[S4]]
+// ASSIGN-SAME: : [[ST4]] -> [[WT4:!pto.vmi.vreg<64xf32, #pto.vmi.layout<(contiguous|deinterleaved = 2)>>]]
+// ASSIGN: %[[R4:.*]] = pto.vmi.truncf %[[W4]]
+// ASSIGN-SAME: : [[WT4]] -> [[RT4:!pto.vmi.vreg<64xf16, #pto.vmi.layout<(contiguous|deinterleaved = 2), lane_stride = 2>>]]
+// ASSIGN: return %[[R4]] : [[RT4]]
+
+// ASSIGN-LABEL: func.func @hif8_to_bf16(
+// ASSIGN: %[[S5:.*]] = pto.vmi.ensure_layout
+// ASSIGN-SAME: -> [[ST5:!pto.vmi.vreg<64x!pto.hif8, #pto.vmi.layout<contiguous, lane_stride = [24]>>]]
+// ASSIGN: %[[W5:.*]] = pto.vmi.extf %[[S5]]
+// ASSIGN-SAME: : [[ST5]] -> [[WT5:!pto.vmi.vreg<64xf32, #pto.vmi.layout<(contiguous|deinterleaved = 2)>>]]
+// ASSIGN: %[[R5:.*]] = pto.vmi.truncf %[[W5]]
+// ASSIGN-SAME: : [[WT5]] -> [[RT5:!pto.vmi.vreg<64xbf16, #pto.vmi.layout<(contiguous|deinterleaved = 2), lane_stride = 2>>]]
+// ASSIGN: return %[[R5]] : [[RT5]]
+
+// ASSIGN-LABEL: func.func @f8e4m3_to_f32_stays_single(
+// ASSIGN: pto.vmi.ensure_layout
+// ASSIGN-SAME: -> !pto.vmi.vreg<64xf8E4M3, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// ASSIGN: pto.vmi.extf
+// ASSIGN-SAME: -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>
+// ASSIGN-NOT: pto.vmi.truncf
+
+// VPTO-LABEL: func.func @f8e4m3_to_f16(
+// VPTO: pto.vzunpack
+// VPTO: %[[MASK8_0:.*]] = pto.pset_b8 "PAT_ALL"
+// VPTO: %[[WIDE_0:.*]] = pto.vcvt %{{.*}}, %[[MASK8_0]] {part = "P0"}
+// VPTO-SAME: : !pto.vreg<256xf8E4M3>, !pto.mask<b8> -> !pto.vreg<64xf32>
+// VPTO: %[[MASK32_0:.*]] = pto.pset_b32 "PAT_ALL"
+// VPTO: %[[NARROW_0:.*]] = pto.vcvt %[[WIDE_0]], %[[MASK32_0]] {part = "EVEN", rnd = "R", sat = "SAT"}
+// VPTO-SAME: : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<128xf16>
+// VPTO: return %[[NARROW_0]]
+
+// VPTO-LABEL: func.func @f8e4m3_to_bf16(
+// VPTO: pto.vzunpack
+// VPTO: %[[MASK8_1:.*]] = pto.pset_b8 "PAT_ALL"
+// VPTO: %[[WIDE_1:.*]] = pto.vcvt %{{.*}}, %[[MASK8_1]] {part = "P0"}
+// VPTO-SAME: : !pto.vreg<256xf8E4M3>, !pto.mask<b8> -> !pto.vreg<64xf32>
+// VPTO: %[[MASK32_1:.*]] = pto.pset_b32 "PAT_ALL"
+// VPTO: %[[NARROW_1:.*]] = pto.vcvt %[[WIDE_1]], %[[MASK32_1]] {part = "EVEN", rnd = "R", sat = "SAT"}
+// VPTO-SAME: : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<128xbf16>
+// VPTO: return %[[NARROW_1]]
+
+// VPTO-LABEL: func.func @f8e5m2_to_f16(
+// VPTO: pto.vzunpack
+// VPTO: %[[MASK8_2:.*]] = pto.pset_b8 "PAT_ALL"
+// VPTO: %[[WIDE_2:.*]] = pto.vcvt %{{.*}}, %[[MASK8_2]] {part = "P0"}
+// VPTO-SAME: : !pto.vreg<256xf8E5M2>, !pto.mask<b8> -> !pto.vreg<64xf32>
+// VPTO: %[[MASK32_2:.*]] = pto.pset_b32 "PAT_ALL"
+// VPTO: %[[NARROW_2:.*]] = pto.vcvt %[[WIDE_2]], %[[MASK32_2]] {part = "EVEN", rnd = "R", sat = "SAT"}
+// VPTO-SAME: : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<128xf16>
+// VPTO: return %[[NARROW_2]]
+
+// VPTO-LABEL: func.func @f8e5m2_to_bf16(
+// VPTO: pto.vzunpack
+// VPTO: %[[MASK8_3:.*]] = pto.pset_b8 "PAT_ALL"
+// VPTO: %[[WIDE_3:.*]] = pto.vcvt %{{.*}}, %[[MASK8_3]] {part = "P0"}
+// VPTO-SAME: : !pto.vreg<256xf8E5M2>, !pto.mask<b8> -> !pto.vreg<64xf32>
+// VPTO: %[[MASK32_3:.*]] = pto.pset_b32 "PAT_ALL"
+// VPTO: %[[NARROW_3:.*]] = pto.vcvt %[[WIDE_3]], %[[MASK32_3]] {part = "EVEN", rnd = "R", sat = "SAT"}
+// VPTO-SAME: : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<128xbf16>
+// VPTO: return %[[NARROW_3]]
+
+// VPTO-LABEL: func.func @hif8_to_f16(
+// VPTO: pto.vzunpack
+// VPTO: %[[MASK8_4:.*]] = pto.pset_b8 "PAT_ALL"
+// VPTO: %[[WIDE_4:.*]] = pto.vcvt %{{.*}}, %[[MASK8_4]] {part = "P0"}
+// VPTO-SAME: : !pto.vreg<256x!pto.hif8>, !pto.mask<b8> -> !pto.vreg<64xf32>
+// VPTO: %[[MASK32_4:.*]] = pto.pset_b32 "PAT_ALL"
+// VPTO: %[[NARROW_4:.*]] = pto.vcvt %[[WIDE_4]], %[[MASK32_4]] {part = "EVEN", rnd = "R", sat = "SAT"}
+// VPTO-SAME: : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<128xf16>
+// VPTO: return %[[NARROW_4]]
+
+// VPTO-LABEL: func.func @hif8_to_bf16(
+// VPTO: pto.vzunpack
+// VPTO: %[[MASK8_5:.*]] = pto.pset_b8 "PAT_ALL"
+// VPTO: %[[WIDE_5:.*]] = pto.vcvt %{{.*}}, %[[MASK8_5]] {part = "P0"}
+// VPTO-SAME: : !pto.vreg<256x!pto.hif8>, !pto.mask<b8> -> !pto.vreg<64xf32>
+// VPTO: %[[MASK32_5:.*]] = pto.pset_b32 "PAT_ALL"
+// VPTO: %[[NARROW_5:.*]] = pto.vcvt %[[WIDE_5]], %[[MASK32_5]] {part = "EVEN", rnd = "R", sat = "SAT"}
+// VPTO-SAME: : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<128xbf16>
+// VPTO: return %[[NARROW_5]]
+
+// VPTO-LABEL: func.func @f8e4m3_to_f32_stays_single(
+// VPTO: pto.pset_b8 "PAT_ALL"
+// VPTO: pto.vcvt {{.*}} {part = "P0"}
+// VPTO-SAME: : !pto.vreg<256xf8E4M3>, !pto.mask<b8> -> !pto.vreg<64xf32>
+// VPTO: pto.vcvt {{.*}} {part = "P2"}
+// VPTO-SAME: : !pto.vreg<256xf8E4M3>, !pto.mask<b8> -> !pto.vreg<64xf32>
+// VPTO-NOT: {part = "EVEN", rnd = "R", sat = "SAT"}

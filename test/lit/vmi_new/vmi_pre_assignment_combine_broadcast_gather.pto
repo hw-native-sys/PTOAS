@@ -183,7 +183,7 @@ module {
 }
 
 // CHECK-LABEL: func.func @strided_broadcast(
-// CHECK-NOT: pto.vmi.trunci
+// CHECK-NOT: pto.vmi.{{vcvt|trunci}}
 // CHECK: %[[BASE:.*]] = arith.shrsi {{.*}} : i32
 // CHECK: %[[ADD:.*]] = arith.addi {{.*}} : i32
 // CHECK: %[[PTR:.*]] = pto.addptr %arg0, %[[ADD]]
@@ -197,19 +197,19 @@ module {
 // LOWER: pto.vgather2 {{.*}} : !pto.ptr<ui16, ub>, !pto.vreg<128xui16>, !pto.mask<b16> -> !pto.vreg<128xui16>
 
 // CHECK-LABEL: func.func @contiguous_broadcast(
-// CHECK-NOT: pto.vmi.trunci
+// CHECK-NOT: pto.vmi.{{vcvt|trunci}}
 // CHECK: pto.addptr %arg0
 // CHECK: %[[GROUP:.*]] = pto.vmi.vshrs {{.*}} -> !pto.vmi.vreg<128xui16>
 // CHECK: pto.vmi.gather {{.*}}[%[[GROUP]]]
 
 // CHECK-LABEL: func.func @unaligned_ramp(
-// CHECK: %[[ORIG_IDX:.*]] = pto.vmi.trunci
+// CHECK: %[[ORIG_IDX:.*]] = pto.vmi.vcvt {{.*}} {saturate = "NOSAT"}
 // CHECK: pto.vmi.gather %arg0[%[[ORIG_IDX]]]
 
 // CHECK-LABEL: func.func @partial_mask(
-// CHECK: %[[ORIG_IDX:.*]] = pto.vmi.trunci
+// CHECK: %[[ORIG_IDX:.*]] = pto.vmi.vcvt {{.*}} {saturate = "NOSAT"}
 // CHECK: pto.vmi.gather %arg0[%[[ORIG_IDX]]]
 
 // CHECK-LABEL: func.func @potential_overflow(
-// CHECK: %[[ORIG_IDX:.*]] = pto.vmi.trunci
+// CHECK: %[[ORIG_IDX:.*]] = pto.vmi.vcvt {{.*}} {saturate = "NOSAT"}
 // CHECK: pto.vmi.gather %arg0[%[[ORIG_IDX]]]

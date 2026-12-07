@@ -1,0 +1,24 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: not pto-test-opt %s -vmi-layout-assignment 2>&1 | FileCheck %s --check-prefix=REJECT
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
+
+// REJECT: no generated layout relation for pto.vmi.vbrc
+// REJECT-SAME: -vmi-lower-unified-to-legacy
+// LOWER-LABEL: func.func @unified_vbrc(
+// LOWER: pto.vdup
+// LOWER: return
+
+// Standalone unified spelling that must be normalized before layout assignment.
+module {
+  func.func @unified_vbrc(%x: f32) -> !pto.vmi.vreg<64xf32> {
+    %0 = pto.vmi.vbrc %x : f32 -> !pto.vmi.vreg<64xf32>
+    return %0 : !pto.vmi.vreg<64xf32>
+  }
+}

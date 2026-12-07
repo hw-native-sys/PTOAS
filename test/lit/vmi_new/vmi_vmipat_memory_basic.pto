@@ -1,0 +1,241 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
+
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -pto-lower-generic-ops -canonicalize -cse -verify-each | FileCheck %s --check-prefix=STRIDE-SIGN
+
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -pto-lower-generic-ops -canonicalize -cse -verify-each | FileCheck %s --check-prefix=OFFSET-WIDTH
+
+module {
+  func.func @dense_and_masked(%mask: !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>) {
+    %address = arith.constant 102400 : i64
+    %src = pto.castptr %address : i64 -> !pto.ptr<f32, ub>
+    %dst = pto.castptr %address : i64 -> !pto.ptr<f32, ub>
+    %zero = arith.constant 0 : index
+    %value = pto.vmi.load %src[%zero] : !pto.ptr<f32, ub>, index
+      -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+    %selected = pto.vmi.masked_load %src[%zero], %mask, %value
+      : !pto.ptr<f32, ub>, index, !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>,
+        !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+      -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+    pto.vmi.store %selected, %dst[%zero]
+      : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    pto.vmi.masked_store %selected, %dst[%zero], %mask
+      : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index,
+        !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
+    return
+  }
+  func.func @stride_chain(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>,
+      %stride: i16) {
+    // Block-strided candidates require a proven aligned address and an
+    // all-active mask; this chain keeps both the fast load and the fast store.
+    %off = arith.constant 8 : index
+    %c128 = arith.constant 128 : index
+    %mask = pto.vmi.create_mask %c128 : index
+        -> !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
+    %value = pto.vmi.stride_load %src[%off], %stride, %mask
+      : !pto.ptr<f32, ub>, index, i16, !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
+      -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+    pto.vmi.stride_store %value, %dst[%off], %stride, %mask
+      : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index,
+        i16, !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
+    return
+  }
+  func.func @short_stream(%dst: !pto.ptr<f16, ub>,
+                          %off: index) {
+    %address = arith.constant 102400 : i64
+    %src = pto.castptr %address : i64 -> !pto.ptr<f16, ub>
+    %zero = arith.constant 0 : index
+    %value = pto.vmi.load %src[%zero] : !pto.ptr<f16, ub>, index
+      -> !pto.vmi.vreg<8xf16, #pto.vmi.layout<contiguous>>
+    pto.vmi.store %value, %dst[%off]
+      : !pto.vmi.vreg<8xf16, #pto.vmi.layout<contiguous>>, !pto.ptr<f16, ub>, index
+    return
+  }
+  func.func @paired_streams() {
+    %address = arith.constant 102400 : i64
+    %src = pto.castptr %address : i64 -> !pto.ptr<f32, ub>
+    %off = arith.constant 0 : index
+    %low, %high = pto.vmi.deinterleave_load %src[%off]
+      : !pto.ptr<f32, ub>, index
+      -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
+         !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+    pto.vmi.interleave_store %low, %high, %src[%off]
+      : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
+        !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    return
+  }
+  func.func @deinterleaved_memory() {
+    %address = arith.constant 102400 : i64
+    %src = pto.castptr %address : i64 -> !pto.ptr<f32, ub>
+    %off = arith.constant 0 : index
+    %value = pto.vmi.load %src[%off] : !pto.ptr<f32, ub>, index
+      -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>
+    pto.vmi.store %value, %src[%off]
+      : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f32, ub>, index
+    return
+  }
+  func.func @paired_unaligned(
+      %low: !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
+      %high: !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
+      %dst: !pto.ptr<f32, ub>, %off: index) {
+    pto.vmi.interleave_store %low, %high, %dst[%off]
+      : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
+        !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    return
+  }
+
+  func.func @stride_store_dynamic(
+      %value: !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
+      %dst: !pto.ptr<f32, ub>,
+      %mask: !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>, %stride: i16) {
+    %zero = arith.constant 0 : index
+    pto.vmi.stride_store %value, %dst[%zero], %stride, %mask
+      : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
+        !pto.ptr<f32, ub>, index, i16,
+        !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
+    return
+  }
+
+  func.func @stride_store_high_bit(
+      %value: !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
+      %dst: !pto.ptr<f32, ub>,
+      %mask: !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>) {
+    %zero = arith.constant 0 : index
+    %stride = arith.constant -32768 : i16
+    pto.vmi.stride_store %value, %dst[%zero], %stride, %mask
+      : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
+        !pto.ptr<f32, ub>, index, i16,
+        !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
+    return
+  }
+
+  func.func @stride_load_dynamic(%mask: !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>, %stride: i16) -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>> {
+    %address = arith.constant 102400 : i64
+    %src = pto.castptr %address : i64 -> !pto.ptr<f32, ub>
+    %zero = arith.constant 0 : index
+
+    %value = pto.vmi.stride_load %src[%zero], %stride, %mask
+      : !pto.ptr<f32, ub>, index, i16, !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+    return %value : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @stride_load_high_bit(%mask: !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>) -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>> {
+    %address = arith.constant 102400 : i64
+    %src = pto.castptr %address : i64 -> !pto.ptr<f32, ub>
+    %zero = arith.constant 0 : index
+    %stride = arith.constant -32768 : i16
+    %value = pto.vmi.stride_load %src[%zero], %stride, %mask
+      : !pto.ptr<f32, ub>, index, i16, !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+    return %value : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+  }
+
+  // The row stride is converted before offset arithmetic; offset stays i32.
+  func.func @group_offset_i32(
+      %value: !pto.vmi.vreg<2xf32, #pto.vmi.layout<num_groups = 2, slots = 1>>,
+      %dst: !pto.ptr<f32, ub>, %offset: i32, %stride: index) {
+    pto.vmi.group_store %value, %dst[%offset], %stride {num_groups = 2 : i64}
+      : !pto.vmi.vreg<2xf32, #pto.vmi.layout<num_groups = 2, slots = 1>>,
+        !pto.ptr<f32, ub>, i32
+    return
+  }
+
+  // The row stride is converted before offset arithmetic; offset stays i64.
+  func.func @group_offset_i64(
+      %value: !pto.vmi.vreg<2xf32, #pto.vmi.layout<num_groups = 2, slots = 1>>,
+      %dst: !pto.ptr<f32, ub>, %offset: i64, %stride: index) {
+    pto.vmi.group_store %value, %dst[%offset], %stride {num_groups = 2 : i64}
+      : !pto.vmi.vreg<2xf32, #pto.vmi.layout<num_groups = 2, slots = 1>>,
+        !pto.ptr<f32, ub>, i64
+    return
+  }
+}
+// CHECK-LABEL: func.func @dense_and_masked
+// CHECK: %[[SRC:.*]] = pto.castptr
+// CHECK: %[[DST:.*]] = pto.castptr
+// CHECK-COUNT-3: pto.vlds
+// CHECK: pto.vsel
+// CHECK: pto.vlds
+// CHECK: pto.vsel
+// CHECK: %[[ALL0:.*]] = pto.pset_b32 "PAT_ALL"
+// CHECK: pto.vsts %[[VAL0:.*]], %[[DST]][%{{.*}}], %[[ALL0]]
+// CHECK: %[[ALL1:.*]] = pto.pset_b32 "PAT_ALL"
+// CHECK: pto.vsts %[[VAL1:.*]], %[[DST]][%{{.*}}], %[[ALL1]]
+// CHECK: pto.vsts %[[VAL0]], %[[DST]][%{{.*}}], %arg0
+// CHECK: pto.vsts %[[VAL1]], %[[DST]][%{{.*}}], %arg1
+// CHECK-LABEL: func.func @stride_chain
+// CHECK-COUNT-2: pto.vsldb
+// CHECK-COUNT-2: pto.vsstb
+// CHECK-LABEL: func.func @short_stream
+// CHECK: pto.vsldb
+// CHECK: pto.init_align
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK-LABEL: func.func @paired_streams
+// CHECK-COUNT-2: pto.vldsx2
+// CHECK-COUNT-2: pto.vstsx2
+// CHECK-LABEL: func.func @deinterleaved_memory
+// CHECK-COUNT-2: pto.vldsx2
+// CHECK-COUNT-2: pto.vstsx2
+// CHECK-LABEL: func.func @paired_unaligned
+// CHECK: %[[LO0:.*]], %[[HI0:.*]] = pto.vintlv %arg0, %arg2
+// CHECK: %[[LO1:.*]], %[[HI1:.*]] = pto.vintlv %arg1, %arg3
+// CHECK: %[[ALIGN:.*]] = pto.init_align
+// CHECK: %[[A0:.*]], %[[B0:.*]] = pto.vstus %[[ALIGN]], %[[ADV:.*]], %[[LO0]], %{{.*}}
+// CHECK: %[[A1:.*]], %[[B1:.*]] = pto.vstus %[[A0]], %[[ADV]], %[[HI0]], %[[B0]]
+// CHECK: %[[A2:.*]], %[[B2:.*]] = pto.vstus %[[A1]], %[[ADV]], %[[LO1]], %[[B1]]
+// CHECK: %[[A3:.*]], %[[B3:.*]] = pto.vstus %[[A2]], %[[ADV]], %[[HI1]], %[[B2]]
+// CHECK: pto.vstas %[[A3]], %[[B3]]
+
+// Cross-carrier arithmetic follows the native signed i16 displacement.
+// STRIDE-SIGN-LABEL: func.func @stride_store_dynamic(
+// STRIDE-SIGN: %[[LANES:.*]] = arith.constant 64 : index
+// STRIDE-SIGN: pto.vsstb %arg0, {{.*}}, %arg5, {{.*}}, %arg3
+// STRIDE-SIGN: %[[STRIDE:.*]] = arith.index_cast %arg5 : i16 to index
+// STRIDE-SIGN: %[[ADVANCE:.*]] = arith.muli %[[STRIDE]], %[[LANES]] : index
+// STRIDE-SIGN: %[[NEXT:.*]] = pto.addptr %arg2, %[[ADVANCE]]
+// STRIDE-SIGN: pto.vsstb %arg1, %[[NEXT]], %arg5, {{.*}}, %arg4
+// STRIDE-SIGN-LABEL: func.func @stride_store_high_bit(
+// STRIDE-SIGN: %[[NEG:.*]] = arith.constant -2097152 : index
+// STRIDE-SIGN: pto.vsstb %arg0,
+// STRIDE-SIGN: %[[NEXT:.*]] = pto.addptr %arg2, %[[NEG]]
+// STRIDE-SIGN: pto.vsstb %arg1, %[[NEXT]],
+
+// STRIDE-SIGN-LABEL: func.func @stride_load_dynamic(
+// STRIDE-SIGN: %[[LEN:.*]] = arith.constant 64 : index
+// STRIDE-SIGN: %[[SRC:.*]] = pto.castptr
+// STRIDE-SIGN: %[[FIRST:.*]] = pto.vsldb {{.*}}, %arg2, {{.*}}, %arg0
+// STRIDE-SIGN: %[[STEP:.*]] = arith.index_cast %arg2 : i16 to index
+// STRIDE-SIGN: %[[ADV:.*]] = arith.muli %[[STEP]], %[[LEN]] : index
+// STRIDE-SIGN: %[[BASE:.*]] = pto.addptr %[[SRC]], %[[ADV]]
+// STRIDE-SIGN: %[[SECOND:.*]] = pto.vsldb %[[BASE]], %arg2, {{.*}}, %arg1
+// STRIDE-SIGN: return %[[FIRST]], %[[SECOND]]
+// STRIDE-SIGN-LABEL: func.func @stride_load_high_bit(
+// STRIDE-SIGN: %[[NEGATIVE:.*]] = arith.constant -2097152 : index
+// STRIDE-SIGN: %[[SRC:.*]] = pto.castptr
+// STRIDE-SIGN: %[[FIRST:.*]] = pto.vsldb {{.*}}, %arg0
+// STRIDE-SIGN: %[[BASE:.*]] = pto.addptr %[[SRC]], %[[NEGATIVE]]
+// STRIDE-SIGN: %[[SECOND:.*]] = pto.vsldb %[[BASE]], {{.*}}, %arg1
+// STRIDE-SIGN: return %[[FIRST]], %[[SECOND]]
+
+// OFFSET-WIDTH-LABEL: func.func @group_offset_i32(
+// OFFSET-WIDTH: %[[MASK:.*]] = pto.pset_b32 "PAT_VL1"
+// OFFSET-WIDTH: pto.vsts %arg0, %arg2[%arg3], %[[MASK]]
+// OFFSET-WIDTH: %[[STRIDE:.*]] = arith.index_cast %arg4 : index to i32
+// OFFSET-WIDTH: %[[NEXT:.*]] = arith.addi %arg3, %[[STRIDE]] : i32
+// OFFSET-WIDTH: pto.vsts %arg1, %arg2[%[[NEXT]]], %[[MASK]]
+// OFFSET-WIDTH: return
+
+// OFFSET-WIDTH-LABEL: func.func @group_offset_i64(
+// OFFSET-WIDTH: %[[MASK:.*]] = pto.pset_b32 "PAT_VL1"
+// OFFSET-WIDTH: pto.vsts %arg0, %arg2[%arg3], %[[MASK]]
+// OFFSET-WIDTH: %[[STRIDE:.*]] = arith.index_cast %arg4 : index to i64
+// OFFSET-WIDTH: %[[NEXT:.*]] = arith.addi %arg3, %[[STRIDE]] : i64
+// OFFSET-WIDTH: pto.vsts %arg1, %arg2[%[[NEXT]]], %[[MASK]]
+// OFFSET-WIDTH: return

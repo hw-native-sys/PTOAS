@@ -427,14 +427,30 @@ void VMIVRegType::print(AsmPrinter &odsPrinter) const {
   odsPrinter << ">";
 }
 
+bool mlir::pto::isLegalVMILogicalLaneCount(int64_t count)
+{
+    switch (count) {
+        case 1:
+        case 2:
+        case 4:
+        case 8:
+        case 64:
+        case 128:
+        case 256:
+            return true;
+        default:
+            return false;
+    }
+}
+
 LogicalResult VMIVRegType::verify(function_ref<InFlightDiagnostic()> emitError,
                                   int64_t elementCount, Type elementType,
                                   Attribute layout) {
-  if (elementCount <= 0) {
-    return emitError() << "'"
-                       << formatVMIVRegType(elementCount, elementType, layout)
-                       << "' expected a positive element count";
-}
+    if (!isLegalVMILogicalLaneCount(elementCount)) {
+        return emitError() << "'" << formatVMIVRegType(elementCount, elementType, layout)
+                           << "' expected element count to be one of "
+                              "1, 2, 4, 8, 64, 128, 256";
+    }
 
   if (!isSupportedVMIElementType(elementType)) {
     return emitError() << "'"
@@ -504,11 +520,11 @@ void VMIMaskType::print(AsmPrinter &odsPrinter) const {
 LogicalResult VMIMaskType::verify(function_ref<InFlightDiagnostic()> emitError,
                                   int64_t elementCount, StringRef granularity,
                                   Attribute layout) {
-  if (elementCount <= 0) {
-    return emitError() << "'"
-                       << formatVMIMaskType(elementCount, granularity, layout)
-                       << "' expected a positive element count";
-  }
+    if (!isLegalVMILogicalLaneCount(elementCount)) {
+        return emitError() << "'" << formatVMIMaskType(elementCount, granularity, layout)
+                           << "' expected element count to be one of "
+                              "1, 2, 4, 8, 64, 128, 256";
+    }
 
   if (!isSupportedGranularity(granularity)) {
     return emitError() << "'"
@@ -649,20 +665,11 @@ StringRef getMaskGranularityForBitWidth(int64_t bits) {
 }
 
 FailureOr<StringRef> getVMIMaskPhysicalGranularity(VMIMaskType type) {
-  int64_t bits = getMaskGranularityBitWidth(type.getGranularity());
-  if (bits == 0) {
-    return failure();
-  }
-
-  VMILayoutAttr layout = type.getLayoutAttr();
-  int64_t laneStride = layout && layout.hasLaneStride() ? layout.getLaneStride()
-                                                        : 1;
-  StringRef physicalGranularity =
-      getMaskGranularityForBitWidth(bits * laneStride);
-  if (physicalGranularity.empty()) {
-    return failure();
-  }
-  return physicalGranularity;
+    FailureOr<int64_t> bits = mlir::pto::getVMIMaskPhysicalBitWidth(type);
+    if (failed(bits)) {
+        return failure();
+    }
+    return getMaskGranularityForBitWidth(*bits);
 }
 
 FailureOr<int64_t> getPhysicalLanesPerPart(Type type) {
@@ -680,15 +687,16 @@ FailureOr<int64_t> getPhysicalLanesPerPart(Type type) {
   return failure();
 }
 
-FailureOr<int64_t> getDenseLaneStride(Type type) {
-  FailureOr<VMILayoutAttr> layout = getAssignedVMILayout(type);
-  if (failed(layout)) {
-    return failure();
-  }
-  if (isa<VMIMaskType>(type)) {
-    return 1;
-  }
-  return (*layout).isDense() ? (*layout).getLaneStride() : 1;
+FailureOr<int64_t> getDenseLaneStride(Type type)
+{
+    FailureOr<VMILayoutAttr> layout = getAssignedVMILayout(type);
+    if (failed(layout)) {
+        return failure();
+    }
+    if (auto mask = dyn_cast<VMIMaskType>(type)) {
+        return mlir::pto::getVMIMaskResidualLaneStride(mask);
+    }
+    return (*layout).isDense() ? (*layout).getLaneStride() : 1;
 }
 
 static LogicalResult

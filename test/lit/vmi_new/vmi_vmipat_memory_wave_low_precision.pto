@@ -1,0 +1,123 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Supported low-precision memory paths and rejected dynamic group strides.
+// RUN: split-file %s %t
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto %t/supported.pto -o - | FileCheck %s --check-prefix=VPTO --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto-llvm-ir %t/supported.pto -o - | FileCheck %s --check-prefix=LLVM
+// RUN: not ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto %t/group_tf32.pto -o - 2>&1 | FileCheck %s --check-prefix=REJECT
+// RUN: not ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto %t/group_f8.pto -o - 2>&1 | FileCheck %s --check-prefix=REJECT
+// REJECT: error:
+// REJECT-SAME: {{VMI-UNSUPPORTED|VMI-LAYOUT-CONTRACT}}
+
+// VPTO: func.func @load_store_tf32
+// VPTO: pto.vlds
+// VPTO: func.func @load_store_f8
+// VPTO: pto.vlds
+// VPTO: func.func @masked_tf32
+// VPTO: pto.vsel
+// VPTO: func.func @stride_f8
+// VPTO: pto.vsldb
+// VPTO: pto.vsstb
+// VPTO: func.func @x2_tf32
+// VPTO: pto.vldsx2
+// LLVM: define void @load_store_tf32_mix_aiv
+// LLVM: llvm.hivm.vldsx1.v64i32
+// LLVM: define void @load_store_f8_mix_aiv
+// LLVM: llvm.hivm.vldsx1.v256i8
+// LLVM: define void @stride_f8_mix_aiv
+// LLVM: llvm.hivm.vsldb
+// LLVM: define void @x2_tf32_mix_aiv
+// LLVM: llvm.hivm.vldsx2.v64i32
+// LLVM-NOT: !pto.
+
+//--- supported.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @load_store_tf32(%src: !pto.ptr<tf32, ub>,
+                            %dst: !pto.ptr<tf32, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %x = pto.vmi.load %src[%c0] : !pto.ptr<tf32, ub>, index -> !pto.vmi.vreg<64xtf32>
+    pto.vmi.store %x, %dst[%c0] : !pto.vmi.vreg<64xtf32>, !pto.ptr<tf32, ub>, index
+    return
+  }
+
+  func.func @load_store_f8(%src: !pto.ptr<!pto.f8E8M0, ub>,
+                           %dst: !pto.ptr<!pto.f8E8M0, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %x = pto.vmi.load %src[%c0]
+        : !pto.ptr<!pto.f8E8M0, ub>, index -> !pto.vmi.vreg<256x!pto.f8E8M0>
+    pto.vmi.store %x, %dst[%c0]
+        : !pto.vmi.vreg<256x!pto.f8E8M0>, !pto.ptr<!pto.f8E8M0, ub>, index
+    return
+  }
+
+  func.func @masked_tf32(%src: !pto.ptr<tf32, ub>,
+                         %dst: !pto.ptr<tf32, ub>,
+                         %active: index) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %mask = pto.vmi.create_mask %active : index -> !pto.vmi.mask<64xpred>
+    %p = pto.vmi.load %dst[%c0] : !pto.ptr<tf32, ub>, index -> !pto.vmi.vreg<64xtf32>
+    %x = pto.vmi.masked_load %src[%c0], %mask, %p
+        : !pto.ptr<tf32, ub>, index, !pto.vmi.mask<64xpred>,
+          !pto.vmi.vreg<64xtf32> -> !pto.vmi.vreg<64xtf32>
+    pto.vmi.masked_store %x, %dst[%c0], %mask
+        : !pto.vmi.vreg<64xtf32>, !pto.ptr<tf32, ub>, index, !pto.vmi.mask<64xpred>
+    return
+  }
+
+  func.func @stride_f8(%src: !pto.ptr<!pto.f8E8M0, ub>,
+                       %dst: !pto.ptr<!pto.f8E8M0, ub>,
+                       %active: index, %stride: i16) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %mask = pto.vmi.create_mask %active : index -> !pto.vmi.mask<256xpred>
+    %x = pto.vmi.stride_load %src[%c0], %stride, %mask
+        : !pto.ptr<!pto.f8E8M0, ub>, index, i16, !pto.vmi.mask<256xpred>
+          -> !pto.vmi.vreg<256x!pto.f8E8M0>
+    pto.vmi.stride_store %x, %dst[%c0], %stride, %mask
+        : !pto.vmi.vreg<256x!pto.f8E8M0>, !pto.ptr<!pto.f8E8M0, ub>, index, i16,
+          !pto.vmi.mask<256xpred>
+    return
+  }
+
+  func.func @x2_tf32(%src: !pto.ptr<tf32, ub>,
+                     %dst: !pto.ptr<tf32, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %lo, %hi = pto.vmi.deinterleave_load %src[%c0]
+        : !pto.ptr<tf32, ub>, index -> !pto.vmi.vreg<64xtf32>, !pto.vmi.vreg<64xtf32>
+    pto.vmi.interleave_store %lo, %hi, %dst[%c0]
+        : !pto.vmi.vreg<64xtf32>, !pto.vmi.vreg<64xtf32>, !pto.ptr<tf32, ub>, index
+    return
+  }
+}
+
+//--- group_tf32.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @group_tf32(%src: !pto.ptr<tf32, ub>,
+                        %dst: !pto.ptr<tf32, ub>,
+                        %rs: index) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %x = pto.vmi.group_load %src[%c0], %rs {num_groups = 8 : i64}
+        : !pto.ptr<tf32, ub>, index -> !pto.vmi.vreg<256xtf32>
+    pto.vmi.store %x, %dst[%c0] : !pto.vmi.vreg<256xtf32>, !pto.ptr<tf32, ub>, index
+    return
+  }
+}
+
+//--- group_f8.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @group_f8(%src: !pto.ptr<!pto.f8E8M0, ub>,
+                      %dst: !pto.ptr<!pto.f8E8M0, ub>,
+                      %rs: index) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %x = pto.vmi.group_load %src[%c0], %rs {num_groups = 8 : i64}
+        : !pto.ptr<!pto.f8E8M0, ub>, index -> !pto.vmi.vreg<256x!pto.f8E8M0>
+    pto.vmi.store %x, %dst[%c0]
+        : !pto.vmi.vreg<256x!pto.f8E8M0>, !pto.ptr<!pto.f8E8M0, ub>, index
+    return
+  }
+}

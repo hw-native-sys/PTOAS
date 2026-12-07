@@ -11,8 +11,8 @@
 module {
   func.func @vmi_layout_gate_group_slot_load_support_invalid(
       %src: !pto.ptr<f32, ub>, %off: index, %stride: index) {
-    // CHECK: VMI-LAYOUT-CONTRACT: pto.vmi.group_slot_load has no registered layout support
-    // CHECK-SAME: result layout does not match a supported group_slot_load table row
+    // CHECK: VMI-LAYOUT-CONTRACT: VMIPAT-only root has no generated layout support
+    // CHECK-SAME: no graph matches the assigned operand/result types and attributes
     // CHECK: note: see current operation: %{{.*}} = "pto.vmi.group_slot_load"
     %out = pto.vmi.group_slot_load %src[%off], %stride
         {num_groups = 8}

@@ -19,38 +19,107 @@ import numpy as np
 from common import auto_main
 from ptodsl import pto
 
-KERNEL_SOURCE = (
-    '// Copyright (c) 2026 Huawei Technologies Co., Ltd.\n// This program is free software, you can redistribute '
-    'it and/or modify it under the terms and conditions of\n// CANN Open Software License Agreement Version 2.0 ('
-    'the "License").\n// Please refer to the License for details. You may not use this file except in compliance '
-    'with the License.\n// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER '
-    'EXPRESS OR IMPLIED,\n// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PAR'
-    'TICULAR PURPOSE.\n// See LICENSE in the root of the software repository for the full text of the License.\n'
-    '\n// Regression for #1411 – float lane-strided iota lowering path.\n//\n// VL=32 f32: vload seeds lane_strid'
-    'e=2 because laneStrideSeedAllowed=true for 32-bit\n// (bitwidth != 8) and VL=32 < lanesPerPart=64 (2048/32).'
-    '\n// There is no preferred store pattern for 32-bit ls=2, so the vload is required.\n//\n// Lowering path ex'
-    'ercised (createIotaLaneStrideFloatRamp):\n//   vlds(UNPK_B32) → zeros (lane_stride=2 layout seeded)\n//   vc'
-    'i(0.0, ls=2) → physical [0.0..63.0] as f32\n//   vmuls(×0.5) → physical [0.0..31.5], even lanes = logical [0'
-    '.0..31.0]\n//   vadd(zeros, iota×0.5) → [0.0..31.0]\n//   vsts(PK_B64) selects even physical lanes → 32 f32 '
-    'values [0.0..31.0].\n//\n// Expected output: 32 f32 elements [0.0..31.0].\n\nmodule attributes {pto.target_a'
-    'rch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {\n  func.func @vmi_lane_stride_iota_f32_ls2_kernel('
-    '\n      %src_gm: !pto.ptr<f32, gm>,\n      %dst_gm: !pto.ptr<f32, gm>) attributes {pto.kernel} {\n    %c0   '
-    '    = arith.constant 0              : index\n    %c0_f32   = arith.constant 0.000000e+00   : f32\n    %c0_i6'
-    '4   = arith.constant 0              : i64\n    %c1_i64   = arith.constant 1              : i64\n    %c128_i6'
-    '4 = arith.constant 128            : i64\n\n    %ub_src = pto.castptr %c0_i64   : i64 -> !pto.ptr<f32, ub>\n '
-    '   %ub_dst = pto.castptr %c128_i64 : i64 -> !pto.ptr<f32, ub>\n\n    pto.mte_gm_ub %src_gm, %ub_src, %c0_i64'
-    ', %c128_i64\n      nburst(%c1_i64, %c128_i64, %c128_i64)\n      : !pto.ptr<f32, gm>, !pto.ptr<f32, ub>, i64,'
-    ' i64, i64, i64, i64\n    pto.set_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]\n    pto.wait_flag["PIPE_MTE2", "P'
-    'IPE_V", "EVENT_ID0"]\n\n    pto.vecscope {\n      // VL=32 f32: vload seeds lane_stride=2; layout propagates'
-    ' through vadd to vci.\n      %zeros = pto.vmi.vload %ub_src[%c0]\n          : !pto.ptr<f32, ub>, index -> !pto.vmi'
-    '.vreg<32xf32>\n      %iota  = pto.vmi.vci %c0_f32\n          : f32 -> !pto.vmi.vreg<32xf32>\n      %result = '
-    'pto.vmi.vadd %zeros, %iota\n          : !pto.vmi.vreg<32xf32>, !pto.vmi.vreg<32xf32>\n          -> !pto.vmi.'
-    'vreg<32xf32>\n      pto.vmi.vstore %result, %ub_dst[%c0]\n          : !pto.vmi.vreg<32xf32>, !pto.ptr<f32, u'
-    'b>, index\n    }\n\n    pto.set_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]\n    pto.wait_flag["PIPE_V", "PIPE_MTE3",'
-    ' "EVENT_ID0"]\n    pto.mte_ub_gm %ub_dst, %dst_gm, %c128_i64\n      nburst(%c1_i64, %c128_i64, %c128_i64)\n  '
-    '    : !pto.ptr<f32, ub>, !pto.ptr<f32, gm>, i64, i64, i64, i64\n    pto.barrier #pto.pipe<PIPE_ALL>\n    ret'
-    'urn\n  }\n}\n'
-)
+KERNEL_SOURCE = """// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Regression for #1411 – float lane-strided iota lowering path.
+//
+// VL=32 f32: vload seeds lane_stride=2 because laneStrideSeedAllowed=true for 32-bit
+// (bitwidth != 8) and VL=32 < lanesPerPart=64 (2048/32).
+// There is no preferred store pattern for 32-bit ls=2, so the vload is required.
+//
+// Lowering path exercised (createIotaLaneStrideFloatRamp):
+//   vlds(UNPK_B32) → zeros (lane_stride=2 layout seeded)
+//   vci(0.0, ls=2) → physical [0.0..63.0] as f32
+//   vmuls(×0.5) → physical [0.0..31.5], even lanes = logical [0.0..31.0]
+//   vadd(zeros, iota×0.5) → [0.0..31.0]
+//   vsts(PK_B64) selects even physical lanes → 32 f32 values [0.0..31.0].
+//
+// Expected output: 32 f32 elements [0.0..31.0].
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @vmi_lane_stride_iota_f32_ls2_kernel(
+      %src_gm: !pto.ptr<f32, gm>,
+      %dst_gm: !pto.ptr<f32, gm>) attributes {pto.kernel} {
+    %c0       = arith.constant 0              : index
+    %c0_f32   = arith.constant 0.000000e+00   : f32
+    %c0_i64   = arith.constant 0              : i64
+    %c1_i64   = arith.constant 1              : i64
+    %c128_i64 = arith.constant 128            : i64
+
+    %ub_src = pto.castptr %c0_i64   : i64 -> !pto.ptr<f32, ub>
+    %ub_dst = pto.castptr %c128_i64 : i64 -> !pto.ptr<f32, ub>
+
+    pto.mte_gm_ub %src_gm, %ub_src, %c0_i64, %c128_i64
+      nburst(%c1_i64, %c128_i64, %c128_i64)
+      : !pto.ptr<f32, gm>, !pto.ptr<f32, ub>, i64, i64, i64, i64, i64
+    pto.set_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]
+    pto.wait_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]
+
+    pto.vecscope {
+      %c32 = arith.constant 32 : index
+      %c8 = arith.constant 8 : index
+      %offset_0 = arith.constant 0 : index
+      %base_0 = arith.constant 0.0 : f32
+      %zeros_0 = pto.vmi.vload %ub_src[%offset_0]
+          : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<8xf32>
+      %iota_0  = pto.vmi.vci %base_0
+          : f32 -> !pto.vmi.vreg<8xf32>
+      %result_0 = pto.vmi.vadd %zeros_0, %iota_0
+          : !pto.vmi.vreg<8xf32>, !pto.vmi.vreg<8xf32>
+          -> !pto.vmi.vreg<8xf32>
+      pto.vmi.vstore %result_0, %ub_dst[%offset_0]
+          : !pto.vmi.vreg<8xf32>, !pto.ptr<f32, ub>, index
+      %offset_8 = arith.constant 8 : index
+      %base_8 = arith.constant 8.0 : f32
+      %zeros_8 = pto.vmi.vload %ub_src[%offset_8]
+          : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<8xf32>
+      %iota_8  = pto.vmi.vci %base_8
+          : f32 -> !pto.vmi.vreg<8xf32>
+      %result_8 = pto.vmi.vadd %zeros_8, %iota_8
+          : !pto.vmi.vreg<8xf32>, !pto.vmi.vreg<8xf32>
+          -> !pto.vmi.vreg<8xf32>
+      pto.vmi.vstore %result_8, %ub_dst[%offset_8]
+          : !pto.vmi.vreg<8xf32>, !pto.ptr<f32, ub>, index
+      %offset_16 = arith.constant 16 : index
+      %base_16 = arith.constant 16.0 : f32
+      %zeros_16 = pto.vmi.vload %ub_src[%offset_16]
+          : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<8xf32>
+      %iota_16  = pto.vmi.vci %base_16
+          : f32 -> !pto.vmi.vreg<8xf32>
+      %result_16 = pto.vmi.vadd %zeros_16, %iota_16
+          : !pto.vmi.vreg<8xf32>, !pto.vmi.vreg<8xf32>
+          -> !pto.vmi.vreg<8xf32>
+      pto.vmi.vstore %result_16, %ub_dst[%offset_16]
+          : !pto.vmi.vreg<8xf32>, !pto.ptr<f32, ub>, index
+      %offset_24 = arith.constant 24 : index
+      %base_24 = arith.constant 24.0 : f32
+      %zeros_24 = pto.vmi.vload %ub_src[%offset_24]
+          : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<8xf32>
+      %iota_24  = pto.vmi.vci %base_24
+          : f32 -> !pto.vmi.vreg<8xf32>
+      %result_24 = pto.vmi.vadd %zeros_24, %iota_24
+          : !pto.vmi.vreg<8xf32>, !pto.vmi.vreg<8xf32>
+          -> !pto.vmi.vreg<8xf32>
+      pto.vmi.vstore %result_24, %ub_dst[%offset_24]
+          : !pto.vmi.vreg<8xf32>, !pto.ptr<f32, ub>, index
+    }
+
+    pto.set_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]
+    pto.wait_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]
+    pto.mte_ub_gm %ub_dst, %dst_gm, %c128_i64
+      nburst(%c1_i64, %c128_i64, %c128_i64)
+      : !pto.ptr<f32, ub>, !pto.ptr<f32, gm>, i64, i64, i64, i64
+    pto.barrier #pto.pipe<PIPE_ALL>
+    return
+  }
+}
+"""
 
 def _golden_scope():
     _files = {}

@@ -9,8 +9,8 @@
 
 """PTODSL source-backed cases for the 512-lane vgather VMI kernels.
 
-The MLIR is embedded inline so these cases are self-contained and do not depend
-on the old board-test directories.
+Each 512-element workload uses two legal 256-lane VMI chunks. Gather indices
+remain relative to the original source, including reads across chunk boundaries.
 """
 
 import numpy as np
@@ -32,6 +32,7 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
                                                %dst_gm: !pto.ptr<bf16, gm>) attributes {pto.kernel} {
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
+    %c256 = arith.constant 256 : index
     %c512 = arith.constant 512 : index
     %c0_i64 = arith.constant 0 : i64
     %c1_i64 = arith.constant 1 : i64
@@ -55,14 +56,16 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
     pto.wait_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]
 
     pto.vecscope {
-      %idx = pto.vmi.vload %ub_idx[%c0]
-          : !pto.ptr<ui16, ub>, index -> !pto.vmi.vreg<512xui16>
-      %mask = pto.vmi.create_mask %c512 : index -> !pto.vmi.mask<512xpred>
-      %out = pto.vmi.vgather %ub_src, %idx, %mask
-          : !pto.ptr<bf16, ub>, !pto.vmi.vreg<512xui16>,
-            !pto.vmi.mask<512xpred> -> !pto.vmi.vreg<512xbf16>
-      pto.vmi.vstore %out, %ub_dst[%c0]
-          : !pto.vmi.vreg<512xbf16>, !pto.ptr<bf16, ub>, index
+      scf.for %chunk = %c0 to %c512 step %c256 {
+        %idx = pto.vmi.vload %ub_idx[%chunk]
+            : !pto.ptr<ui16, ub>, index -> !pto.vmi.vreg<256xui16>
+        %mask = pto.vmi.create_mask %c256 : index -> !pto.vmi.mask<256xpred>
+        %out = pto.vmi.vgather %ub_src, %idx, %mask
+            : !pto.ptr<bf16, ub>, !pto.vmi.vreg<256xui16>,
+              !pto.vmi.mask<256xpred> -> !pto.vmi.vreg<256xbf16>
+        pto.vmi.vstore %out, %ub_dst[%chunk]
+            : !pto.vmi.vreg<256xbf16>, !pto.ptr<bf16, ub>, index
+      }
     }
 
     pto.set_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]
@@ -89,6 +92,7 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
                                                %dst_gm: !pto.ptr<f16, gm>) attributes {pto.kernel} {
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
+    %c256 = arith.constant 256 : index
     %c512 = arith.constant 512 : index
     %c0_i64 = arith.constant 0 : i64
     %c1_i64 = arith.constant 1 : i64
@@ -112,14 +116,16 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
     pto.wait_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]
 
     pto.vecscope {
-      %idx = pto.vmi.vload %ub_idx[%c0]
-          : !pto.ptr<ui16, ub>, index -> !pto.vmi.vreg<512xui16>
-      %mask = pto.vmi.create_mask %c512 : index -> !pto.vmi.mask<512xpred>
-      %out = pto.vmi.vgather %ub_src, %idx, %mask
-          : !pto.ptr<f16, ub>, !pto.vmi.vreg<512xui16>,
-            !pto.vmi.mask<512xpred> -> !pto.vmi.vreg<512xf16>
-      pto.vmi.vstore %out, %ub_dst[%c0]
-          : !pto.vmi.vreg<512xf16>, !pto.ptr<f16, ub>, index
+      scf.for %chunk = %c0 to %c512 step %c256 {
+        %idx = pto.vmi.vload %ub_idx[%chunk]
+            : !pto.ptr<ui16, ub>, index -> !pto.vmi.vreg<256xui16>
+        %mask = pto.vmi.create_mask %c256 : index -> !pto.vmi.mask<256xpred>
+        %out = pto.vmi.vgather %ub_src, %idx, %mask
+            : !pto.ptr<f16, ub>, !pto.vmi.vreg<256xui16>,
+              !pto.vmi.mask<256xpred> -> !pto.vmi.vreg<256xf16>
+        pto.vmi.vstore %out, %ub_dst[%chunk]
+            : !pto.vmi.vreg<256xf16>, !pto.ptr<f16, ub>, index
+      }
     }
 
     pto.set_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]
@@ -146,6 +152,7 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
                                                %dst_gm: !pto.ptr<i16, gm>) attributes {pto.kernel} {
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
+    %c256 = arith.constant 256 : index
     %c512 = arith.constant 512 : index
     %c0_i64 = arith.constant 0 : i64
     %c1_i64 = arith.constant 1 : i64
@@ -169,14 +176,16 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
     pto.wait_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]
 
     pto.vecscope {
-      %idx = pto.vmi.vload %ub_idx[%c0]
-          : !pto.ptr<ui16, ub>, index -> !pto.vmi.vreg<512xui16>
-      %mask = pto.vmi.create_mask %c512 : index -> !pto.vmi.mask<512xpred>
-      %out = pto.vmi.vgather %ub_src, %idx, %mask
-          : !pto.ptr<i8, ub>, !pto.vmi.vreg<512xui16>,
-            !pto.vmi.mask<512xpred> -> !pto.vmi.vreg<512xi16>
-      pto.vmi.vstore %out, %ub_dst[%c0]
-          : !pto.vmi.vreg<512xi16>, !pto.ptr<i16, ub>, index
+      scf.for %chunk = %c0 to %c512 step %c256 {
+        %idx = pto.vmi.vload %ub_idx[%chunk]
+            : !pto.ptr<ui16, ub>, index -> !pto.vmi.vreg<256xui16>
+        %mask = pto.vmi.create_mask %c256 : index -> !pto.vmi.mask<256xpred>
+        %out = pto.vmi.vgather %ub_src, %idx, %mask
+            : !pto.ptr<i8, ub>, !pto.vmi.vreg<256xui16>,
+              !pto.vmi.mask<256xpred> -> !pto.vmi.vreg<256xi16>
+        pto.vmi.vstore %out, %ub_dst[%chunk]
+            : !pto.vmi.vreg<256xi16>, !pto.ptr<i16, ub>, index
+      }
     }
 
     pto.set_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]
@@ -203,6 +212,7 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
                                                %dst_gm: !pto.ptr<ui16, gm>) attributes {pto.kernel} {
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
+    %c256 = arith.constant 256 : index
     %c512 = arith.constant 512 : index
     %c0_i64 = arith.constant 0 : i64
     %c1_i64 = arith.constant 1 : i64
@@ -226,14 +236,16 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
     pto.wait_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]
 
     pto.vecscope {
-      %idx = pto.vmi.vload %ub_idx[%c0]
-          : !pto.ptr<ui16, ub>, index -> !pto.vmi.vreg<512xui16>
-      %mask = pto.vmi.create_mask %c512 : index -> !pto.vmi.mask<512xpred>
-      %out = pto.vmi.vgather %ub_src, %idx, %mask
-          : !pto.ptr<ui8, ub>, !pto.vmi.vreg<512xui16>,
-            !pto.vmi.mask<512xpred> -> !pto.vmi.vreg<512xui16>
-      pto.vmi.vstore %out, %ub_dst[%c0]
-          : !pto.vmi.vreg<512xui16>, !pto.ptr<ui16, ub>, index
+      scf.for %chunk = %c0 to %c512 step %c256 {
+        %idx = pto.vmi.vload %ub_idx[%chunk]
+            : !pto.ptr<ui16, ub>, index -> !pto.vmi.vreg<256xui16>
+        %mask = pto.vmi.create_mask %c256 : index -> !pto.vmi.mask<256xpred>
+        %out = pto.vmi.vgather %ub_src, %idx, %mask
+            : !pto.ptr<ui8, ub>, !pto.vmi.vreg<256xui16>,
+              !pto.vmi.mask<256xpred> -> !pto.vmi.vreg<256xui16>
+        pto.vmi.vstore %out, %ub_dst[%chunk]
+            : !pto.vmi.vreg<256xui16>, !pto.ptr<ui16, ub>, index
+      }
     }
 
     pto.set_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]
@@ -260,6 +272,7 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
                                                %dst_gm: !pto.ptr<ui16, gm>) attributes {pto.kernel} {
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
+    %c256 = arith.constant 256 : index
     %c512 = arith.constant 512 : index
     %c0_i64 = arith.constant 0 : i64
     %c1_i64 = arith.constant 1 : i64
@@ -283,14 +296,16 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
     pto.wait_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]
 
     pto.vecscope {
-      %idx = pto.vmi.vload %ub_idx[%c0]
-          : !pto.ptr<ui16, ub>, index -> !pto.vmi.vreg<512xui16>
-      %mask = pto.vmi.create_mask %c512 : index -> !pto.vmi.mask<512xpred>
-      %out = pto.vmi.vgather %ub_src, %idx, %mask
-          : !pto.ptr<ui16, ub>, !pto.vmi.vreg<512xui16>,
-            !pto.vmi.mask<512xpred> -> !pto.vmi.vreg<512xui16>
-      pto.vmi.vstore %out, %ub_dst[%c0]
-          : !pto.vmi.vreg<512xui16>, !pto.ptr<ui16, ub>, index
+      scf.for %chunk = %c0 to %c512 step %c256 {
+        %idx = pto.vmi.vload %ub_idx[%chunk]
+            : !pto.ptr<ui16, ub>, index -> !pto.vmi.vreg<256xui16>
+        %mask = pto.vmi.create_mask %c256 : index -> !pto.vmi.mask<256xpred>
+        %out = pto.vmi.vgather %ub_src, %idx, %mask
+            : !pto.ptr<ui16, ub>, !pto.vmi.vreg<256xui16>,
+              !pto.vmi.mask<256xpred> -> !pto.vmi.vreg<256xui16>
+        pto.vmi.vstore %out, %ub_dst[%chunk]
+            : !pto.vmi.vreg<256xui16>, !pto.ptr<ui16, ub>, index
+      }
     }
 
     pto.set_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]

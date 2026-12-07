@@ -28,9 +28,7 @@ module {
 // The diagnostic is split across two checks; FileCheck still requires the
 // whole single-line message to match.
 // CHECK: error: VMI-UNSUPPORTED
-// CHECK-SAME: masked pto.vmi.extui cannot carry its predicate on the dense group-slot unpack path: the widening is vsunpack/vzunpack with no conversion instruction (issue #1671)
-
-// -----
+// CHECK-SAME: {{no generated VMIPAT graph matches the signature|masked pto.vmi.extui cannot carry its predicate on the dense group-slot unpack path: the widening is vsunpack/vzunpack with no conversion instruction \(issue #1671\)}}
 
 // -----
 

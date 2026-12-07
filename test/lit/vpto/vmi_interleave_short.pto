@@ -28,6 +28,8 @@ module {
     return %lo, %hi : !pto.vmi.vreg<8xf32>, !pto.vmi.vreg<8xf32>
   }
 }
+// The high short result reads lanes 8..15 of the physical low result.
+// Physical padding does not require a second cross-register gather.
 // CHECK-LABEL: func.func @vintlv_short
 // CHECK: pto.vintlv
 // CHECK-COUNT-2: pto.vselr

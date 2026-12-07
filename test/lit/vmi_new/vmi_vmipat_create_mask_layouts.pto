@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. See LICENSE in the root of the software repository.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+
+// RUN: pto-test-opt %s -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s
+
+func.func @short_split(%active: index) -> !pto.vmi.mask<2xb32, #pto.vmi.layout<deinterleaved = 4>> {
+  %mask = pto.vmi.create_mask %active : index -> !pto.vmi.mask<2xb32, #pto.vmi.layout<deinterleaved = 4>>
+  return %mask : !pto.vmi.mask<2xb32, #pto.vmi.layout<deinterleaved = 4>>
+}
+// CHECK-LABEL: func.func @short_split(
+// CHECK: arith.index_cast
+// CHECK: arith.maxsi
+// CHECK-SAME: i32
+// CHECK: arith.minui
+// CHECK-SAME: i32
+// CHECK-COUNT-2: pto.plt_b32
+// CHECK-NOT: pto.vmi.
+// CHECK: return
+
+func.func @slots(%active: index) -> !pto.vmi.mask<8xb32, #pto.vmi.layout<num_groups = 8, slots = 1>> {
+  %mask = pto.vmi.create_mask %active : index -> !pto.vmi.mask<8xb32, #pto.vmi.layout<num_groups = 8, slots = 1>>
+  return %mask : !pto.vmi.mask<8xb32, #pto.vmi.layout<num_groups = 8, slots = 1>>
+}
+// CHECK-LABEL: func.func @slots(
+// CHECK: arith.index_cast
+// CHECK: arith.maxsi
+// CHECK-SAME: i32
+// CHECK: arith.minui
+// CHECK-SAME: i32
+// CHECK-COUNT-8: pto.plt_b32
+// CHECK-NOT: pto.vmi.
+// CHECK: return
+
+func.func @block(%active: index) -> !pto.vmi.mask<128xb32, #pto.vmi.layout<block_deinterleaved = 4>> {
+  %mask = pto.vmi.create_mask %active : index -> !pto.vmi.mask<128xb32, #pto.vmi.layout<block_deinterleaved = 4>>
+  return %mask : !pto.vmi.mask<128xb32, #pto.vmi.layout<block_deinterleaved = 4>>
+}
+// CHECK-LABEL: func.func @block(
+// CHECK: arith.index_cast
+// CHECK: arith.maxsi
+// CHECK-SAME: i32
+// CHECK: arith.minui
+// CHECK-SAME: i32
+// CHECK-COUNT-4: pto.plt_b32
+// CHECK-NOT: pto.vmi.
+// CHECK: return
+
+
+func.func @negative() -> !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>> {
+  %active = arith.constant -1 : index
+  %mask = pto.vmi.create_mask %active : index -> !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
+  return %mask : !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
+}
+// CHECK-LABEL: func.func @negative(
+// CHECK-NOT: pto.plt
+// CHECK: pto.pset_b32 "PAT_ALLF"
+// CHECK-NOT: pto.plt
+// CHECK: return
+
+func.func @huge() -> !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>> {
+  %active = pto.constant 4294967296 : index
+  %mask = pto.vmi.create_mask %active : index -> !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
+  return %mask : !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
+}
+// CHECK-LABEL: func.func @huge(
+// CHECK-NOT: pto.plt
+// CHECK: pto.pset_b32 "PAT_ALL"
+// CHECK-NOT: pto.plt
+// CHECK: return
+
+func.func @partial() -> !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>> {
+  %active = arith.constant 3 : index
+  %mask = pto.vmi.create_mask %active : index -> !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
+  return %mask : !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
+}
+// CHECK-LABEL: func.func @partial(
+// CHECK-NOT: pto.plt
+// CHECK: pto.pset_b32 "PAT_VL3"
+// CHECK-NOT: pto.plt
+// CHECK: return

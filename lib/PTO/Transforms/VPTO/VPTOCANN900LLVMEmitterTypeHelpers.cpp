@@ -190,6 +190,33 @@ FailureOr<StringRef> buildLaneTypedCallee(MLIRContext *context, Type resultType,
       .getValue();
 }
 
+// TF32 has a 32-bit storage footprint, so indexed gather/scatter may transport
+// it through the signed 32-bit lane carrier. This is deliberately narrower than
+// getElementTypeFragment: only the bit-preserving indexed callees may opt in.
+static std::string getCANN900StorageLaneElementFragment(Type type)
+{
+    if (type.isTF32()) {
+        return "s32";
+    }
+    return getElementTypeFragment(type);
+}
+
+FailureOr<StringRef> buildLaneStorageTypedCallee(
+    MLIRContext* context, Type resultType, StringRef stem, StringRef suffix)
+{
+    std::string vec = getCANN900StorageLaneElementFragment(getElementTypeFromVectorLike(resultType));
+    auto lanes = getElementCountFromVectorLike(resultType);
+    if (vec.empty()) {
+        return failure();
+    }
+    if (!lanes) {
+        return failure();
+    }
+
+    return StringAttr::get(context, "llvm.hivm." + stem.str() + ".v" + std::to_string(*lanes) + vec + suffix.str())
+        .getValue();
+}
+
 std::string getCANN900VectorElementFragment(Type type) {
   if (type.isF16()) {
     return "f16";
@@ -218,6 +245,31 @@ std::string getCANN900VectorTypeFragment(Type vectorType) {
   return "v" + std::to_string(*lanes) + elem;
 }
 
+// Bit-preserving select/squeeze path for TF32 storage. Numeric unary, binary,
+// ternary, compare, and reduction callees intentionally continue to use
+// getCANN900VectorTypeFragment, which rejects tf32, so a global mapping cannot
+// silently reinterpret numeric semantics as integer operations.
+static std::string getCANN900StorageVectorElementFragment(Type type)
+{
+    if (type.isTF32()) {
+        return "i32";
+    }
+    return getCANN900VectorElementFragment(type);
+}
+
+std::string getCANN900StorageVectorTypeFragment(Type vectorType)
+{
+    std::string elem = getCANN900StorageVectorElementFragment(getElementTypeFromVectorLike(vectorType));
+    auto lanes = getElementCountFromVectorLike(vectorType);
+    if (elem.empty()) {
+        return {};
+    }
+    if (!lanes) {
+        return {};
+    }
+    return "v" + std::to_string(*lanes) + elem;
+}
+
 std::string getCANN900SignednessFragment(Type elemType) {
   if (elemType.isF16() || elemType.isBF16() || elemType.isF32()) {
     return "s";
@@ -235,6 +287,16 @@ FailureOr<StringRef> buildCANN900ModeTypedCallee(MLIRContext *context, Type vect
     return failure();
   }
   return StringAttr::get(context, "llvm.hivm." + stem.str() + "." + mode.str() + "." + vec).getValue();
+}
+
+FailureOr<StringRef> buildCANN900StorageModeTypedCallee(
+    MLIRContext* context, Type vectorType, StringRef stem, StringRef mode)
+{
+    std::string vec = getCANN900StorageVectorTypeFragment(vectorType);
+    if (vec.empty()) {
+        return failure();
+    }
+    return StringAttr::get(context, "llvm.hivm." + stem.str() + "." + mode.str() + "." + vec).getValue();
 }
 
 FailureOr<StringRef> buildCANN900SignedModeTypedCallee(MLIRContext *context, Type vectorType, StringRef stem,
@@ -262,6 +324,18 @@ FailureOr<StringRef> buildCANN900WideningReductionCallee(MLIRContext *context, T
 }
 
 std::string getCANN900MemoryElementTypeFragment(Type type) {
+    // Packed vector lanes use storage-width integer memory intrinsics.
+    if (pto::isPTOHiFloat8x2Type(type)) {
+        return "i16";
+    }
+    // Opaque MX scale bytes use the integer memory ABI without numeric conversion.
+    if (pto::isPTOF8E8M0Type(type)) {
+        return "i8";
+    }
+    // Memory transfers preserve the 32 TF32 storage bits without numeric meaning.
+    if (type.isTF32()) {
+        return "i32";
+    }
   if (pto::isPTOHiFloat8Type(type)) {
     return "s8";
   }
@@ -606,27 +680,31 @@ std::optional<uint64_t> parseSprImmediate(StringRef spr) {
   return std::nullopt;
 }
 
-std::optional<unsigned> getDistElementWidth(Type type) {
-  if (auto intType = dyn_cast<IntegerType>(type)) {
-    return intType.getWidth();
-  }
-  if (isLowpPayloadElementType(type)) {
-    return kBits8;
-  }
-  if (type.isF16() || type.isBF16()) {
-    return kBits16;
-  }
-  if (type.isF32()) {
-    return kBits32;
-  }
-  if (type.isF64()) {
-    return kBits64;
-  }
-  // bf16x2 is a 32-bit packed pair; its dist width is 32 (i32/align4 ABI).
-  if (pto::isPTOBF16x2Type(type)) {
-    return kBits32;
-  }
-  return std::nullopt;
+std::optional<unsigned> getDistElementWidth(Type type)
+{
+    if (auto intType = dyn_cast<IntegerType>(type)) {
+        return intType.getWidth();
+    }
+    if (isLowpPayloadElementType(type) || pto::isPTOF8E8M0Type(type)) {
+        return kBits8;
+    }
+    if (type.isF16() || type.isBF16() || pto::isPTOHiFloat8x2Type(type)) {
+        return kBits16;
+    }
+    if (type.isTF32()) {
+        return kBits32;
+    }
+    if (type.isF32()) {
+        return kBits32;
+    }
+    if (type.isF64()) {
+        return kBits64;
+    }
+    // bf16x2 is a 32-bit packed pair; its dist width is 32 (i32/align4 ABI).
+    if (pto::isPTOBF16x2Type(type)) {
+        return kBits32;
+    }
+    return std::nullopt;
 }
 
 VcvtElemKind classifyVcvtElemType(Type type) {

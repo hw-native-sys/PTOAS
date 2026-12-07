@@ -1,0 +1,105 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Supported relations lower through assignment; unsupported combinations
+// remain independent negatives, matching mainline's relation domain.
+// RUN: split-file %s %t
+// RUN: pto-test-opt %t/positive.pto -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi. --implicit-check-not='!pto.vmi.'
+// RUN: not pto-test-opt %t/negative0.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=REJECT
+// RUN: not pto-test-opt %t/negative1.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=REJECT
+
+// REJECT: error: VMI-UNSUPPORTED{{:}} VMIPAT-only root has no generated layout relation
+// REJECT: pto.vmi.ensure_layout
+// LOWER-LABEL: func.func @alias_same_slot1(
+// LOWER-SAME: %[[V0:[a-zA-Z0-9_]+]]: !pto.vreg<256xf8E4M3>, %[[V1:[a-zA-Z0-9_]+]]: !pto.vreg<256xf8E4M3>, %[[V2:[a-zA-Z0-9_]+]]: !pto.vreg<256xf8E4M3>, %[[V3:[a-zA-Z0-9_]+]]: !pto.vreg<256xf8E4M3>, %[[V4:[a-zA-Z0-9_]+]]: !pto.vreg<256xf8E4M3>, %[[V5:[a-zA-Z0-9_]+]]: !pto.vreg<256xf8E4M3>, %[[V6:[a-zA-Z0-9_]+]]: !pto.vreg<256xf8E4M3>, %[[V7:[a-zA-Z0-9_]+]]: !pto.vreg<256xf8E4M3>) -> (!pto.vreg<256xf8E4M3>, !pto.vreg<256xf8E4M3>, !pto.vreg<256xf8E4M3>, !pto.vreg<256xf8E4M3>, !pto.vreg<256xf8E4M3>, !pto.vreg<256xf8E4M3>, !pto.vreg<256xf8E4M3>, !pto.vreg<256xf8E4M3>) {
+// LOWER-NEXT: return %[[V0]], %[[V1]], %[[V2]], %[[V3]], %[[V4]], %[[V5]], %[[V6]], %[[V7]] : !pto.vreg<256xf8E4M3>, !pto.vreg<256xf8E4M3>, !pto.vreg<256xf8E4M3>, !pto.vreg<256xf8E4M3>, !pto.vreg<256xf8E4M3>, !pto.vreg<256xf8E4M3>, !pto.vreg<256xf8E4M3>, !pto.vreg<256xf8E4M3>
+// LOWER-LABEL: func.func @interleave_contiguous_to_d2_256(
+// LOWER-SAME: %[[V0:[a-zA-Z0-9_]+]]: !pto.vreg<64xf32>, %[[V1:[a-zA-Z0-9_]+]]: !pto.vreg<64xf32>, %[[V2:[a-zA-Z0-9_]+]]: !pto.vreg<64xf32>, %[[V3:[a-zA-Z0-9_]+]]: !pto.vreg<64xf32>) -> (!pto.vreg<64xf32>, !pto.vreg<64xf32>, !pto.vreg<64xf32>, !pto.vreg<64xf32>) {
+// LOWER-NEXT: %[[V4:[a-zA-Z0-9_]+]], %[[V5:[a-zA-Z0-9_]+]] = pto.vdintlv %[[V0]], %[[V1]] : !pto.vreg<64xf32>, !pto.vreg<64xf32> -> !pto.vreg<64xf32>, !pto.vreg<64xf32>
+// LOWER-NEXT: %[[V6:[a-zA-Z0-9_]+]], %[[V7:[a-zA-Z0-9_]+]] = pto.vdintlv %[[V2]], %[[V3]] : !pto.vreg<64xf32>, !pto.vreg<64xf32> -> !pto.vreg<64xf32>, !pto.vreg<64xf32>
+// LOWER-NEXT: return %[[V4]], %[[V6]], %[[V5]], %[[V7]] : !pto.vreg<64xf32>, !pto.vreg<64xf32>, !pto.vreg<64xf32>, !pto.vreg<64xf32>
+// LOWER-LABEL: func.func @pack_f8_ls2_to_ls4_256(
+// LOWER-SAME: %[[V0:[a-zA-Z0-9_]+]]: !pto.vreg<256xf8E4M3>, %[[V1:[a-zA-Z0-9_]+]]: !pto.vreg<256xf8E4M3>) -> (!pto.vreg<256xf8E4M3>, !pto.vreg<256xf8E4M3>, !pto.vreg<256xf8E4M3>, !pto.vreg<256xf8E4M3>) {
+// LOWER-NEXT: %[[V2:[a-zA-Z0-9_]+]] = arith.constant 1 : index
+// LOWER-NEXT: %[[V3:[a-zA-Z0-9_]+]] = arith.constant 0 : index
+// LOWER-NEXT: %[[V4:[a-zA-Z0-9_]+]] = pto.vbitcast %[[V0]] : !pto.vreg<256xf8E4M3> -> !pto.vreg<128xui16>
+// LOWER-NEXT: %[[V5:[a-zA-Z0-9_]+]] = pto.vbitcast %[[V1]] : !pto.vreg<256xf8E4M3> -> !pto.vreg<128xui16>
+// LOWER-NEXT: %[[V6:[a-zA-Z0-9_]+]] = pto.vpack %[[V4]], "LOWER" : !pto.vreg<128xui16> -> !pto.vreg<256xui8>
+// LOWER-NEXT: %[[V7:[a-zA-Z0-9_]+]] = pto.vpack %[[V5]], "HIGHER" : !pto.vreg<128xui16> -> !pto.vreg<256xui8>
+// LOWER-NEXT: %[[V8:[a-zA-Z0-9_]+]] = pto.pset_b8 "PAT_ALL" : !pto.mask<b8>
+// LOWER-NEXT: %[[V9:[a-zA-Z0-9_]+]] = pto.vor %[[V6]], %[[V7]], %[[V8]] : !pto.vreg<256xui8>, !pto.vreg<256xui8>, !pto.mask<b8> -> !pto.vreg<256xui8>
+// LOWER-NEXT: %[[V10:[a-zA-Z0-9_]+]] = pto.vbitcast %[[V9]] : !pto.vreg<256xui8> -> !pto.vreg<256xf8E4M3>
+// LOWER-NEXT: %[[V11:[a-zA-Z0-9_]+]] = pto.vbitcast %[[V10]] : !pto.vreg<256xf8E4M3> -> !pto.vreg<256xui8>
+// LOWER-NEXT: %[[V12:[a-zA-Z0-9_]+]] = pto.vzunpack %[[V11]], %[[V3]] : !pto.vreg<256xui8> -> !pto.vreg<128xui16>
+// LOWER-NEXT: %[[V13:[a-zA-Z0-9_]+]] = pto.vzunpack %[[V12]], %[[V3]] : !pto.vreg<128xui16> -> !pto.vreg<64xui32>
+// LOWER-NEXT: %[[V14:[a-zA-Z0-9_]+]] = pto.vbitcast %[[V13]] : !pto.vreg<64xui32> -> !pto.vreg<256xf8E4M3>
+// LOWER-NEXT: %[[V15:[a-zA-Z0-9_]+]] = pto.vbitcast %[[V10]] : !pto.vreg<256xf8E4M3> -> !pto.vreg<256xui8>
+// LOWER-NEXT: %[[V16:[a-zA-Z0-9_]+]] = pto.vzunpack %[[V15]], %[[V3]] : !pto.vreg<256xui8> -> !pto.vreg<128xui16>
+// LOWER-NEXT: %[[V17:[a-zA-Z0-9_]+]] = pto.vzunpack %[[V16]], %[[V2]] : !pto.vreg<128xui16> -> !pto.vreg<64xui32>
+// LOWER-NEXT: %[[V18:[a-zA-Z0-9_]+]] = pto.vbitcast %[[V17]] : !pto.vreg<64xui32> -> !pto.vreg<256xf8E4M3>
+// LOWER-NEXT: %[[V19:[a-zA-Z0-9_]+]] = pto.vbitcast %[[V10]] : !pto.vreg<256xf8E4M3> -> !pto.vreg<256xui8>
+// LOWER-NEXT: %[[V20:[a-zA-Z0-9_]+]] = pto.vzunpack %[[V19]], %[[V2]] : !pto.vreg<256xui8> -> !pto.vreg<128xui16>
+// LOWER-NEXT: %[[V21:[a-zA-Z0-9_]+]] = pto.vzunpack %[[V20]], %[[V3]] : !pto.vreg<128xui16> -> !pto.vreg<64xui32>
+// LOWER-NEXT: %[[V22:[a-zA-Z0-9_]+]] = pto.vbitcast %[[V21]] : !pto.vreg<64xui32> -> !pto.vreg<256xf8E4M3>
+// LOWER-NEXT: %[[V23:[a-zA-Z0-9_]+]] = pto.vbitcast %[[V10]] : !pto.vreg<256xf8E4M3> -> !pto.vreg<256xui8>
+// LOWER-NEXT: %[[V24:[a-zA-Z0-9_]+]] = pto.vzunpack %[[V23]], %[[V2]] : !pto.vreg<256xui8> -> !pto.vreg<128xui16>
+// LOWER-NEXT: %[[V25:[a-zA-Z0-9_]+]] = pto.vzunpack %[[V24]], %[[V2]] : !pto.vreg<128xui16> -> !pto.vreg<64xui32>
+// LOWER-NEXT: %[[V26:[a-zA-Z0-9_]+]] = pto.vbitcast %[[V25]] : !pto.vreg<64xui32> -> !pto.vreg<256xf8E4M3>
+// LOWER-NEXT: return %[[V14]], %[[V18]], %[[V22]], %[[V26]] : !pto.vreg<256xf8E4M3>, !pto.vreg<256xf8E4M3>, !pto.vreg<256xf8E4M3>, !pto.vreg<256xf8E4M3>
+
+//--- positive.pto
+module {
+  func.func @alias_same_slot1(
+      %v: !pto.vmi.vreg<8xf8E4M3, #pto.vmi.layout<num_groups = 8, slots = 1>>)
+      -> !pto.vmi.vreg<8xf8E4M3, #pto.vmi.layout<num_groups = 8, slots = 1>> {
+    %r = pto.vmi.ensure_layout %v
+        : !pto.vmi.vreg<8xf8E4M3, #pto.vmi.layout<num_groups = 8, slots = 1>>
+        -> !pto.vmi.vreg<8xf8E4M3, #pto.vmi.layout<num_groups = 8, slots = 1>>
+    return %r : !pto.vmi.vreg<8xf8E4M3, #pto.vmi.layout<num_groups = 8, slots = 1>>
+  }
+  func.func @interleave_contiguous_to_d2_256(
+      %v: !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>> {
+    %r = pto.vmi.ensure_layout %v
+        : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>
+    return %r : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>
+  }
+  func.func @pack_f8_ls2_to_ls4_256(
+      %v: !pto.vmi.vreg<256xf8E4M3, #pto.vmi.layout<contiguous, lane_stride = 2>>)
+      -> !pto.vmi.vreg<256xf8E4M3, #pto.vmi.layout<contiguous, lane_stride = 4>> {
+    %r = pto.vmi.ensure_layout %v
+        : !pto.vmi.vreg<256xf8E4M3, #pto.vmi.layout<contiguous, lane_stride = 2>>
+        -> !pto.vmi.vreg<256xf8E4M3, #pto.vmi.layout<contiguous, lane_stride = 4>>
+    return %r : !pto.vmi.vreg<256xf8E4M3, #pto.vmi.layout<contiguous, lane_stride = 4>>
+  }
+}
+
+//--- negative0.pto
+module {
+  func.func @gather_ls4_to_d2_ls4_256(
+      %v: !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous, lane_stride = 4>>)
+      -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2, lane_stride = 4>> {
+    %r = pto.vmi.ensure_layout %v
+        : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2, lane_stride = 4>>
+    return %r : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2, lane_stride = 4>>
+  }
+}
+
+//--- negative1.pto
+module {
+  func.func @pack_f8_ls2_to_group2_stride2(
+      %v: !pto.vmi.vreg<2xf8E4M3, #pto.vmi.layout<contiguous, lane_stride = 2>>)
+      -> !pto.vmi.vreg<2xf8E4M3, #pto.vmi.layout<num_groups = 2, lane_stride = 2>> {
+    %r = pto.vmi.ensure_layout %v
+        : !pto.vmi.vreg<2xf8E4M3, #pto.vmi.layout<contiguous, lane_stride = 2>>
+        -> !pto.vmi.vreg<2xf8E4M3, #pto.vmi.layout<num_groups = 2, lane_stride = 2>>
+    return %r : !pto.vmi.vreg<2xf8E4M3, #pto.vmi.layout<num_groups = 2, lane_stride = 2>>
+  }
+}

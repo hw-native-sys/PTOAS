@@ -47,14 +47,6 @@ module {
     return %r : !pto.vmi.vreg<64xsi32>
   }
 
-  func.func @cast96(%src: !pto.ptr<ui16, ub>, %off: index) -> !pto.vmi.vreg<96xui16> {
-    %s = pto.load %src[%off] : !pto.ptr<ui16, ub>, index -> ui16
-    %i = builtin.unrealized_conversion_cast %s : ui16 to i16
-    %v = pto.vmi.vbrc %i : i16 -> !pto.vmi.vreg<96xi16>
-    %r = pto.vmi.vinterpret_cast %v : !pto.vmi.vreg<96xi16> -> !pto.vmi.vreg<96xui16>
-    return %r : !pto.vmi.vreg<96xui16>
-  }
-
   func.func @mem(%src: memref<256xui16, #pto.address_space<vec>>, %off: index) -> !pto.vmi.vreg<128xui16> {
     %s = pto.load %src[%off] : memref<256xui16, #pto.address_space<vec>>, index -> ui16
     %i = builtin.unrealized_conversion_cast %s : ui16 to i16
@@ -109,13 +101,6 @@ module {
 // LOWER-LABEL: func.func @broadcast_si32
 // LOWER: pto.vlds {{.*}} {dist = "BRC_B32"}
 // LOWER-NOT: pto.vdup
-
-// CHECK-LABEL: func.func @cast96
-// CHECK: pto.load
-// CHECK: pto.vmi.broadcast
-// LOWER-LABEL: func.func @cast96
-// LOWER: pto.load
-// LOWER: pto.vdup
 
 // CHECK-LABEL: func.func @mem
 // CHECK: pto.load

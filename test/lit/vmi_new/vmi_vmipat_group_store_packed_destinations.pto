@@ -1,0 +1,388 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. See LICENSE in the root of the software repository.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s
+module {
+  func.func @i32_i8_2_False(%v: !pto.vmi.vreg<2xi32, #pto.vmi.layout<num_groups = 2, slots = 8>>, %dst: !pto.ptr<i8, ub>, %off: index) {
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 2 : i64} : !pto.vmi.vreg<2xi32, #pto.vmi.layout<num_groups = 2, slots = 8>>, !pto.ptr<i8, ub>, index
+    return
+  }
+  func.func @i32_i8_4_False(%v: !pto.vmi.vreg<4xi32, #pto.vmi.layout<num_groups = 4, slots = 8>>, %dst: !pto.ptr<i8, ub>, %off: index) {
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 4 : i64} : !pto.vmi.vreg<4xi32, #pto.vmi.layout<num_groups = 4, slots = 8>>, !pto.ptr<i8, ub>, index
+    return
+  }
+  func.func @i32_i8_8_False(%v: !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: !pto.ptr<i8, ub>, %off: index) {
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 8 : i64} : !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<i8, ub>, index
+    return
+  }
+  func.func @i32_i8_8_True(%v: !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>) {
+    %base = arith.constant 102400 : i64
+    %dst = pto.castptr %base : i64 -> !pto.ptr<i8, ub>
+    %off = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 8 : i64} : !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<i8, ub>, index
+    return
+  }
+  func.func @i32_si8_2_False(%v: !pto.vmi.vreg<2xi32, #pto.vmi.layout<num_groups = 2, slots = 8>>, %dst: !pto.ptr<si8, ub>, %off: index) {
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 2 : i64} : !pto.vmi.vreg<2xi32, #pto.vmi.layout<num_groups = 2, slots = 8>>, !pto.ptr<si8, ub>, index
+    return
+  }
+  func.func @i32_si8_4_False(%v: !pto.vmi.vreg<4xi32, #pto.vmi.layout<num_groups = 4, slots = 8>>, %dst: !pto.ptr<si8, ub>, %off: index) {
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 4 : i64} : !pto.vmi.vreg<4xi32, #pto.vmi.layout<num_groups = 4, slots = 8>>, !pto.ptr<si8, ub>, index
+    return
+  }
+  func.func @i32_si8_8_False(%v: !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: !pto.ptr<si8, ub>, %off: index) {
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 8 : i64} : !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<si8, ub>, index
+    return
+  }
+  func.func @i32_si8_8_True(%v: !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>) {
+    %base = arith.constant 102400 : i64
+    %dst = pto.castptr %base : i64 -> !pto.ptr<si8, ub>
+    %off = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 8 : i64} : !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<si8, ub>, index
+    return
+  }
+  func.func @i32_ui8_2_False(%v: !pto.vmi.vreg<2xi32, #pto.vmi.layout<num_groups = 2, slots = 8>>, %dst: !pto.ptr<ui8, ub>, %off: index) {
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 2 : i64} : !pto.vmi.vreg<2xi32, #pto.vmi.layout<num_groups = 2, slots = 8>>, !pto.ptr<ui8, ub>, index
+    return
+  }
+  func.func @i32_ui8_4_False(%v: !pto.vmi.vreg<4xi32, #pto.vmi.layout<num_groups = 4, slots = 8>>, %dst: !pto.ptr<ui8, ub>, %off: index) {
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 4 : i64} : !pto.vmi.vreg<4xi32, #pto.vmi.layout<num_groups = 4, slots = 8>>, !pto.ptr<ui8, ub>, index
+    return
+  }
+  func.func @i32_ui8_8_False(%v: !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: !pto.ptr<ui8, ub>, %off: index) {
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 8 : i64} : !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<ui8, ub>, index
+    return
+  }
+  func.func @i32_ui8_8_True(%v: !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>) {
+    %base = arith.constant 102400 : i64
+    %dst = pto.castptr %base : i64 -> !pto.ptr<ui8, ub>
+    %off = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 8 : i64} : !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<ui8, ub>, index
+    return
+  }
+  func.func @si32_i8_2_False(%v: !pto.vmi.vreg<2xsi32, #pto.vmi.layout<num_groups = 2, slots = 8>>, %dst: !pto.ptr<i8, ub>, %off: index) {
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 2 : i64} : !pto.vmi.vreg<2xsi32, #pto.vmi.layout<num_groups = 2, slots = 8>>, !pto.ptr<i8, ub>, index
+    return
+  }
+  func.func @si32_i8_4_False(%v: !pto.vmi.vreg<4xsi32, #pto.vmi.layout<num_groups = 4, slots = 8>>, %dst: !pto.ptr<i8, ub>, %off: index) {
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 4 : i64} : !pto.vmi.vreg<4xsi32, #pto.vmi.layout<num_groups = 4, slots = 8>>, !pto.ptr<i8, ub>, index
+    return
+  }
+  func.func @si32_i8_8_False(%v: !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: !pto.ptr<i8, ub>, %off: index) {
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 8 : i64} : !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<i8, ub>, index
+    return
+  }
+  func.func @si32_i8_8_True(%v: !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>) {
+    %base = arith.constant 102400 : i64
+    %dst = pto.castptr %base : i64 -> !pto.ptr<i8, ub>
+    %off = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 8 : i64} : !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<i8, ub>, index
+    return
+  }
+  func.func @si32_si8_2_False(%v: !pto.vmi.vreg<2xsi32, #pto.vmi.layout<num_groups = 2, slots = 8>>, %dst: !pto.ptr<si8, ub>, %off: index) {
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 2 : i64} : !pto.vmi.vreg<2xsi32, #pto.vmi.layout<num_groups = 2, slots = 8>>, !pto.ptr<si8, ub>, index
+    return
+  }
+  func.func @si32_si8_4_False(%v: !pto.vmi.vreg<4xsi32, #pto.vmi.layout<num_groups = 4, slots = 8>>, %dst: !pto.ptr<si8, ub>, %off: index) {
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 4 : i64} : !pto.vmi.vreg<4xsi32, #pto.vmi.layout<num_groups = 4, slots = 8>>, !pto.ptr<si8, ub>, index
+    return
+  }
+  func.func @si32_si8_8_False(%v: !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: !pto.ptr<si8, ub>, %off: index) {
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 8 : i64} : !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<si8, ub>, index
+    return
+  }
+  func.func @si32_si8_8_True(%v: !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>) {
+    %base = arith.constant 102400 : i64
+    %dst = pto.castptr %base : i64 -> !pto.ptr<si8, ub>
+    %off = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 8 : i64} : !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<si8, ub>, index
+    return
+  }
+  func.func @si32_ui8_2_False(%v: !pto.vmi.vreg<2xsi32, #pto.vmi.layout<num_groups = 2, slots = 8>>, %dst: !pto.ptr<ui8, ub>, %off: index) {
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 2 : i64} : !pto.vmi.vreg<2xsi32, #pto.vmi.layout<num_groups = 2, slots = 8>>, !pto.ptr<ui8, ub>, index
+    return
+  }
+  func.func @si32_ui8_4_False(%v: !pto.vmi.vreg<4xsi32, #pto.vmi.layout<num_groups = 4, slots = 8>>, %dst: !pto.ptr<ui8, ub>, %off: index) {
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 4 : i64} : !pto.vmi.vreg<4xsi32, #pto.vmi.layout<num_groups = 4, slots = 8>>, !pto.ptr<ui8, ub>, index
+    return
+  }
+  func.func @si32_ui8_8_False(%v: !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: !pto.ptr<ui8, ub>, %off: index) {
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 8 : i64} : !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<ui8, ub>, index
+    return
+  }
+  func.func @si32_ui8_8_True(%v: !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>) {
+    %base = arith.constant 102400 : i64
+    %dst = pto.castptr %base : i64 -> !pto.ptr<ui8, ub>
+    %off = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 8 : i64} : !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<ui8, ub>, index
+    return
+  }
+  func.func @ui32_i8_2_False(%v: !pto.vmi.vreg<2xui32, #pto.vmi.layout<num_groups = 2, slots = 8>>, %dst: !pto.ptr<i8, ub>, %off: index) {
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 2 : i64} : !pto.vmi.vreg<2xui32, #pto.vmi.layout<num_groups = 2, slots = 8>>, !pto.ptr<i8, ub>, index
+    return
+  }
+  func.func @ui32_i8_4_False(%v: !pto.vmi.vreg<4xui32, #pto.vmi.layout<num_groups = 4, slots = 8>>, %dst: !pto.ptr<i8, ub>, %off: index) {
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 4 : i64} : !pto.vmi.vreg<4xui32, #pto.vmi.layout<num_groups = 4, slots = 8>>, !pto.ptr<i8, ub>, index
+    return
+  }
+  func.func @ui32_i8_8_False(%v: !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: !pto.ptr<i8, ub>, %off: index) {
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 8 : i64} : !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<i8, ub>, index
+    return
+  }
+  func.func @ui32_i8_8_True(%v: !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>) {
+    %base = arith.constant 102400 : i64
+    %dst = pto.castptr %base : i64 -> !pto.ptr<i8, ub>
+    %off = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 8 : i64} : !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<i8, ub>, index
+    return
+  }
+  func.func @ui32_si8_2_False(%v: !pto.vmi.vreg<2xui32, #pto.vmi.layout<num_groups = 2, slots = 8>>, %dst: !pto.ptr<si8, ub>, %off: index) {
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 2 : i64} : !pto.vmi.vreg<2xui32, #pto.vmi.layout<num_groups = 2, slots = 8>>, !pto.ptr<si8, ub>, index
+    return
+  }
+  func.func @ui32_si8_4_False(%v: !pto.vmi.vreg<4xui32, #pto.vmi.layout<num_groups = 4, slots = 8>>, %dst: !pto.ptr<si8, ub>, %off: index) {
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 4 : i64} : !pto.vmi.vreg<4xui32, #pto.vmi.layout<num_groups = 4, slots = 8>>, !pto.ptr<si8, ub>, index
+    return
+  }
+  func.func @ui32_si8_8_False(%v: !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: !pto.ptr<si8, ub>, %off: index) {
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 8 : i64} : !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<si8, ub>, index
+    return
+  }
+  func.func @ui32_si8_8_True(%v: !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>) {
+    %base = arith.constant 102400 : i64
+    %dst = pto.castptr %base : i64 -> !pto.ptr<si8, ub>
+    %off = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 8 : i64} : !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<si8, ub>, index
+    return
+  }
+  func.func @ui32_ui8_2_False(%v: !pto.vmi.vreg<2xui32, #pto.vmi.layout<num_groups = 2, slots = 8>>, %dst: !pto.ptr<ui8, ub>, %off: index) {
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 2 : i64} : !pto.vmi.vreg<2xui32, #pto.vmi.layout<num_groups = 2, slots = 8>>, !pto.ptr<ui8, ub>, index
+    return
+  }
+  func.func @ui32_ui8_4_False(%v: !pto.vmi.vreg<4xui32, #pto.vmi.layout<num_groups = 4, slots = 8>>, %dst: !pto.ptr<ui8, ub>, %off: index) {
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 4 : i64} : !pto.vmi.vreg<4xui32, #pto.vmi.layout<num_groups = 4, slots = 8>>, !pto.ptr<ui8, ub>, index
+    return
+  }
+  func.func @ui32_ui8_8_False(%v: !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: !pto.ptr<ui8, ub>, %off: index) {
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 8 : i64} : !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<ui8, ub>, index
+    return
+  }
+  func.func @ui32_ui8_8_True(%v: !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>) {
+    %base = arith.constant 102400 : i64
+    %dst = pto.castptr %base : i64 -> !pto.ptr<ui8, ub>
+    %off = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    pto.vmi.group_store %v, %dst[%off], %one {num_groups = 8 : i64} : !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<ui8, ub>, index
+    return
+  }
+}
+// CHECK-LABEL: func.func @i32_i8_2_False(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK: return
+// CHECK-LABEL: func.func @i32_i8_4_False(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK: return
+// CHECK-LABEL: func.func @i32_i8_8_False(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK: return
+// CHECK-LABEL: func.func @i32_i8_8_True(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vsts
+// CHECK: return
+// CHECK-LABEL: func.func @i32_si8_2_False(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK: return
+// CHECK-LABEL: func.func @i32_si8_4_False(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK: return
+// CHECK-LABEL: func.func @i32_si8_8_False(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK: return
+// CHECK-LABEL: func.func @i32_si8_8_True(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vsts
+// CHECK: return
+// CHECK-LABEL: func.func @i32_ui8_2_False(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK: return
+// CHECK-LABEL: func.func @i32_ui8_4_False(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK: return
+// CHECK-LABEL: func.func @i32_ui8_8_False(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK: return
+// CHECK-LABEL: func.func @i32_ui8_8_True(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vsts
+// CHECK: return
+// CHECK-LABEL: func.func @si32_i8_2_False(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK: return
+// CHECK-LABEL: func.func @si32_i8_4_False(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK: return
+// CHECK-LABEL: func.func @si32_i8_8_False(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK: return
+// CHECK-LABEL: func.func @si32_i8_8_True(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vsts
+// CHECK: return
+// CHECK-LABEL: func.func @si32_si8_2_False(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK: return
+// CHECK-LABEL: func.func @si32_si8_4_False(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK: return
+// CHECK-LABEL: func.func @si32_si8_8_False(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK: return
+// CHECK-LABEL: func.func @si32_si8_8_True(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vsts
+// CHECK: return
+// CHECK-LABEL: func.func @si32_ui8_2_False(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK: return
+// CHECK-LABEL: func.func @si32_ui8_4_False(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK: return
+// CHECK-LABEL: func.func @si32_ui8_8_False(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK: return
+// CHECK-LABEL: func.func @si32_ui8_8_True(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vsts
+// CHECK: return
+// CHECK-LABEL: func.func @ui32_i8_2_False(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK: return
+// CHECK-LABEL: func.func @ui32_i8_4_False(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK: return
+// CHECK-LABEL: func.func @ui32_i8_8_False(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK: return
+// CHECK-LABEL: func.func @ui32_i8_8_True(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vsts
+// CHECK: return
+// CHECK-LABEL: func.func @ui32_si8_2_False(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK: return
+// CHECK-LABEL: func.func @ui32_si8_4_False(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK: return
+// CHECK-LABEL: func.func @ui32_si8_8_False(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK: return
+// CHECK-LABEL: func.func @ui32_si8_8_True(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vsts
+// CHECK: return
+// CHECK-LABEL: func.func @ui32_ui8_2_False(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK: return
+// CHECK-LABEL: func.func @ui32_ui8_4_False(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK: return
+// CHECK-LABEL: func.func @ui32_ui8_8_False(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK: return
+// CHECK-LABEL: func.func @ui32_ui8_8_True(
+// CHECK-COUNT-2: pto.vpack
+// CHECK: pto.vsts
+// CHECK: return

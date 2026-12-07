@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. See LICENSE in the root of the software repository.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND,
+// either express or implied. See the License for the specific language governing permissions and
+// limitations under the License.
+
+// The SAT integer-narrow patterns are selected from the generated VMIPAT catalog and lower to
+// one physical vcvt per source chunk.  The cmpi consumer keeps the test on a real SSA chain.
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -pto-validate-vmi-layout-ir | FileCheck %s --check-prefix=SELECT
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -pto-validate-vmi-layout-ir -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+
+module {
+  func.func @si32_si16_1(%src: !pto.vmi.vreg<1xsi32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.mask<1xb16, #pto.vmi.layout<contiguous, lane_stride = 2>> {
+    %n = pto.vmi.vcvt %src {saturate = "SAT"}
+        : !pto.vmi.vreg<1xsi32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<1xsi16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+    %m = pto.vmi.cmpi "eq", %n, %n
+        : !pto.vmi.vreg<1xsi16, #pto.vmi.layout<contiguous, lane_stride = 2>>,
+          !pto.vmi.vreg<1xsi16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+        -> !pto.vmi.mask<1xb16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+    return %m : !pto.vmi.mask<1xb16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+  }
+
+  func.func @si32_si16_256(%src: !pto.vmi.vreg<256xsi32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous, lane_stride = 2>> {
+    %n = pto.vmi.vcvt %src {saturate = "SAT"}
+        : !pto.vmi.vreg<256xsi32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<256xsi16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+    %m = pto.vmi.cmpi "eq", %n, %n
+        : !pto.vmi.vreg<256xsi16, #pto.vmi.layout<contiguous, lane_stride = 2>>,
+          !pto.vmi.vreg<256xsi16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+        -> !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+    return %m : !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+  }
+
+  func.func @ui16_ui8_256(%src: !pto.vmi.vreg<256xui16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous, lane_stride = 2>> {
+    %n = pto.vmi.vcvt %src {saturate = "SAT"}
+        : !pto.vmi.vreg<256xui16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
+    %m = pto.vmi.cmpi "eq", %n, %n
+        : !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>,
+          !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
+        -> !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous, lane_stride = 2>>
+    return %m : !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous, lane_stride = 2>>
+  }
+
+  func.func @si32_ui8_256(%src: !pto.vmi.vreg<256xsi32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous, lane_stride = 4>> {
+    %n = pto.vmi.vcvt %src {saturate = "SAT"}
+        : !pto.vmi.vreg<256xsi32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+    %m = pto.vmi.cmpi "eq", %n, %n
+        : !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous, lane_stride = 4>>,
+          !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+    return %m : !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+  }
+}
+
+// SELECT-LABEL: func.func @si32_si16_1(
+// SELECT: pto.vmi.vcvt
+// SELECT-LABEL: func.func @si32_si16_256(
+// SELECT: pto.vmi.vcvt
+// SELECT-LABEL: func.func @ui16_ui8_256(
+// SELECT: pto.vmi.vcvt
+// SELECT-LABEL: func.func @si32_ui8_256(
+// SELECT: pto.vmi.vcvt
+// SELECT-NOT: pto.vmi.vcvt
+
+// LOWER-LABEL: func.func @si32_si16_1(
+// LOWER: pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// LOWER: pto.vcvt {{.*}} {part = "EVEN", sat = "SAT"} : !pto.vreg<64xsi32>, !pto.mask<b32> -> !pto.vreg<128xsi16>
+// LOWER-LABEL: func.func @si32_si16_256(
+// LOWER-COUNT-4: pto.vcvt {{.*}} {part = "EVEN", sat = "SAT"} : !pto.vreg<64xsi32>, !pto.mask<b32> -> !pto.vreg<128xsi16>
+// LOWER-LABEL: func.func @ui16_ui8_256(
+// LOWER-COUNT-2: pto.vcvt {{.*}} {part = "EVEN", sat = "SAT"} : !pto.vreg<128xui16>, !pto.mask<b16> -> !pto.vreg<256xui8>
+// LOWER-LABEL: func.func @si32_ui8_256(
+// LOWER-COUNT-4: pto.vcvt {{.*}} {part = "P0", sat = "SAT"} : !pto.vreg<64xsi32>, !pto.mask<b32> -> !pto.vreg<256xui8>
+// LOWER-NOT: pto.vmi.
+// LOWER-NOT: unrealized_conversion_cast

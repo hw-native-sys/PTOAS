@@ -62,7 +62,7 @@ Value stripIntegerBitcasts(Value value)
 
 std::optional<int64_t> getBroadcastConstant(Value value)
 {
-    if (auto broadcast = value.getDefiningOp<VMIBroadcastOp>()) {
+    if (auto broadcast = stripIntegerBitcasts(value).getDefiningOp<VMIBroadcastOp>()) {
         return getStride2ScalarConstant(broadcast.getValue());
     }
     return std::nullopt;
@@ -244,15 +244,43 @@ std::optional<ByteRange> getVMIByteRange(Operation* op, Value ptr)
     return getContiguousVMIByteRange(op, ptr, bytes);
 }
 
-bool hasStride2AccessTypes(VMIVRegType dataType, VMIVRegType indexType)
+std::optional<int64_t> getStride2DataRowLanes(VMIVRegType type)
 {
-    auto integer = dyn_cast<IntegerType>(indexType.getElementType());
-    unsigned lanes = dataType.getElementCount();
-    Type elem = dataType.getElementType();
+    Type elem = type.getElementType();
     unsigned bits = getPTOStorageElemBitWidth(elem);
-    return (isa<IntegerType>(elem) || elem.isF16() || elem.isF32()) && (bits == 16 || bits == 32) &&
-           lanes * bits == 2048 && integer && indexType.getElementCount() == lanes && integer.getWidth() == bits &&
-           !integer.isSigned() && !indexType.getLayoutAttr() && !dataType.getLayoutAttr();
+    bool supportedElement = (bits == 16 || bits == 32) &&
+                            (isa<IntegerType>(elem) || elem.isF16() || elem.isBF16() || elem.isF32());
+    if (!supportedElement || type.hasLayout()) {
+        return std::nullopt;
+    }
+    auto rowLanes = getDataLanesPerPart(elem);
+    int64_t lanes = type.getElementCount();
+    if (failed(rowLanes)) {
+        return std::nullopt;
+    }
+    if (lanes <= 0 || lanes > *rowLanes) {
+        return std::nullopt;
+    }
+    return *rowLanes;
+}
+
+std::optional<Stride2CombinePlan> planSameWidthCombine(VMIVRegType type)
+{
+    auto rowLanes = getStride2DataRowLanes(type);
+    if (!rowLanes) {
+        return std::nullopt;
+    }
+    int64_t lanes = type.getElementCount();
+    if (lanes == *rowLanes) {
+        return Stride2CombinePlan{Stride2CombineShape::FullWidth, *rowLanes};
+    }
+    if (2 * lanes > *rowLanes) {
+        return std::nullopt;
+    }
+    unsigned bits = getPTOStorageElemBitWidth(type.getElementType());
+    bool halfWidthB16 = bits == 16 && 2 * lanes == *rowLanes;
+    auto shape = halfWidthB16 ? Stride2CombineShape::HalfWidthB16 : Stride2CombineShape::ShortGather;
+    return Stride2CombinePlan{shape, *rowLanes};
 }
 
 struct AccessPrefix {
@@ -290,14 +318,61 @@ struct Stride2Ramp {
     int64_t start;
 };
 
+// A successful match proves that each active lane is 2 * (base + lane)
+// in the index carrier, with bit zero clear. The caller checks the range.
+VMIIotaOp matchProvenEvenRamp(Value value, Value mask)
+{
+    Value producer = stripIntegerBitcasts(value);
+    Value ramp;
+    if (auto mul = producer.getDefiningOp<VMIVmulOp>()) {
+        if (coversAccessMask(mul.getMask(), mask, mul.getPmode().value_or("zero"))) {
+            ramp = matchConstantOperand(mul, 2);
+        }
+    } else if (auto shift = producer.getDefiningOp<VMIVshlOp>()) {
+        bool coversMask = coversAccessMask(shift.getMask(), mask, shift.getPmode().value_or("zero"));
+        auto shiftAmount = getBroadcastConstant(shift.getRhs());
+        if (coversMask && shiftAmount == 1) {
+            ramp = shift.getLhs();
+        }
+    } else if (auto shift = producer.getDefiningOp<VMIShlSOp>()) {
+        // vshls has a required mask operand in VMI.
+        bool coversMask = shift.getMask() == mask && shift.getPmode().value_or("zero") == "zero";
+        auto shiftAmount = getStride2ScalarConstant(shift.getScalar());
+        if (coversMask && shiftAmount == 1) {
+            ramp = shift.getSrc();
+        }
+    }
+    auto iota = ramp ? stripIntegerBitcasts(ramp).getDefiningOp<VMIIotaOp>() : VMIIotaOp();
+    return iota && iota.getOrder().value_or("ASC") == "ASC" ? iota : VMIIotaOp();
+}
+
+// Match the doubled ramp and its optional low-bit offset together.
+std::optional<std::pair<VMIIotaOp, int64_t>> matchRampWithLowBit(Value value, Value mask)
+{
+    auto bitOr = value.getDefiningOp<VMIOrIOp>();
+    Value evenRamp = value;
+    if (bitOr) {
+        evenRamp = matchConstantOperand(bitOr, 1);
+        bool coversMask = coversAccessMask(bitOr.getMask(), mask, bitOr.getPmode().value_or("zero"));
+        if (!evenRamp || !coversMask) {
+            return std::nullopt;
+        }
+    }
+    auto iota = matchProvenEvenRamp(evenRamp, mask);
+    if (!iota) {
+        return std::nullopt;
+    }
+    return std::pair<VMIIotaOp, int64_t>{iota, bitOr ? 1 : 0};
+}
+
 std::optional<Stride2Ramp> matchStride2Ramp(Value indices, Value mask, int64_t maxIndex)
 {
-    Value mulValue = stripIntegerBitcasts(indices);
+    Value rampValue = stripIntegerBitcasts(indices);
     int64_t start = 0;
     Value outerOffset;
     // A flattened row index can contribute both a scalar broadcast and a
     // constant displacement (for example, row * 128 + 64 + 2 * lane + 1).
-    while (auto add = mulValue.getDefiningOp<VMIVaddOp>()) {
+    while (auto add = rampValue.getDefiningOp<VMIVaddOp>()) {
         if (!coversAccessMask(add.getMask(), mask, add.getPmode().value_or("zero"))) {
             return std::nullopt;
         }
@@ -316,32 +391,62 @@ std::optional<Stride2Ramp> matchStride2Ramp(Value indices, Value mask, int64_t m
             } else {
                 continue;
             }
-            mulValue = stripIntegerBitcasts(operands.second);
+            rampValue = stripIntegerBitcasts(operands.second);
             break;
         }
-        if (mulValue == add.getResult()) {
+        if (rampValue == add.getResult()) {
             return std::nullopt;
         }
     }
-    auto mul = mulValue.getDefiningOp<VMIVmulOp>();
-    if (!mul || !coversAccessMask(mul.getMask(), mask, mul.getPmode().value_or("zero"))) {
+    auto ramp = matchRampWithLowBit(rampValue, mask);
+    if (!ramp || ramp->second > maxIndex - start) {
         return std::nullopt;
     }
-    Value ramp = matchConstantOperand(mul, 2);
-    auto iota = ramp ? stripIntegerBitcasts(ramp).getDefiningOp<VMIIotaOp>() : VMIIotaOp();
-    if (!iota || iota.getOrder().value_or("ASC") != "ASC") {
-        return std::nullopt;
-    }
-    return Stride2Ramp{iota.getBase(), outerOffset, start};
+    return Stride2Ramp{ramp->first.getBase(), outerOffset, start + ramp->second};
 }
 
 } // namespace
+
+std::optional<Stride2CombinePlan> mlir::pto::planStride2Gather(VMIVRegType resultType, Type memoryElement)
+{
+    Type resultElement = resultType.getElementType();
+    if (memoryElement == resultElement) {
+        return planSameWidthCombine(resultType);
+    }
+    bool byteGather = memoryElement.isUnsignedInteger(8) && resultElement.isUnsignedInteger(16);
+    if (!byteGather) {
+        return std::nullopt;
+    }
+    // Byte gather currently reads a full B8 row, then bitcasts it to the
+    // result type. Two bytes per result lane must cover that row exactly.
+    bool validResultShape = getStride2DataRowLanes(resultType).has_value();
+    auto rowLanes = getDataLanesPerPart(memoryElement);
+    bool invalidShape = failed(rowLanes) || !validResultShape ||
+                        2 * resultType.getElementCount() != *rowLanes;
+    if (invalidShape) {
+        return std::nullopt;
+    }
+    return Stride2CombinePlan{Stride2CombineShape::ByteGather, *rowLanes};
+}
+
+std::optional<Stride2CombinePlan> mlir::pto::planStride2Scatter(VMIVRegType valueType)
+{
+    auto plan = planSameWidthCombine(valueType);
+    if (!plan || plan->shape == Stride2CombineShape::ShortGather) {
+        return std::nullopt;
+    }
+    return plan;
+}
 
 std::optional<Stride2Access> mlir::pto::matchStride2Access(Value indices, Value mask, Value data)
 {
     auto dataType = cast<VMIVRegType>(data.getType());
     auto indexType = cast<VMIVRegType>(indices.getType());
-    if (!hasStride2AccessTypes(dataType, indexType)) {
+    auto integer = dyn_cast<IntegerType>(indexType.getElementType());
+    bool matchingIndexType = integer && !integer.isSigned() && !indexType.hasLayout() &&
+                             indexType.getElementCount() == dataType.getElementCount() &&
+                             integer.getWidth() == getPTOStorageElemBitWidth(dataType.getElementType());
+    if (!matchingIndexType || !getStride2DataRowLanes(dataType)) {
         return std::nullopt;
     }
     auto prefix = matchAccessPrefix(mask, dataType.getElementCount());
@@ -349,7 +454,7 @@ std::optional<Stride2Access> mlir::pto::matchStride2Access(Value indices, Value 
         return std::nullopt;
     }
     // VCI uses a signed carrier even for unsigned indices.
-    unsigned bits = indexType.getElementType().getIntOrFloatBitWidth();
+    unsigned bits = integer.getWidth();
     int64_t maxIndex = (int64_t{1} << (bits - 1)) - 1;
     auto ramp = matchStride2Ramp(indices, mask, maxIndex);
     if (!ramp) {

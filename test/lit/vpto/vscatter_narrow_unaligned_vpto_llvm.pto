@@ -1,0 +1,58 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Terminal LLVM contract of the unaligned narrow lane-stride store graph.  The
+// assignment -> lowering fixture owns the full VMI pipeline; these physical
+// functions prove that the exact b8 zero-unpack / b16 view plus element-offset
+// scatter at a non-32B-aligned base reach the documented LLVM intrinsics.
+//
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto-llvm-ir %s -o %t.ll
+// RUN: FileCheck %s --check-prefix=LLVM --input-file=%t.ll
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @store_b8_unaligned(%value: !pto.vreg<256xui8>, %dst: !pto.ptr<ui8, ub>,
+                                %offsets: !pto.vreg<128xi16>,
+                                %mask: !pto.mask<b8>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    pto.vecscope {
+      %base = pto.addptr %dst, %c1 : <ui8, ub>, index -> <ui8, ub>
+      %unpacked = pto.vzunpack %value, %c0
+          : !pto.vreg<256xui8> -> !pto.vreg<128xui16>
+      %data = pto.vbitcast %unpacked
+          : !pto.vreg<128xui16> -> !pto.vreg<256xui8>
+      %requests = pto.punpack %mask, "LOWER"
+          : !pto.mask<b8> -> !pto.mask<b16>
+      pto.vscatter %data, %base, %offsets, %requests
+          : !pto.vreg<256xui8>, !pto.ptr<ui8, ub>, !pto.vreg<128xi16>, !pto.mask<b16>
+    }
+    return
+  }
+
+  func.func @store_b16_unaligned(%value: !pto.vreg<128xi16>, %dst: !pto.ptr<ui16, ub>,
+                                 %offsets: !pto.vreg<128xi16>,
+                                 %requests: !pto.mask<b16>) attributes {pto.kernel} {
+    %c1 = arith.constant 1 : index
+    pto.vecscope {
+      %base = pto.addptr %dst, %c1 : <ui16, ub>, index -> <ui16, ub>
+      %data = pto.vbitcast %value
+          : !pto.vreg<128xi16> -> !pto.vreg<128xui16>
+      pto.vscatter %data, %base, %offsets, %requests
+          : !pto.vreg<128xui16>, !pto.ptr<ui16, ub>, !pto.vreg<128xi16>, !pto.mask<b16>
+    }
+    return
+  }
+}
+
+// LLVM-DAG: declare void @llvm.hivm.vscatter.v256u8.v300(<256 x i8>, ptr addrspace(6), <128 x i16>, <256 x i1>)
+// LLVM-DAG: declare void @llvm.hivm.vscatter.v128u16.v300(<128 x i16>, ptr addrspace(6), <128 x i16>, <256 x i1>)
+// LLVM-DAG: declare {{.*}}@llvm.hivm.vzunpack.v128i16
+// LLVM-DAG: declare {{.*}}@llvm.hivm.punpack
+// LLVM: call void @llvm.hivm.vscatter.v256u8.v300
+// LLVM: call void @llvm.hivm.vscatter.v128u16.v300
+// LLVM-NOT: unrealized_conversion_cast

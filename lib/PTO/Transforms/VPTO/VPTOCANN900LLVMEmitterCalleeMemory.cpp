@@ -354,7 +354,8 @@ FailureOr<StringRef> buildInterleaveCallee(MLIRContext *context, Type resultType
       return StringAttr::get(context, "llvm.hivm." + stem.str() + ".v" + std::to_string(*lanes) + "i32").getValue();
     }
   }
-  std::string vec = getCANN900VectorTypeFragment(resultType);
+  // Lane permutations preserve storage bits, including the tf32 i32 payload.
+    std::string vec = getCANN900StorageVectorTypeFragment(resultType);
   if (vec.empty()) {
     return failure();
   }
@@ -381,7 +382,7 @@ FailureOr<StringRef> buildVpackCallee(MLIRContext *context, Type inputType, Type
 }
 
 FailureOr<StringRef> buildVsqzCallee(MLIRContext *context, Type resultType) {
-  return buildCANN900ModeTypedCallee(context, resultType, "vsqz", "x");
+    return buildCANN900StorageModeTypedCallee(context, resultType, "vsqz", "x");
 }
 
 FailureOr<StringRef> buildVusqzCallee(MLIRContext *context, Type resultType) {
@@ -547,7 +548,7 @@ FailureOr<Type> getVgather2OffsetsCarrierType(PatternRewriter &rewriter, Type so
 }
 
 FailureOr<StringRef> buildVgather2BcCallee(MLIRContext *context, Type resultType) {
-  return buildLaneTypedCallee(context, resultType, "vgather2.bc", "");
+    return buildLaneStorageTypedCallee(context, resultType, "vgather2.bc", "");
 }
 
 FailureOr<StringRef> buildVgatherbCallee(MLIRContext *context, Type resultType) {
@@ -555,7 +556,7 @@ FailureOr<StringRef> buildVgatherbCallee(MLIRContext *context, Type resultType) 
 }
 
 FailureOr<StringRef> buildVscatterCallee(MLIRContext *context, Type valueType) {
-  return buildLaneTypedCallee(context, valueType, "vscatter", ".v300");
+    return buildLaneStorageTypedCallee(context, valueType, "vscatter", ".v300");
 }
 
 FailureOr<Type> getVscatterOffsetsCarrierType(Type offsetsType) { return offsetsType; }

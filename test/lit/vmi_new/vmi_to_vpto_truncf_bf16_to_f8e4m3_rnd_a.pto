@@ -17,14 +17,11 @@
 module {
   func.func @vmi_to_vpto_truncf_bf16_to_f8e4m3_rnd_a(
       %wide: !pto.vmi.vreg<128xbf16, #pto.vmi.layout<deinterleaved = 2>>)
-      -> !pto.vreg<256xf8E4M3FN> {
+      -> !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>> {
     %packed = pto.vmi.vcvt %wide {rounding = "A", saturate = "SAT"}
         : !pto.vmi.vreg<128xbf16, #pto.vmi.layout<deinterleaved = 2>>
         -> !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>
-    %p = "pto.vmi.unpack"(%packed)
-        : (!pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>)
-        -> !pto.vreg<256xf8E4M3FN>
-    return %p : !pto.vreg<256xf8E4M3FN>
+    return %packed : !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>
   }
 }
 

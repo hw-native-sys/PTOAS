@@ -10,51 +10,24 @@
 //===- VMIToVPTOPatternInternals9.inc - VMIToVPTO internals -*- C++ -*-===//
 //===----------------------------------------------------------------------===//
 
-/// Parses the pass option load-safety.
-static FailureOr<VMILoadSafetyPolicy> parseLoadSafetyPolicy(StringRef value) {
-  if (value == "policy") {
-    return VMILoadSafetyPolicy::Policy;
-  }
-  if (value == "warn") {
-    return VMILoadSafetyPolicy::Warn;
-  }
-  if (value == "error") {
-    return VMILoadSafetyPolicy::Error;
-  }
-  return failure();
-}
-
-/// Rejects a masked unified pto.vmi.vcvt that reached VMI-to-VPTO conversion
-/// without first being expanded, except for the integer widths lowered directly
-/// from their VCVTII type pair. The walk stops at the first offender.
-static LogicalResult verifyNoUnexpandedMaskedCvt(ModuleOp module)
+static LogicalResult verifyAssignedLoadSafety(ModuleOp module, VMILoadSafetyPolicy policy)
 {
-    Operation* unexpandedMaskedCvt = nullptr;
-    module.walk([&](Operation* op) {
-        auto cvt = dyn_cast<VMICvtOp>(op);
-        bool maskedUnifiedCvt = false;
-        bool hasPredicateOperand = op->getNumOperands() == 2;
-        if (cvt && hasPredicateOperand) {
-            auto sourceType = dyn_cast<VMIVRegType>(cvt.getSource().getType());
-            auto resultType = dyn_cast<VMIVRegType>(cvt.getResult().getType());
-            bool directIntegerCvt =
-                sourceType && resultType &&
-                isDirectIntegerVcvtWidthChange(sourceType.getElementType(), resultType.getElementType());
-            maskedUnifiedCvt = !directIntegerCvt;
+    WalkResult policyCheck = module.walk([&](ModuleOp nested) {
+        Attribute recorded = nested->getAttr(kVMILayoutLoadSafetyAttr);
+        if (!recorded) {
+            return WalkResult::advance();
         }
-        if (maskedUnifiedCvt) {
-            unexpandedMaskedCvt = op;
+        auto assigned = dyn_cast<StringAttr>(recorded);
+        bool matches = assigned && assigned.getValue() == stringifyVMILoadSafetyPolicy(policy);
+        if (!matches) {
+            nested.emitError() << "load-safety policy differs between vmi-layout-assignment (" << recorded
+                               << ") and vmi-to-vpto (\"" << stringifyVMILoadSafetyPolicy(policy)
+                               << "\"); pass the same load-safety option to both passes";
             return WalkResult::interrupt();
         }
         return WalkResult::advance();
     });
-    if (!unexpandedMaskedCvt) {
-        return success();
-    }
-    unexpandedMaskedCvt->emitError() << "masked pto.vmi.vcvt must be expanded by "
-                                        "-vmi-lower-unified-to-legacy before VMI-to-VPTO conversion "
-                                        "(issue #1671)";
-    return failure();
+    return failure(policyCheck.wasInterrupted());
 }
 
 struct VMIToVPTOPass : public mlir::pto::impl::VMIToVPTOBase<VMIToVPTOPass> {
@@ -70,58 +43,53 @@ struct VMIToVPTOPass : public mlir::pto::impl::VMIToVPTOBase<VMIToVPTOPass> {
     // occurrence count is the only reliable "was parsed" signal: the options
     // struct's default value is copied into the pass through operator=, which
     // marks hasValue() but is not a user-given value.
-    if (deprecatedVmiFastmath.getNumOccurrences() > 0) {
-      module.emitError()
-          << "-vmi-to-vpto=vmi-fastmath is no longer supported: the VMI "
-             "conversion state is pipeline-wide. Use --vmi-fastmath on the "
-             "driver, or record it with "
-             "-vmi-set-fastmath=vmi-fastmath=<bool> before the VMI passes.";
-      signalPassFailure();
-      return;
+    bool optionGiven = deprecatedVmiFastmath.getNumOccurrences() > 0;
+    if (optionGiven) {
+        module.emitError() << "-vmi-to-vpto=vmi-fastmath is no longer supported: the VMI "
+                              "conversion state is pipeline-wide. Use --vmi-fastmath on the "
+                              "driver, or record it with "
+                              "-vmi-set-fastmath=vmi-fastmath=<bool> before the VMI passes.";
+        signalPassFailure();
+        return;
     }
-    // The VMI conversion state is the module attribute the driver recorded, not
-    // a pass option, so this pass and vmi-layout-assignment read one value.
-    bool enableVmiFastmath = getVMIFastmathState(module);
-    FailureOr<VMILoadSafetyPolicy> loadSafetyPolicy = parseLoadSafetyPolicy(loadSafety);
-    if (failed(loadSafetyPolicy)) {
-      module.emitError() << "invalid load-safety value \"" << loadSafety
-                         << "\"; expected \"policy\", \"warn\" or \"error\"";
-      signalPassFailure();
-      return;
+    std::optional<VMILoadSafetyPolicy> loadSafetyPolicy = parseVMILoadSafetyPolicy(loadSafety);
+    if (!loadSafetyPolicy) {
+        module.emitError() << "invalid load-safety value \"" << loadSafety
+                           << "\"; expected \"policy\", \"warn\" or \"error\"";
+        signalPassFailure();
+        return;
+    }
+    if (failed(verifyAssignedLoadSafety(module, *loadSafetyPolicy))) {
+        signalPassFailure();
+        return;
     }
     if (failed(verifyVMIToVPTOInputIR(module))) {
       signalPassFailure();
       return;
     }
-    // Cast lowerings either forward their conversion predicate to pto.vcvt (or
-    // combine it with an active-slot mask), or reject paths without an instruction
-    // that can preserve it. Integer VMICvtOp is lowered directly here.
-    if (failed(verifyNoUnexpandedMaskedCvt(module))) {
+    if (failed(verifySupportedVMIToVPTOOps(module, *loadSafetyPolicy))) {
         signalPassFailure();
         return;
-    }
-    if (failed(verifySupportedVMIToVPTOOps(
-        module, enableStableGatherMaskedLoad, *loadSafetyPolicy,
-        enableVmiFastmath))) {
-      signalPassFailure();
-      return;
     }
 
     MLIRContext *context = module.getContext();
     VMIToVPTOTypeConverter typeConverter;
+    VMIPATConversionFacts facts;
     RewritePatternSet patterns(context);
 
-    populateVMIConversionPatterns(typeConverter, patterns, *loadSafetyPolicy,
-                                  enableVmiFastmath);
-    if (failed(applyPartialOneToNConversion(module, typeConverter,
-                                            std::move(patterns)))) {
-      module.emitError() << kVMIDiagResidualOpPrefix
-                         << "failed to convert all VMI ops/types to VPTO";
-      signalPassFailure();
-      return;
+    // Native patterns only adapt function/control-flow types and structural
+    // pack/unpack bridges. Every semantic root is emitted by VMIPAT.
+    populateVMIStructuralPatterns(typeConverter, patterns);
+    populateVMIPATPatterns(typeConverter, patterns, *loadSafetyPolicy, facts);
+    if (failed(applyVMIPATOneToNConversion(module, typeConverter, std::move(patterns), facts))) {
+        module.emitError() << kVMIDiagResidualOpPrefix << "failed to convert all VMI ops/types to VPTO";
+        signalPassFailure();
+        return;
     }
     if (failed(verifyNoResidualVMIIR(module))) {
       signalPassFailure();
+      return;
     }
+    module.walk([](ModuleOp nested) { nested->removeAttr(kVMILayoutLoadSafetyAttr); });
   }
 };

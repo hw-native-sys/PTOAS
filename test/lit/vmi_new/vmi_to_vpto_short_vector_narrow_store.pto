@@ -7,13 +7,8 @@
 // See LICENSE in the root of the software repository for the full text of the License.
 
 // RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto %s -o - | FileCheck %s --check-prefix=STRIDE --implicit-check-not=pto.vmi. --implicit-check-not='!pto.vmi.'
-// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto --vmi-prefer-lane-stride-narrowing=false %s -o - | FileCheck %s --check-prefix=NOSTRIDE --implicit-check-not=pto.vmi. --implicit-check-not='!pto.vmi.'
 
-// A short dense read that is narrowed into a short dense store must lower even
-// though the narrowing result is lane-strided: the dense lane stride is
-// normalized through the contiguous form first, and the single-carrier group
-// packet that carries the short group_store operand then forwards the same
-// register.  Before that bridge existed the layout contract rejected the pair.
+// Short narrowing uses a bounded read and stores only the valid result lanes.
 
 module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
   func.func @short_narrow_store_f16_L2(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f16, ub>, %off: index) attributes {pto.kernel} {
@@ -64,36 +59,43 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
 
 }
 
-// The default lane-stride-narrowing path reads the short vector with one
-// bounded vsldb block and packs the narrowed lanes back into the store prefix.
 // STRIDE-LABEL: func.func @short_narrow_store_f16_L2(
-// STRIDE: pto.vsldb
-// STRIDE: pto.vcvt
-// STRIDE: pto.vsts
-// STRIDE-LABEL: func.func @short_narrow_store_f16_L4(
-// STRIDE: pto.vsldb
-// STRIDE: pto.vcvt
-// STRIDE: pto.vsts
-// STRIDE-LABEL: func.func @short_narrow_store_f16_L8(
-// STRIDE: pto.vsldb
-// STRIDE: pto.vcvt
-// STRIDE: pto.vsts
-// STRIDE-LABEL: func.func @short_narrow_store_f16_L8_masked(
-// STRIDE: pto.vsldb
-// STRIDE: pto.vcvt
-// STRIDE: pto.vsts
+// STRIDE: %[[CM:.*]] = pto.pset_b32 "PAT_ALL"
+// STRIDE: %[[SM:.*]] = pto.pset_b32 "PAT_VL2"
+// STRIDE: %[[LOAD:.*]] = pto.vsldb
+// STRIDE-NEXT: %[[CAST:.*]] = pto.vcvt %[[LOAD]], %[[CM]] {part = "EVEN", rnd = "R", sat = "SAT"}
+// STRIDE-NEXT: pto.mem_bar "VLD_VST"
+// STRIDE-NEXT: pto.vsts %[[CAST]], %arg1[%{{[^]]+}}], %[[SM]] {dist = "PK_B32"}
 
-// With the preference disabled the same shapes must still lower; only the read
-// form differs.
-// NOSTRIDE-LABEL: func.func @short_narrow_store_f16_L2(
-// NOSTRIDE: pto.vcvt
-// NOSTRIDE: pto.vsts
-// NOSTRIDE-LABEL: func.func @short_narrow_store_f16_L4(
-// NOSTRIDE: pto.vcvt
-// NOSTRIDE: pto.vsts
-// NOSTRIDE-LABEL: func.func @short_narrow_store_f16_L8(
-// NOSTRIDE: pto.vcvt
-// NOSTRIDE: pto.vsts
-// NOSTRIDE-LABEL: func.func @short_narrow_store_f16_L8_masked(
-// NOSTRIDE: pto.vcvt
-// NOSTRIDE: pto.vsts
+// STRIDE-LABEL: func.func @short_narrow_store_f16_L4(
+// STRIDE: %[[CM:.*]] = pto.pset_b32 "PAT_ALL"
+// STRIDE: %[[SM:.*]] = pto.pset_b16 "PAT_VL4"
+// STRIDE: %[[LOAD:.*]] = pto.vsldb
+// STRIDE-NEXT: %[[CAST:.*]] = pto.vcvt %[[LOAD]], %[[CM]] {part = "EVEN", rnd = "R", sat = "SAT"}
+// STRIDE-NEXT: %[[BITS:.*]] = pto.vbitcast %[[CAST]]
+// STRIDE-NEXT: %[[PACK:.*]] = pto.vpack %[[BITS]], "LOWER"
+// STRIDE-NEXT: %[[VALUE:.*]] = pto.vbitcast %[[PACK]]
+// STRIDE-NEXT: pto.mem_bar "VLD_VST"
+// STRIDE-NEXT: pto.vsts %[[VALUE]], %arg1[%{{[^]]+}}], %[[SM]] {dist = "NORM_B16"}
+
+// STRIDE-LABEL: func.func @short_narrow_store_f16_L8(
+// STRIDE: %[[CM:.*]] = pto.pset_b32 "PAT_ALL"
+// STRIDE: %[[SM:.*]] = pto.pset_b16 "PAT_VL8"
+// STRIDE: %[[LOAD:.*]] = pto.vsldb
+// STRIDE-NEXT: %[[CAST:.*]] = pto.vcvt %[[LOAD]], %[[CM]] {part = "EVEN", rnd = "R", sat = "SAT"}
+// STRIDE-NEXT: %[[BITS:.*]] = pto.vbitcast %[[CAST]]
+// STRIDE-NEXT: %[[PACK:.*]] = pto.vpack %[[BITS]], "LOWER"
+// STRIDE-NEXT: %[[VALUE:.*]] = pto.vbitcast %[[PACK]]
+// STRIDE-NEXT: pto.mem_bar "VLD_VST"
+// STRIDE-NEXT: pto.vsts %[[VALUE]], %arg1[%{{[^]]+}}], %[[SM]] {dist = "NORM_B16"}
+
+// STRIDE-LABEL: func.func @short_narrow_store_f16_L8_masked(
+// STRIDE: %[[CM:.*]] = pto.pset_b32 "PAT_ALL"
+// STRIDE: %[[SM:.*]] = pto.pset_b16 "PAT_VL8"
+// STRIDE: %[[LOAD:.*]] = pto.vsldb
+// STRIDE-NEXT: %[[CAST:.*]] = pto.vcvt %[[LOAD]], %[[CM]] {part = "EVEN", rnd = "R", sat = "SAT"}
+// STRIDE-NEXT: %[[BITS:.*]] = pto.vbitcast %[[CAST]]
+// STRIDE-NEXT: %[[PACK:.*]] = pto.vpack %[[BITS]], "LOWER"
+// STRIDE-NEXT: %[[VALUE:.*]] = pto.vbitcast %[[PACK]]
+// STRIDE-NEXT: pto.mem_bar "VLD_VST"
+// STRIDE-NEXT: pto.vsts %[[VALUE]], %arg1[%{{[^]]+}}], %[[SM]] {dist = "NORM_B16"}

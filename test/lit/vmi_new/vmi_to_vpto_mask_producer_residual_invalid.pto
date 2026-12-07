@@ -1,0 +1,38 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// The finite user domain is num_groups = 1/2/4/8 with slots = 1/8.  The VMI
+// verifier still accepts wider group layouts, so the strict generated path
+// must reject them explicitly instead of silently falling back to the retired
+// emitter.  This locks the future OWNED_ROOT diagnostic for the residual
+// verifier-legal surface.  The second form is the mask group-slot layout with
+// num_groups = 64 that the old materializer could lower.
+//
+// RUN: not pto-test-opt %s -vmi-to-vpto --split-input-file 2>&1 | FileCheck %s
+
+module {
+  func.func @mask_producer_g16_outside_finite_domain(%active: index)
+      -> !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>> {
+    %mask = pto.vmi.create_group_mask %active {num_groups = 16, group_size = 4}
+        : index -> !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
+    return %mask : !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
+  }
+}
+
+// -----
+
+module {
+  func.func @mask_producer_group_slot_64_outside_finite_domain(%active: index)
+      -> !pto.vmi.mask<64xb8, #pto.vmi.layout<num_groups = 64, slots = 1>> {
+    %mask = pto.vmi.create_group_mask %active {num_groups = 64, group_size = 1}
+        : index -> !pto.vmi.mask<64xb8, #pto.vmi.layout<num_groups = 64, slots = 1>>
+    return %mask : !pto.vmi.mask<64xb8, #pto.vmi.layout<num_groups = 64, slots = 1>>
+  }
+}
+
+// CHECK-COUNT-2: error: VMI-UNSUPPORTED{{:}} no generated VMIPAT graph matches the signature

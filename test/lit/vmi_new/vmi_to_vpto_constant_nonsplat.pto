@@ -1,0 +1,24 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Mainline supports only vector splats; preserve this distinct D2 input.
+// RUN: not pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// CHECK: error:
+// CHECK-SAME: {{unsupported|failed to|VMI-UNSUPPORTED}}
+
+module {
+  func.func @vmi_to_vpto_constant_nonsplat()
+      -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 2>> {
+    %value = "pto.vmi.constant"() {
+      value = dense<[1.000000e+00, 2.000000e+00, 3.000000e+00, 4.000000e+00,
+                     5.000000e+00, 6.000000e+00, 7.000000e+00, 8.000000e+00]>
+        : tensor<8xf32>
+    } : () -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 2>>
+    return %value : !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 2>>
+  }
+}

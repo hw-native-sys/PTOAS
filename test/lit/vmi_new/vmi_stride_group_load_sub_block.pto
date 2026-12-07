@@ -1,0 +1,23 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Eight-byte rows separated by stride16 are outside the mainline strided
+// group-load contract. Keep the result live while testing assignment rejection.
+// RUN: not pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -verify-each 2>&1 | FileCheck %s
+// CHECK: VMI-UNSUPPORTED{{:}} generated operand constraint is not satisfied
+// CHECK: "pto.vmi.group_load"
+
+module {
+  func.func @sub_32b_group_load(%base: !pto.ptr<ui8, ub>, %off: index)
+      -> !pto.vmi.vreg<64xui8> {
+    %stride16 = arith.constant 16 : index
+    %x = pto.vmi.vload %base[%off], %stride16 {group = 8}
+        : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<64xui8>
+    return %x : !pto.vmi.vreg<64xui8>
+  }
+}

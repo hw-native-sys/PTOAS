@@ -1,0 +1,119 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Preserve the original unsupported partial/grouped shapes independently.
+// RUN: split-file %s %t
+// RUN: not pto-test-opt %t/addf.pto -vmi-lower-unified-to-legacy -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/addi.pto -vmi-lower-unified-to-legacy -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/maxf.pto -vmi-lower-unified-to-legacy -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/maxi.pto -vmi-lower-unified-to-legacy -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/minf.pto -vmi-lower-unified-to-legacy -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/mini.pto -vmi-lower-unified-to-legacy -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/group_addf.pto -vmi-lower-unified-to-legacy -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/group_addi.pto -vmi-lower-unified-to-legacy -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/group_maxf.pto -vmi-lower-unified-to-legacy -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/group_maxi.pto -vmi-lower-unified-to-legacy -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/group_minf.pto -vmi-lower-unified-to-legacy -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/group_mini.pto -vmi-lower-unified-to-legacy -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// CHECK: VMI-UNSUPPORTED
+
+//--- addf.pto
+module {
+  func.func @addf(%source: !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>, %mask: !pto.vmi.mask<8xb32, #pto.vmi.layout<contiguous>>) -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>> {
+    %result = pto.vmi.vcadd %source, %mask {reassoc} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<8xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
+    return %result : !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
+  }
+}
+
+//--- addi.pto
+module {
+  func.func @addi(%source: !pto.vmi.vreg<8xsi32, #pto.vmi.layout<contiguous>>, %mask: !pto.vmi.mask<8xb32, #pto.vmi.layout<contiguous>>) -> !pto.vmi.vreg<1xsi32, #pto.vmi.layout<contiguous>> {
+    %result = pto.vmi.vcadd %source, %mask : !pto.vmi.vreg<8xsi32, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<8xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<1xsi32, #pto.vmi.layout<contiguous>>
+    return %result : !pto.vmi.vreg<1xsi32, #pto.vmi.layout<contiguous>>
+  }
+}
+
+//--- maxf.pto
+module {
+  func.func @maxf(%source: !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>, %mask: !pto.vmi.mask<8xb32, #pto.vmi.layout<contiguous>>) -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>> {
+    %result = pto.vmi.vcmax %source, %mask : !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<8xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
+    return %result : !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
+  }
+}
+
+//--- maxi.pto
+module {
+  func.func @maxi(%source: !pto.vmi.vreg<8xsi32, #pto.vmi.layout<contiguous>>, %mask: !pto.vmi.mask<8xb32, #pto.vmi.layout<contiguous>>) -> !pto.vmi.vreg<1xsi32, #pto.vmi.layout<contiguous>> {
+    %result = pto.vmi.vcmax %source, %mask : !pto.vmi.vreg<8xsi32, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<8xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<1xsi32, #pto.vmi.layout<contiguous>>
+    return %result : !pto.vmi.vreg<1xsi32, #pto.vmi.layout<contiguous>>
+  }
+}
+
+//--- minf.pto
+module {
+  func.func @minf(%source: !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>, %mask: !pto.vmi.mask<8xb32, #pto.vmi.layout<contiguous>>) -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>> {
+    %result = pto.vmi.vcmin %source, %mask : !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<8xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
+    return %result : !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
+  }
+}
+
+//--- mini.pto
+module {
+  func.func @mini(%source: !pto.vmi.vreg<8xsi32, #pto.vmi.layout<contiguous>>, %mask: !pto.vmi.mask<8xb32, #pto.vmi.layout<contiguous>>) -> !pto.vmi.vreg<1xsi32, #pto.vmi.layout<contiguous>> {
+    %result = pto.vmi.vcmin %source, %mask : !pto.vmi.vreg<8xsi32, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<8xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<1xsi32, #pto.vmi.layout<contiguous>>
+    return %result : !pto.vmi.vreg<1xsi32, #pto.vmi.layout<contiguous>>
+  }
+}
+
+//--- group_addf.pto
+module {
+  func.func @group_addf(%source: !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 2>>, %mask: !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 2>>) -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>> {
+    %result = pto.vmi.vcadd %source, %mask {group = 4, reassoc} : !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 2>>, !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 2>> -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>>
+    return %result : !pto.vmi.vreg<4xf32, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>>
+  }
+}
+
+//--- group_addi.pto
+module {
+  func.func @group_addi(%source: !pto.vmi.vreg<256xsi16, #pto.vmi.layout<block_deinterleaved = 2>>, %mask: !pto.vmi.mask<256xb16, #pto.vmi.layout<block_deinterleaved = 2>>) -> !pto.vmi.vreg<4xsi16, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>> {
+    %result = pto.vmi.vcadd %source, %mask {group = 4} : !pto.vmi.vreg<256xsi16, #pto.vmi.layout<block_deinterleaved = 2>>, !pto.vmi.mask<256xb16, #pto.vmi.layout<block_deinterleaved = 2>> -> !pto.vmi.vreg<4xsi16, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>>
+    return %result : !pto.vmi.vreg<4xsi16, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>>
+  }
+}
+
+//--- group_maxf.pto
+module {
+  func.func @group_maxf(%source: !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 2>>, %mask: !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 2>>) -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>> {
+    %result = pto.vmi.vcmax %source, %mask {group = 4} : !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 2>>, !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 2>> -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>>
+    return %result : !pto.vmi.vreg<4xf32, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>>
+  }
+}
+
+//--- group_maxi.pto
+module {
+  func.func @group_maxi(%source: !pto.vmi.vreg<256xsi32, #pto.vmi.layout<block_deinterleaved = 2>>, %mask: !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 2>>) -> !pto.vmi.vreg<4xsi32, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>> {
+    %result = pto.vmi.vcmax %source, %mask {group = 4} : !pto.vmi.vreg<256xsi32, #pto.vmi.layout<block_deinterleaved = 2>>, !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 2>> -> !pto.vmi.vreg<4xsi32, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>>
+    return %result : !pto.vmi.vreg<4xsi32, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>>
+  }
+}
+
+//--- group_minf.pto
+module {
+  func.func @group_minf(%source: !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 2>>, %mask: !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 2>>) -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>> {
+    %result = pto.vmi.vcmin %source, %mask {group = 4} : !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 2>>, !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 2>> -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>>
+    return %result : !pto.vmi.vreg<4xf32, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>>
+  }
+}
+
+//--- group_mini.pto
+module {
+  func.func @group_mini(%source: !pto.vmi.vreg<256xsi32, #pto.vmi.layout<block_deinterleaved = 2>>, %mask: !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 2>>) -> !pto.vmi.vreg<4xsi32, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>> {
+    %result = pto.vmi.vcmin %source, %mask {group = 4} : !pto.vmi.vreg<256xsi32, #pto.vmi.layout<block_deinterleaved = 2>>, !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 2>> -> !pto.vmi.vreg<4xsi32, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>>
+    return %result : !pto.vmi.vreg<4xsi32, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>>
+  }
+}

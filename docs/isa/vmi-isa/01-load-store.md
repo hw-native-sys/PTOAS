@@ -115,6 +115,16 @@ width the A5 scalar unit computes in. `i64` and `index` cover the rest.
     unproven read. With `load-safety=error`, the complete physical read range
     must be proven safe, and a raw pointer alone cannot provide that extent.
 
+  Combined layouts (`deinterleaved = 2/4` with `lane_stride = 2/4`)
+  preserve this logical memory order. Their current non-scalar load patterns
+  read complete 256-byte carriers, including when the logical byte count is
+  smaller; N=1 reads exactly one element. A mask on `masked_load` chooses
+  between the loaded value and passthrough and does not suppress these reads.
+  The allocation must cover the physical read envelope. A known insufficient
+  memref extent is rejected; an unknown raw-pointer extent follows the
+  `load-safety` policy above. Stores write only the logical live elements,
+  and combined-layout masked stores require proven 32B alignment.
+
   Address proofs use the existing address-space ABI alignment contract for
   pointer block arguments; callers must satisfy that contract. An arbitrary
   integer cast to a pointer does not establish alignment.

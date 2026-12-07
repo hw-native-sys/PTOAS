@@ -40,29 +40,53 @@ module {
   }
 }
 
+// D2 banks are channel-major. D4 interleaves channels 0/2 and 1/3
+// before paired writes at aligned_offset and aligned_offset + 128.
+
+
+
+
 // CHECK-LABEL: func.func @vmi_to_vpto_store_deint2(
-// CHECK: %[[MASK:.*]] = pto.pset_b32 "PAT_ALL"
-// CHECK: pto.vstsx2 %arg0, %arg1, %arg2[{{.*}}], "INTLV_B32", %[[MASK]]
-// CHECK-NOT: pto.vmi.
-// CHECK-NOT: !pto.vmi.
-// CHECK-NOT: unrealized_conversion_cast
-
+// CHECK-SAME: %[[V0:[a-zA-Z0-9_.$-]+]]: !pto.vreg<64xf32>, %[[V1:[a-zA-Z0-9_.$-]+]]: !pto.vreg<64xf32>, %[[V2:[a-zA-Z0-9_.$-]+]]: !pto.ptr<f32, ub>, %[[V3:[a-zA-Z0-9_.$-]+]]: index) {
+// CHECK-NEXT: %[[V4:[a-zA-Z0-9_.$-]+]] = arith.constant 8 : index
+// CHECK-NEXT: %[[V5:[a-zA-Z0-9_.$-]+]] = arith.muli %[[V3]], %[[V4]] : index
+// CHECK-NEXT: %[[V6:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// CHECK-NEXT: pto.vstsx2 %[[V0]], %[[V1]], %[[V2]]{{\[}}%[[V5]]], "INTLV_B32", %[[V6]] : !pto.vreg<64xf32>, !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+// CHECK-NEXT: return
+// CHECK-NEXT: }
 // CHECK-LABEL: func.func @vmi_to_vpto_store_deint4(
-// CHECK: %[[A0:.*]], %[[A1:.*]] = pto.vintlv %arg0, %arg2
-// CHECK: %[[B0:.*]], %[[B1:.*]] = pto.vintlv %arg1, %arg3
-// CHECK: %[[D0:.*]], %[[D1:.*]] = pto.vintlv %[[A0]], %[[B0]]
-// CHECK: %[[D2:.*]], %[[D3:.*]] = pto.vintlv %[[A1]], %[[B1]]
-// CHECK-COUNT-4: pto.vsts
-// CHECK-NOT: pto.vstus
-// CHECK-NOT: pto.vmi.
-// CHECK-NOT: !pto.vmi.
-// CHECK-NOT: unrealized_conversion_cast
-
+// CHECK-SAME: %[[V0:[a-zA-Z0-9_.$-]+]]: !pto.vreg<64xf32>, %[[V1:[a-zA-Z0-9_.$-]+]]: !pto.vreg<64xf32>, %[[V2:[a-zA-Z0-9_.$-]+]]: !pto.vreg<64xf32>, %[[V3:[a-zA-Z0-9_.$-]+]]: !pto.vreg<64xf32>, %[[V4:[a-zA-Z0-9_.$-]+]]: !pto.ptr<f32, ub>, %[[V5:[a-zA-Z0-9_.$-]+]]: index) {
+// CHECK-NEXT: %[[V9:[a-zA-Z0-9_.$-]+]] = arith.constant 8 : index
+// CHECK-NEXT: %[[V10:[a-zA-Z0-9_.$-]+]] = arith.muli %[[V5]], %[[V9]] : index
+// CHECK-NEXT: %[[V11:[a-zA-Z0-9_.$-]+]], %[[V12:[a-zA-Z0-9_.$-]+]] = pto.vintlv %[[V0]], %[[V2]] : !pto.vreg<64xf32>, !pto.vreg<64xf32> -> !pto.vreg<64xf32>, !pto.vreg<64xf32>
+// CHECK-NEXT: %[[V13:[a-zA-Z0-9_.$-]+]], %[[V14:[a-zA-Z0-9_.$-]+]] = pto.vintlv %[[V1]], %[[V3]] : !pto.vreg<64xf32>, !pto.vreg<64xf32> -> !pto.vreg<64xf32>, !pto.vreg<64xf32>
+// CHECK-NEXT: %[[V15:[a-zA-Z0-9_.$-]+]], %[[V16:[a-zA-Z0-9_.$-]+]] = pto.vintlv %[[V11]], %[[V13]] : !pto.vreg<64xf32>, !pto.vreg<64xf32> -> !pto.vreg<64xf32>, !pto.vreg<64xf32>
+// CHECK-NEXT: %[[V17:[a-zA-Z0-9_.$-]+]], %[[V18:[a-zA-Z0-9_.$-]+]] = pto.vintlv %[[V12]], %[[V14]] : !pto.vreg<64xf32>, !pto.vreg<64xf32> -> !pto.vreg<64xf32>, !pto.vreg<64xf32>
+// CHECK-NEXT: %[[V19:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// CHECK-NEXT: pto.vsts %[[V15]], %[[V4]]{{\[}}%[[V10]]], %[[V19]] : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+// CHECK-NEXT: %[[V20:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// CHECK-NEXT: %[[V8:[a-zA-Z0-9_.$-]+]] = pto.constant 64 : index
+// CHECK-NEXT: %[[V21:[a-zA-Z0-9_.$-]+]] = pto.addi %[[V10]], %[[V8]] : index
+// CHECK-NEXT: pto.vsts %[[V16]], %[[V4]]{{\[}}%[[V21]]], %[[V20]] : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+// CHECK-NEXT: %[[V22:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// CHECK-NEXT: %[[V7:[a-zA-Z0-9_.$-]+]] = pto.constant 128 : index
+// CHECK-NEXT: %[[V23:[a-zA-Z0-9_.$-]+]] = pto.addi %[[V10]], %[[V7]] : index
+// CHECK-NEXT: pto.vsts %[[V17]], %[[V4]]{{\[}}%[[V23]]], %[[V22]] : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+// CHECK-NEXT: %[[V24:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// CHECK-NEXT: %[[V6:[a-zA-Z0-9_.$-]+]] = pto.constant 192 : index
+// CHECK-NEXT: %[[V25:[a-zA-Z0-9_.$-]+]] = pto.addi %[[V10]], %[[V6]] : index
+// CHECK-NEXT: pto.vsts %[[V18]], %[[V4]]{{\[}}%[[V25]]], %[[V24]] : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+// CHECK-NEXT: return
+// CHECK-NEXT: }
 // CHECK-LABEL: func.func @vmi_to_vpto_store_deint2_multichunk(
-// CHECK: %[[MASK0:.*]] = pto.pset_b32 "PAT_ALL"
-// CHECK: pto.vstsx2 %arg0, %arg2, %arg4[{{.*}}], "INTLV_B32", %[[MASK0]]
-// CHECK: %[[MASK1:.*]] = pto.pset_b32 "PAT_ALL"
-// CHECK: pto.vstsx2 %arg1, %arg3, %arg4[{{.*}}], "INTLV_B32", %[[MASK1]]
-// CHECK-NOT: pto.vmi.
-// CHECK-NOT: !pto.vmi.
-// CHECK-NOT: unrealized_conversion_cast
+// CHECK-SAME: %[[V0:[a-zA-Z0-9_.$-]+]]: !pto.vreg<64xf32>, %[[V1:[a-zA-Z0-9_.$-]+]]: !pto.vreg<64xf32>, %[[V2:[a-zA-Z0-9_.$-]+]]: !pto.vreg<64xf32>, %[[V3:[a-zA-Z0-9_.$-]+]]: !pto.vreg<64xf32>, %[[V4:[a-zA-Z0-9_.$-]+]]: !pto.ptr<f32, ub>, %[[V5:[a-zA-Z0-9_.$-]+]]: index) {
+// CHECK-NEXT: %[[V7:[a-zA-Z0-9_.$-]+]] = arith.constant 8 : index
+// CHECK-NEXT: %[[V8:[a-zA-Z0-9_.$-]+]] = arith.muli %[[V5]], %[[V7]] : index
+// CHECK-NEXT: %[[V9:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// CHECK-NEXT: pto.vstsx2 %[[V0]], %[[V2]], %[[V4]]{{\[}}%[[V8]]], "INTLV_B32", %[[V9]] : !pto.vreg<64xf32>, !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+// CHECK-NEXT: %[[V10:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// CHECK-NEXT: %[[V6:[a-zA-Z0-9_.$-]+]] = pto.constant 128 : index
+// CHECK-NEXT: %[[V11:[a-zA-Z0-9_.$-]+]] = pto.addi %[[V8]], %[[V6]] : index
+// CHECK-NEXT: pto.vstsx2 %[[V1]], %[[V3]], %[[V4]]{{\[}}%[[V11]]], "INTLV_B32", %[[V10]] : !pto.vreg<64xf32>, !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+// CHECK-NEXT: return
+// CHECK-NEXT: }

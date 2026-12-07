@@ -1,0 +1,256 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Unsupported low-precision memory inputs, retained independently.
+// RUN: split-file %s %t
+// RUN: not pto-test-opt %t/case0.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE0
+// RUN: not pto-test-opt %t/case1.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE1
+// RUN: not pto-test-opt %t/case2.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE2
+// RUN: not pto-test-opt %t/case3.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE3
+// RUN: not pto-test-opt %t/case4.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE4
+// RUN: not pto-test-opt %t/case5.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE5
+// RUN: not pto-test-opt %t/case6.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE6
+// RUN: not pto-test-opt %t/case7.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE7
+// RUN: not pto-test-opt %t/case8.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE8
+// RUN: not pto-test-opt %t/case9.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE9
+// RUN: not pto-test-opt %t/case10.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE10
+// RUN: not pto-test-opt %t/case11.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE11
+// RUN: not pto-test-opt %t/case12.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE12
+// RUN: not pto-test-opt %t/case13.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE13
+// RUN: not pto-test-opt %t/case14.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE14
+// RUN: not pto-test-opt %t/case15.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE15
+// RUN: not pto-test-opt %t/case16.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE16
+// RUN: not pto-test-opt %t/case17.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=CASE17
+
+// CASE0: error: VMI-{{UNSUPPORTED}}:
+// CASE0: note: see current operation: {{.*}}"pto.vmi.masked_store"
+
+// CASE1: error: VMI-{{UNSUPPORTED}}:
+// CASE1: note: see current operation: {{.*}}"pto.vmi.masked_store"
+
+// CASE2: error: VMI-{{UNSUPPORTED}}:
+// CASE2: note: see current operation: {{.*}}"pto.vmi.masked_store"
+
+// CASE3: error: VMI-{{UNSUPPORTED}}:
+// CASE3: note: see current operation: {{.*}}"pto.vmi.masked_store"
+
+// CASE4: error: VMI-{{UNSUPPORTED}}:
+// CASE4: note: see current operation: {{.*}}"pto.vmi.deinterleave_load"
+
+// CASE5: error: VMI-{{UNSUPPORTED}}:
+// CASE5: note: see current operation: {{.*}}"pto.vmi.deinterleave_load"
+
+// CASE6: error: VMI-{{UNSUPPORTED}}:
+// CASE6: note: see current operation: {{.*}}"pto.vmi.interleave_store"
+
+// CASE7: error: VMI-{{UNSUPPORTED}}:
+// CASE7: note: see current operation: {{.*}}"pto.vmi.interleave_store"
+
+// CASE8: error: VMI-{{UNSUPPORTED}}:
+// CASE8: note: see current operation: {{.*}}"pto.vmi.masked_store"
+
+// CASE9: error: VMI-{{UNSUPPORTED}}:
+// CASE9: note: see current operation: {{.*}}"pto.vmi.masked_store"
+
+// CASE10: error: VMI-{{UNSUPPORTED}}:
+// CASE10: note: see current operation: {{.*}}"pto.vmi.masked_store"
+
+// CASE11: error: VMI-{{UNSUPPORTED}}:
+// CASE11: note: see current operation: {{.*}}"pto.vmi.masked_store"
+
+// CASE12: error: VMI-{{UNSUPPORTED}}:
+// CASE12: note: see current operation: {{.*}}"pto.vmi.deinterleave_load"
+
+// CASE13: error: VMI-{{UNSUPPORTED}}:
+// CASE13: note: see current operation: {{.*}}"pto.vmi.deinterleave_load"
+
+// CASE14: error: VMI-{{UNSUPPORTED}}:
+// CASE14: note: see current operation: {{.*}}"pto.vmi.interleave_store"
+
+// CASE15: error: VMI-{{UNSUPPORTED}}:
+// CASE15: note: see current operation: {{.*}}"pto.vmi.interleave_store"
+
+// CASE16: error: VMI-{{UNSUPPORTED}}:
+// CASE16: note: see current operation: {{.*}}"pto.vmi.group_load"
+
+// CASE17: error: VMI-{{UNSUPPORTED}}:
+// CASE17: note: see current operation: {{.*}}"pto.vmi.group_load"
+
+//--- case0.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_memory_group_masked_store_tf32_ptr_g8s0ls1_8(%value: !pto.vmi.vreg<8xtf32, #pto.vmi.layout<num_groups = 8>>, %destination: !pto.ptr<tf32, ub>, %mask: !pto.vmi.mask<8xb32, #pto.vmi.layout<num_groups = 8>>) {
+    %c0 = arith.constant 0 : index
+    pto.vmi.masked_store %value, %destination[%c0], %mask : !pto.vmi.vreg<8xtf32, #pto.vmi.layout<num_groups = 8>>, !pto.ptr<tf32, ub>, index, !pto.vmi.mask<8xb32, #pto.vmi.layout<num_groups = 8>>
+    return
+  }
+}
+
+//--- case1.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_memory_group_masked_store_tf32_ptr_g8s1ls1_8(%value: !pto.vmi.vreg<8xtf32, #pto.vmi.layout<num_groups = 8, slots = 1>>, %destination: !pto.ptr<tf32, ub>, %mask: !pto.vmi.mask<8xb32, #pto.vmi.layout<num_groups = 8, slots = 1>>) {
+    %c0 = arith.constant 0 : index
+    pto.vmi.masked_store %value, %destination[%c0], %mask : !pto.vmi.vreg<8xtf32, #pto.vmi.layout<num_groups = 8, slots = 1>>, !pto.ptr<tf32, ub>, index, !pto.vmi.mask<8xb32, #pto.vmi.layout<num_groups = 8, slots = 1>>
+    return
+  }
+}
+
+//--- case2.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_memory_group_masked_store_tf32_ptr_g8s8ls1_8(%value: !pto.vmi.vreg<8xtf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %destination: !pto.ptr<tf32, ub>, %mask: !pto.vmi.mask<8xb32, #pto.vmi.layout<num_groups = 8, slots = 8>>) {
+    %c0 = arith.constant 0 : index
+    pto.vmi.masked_store %value, %destination[%c0], %mask : !pto.vmi.vreg<8xtf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<tf32, ub>, index, !pto.vmi.mask<8xb32, #pto.vmi.layout<num_groups = 8, slots = 8>>
+    return
+  }
+}
+
+//--- case3.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_memory_group_masked_store_tf32_ptr_g8s0ls2_8(%value: !pto.vmi.vreg<8xtf32, #pto.vmi.layout<num_groups = 8, lane_stride = 2>>, %destination: !pto.ptr<tf32, ub>, %mask: !pto.vmi.mask<8xb32, #pto.vmi.layout<num_groups = 8, lane_stride = 2>>) {
+    %c0 = arith.constant 0 : index
+    pto.vmi.masked_store %value, %destination[%c0], %mask : !pto.vmi.vreg<8xtf32, #pto.vmi.layout<num_groups = 8, lane_stride = 2>>, !pto.ptr<tf32, ub>, index, !pto.vmi.mask<8xb32, #pto.vmi.layout<num_groups = 8, lane_stride = 2>>
+    return
+  }
+}
+
+//--- case4.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_memory_deinterleave_short_tf32_ptr_8(%source: !pto.ptr<tf32, ub>, %dst0: !pto.ptr<tf32, ub>, %dst1: !pto.ptr<tf32, ub>) {
+    %c0 = arith.constant 0 : index
+    %low, %high = pto.vmi.deinterleave_load %source[%c0] : !pto.ptr<tf32, ub>, index -> !pto.vmi.vreg<8xtf32, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<8xtf32, #pto.vmi.layout<contiguous>>
+    pto.vmi.store %low, %dst0[%c0] : !pto.vmi.vreg<8xtf32, #pto.vmi.layout<contiguous>>, !pto.ptr<tf32, ub>, index
+    pto.vmi.store %high, %dst1[%c0] : !pto.vmi.vreg<8xtf32, #pto.vmi.layout<contiguous>>, !pto.ptr<tf32, ub>, index
+    return
+  }
+}
+
+//--- case5.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_memory_deinterleave_short_tf32_memref_8(%source: memref<8192xtf32, #pto.address_space<vec>>, %dst0: !pto.ptr<tf32, ub>, %dst1: !pto.ptr<tf32, ub>) {
+    %c0 = arith.constant 0 : index
+    %low, %high = pto.vmi.deinterleave_load %source[%c0] : memref<8192xtf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xtf32, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<8xtf32, #pto.vmi.layout<contiguous>>
+    pto.vmi.store %low, %dst0[%c0] : !pto.vmi.vreg<8xtf32, #pto.vmi.layout<contiguous>>, !pto.ptr<tf32, ub>, index
+    pto.vmi.store %high, %dst1[%c0] : !pto.vmi.vreg<8xtf32, #pto.vmi.layout<contiguous>>, !pto.ptr<tf32, ub>, index
+    return
+  }
+}
+
+//--- case6.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_memory_interleave_short_tf32_ptr_8(%low: !pto.vmi.vreg<8xtf32, #pto.vmi.layout<contiguous>>, %high: !pto.vmi.vreg<8xtf32, #pto.vmi.layout<contiguous>>, %destination: !pto.ptr<tf32, ub>) {
+    %c0 = arith.constant 0 : index
+    pto.vmi.interleave_store %low, %high, %destination[%c0] : !pto.vmi.vreg<8xtf32, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<8xtf32, #pto.vmi.layout<contiguous>>, !pto.ptr<tf32, ub>, index
+    return
+  }
+}
+
+//--- case7.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_memory_interleave_short_tf32_memref_8(%low: !pto.vmi.vreg<8xtf32, #pto.vmi.layout<contiguous>>, %high: !pto.vmi.vreg<8xtf32, #pto.vmi.layout<contiguous>>, %destination: memref<8192xtf32, #pto.address_space<vec>>) {
+    %c0 = arith.constant 0 : index
+    pto.vmi.interleave_store %low, %high, %destination[%c0] : !pto.vmi.vreg<8xtf32, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<8xtf32, #pto.vmi.layout<contiguous>>, memref<8192xtf32, #pto.address_space<vec>>, index
+    return
+  }
+}
+
+//--- case8.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_memory_group_masked_store_f8E8M0_ptr_g8s0ls1_8(%value: !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<num_groups = 8>>, %destination: !pto.ptr<!pto.f8E8M0, ub>, %mask: !pto.vmi.mask<8xb8, #pto.vmi.layout<num_groups = 8>>) {
+    %c0 = arith.constant 0 : index
+    pto.vmi.masked_store %value, %destination[%c0], %mask : !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<num_groups = 8>>, !pto.ptr<!pto.f8E8M0, ub>, index, !pto.vmi.mask<8xb8, #pto.vmi.layout<num_groups = 8>>
+    return
+  }
+}
+
+//--- case9.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_memory_group_masked_store_f8E8M0_ptr_g8s1ls1_8(%value: !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<num_groups = 8, slots = 1>>, %destination: !pto.ptr<!pto.f8E8M0, ub>, %mask: !pto.vmi.mask<8xb8, #pto.vmi.layout<num_groups = 8, slots = 1>>) {
+    %c0 = arith.constant 0 : index
+    pto.vmi.masked_store %value, %destination[%c0], %mask : !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<num_groups = 8, slots = 1>>, !pto.ptr<!pto.f8E8M0, ub>, index, !pto.vmi.mask<8xb8, #pto.vmi.layout<num_groups = 8, slots = 1>>
+    return
+  }
+}
+
+//--- case10.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_memory_group_masked_store_f8E8M0_ptr_g8s8ls1_8(%value: !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<num_groups = 8, slots = 8>>, %destination: !pto.ptr<!pto.f8E8M0, ub>, %mask: !pto.vmi.mask<8xb8, #pto.vmi.layout<num_groups = 8, slots = 8>>) {
+    %c0 = arith.constant 0 : index
+    pto.vmi.masked_store %value, %destination[%c0], %mask : !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<!pto.f8E8M0, ub>, index, !pto.vmi.mask<8xb8, #pto.vmi.layout<num_groups = 8, slots = 8>>
+    return
+  }
+}
+
+//--- case11.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_memory_group_masked_store_f8E8M0_ptr_g8s0ls2_8(%value: !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<num_groups = 8, lane_stride = 2>>, %destination: !pto.ptr<!pto.f8E8M0, ub>, %mask: !pto.vmi.mask<8xb8, #pto.vmi.layout<num_groups = 8, lane_stride = 2>>) {
+    %c0 = arith.constant 0 : index
+    pto.vmi.masked_store %value, %destination[%c0], %mask : !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<num_groups = 8, lane_stride = 2>>, !pto.ptr<!pto.f8E8M0, ub>, index, !pto.vmi.mask<8xb8, #pto.vmi.layout<num_groups = 8, lane_stride = 2>>
+    return
+  }
+}
+
+//--- case12.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_memory_deinterleave_short_f8E8M0_ptr_8(%source: !pto.ptr<!pto.f8E8M0, ub>, %dst0: !pto.ptr<!pto.f8E8M0, ub>, %dst1: !pto.ptr<!pto.f8E8M0, ub>) {
+    %c0 = arith.constant 0 : index
+    %low, %high = pto.vmi.deinterleave_load %source[%c0] : !pto.ptr<!pto.f8E8M0, ub>, index -> !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<contiguous>>
+    pto.vmi.store %low, %dst0[%c0] : !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<contiguous>>, !pto.ptr<!pto.f8E8M0, ub>, index
+    pto.vmi.store %high, %dst1[%c0] : !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<contiguous>>, !pto.ptr<!pto.f8E8M0, ub>, index
+    return
+  }
+}
+
+//--- case13.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_memory_deinterleave_short_f8E8M0_memref_8(%source: memref<8192x!pto.f8E8M0, #pto.address_space<vec>>, %dst0: !pto.ptr<!pto.f8E8M0, ub>, %dst1: !pto.ptr<!pto.f8E8M0, ub>) {
+    %c0 = arith.constant 0 : index
+    %low, %high = pto.vmi.deinterleave_load %source[%c0] : memref<8192x!pto.f8E8M0, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<contiguous>>
+    pto.vmi.store %low, %dst0[%c0] : !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<contiguous>>, !pto.ptr<!pto.f8E8M0, ub>, index
+    pto.vmi.store %high, %dst1[%c0] : !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<contiguous>>, !pto.ptr<!pto.f8E8M0, ub>, index
+    return
+  }
+}
+
+//--- case14.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_memory_interleave_short_f8E8M0_ptr_8(%low: !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<contiguous>>, %high: !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<contiguous>>, %destination: !pto.ptr<!pto.f8E8M0, ub>) {
+    %c0 = arith.constant 0 : index
+    pto.vmi.interleave_store %low, %high, %destination[%c0] : !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<contiguous>>, !pto.ptr<!pto.f8E8M0, ub>, index
+    return
+  }
+}
+
+//--- case15.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_memory_interleave_short_f8E8M0_memref_8(%low: !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<contiguous>>, %high: !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<contiguous>>, %destination: memref<8192x!pto.f8E8M0, #pto.address_space<vec>>) {
+    %c0 = arith.constant 0 : index
+    pto.vmi.interleave_store %low, %high, %destination[%c0] : !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<contiguous>>, memref<8192x!pto.f8E8M0, #pto.address_space<vec>>, index
+    return
+  }
+}
+
+//--- case16.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_gload_tf32_g8_short_rows_ptr_8(%source: !pto.ptr<tf32, ub>, %dst0: !pto.ptr<tf32, ub>) {
+    %c0 = arith.constant 0 : index
+    %cst = arith.constant 1 : index
+    %result = pto.vmi.group_load %source[%c0], %cst {num_groups = 8 : i64} : !pto.ptr<tf32, ub>, index -> !pto.vmi.vreg<8xtf32, #pto.vmi.layout<contiguous>>
+    pto.vmi.store %result, %dst0[%c0] : !pto.vmi.vreg<8xtf32, #pto.vmi.layout<contiguous>>, !pto.ptr<tf32, ub>, index
+    return
+  }
+}
+
+//--- case17.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @probe_gload_f8E8M0_g8_short_rows_ptr_8(%source: !pto.ptr<!pto.f8E8M0, ub>, %dst0: !pto.ptr<!pto.f8E8M0, ub>) {
+    %c0 = arith.constant 0 : index
+    %cst = arith.constant 1 : index
+    %result = pto.vmi.group_load %source[%c0], %cst {num_groups = 8 : i64} : !pto.ptr<!pto.f8E8M0, ub>, index -> !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<contiguous>>
+    pto.vmi.store %result, %dst0[%c0] : !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<contiguous>>, !pto.ptr<!pto.f8E8M0, ub>, index
+    return
+  }
+}

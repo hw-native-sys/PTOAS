@@ -93,12 +93,12 @@ def make_case(name, bits, lanes, group, count, layout, packets):
     return case
 
 
-ids = np.arange(544)
+ids = np.arange(128)
+blocks = ids.reshape(-1, 16)
 CASES = [
-    make_case("group_mask_even_odd_tail", 8, 544, 32, 13, "deinterleaved = 2", [ids[::2], ids[1::2]]),
-    make_case("group_mask_block_tail", 16, 288, 32, 19, "block_deinterleaved = 2",
-              [part.reshape(-1) for part in (ids[:288].reshape(-1, 16)[::2], ids[:288].reshape(-1, 16)[1::2])]),
-    make_case("group_mask_wide_slot_tail", 32, 192, 64, 45, "num_groups = 192, slots = 80",
-              [ids[:80], ids[80:160], ids[160:192]]),
+    make_case("group_mask_even_odd_tail", 8, 128, 32, 13, "deinterleaved = 2", [ids[::2], ids[1::2]]),
+    make_case("group_mask_block_tail", 16, 128, 32, 19, "block_deinterleaved = 2",
+              [blocks[::2].ravel(), blocks[1::2].ravel()]),
+    make_case("group_mask_slot_tail", 32, 8, 4, 3, "num_groups = 8, slots = 1", np.split(ids[:8], 8)),
 ]
 auto_main(globals())

@@ -1,0 +1,125 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: pto-test-opt %t/positive.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --implicit-check-not=[VMI-RE] --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+
+// RUN: pto-test-opt %t/partial-broadcast.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=PARTIAL
+
+// RUN: not pto-test-opt %t/constant_signed.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=DOMAIN
+// RUN: not pto-test-opt %t/constant_float.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=DOMAIN
+// RUN: not pto-test-opt %t/prefix_split.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=DOMAIN
+// RUN: not pto-test-opt %t/prefix_byte_stride.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=DOMAIN
+// DOMAIN: error:
+// DOMAIN-SAME: {{unsupported|failed to|VMI-UNSUPPORTED}}
+
+// RUN: pto-test-opt %t/group_mask_byte_full.pto -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=BYTE --implicit-check-not=pto.vmi.
+
+// RUN: pto-test-opt %t/group_mask_split.pto -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=SPLIT --implicit-check-not=pto.vmi.
+
+//--- positive.pto
+
+module {
+  func.func @constant_splat() -> !pto.vmi.vreg<256xi32, #pto.vmi.layout<block_deinterleaved = 2>> {
+    %r = "pto.vmi.constant"() {value = dense<7> : tensor<256xi32>} : () -> !pto.vmi.vreg<256xi32, #pto.vmi.layout<block_deinterleaved = 2>>
+    return %r : !pto.vmi.vreg<256xi32, #pto.vmi.layout<block_deinterleaved = 2>>
+  }
+  func.func @constant_mask_sparse() -> !pto.vmi.mask<8xb8, #pto.vmi.layout<deinterleaved = 2, lane_stride = 4>> {
+    %r = "pto.vmi.constant_mask"() {value = dense<[true, false, true, false, false, true, true, false]> : tensor<8xi1>} : () -> !pto.vmi.mask<8xb8, #pto.vmi.layout<deinterleaved = 2, lane_stride = 4>>
+    return %r : !pto.vmi.mask<8xb8, #pto.vmi.layout<deinterleaved = 2, lane_stride = 4>>
+  }
+
+}
+
+// CHECK-LABEL: func.func @constant_splat(
+// CHECK: pto.vdup
+// CHECK: return
+// CHECK-LABEL: func.func @constant_mask_sparse(
+// CHECK-NEXT: %[[P0:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// CHECK-NEXT: %[[P1:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_VL2" : !pto.mask<b32>
+// CHECK-NEXT: %[[P2:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_VL4" : !pto.mask<b32>
+// CHECK-NEXT: %[[P3:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_VL3" : !pto.mask<b32>
+// CHECK-NEXT: %[[P4:[a-zA-Z0-9_.$-]+]] = pto.pnot %[[P3]], %[[P0]] : !pto.mask<b32>, !pto.mask<b32> -> !pto.mask<b32>
+// CHECK-NEXT: %[[P5:[a-zA-Z0-9_.$-]+]] = pto.pand %[[P2]], %[[P4]], %[[P0]] : !pto.mask<b32>, !pto.mask<b32>, !pto.mask<b32> -> !pto.mask<b32>
+// CHECK-NEXT: %[[P6:[a-zA-Z0-9_.$-]+]] = pto.por %[[P1]], %[[P5]], %[[P0]] : !pto.mask<b32>, !pto.mask<b32>, !pto.mask<b32> -> !pto.mask<b32>
+// CHECK-NEXT: %[[P7:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+// CHECK-NEXT: %[[P8:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_VL3" : !pto.mask<b32>
+// CHECK-NEXT: %[[P9:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_VL2" : !pto.mask<b32>
+// CHECK-NEXT: %[[P10:[a-zA-Z0-9_.$-]+]] = pto.pnot %[[P9]], %[[P7]] : !pto.mask<b32>, !pto.mask<b32> -> !pto.mask<b32>
+// CHECK-NEXT: %[[P11:[a-zA-Z0-9_.$-]+]] = pto.pand %[[P8]], %[[P10]], %[[P7]] : !pto.mask<b32>, !pto.mask<b32>, !pto.mask<b32> -> !pto.mask<b32>
+// CHECK-NEXT: return %[[P6]], %[[P11]] : !pto.mask<b32>, !pto.mask<b32>
+
+//--- partial-broadcast.pto
+// Mainline's chunk-local selector plan supports this D4 result layout.
+module {
+  func.func @group_broadcast_split(%source: !pto.vmi.vreg<4xi16, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>>) -> !pto.vmi.vreg<256xi16, #pto.vmi.layout<deinterleaved = 4>> {
+    %r = "pto.vmi.group_broadcast"(%source) {num_groups = 4 : i64} : (!pto.vmi.vreg<4xi16, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>>) -> !pto.vmi.vreg<256xi16, #pto.vmi.layout<deinterleaved = 4>>
+    return %r : !pto.vmi.vreg<256xi16, #pto.vmi.layout<deinterleaved = 4>>
+  }
+}
+// PARTIAL-LABEL: func.func @group_broadcast_split(
+// PARTIAL-COUNT-4: pto.vselr
+// PARTIAL: return
+// PARTIAL-NOT: pto.vmi.
+
+//--- constant_signed.pto
+module {
+  func.func @constant_signed() -> !pto.vmi.vreg<4xsi16, #pto.vmi.layout<deinterleaved = 2>> {
+    %r = "pto.vmi.constant"() {value = dense<[-1, 2, -3, 4]> : tensor<4xsi16>} : () -> !pto.vmi.vreg<4xsi16, #pto.vmi.layout<deinterleaved = 2>>
+    return %r : !pto.vmi.vreg<4xsi16, #pto.vmi.layout<deinterleaved = 2>>
+  }
+}
+
+//--- constant_float.pto
+module {
+  func.func @constant_float() -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<contiguous>> {
+    %r = "pto.vmi.constant"() {value = dense<[-0.0, 1.5, -2.0, 7.25]> : tensor<4xf32>} : () -> !pto.vmi.vreg<4xf32, #pto.vmi.layout<contiguous>>
+    return %r : !pto.vmi.vreg<4xf32, #pto.vmi.layout<contiguous>>
+  }
+}
+
+//--- prefix_split.pto
+module {
+  func.func @prefix_split(%mask: !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<256xi32, #pto.vmi.layout<deinterleaved = 2>> {
+    %r = "pto.vmi.active_prefix_index"(%mask) {} : (!pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<256xi32, #pto.vmi.layout<deinterleaved = 2>>
+    return %r : !pto.vmi.vreg<256xi32, #pto.vmi.layout<deinterleaved = 2>>
+  }
+}
+
+//--- prefix_byte_stride.pto
+module {
+  func.func @prefix_byte_stride(%mask: !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous, lane_stride = 4>>) -> !pto.vmi.vreg<256xi8, #pto.vmi.layout<contiguous, lane_stride = 4>> {
+    %r = "pto.vmi.active_prefix_index"(%mask) {} : (!pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous, lane_stride = 4>>) -> !pto.vmi.vreg<256xi8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+    return %r : !pto.vmi.vreg<256xi8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+  }
+}
+
+// BYTE-LABEL: func.func @group_mask_byte_full
+// BYTE: pto.vcmps
+// BYTE: pto.ppack {{.*}} : !pto.mask<b32> -> !pto.mask<b16>
+// BYTE: pto.ppack {{.*}} : !pto.mask<b16> -> !pto.mask<b8>
+// BYTE: return {{.*}} : !pto.mask<b8>
+//--- group_mask_byte_full.pto
+module {
+  func.func @group_mask_byte_full(%active: index) -> !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous>> {
+    %r = "pto.vmi.create_group_mask"(%active) {num_groups = 1 : i64, group_size = 256 : i64} : (index) -> !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous>>
+    return %r : !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous>>
+  }
+}
+
+// SPLIT-LABEL: func.func @group_mask_split
+// SPLIT: pto.vcmps
+// SPLIT: pto.ppack {{.*}} : !pto.mask<b32> -> !pto.mask<b16>
+// SPLIT: return {{.*}} : !pto.mask<b16>, !pto.mask<b16>
+//--- group_mask_split.pto
+module {
+  func.func @group_mask_split(%active: index) -> !pto.vmi.mask<128xb16, #pto.vmi.layout<block_deinterleaved = 2>> {
+    %r = "pto.vmi.create_group_mask"(%active) {num_groups = 4 : i64, group_size = 32 : i64} : (index) -> !pto.vmi.mask<128xb16, #pto.vmi.layout<block_deinterleaved = 2>>
+    return %r : !pto.vmi.mask<128xb16, #pto.vmi.layout<block_deinterleaved = 2>>
+  }
+}

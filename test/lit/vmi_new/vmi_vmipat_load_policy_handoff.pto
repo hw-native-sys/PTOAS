@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=error | FileCheck %s --check-prefix=ASSIGNED
+// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi.
+// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=policy -vmi-to-vpto=load-safety=policy | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi.
+// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=warn -vmi-to-vpto=load-safety=warn | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi.
+// RUN: pto-test-opt %s -vmi-to-vpto=load-safety=error | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi.
+// RUN: pto-test-opt %s -pass-pipeline='builtin.module(vmi-layout-assignment,vmi-to-vpto,vmi-layout-assignment)' | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi.
+// RUN: not pto-test-opt %s -vmi-layout-assignment=load-safety=policy -vmi-to-vpto=load-safety=error 2>&1 | FileCheck %s --check-prefix=STRICT
+// RUN: not pto-test-opt %s -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=policy 2>&1 | FileCheck %s --check-prefix=RELAXED
+// RUN: not pto-test-opt %s -vmi-layout-assignment=load-safety=warn -vmi-to-vpto=load-safety=policy 2>&1 | FileCheck %s --check-prefix=WARN
+
+// Even a read-free graph must diagnose a mismatched pipeline policy. Two
+// functions in a nested module exercise the module-wide handoff and cleanup.
+// ASSIGNED: module attributes {pto.vmi.layout_load_safety = "error"}
+// ASSIGNED: module @kernel attributes {pto.vmi.layout_load_safety = "error"}
+// STRICT: load-safety policy differs between vmi-layout-assignment ("policy") and vmi-to-vpto ("error")
+// RELAXED: load-safety policy differs between vmi-layout-assignment ("error") and vmi-to-vpto ("policy")
+// WARN: load-safety policy differs between vmi-layout-assignment ("warn") and vmi-to-vpto ("policy")
+// LOWER-LABEL: func.func @first
+// LOWER: pto.vabs
+// LOWER-LABEL: func.func @second
+// LOWER: pto.vabs
+module {
+  module @kernel {
+    func.func @first(%arg: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>)
+        -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>> {
+      %out = pto.vmi.vabs %arg : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+      return %out : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+    }
+    func.func @second(%arg: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>)
+        -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>> {
+      %out = pto.vmi.vabs %arg : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+      return %out : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+    }
+  }
+}

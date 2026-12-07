@@ -1,0 +1,30 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Planning and commit must enumerate relations under the same read policy.
+// Error selects an exact block read; policy/warn use the dense carrier.
+// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each | FileCheck %s --check-prefix=EXACT --implicit-check-not=pto.vmi.
+// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=policy -vmi-to-vpto=load-safety=policy -verify-each | FileCheck %s --check-prefix=DENSE --implicit-check-not=pto.vmi.
+// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=warn -vmi-to-vpto=load-safety=warn -verify-each | FileCheck %s --check-prefix=DENSE --implicit-check-not=pto.vmi.
+module {
+  func.func @f16_pointer(%src: !pto.ptr<f16, ub>)
+      -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>> {
+    %zero = arith.constant 0 : index
+    %v = pto.vmi.load %src[%zero] : !pto.ptr<f16, ub>, index
+        -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+    return %v : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+  }
+}
+
+// EXACT-LABEL: func.func @f16_pointer(
+// EXACT: %[[MASK:.*]] = pto.pset_b16 "PAT_VL64"
+// EXACT: %[[VALUE:.*]] = pto.vsldb {{.*}}, %[[MASK]] : {{.*}} -> !pto.vreg<128xf16>
+// EXACT-NEXT: return %[[VALUE]] : !pto.vreg<128xf16>
+// DENSE-LABEL: func.func @f16_pointer(
+// DENSE: %[[VALUE:.*]] = pto.vlds {{.*}} -> !pto.vreg<128xf16>
+// DENSE-NEXT: return %[[VALUE]] : !pto.vreg<128xf16>

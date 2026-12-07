@@ -68,15 +68,15 @@ module {
 // ASSIGN: %[[Q8:.*]] = pto.vmi.truncf %[[Q]]
 // ASSIGN-SAME: -> !pto.vmi.vreg<256xf8E4M3FN, #pto.vmi.layout<contiguous, lane_stride = 4>>
 
+// Full physical windows retain the shared predicate so reductions combine.
+// Scalar arithmetic may activate padding lanes; only lane zero is stored/broadcast.
 // LOWER-LABEL: func.func @vmi_layout_assignment_group_reduce_maxf_quant(
-// LOWER: %[[SCALAR_MASK0:.*]] = pto.pset_b32 "PAT_VL1"
 // LOWER: %[[PAIR0:.*]] = pto.vmax
 // LOWER: %[[RED0:.*]] = pto.vcmax %[[PAIR0]]
-// LOWER: pto.vmax %[[RED0]], {{.*}}, %[[SCALAR_MASK0]]
-// LOWER: %[[SCALAR_MASK1:.*]] = pto.pset_b32 "PAT_VL1"
 // LOWER: %[[PAIR1:.*]] = pto.vmax
 // LOWER: %[[RED1:.*]] = pto.vcmax %[[PAIR1]]
-// LOWER: pto.vmax %[[RED1]], {{.*}}, %[[SCALAR_MASK1]]
+// LOWER: pto.vmax %[[RED0]],
+// LOWER: pto.vmax %[[RED1]],
 // LOWER-NOT: pto.vcmax
 // LOWER-NOT: pto.vsel
 // LOWER: pto.vdiv

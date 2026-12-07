@@ -1,0 +1,55 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: not pto-test-opt %s -split-input-file -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error 2>&1 | FileCheck %s
+module {
+ func.func @bounds_0(%src: memref<1xf32, #pto.address_space<vec>>, %dst: !pto.ptr<f32, ub>) {
+  %offset = arith.constant 1 : index
+  %zero = arith.constant 0 : index
+  %value = pto.vmi.load %src[%offset] : memref<1xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
+  pto.vmi.store %value, %dst[%zero] : !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+  return
+ }
+}
+// CHECK: VMI generated physical read is not proven safe: physical read envelope exceeds static memref extent
+
+// -----
+module {
+ func.func @bounds_1(%src: memref<63xf32, #pto.address_space<vec>>, %dst: !pto.ptr<f32, ub>) {
+  %offset = arith.constant 0 : index
+  %zero = arith.constant 0 : index
+  %value = pto.vmi.load %src[%offset] : memref<63xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+  pto.vmi.store %value, %dst[%zero] : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+  return
+ }
+}
+// CHECK: VMI generated physical read is not proven safe: physical read envelope exceeds static memref extent
+
+// -----
+module {
+ func.func @bounds_2(%src: memref<127xf32, #pto.address_space<vec>>, %dst: !pto.ptr<f32, ub>) {
+  %offset = arith.constant 0 : index
+  %zero = arith.constant 0 : index
+  %value = pto.vmi.load %src[%offset] : memref<127xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
+  pto.vmi.store %value, %dst[%zero] : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f32, ub>, index
+  return
+ }
+}
+// CHECK: VMI generated physical read is not proven safe: physical read envelope exceeds static memref extent
+
+// -----
+module {
+ func.func @bounds_3(%src: memref<255xf32, #pto.address_space<vec>>, %dst: !pto.ptr<f32, ub>) {
+  %offset = arith.constant 0 : index
+  %zero = arith.constant 0 : index
+  %value = pto.vmi.load %src[%offset] : memref<255xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+  pto.vmi.store %value, %dst[%zero] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index
+  return
+ }
+}
+// CHECK: VMI generated physical read is not proven safe: physical read envelope exceeds static memref extent

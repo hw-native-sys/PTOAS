@@ -1,0 +1,37 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. See LICENSE in the root of the software repository.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+
+// RUN: split-file %s %t
+// RUN: not pto-test-opt %t/scalar0.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/scalar0.pto -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/scalar58.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/scalar58.pto -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/scalar95.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/scalar95.pto -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+
+// Native slots=8 group_store requires constant unit row_stride.
+// Preserve dynamic-stride inputs as independent rejection tests.
+// CHECK: error: VMI-UN{{SUPPORTED}}:
+// CHECK: "pto.vmi.group_store"
+
+//--- scalar0.pto
+func.func @scalar0(%v: !pto.vmi.vreg<1xi8, #pto.vmi.layout<num_groups = 1, slots = 8, lane_stride = 2>>, %dst: !pto.ptr<i8, ub>, %off: index, %stride: index) {
+  pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 1 : i64} : !pto.vmi.vreg<1xi8, #pto.vmi.layout<num_groups = 1, slots = 8, lane_stride = 2>>, !pto.ptr<i8, ub>, index
+  return
+}
+
+//--- scalar58.pto
+func.func @scalar58(%v: !pto.vmi.vreg<1xbf16, #pto.vmi.layout<num_groups = 1, slots = 8, lane_stride = 2>>, %dst: memref<?xbf16, #pto.address_space<vec>>, %off: index, %stride: index) {
+  pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 1 : i64} : !pto.vmi.vreg<1xbf16, #pto.vmi.layout<num_groups = 1, slots = 8, lane_stride = 2>>, memref<?xbf16, #pto.address_space<vec>>, index
+  return
+}
+
+//--- scalar95.pto
+func.func @scalar95(%v: !pto.vmi.vreg<1xf32, #pto.vmi.layout<num_groups = 1, slots = 8, lane_stride = 4>>, %dst: memref<4x128xf32, #pto.address_space<vec>>, %off: index, %stride: index) {
+  pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 1 : i64} : !pto.vmi.vreg<1xf32, #pto.vmi.layout<num_groups = 1, slots = 8, lane_stride = 4>>, memref<4x128xf32, #pto.address_space<vec>>, index
+  return
+}

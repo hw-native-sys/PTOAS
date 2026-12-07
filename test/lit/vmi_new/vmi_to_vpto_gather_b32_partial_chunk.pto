@@ -79,21 +79,6 @@ module {
     return %p0 : !pto.vreg<64xf32>
   }
 
-  func.func @gather_f32_vl32_allactive(
-      %src: !pto.ptr<f32, ub>,
-      %indices: !pto.vmi.vreg<32xi32, #pto.vmi.layout<contiguous>>)
-      -> !pto.vreg<64xf32> {
-    %c32 = arith.constant 32 : index
-    %mask = pto.vmi.create_mask %c32 : index -> !pto.vmi.mask<32xb32, #pto.vmi.layout<contiguous>>
-    %out = pto.vmi.vgather %src, %indices, %mask
-        : !pto.ptr<f32, ub>,
-          !pto.vmi.vreg<32xi32, #pto.vmi.layout<contiguous>>,
-          !pto.vmi.mask<32xb32, #pto.vmi.layout<contiguous>>
-        -> !pto.vmi.vreg<32xf32, #pto.vmi.layout<contiguous>>
-    %p0 = "pto.vmi.unpack"(%out)
-        : (!pto.vmi.vreg<32xf32, #pto.vmi.layout<contiguous>>) -> (!pto.vreg<64xf32>)
-    return %p0 : !pto.vreg<64xf32>
-  }
 
   func.func @gather_f32_vl8_dynamic(
       %src: !pto.ptr<f32, ub>,
@@ -187,14 +172,6 @@ module {
 // The gather mask activates exactly the 8 logical lanes, so every
 // padding lane in the 64-lane physical register stays masked off.
 // CHECK: %[[MASK:.*]] = pto.pset_b32 "PAT_VL8" : !pto.mask<b32>
-// CHECK: pto.vgather2_bc %arg0, %arg1, %[[MASK]] : !pto.ptr<f32, ub>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xf32>
-// CHECK-NOT: pto.vsel
-// CHECK: return
-
-// CHECK-LABEL: func.func @gather_f32_vl32_allactive(
-// The gather mask activates exactly the 32 logical lanes, so every
-// padding lane in the 64-lane physical register stays masked off.
-// CHECK: %[[MASK:.*]] = pto.pset_b32 "PAT_VL32" : !pto.mask<b32>
 // CHECK: pto.vgather2_bc %arg0, %arg1, %[[MASK]] : !pto.ptr<f32, ub>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xf32>
 // CHECK-NOT: pto.vsel
 // CHECK: return

@@ -10,7 +10,10 @@
 
 module {
   func.func @vmi_layout_assignment_group_slot_broadcast_no_e2b(
-      %src: !pto.ptr<f32, ub>, %off: index) -> !pto.vmi.vreg<256xf32> {
+      %src: !pto.ptr<f32, ub>, %offset_units: index) -> !pto.vmi.vreg<256xf32> {
+    // Eight f32 elements make the dynamic byte offset a multiple of 32.
+    %c8 = arith.constant 8 : index
+    %off = arith.muli %offset_units, %c8 : index
     %c1 = arith.constant 1 : index
     %slots = pto.vmi.vload %src[%off], %c1 {group = 8}
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<8xf32>

@@ -1,0 +1,75 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+
+// Ordinary store has no group-layout row in the mainline contract.
+// RUN: pto-test-opt %s -split-input-file -vmi-layout-assignment -verify-diagnostics
+
+module {
+  func.func @probe_memory_group_store_tf32_ptr_g8s0ls1_8(%value: !pto.vmi.vreg<8xtf32, #pto.vmi.layout<num_groups = 8>>, %destination: !pto.ptr<tf32, ub>) {
+    %c0 = arith.constant 0 : index
+    // expected-error @+1 {{requires an operand layout conversion with no generated ensure_layout / ensure_mask_layout row}}
+    pto.vmi.store %value, %destination[%c0] : !pto.vmi.vreg<8xtf32, #pto.vmi.layout<num_groups = 8>>, !pto.ptr<tf32, ub>, index
+    return
+  }
+}
+
+// -----
+
+module {
+  func.func @probe_memory_group_store_tf32_memref_g8s0ls1_8(%value: !pto.vmi.vreg<8xtf32, #pto.vmi.layout<num_groups = 8>>, %destination: memref<8192xtf32, #pto.address_space<vec>>) {
+    %c0 = arith.constant 0 : index
+    // expected-error @+1 {{requires an operand layout conversion with no generated ensure_layout / ensure_mask_layout row}}
+    pto.vmi.store %value, %destination[%c0] : !pto.vmi.vreg<8xtf32, #pto.vmi.layout<num_groups = 8>>, memref<8192xtf32, #pto.address_space<vec>>, index
+    return
+  }
+}
+
+// -----
+
+module {
+  func.func @probe_memory_group_store_tf32_ptr_g8s0ls2_8(%value: !pto.vmi.vreg<8xtf32, #pto.vmi.layout<num_groups = 8, lane_stride = 2>>, %destination: !pto.ptr<tf32, ub>) {
+    %c0 = arith.constant 0 : index
+    // expected-error @+1 {{requires an operand layout conversion with no generated ensure_layout / ensure_mask_layout row}}
+    pto.vmi.store %value, %destination[%c0] : !pto.vmi.vreg<8xtf32, #pto.vmi.layout<num_groups = 8, lane_stride = 2>>, !pto.ptr<tf32, ub>, index
+    return
+  }
+}
+
+// -----
+
+module {
+  func.func @probe_memory_group_store_f8E8M0_ptr_g8s0ls1_8(%value: !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<num_groups = 8>>, %destination: !pto.ptr<!pto.f8E8M0, ub>) {
+    %c0 = arith.constant 0 : index
+    // expected-error @+1 {{requires an operand layout conversion with no generated ensure_layout / ensure_mask_layout row}}
+    pto.vmi.store %value, %destination[%c0] : !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<num_groups = 8>>, !pto.ptr<!pto.f8E8M0, ub>, index
+    return
+  }
+}
+
+// -----
+
+module {
+  func.func @probe_memory_group_store_f8E8M0_memref_g8s0ls1_8(%value: !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<num_groups = 8>>, %destination: memref<8192x!pto.f8E8M0, #pto.address_space<vec>>) {
+    %c0 = arith.constant 0 : index
+    // expected-error @+1 {{requires an operand layout conversion with no generated ensure_layout / ensure_mask_layout row}}
+    pto.vmi.store %value, %destination[%c0] : !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<num_groups = 8>>, memref<8192x!pto.f8E8M0, #pto.address_space<vec>>, index
+    return
+  }
+}
+
+// -----
+
+module {
+  func.func @probe_memory_group_store_f8E8M0_ptr_g8s0ls2_8(%value: !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<num_groups = 8, lane_stride = 2>>, %destination: !pto.ptr<!pto.f8E8M0, ub>) {
+    %c0 = arith.constant 0 : index
+    // expected-error @+1 {{requires an operand layout conversion with no generated ensure_layout / ensure_mask_layout row}}
+    pto.vmi.store %value, %destination[%c0] : !pto.vmi.vreg<8x!pto.f8E8M0, #pto.vmi.layout<num_groups = 8, lane_stride = 2>>, !pto.ptr<!pto.f8E8M0, ub>, index
+    return
+  }
+}

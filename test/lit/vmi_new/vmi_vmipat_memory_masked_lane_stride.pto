@@ -1,0 +1,38 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
+module {
+ func.func @ls2_b8(%src: memref<256xui8, #pto.address_space<vec>>, %dst: !pto.ptr<ui8, ub>, %mask: !pto.vmi.mask<8xb8, #pto.vmi.layout<contiguous, lane_stride = 2>>) {
+  %zero = arith.constant 0 : index
+  %x = pto.vmi.load %src[%zero] : memref<256xui8, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
+  "pto.vmi.masked_store"(%x, %dst, %zero, %mask) : (!pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>, !pto.ptr<ui8, ub>, index, !pto.vmi.mask<8xb8, #pto.vmi.layout<contiguous, lane_stride = 2>>) -> ()
+  return
+ }
+ func.func @ls4_b8(%src: memref<256xui8, #pto.address_space<vec>>, %dst: !pto.ptr<ui8, ub>, %mask: !pto.vmi.mask<8xb8, #pto.vmi.layout<contiguous, lane_stride = 4>>) {
+  %zero = arith.constant 0 : index
+  %x = pto.vmi.load %src[%zero] : memref<256xui8, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+  "pto.vmi.masked_store"(%x, %dst, %zero, %mask) : (!pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous, lane_stride = 4>>, !pto.ptr<ui8, ub>, index, !pto.vmi.mask<8xb8, #pto.vmi.layout<contiguous, lane_stride = 4>>) -> ()
+  return
+ }
+ func.func @ls2_b16(%src: memref<256xui16, #pto.address_space<vec>>, %dst: !pto.ptr<ui16, ub>, %mask: !pto.vmi.mask<8xb16, #pto.vmi.layout<contiguous, lane_stride = 2>>) {
+  %zero = arith.constant 0 : index
+  %x = pto.vmi.load %src[%zero] : memref<256xui16, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xui16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+  "pto.vmi.masked_store"(%x, %dst, %zero, %mask) : (!pto.vmi.vreg<8xui16, #pto.vmi.layout<contiguous, lane_stride = 2>>, !pto.ptr<ui16, ub>, index, !pto.vmi.mask<8xb16, #pto.vmi.layout<contiguous, lane_stride = 2>>) -> ()
+  return
+ }
+}
+// CHECK-LABEL: func.func @ls2_b8
+// CHECK: pto.pand
+// CHECK: pto.vsts {{.*}} {dist = "PK_B16"}
+// CHECK-LABEL: func.func @ls4_b8
+// CHECK: pto.pand
+// CHECK: pto.vsts {{.*}} {dist = "PK4_B32"}
+// CHECK-LABEL: func.func @ls2_b16
+// CHECK: pto.pand
+// CHECK: pto.vsts {{.*}} {dist = "PK_B32"}

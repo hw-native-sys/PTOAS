@@ -6,14 +6,14 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// A hand-authored legacy extf cannot widen a float8 to f16/bf16: A5 vcvtff only
-// widens 16-bit sources to f32 and float8 sources to f32.  The verifier rejects
-// the pair and names the two-step form, so the failure happens at IR
-// construction instead of in the LLVM emitter.
+// A hand-authored legacy extf cannot widen a float8 to f16/bf16: A5 vcvtff
+// only widens 16-bit sources to f32 and supported float8 sources to f32.  The
+// verifier rejects the pair and names the unified two-step form, so the
+// failure happens at IR construction instead of in the VMIPAT matcher.
 // RUN: not pto-test-opt %s 2>&1 | FileCheck %s
 
 module {
-  func.func @extf_f8e4m3_to_f16(
+  func.func @extf_f8e4m3fn_to_f16(
       %x: !pto.vmi.vreg<8xf8E4M3FN, #pto.vmi.layout<contiguous>>)
       -> !pto.vmi.vreg<8xf16, #pto.vmi.layout<contiguous>> {
     %r = pto.vmi.extf %x
@@ -24,4 +24,4 @@ module {
 }
 
 // CHECK: error: 'pto.vmi.extf' op unsupported fp widening type pair on A5: 'f8E4M3FN' -> 'f16'
-
+// CHECK-SAME: unified pto.vmi.vcvt expands that pair

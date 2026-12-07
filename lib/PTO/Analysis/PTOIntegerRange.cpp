@@ -7,6 +7,7 @@
 // See LICENSE in the root of the software repository for the full text of the License.
 
 #include "PTO/Analysis/PTOIntegerRange.h"
+#include "PTO/IR/PTO.h"
 #include "PTO/Support/CodeConstants.h"
 #include "mlir/Analysis/Presburger/IntegerRelation.h"
 #include "mlir/Analysis/Presburger/PresburgerSpace.h"
@@ -25,6 +26,15 @@ namespace mlir::pto::integer_range {
 // Try to evaluate `v` as a constant int64.
 std::optional<int64_t> getConstantInt(Value value)
 {
+    // VMIPAT emits PTO literals before generic lowering. They carry the same
+    // integer value but do not participate in MLIR's ConstantLike matcher.
+    if (auto literal = value.getDefiningOp<pto::ConstantOp>()) {
+        auto integer = dyn_cast<IntegerAttr>(literal.getValue());
+        if (!integer || !integer.getValue().isSignedIntN(64)) {
+            return std::nullopt;
+        }
+        return integer.getValue().getSExtValue();
+    }
     APInt c;
     bool isConstant = matchPattern(value, m_ConstantInt(&c));
     bool fitsInt64 = isConstant && c.isSignedIntN(64);

@@ -11,9 +11,14 @@
 module {
   func.func @vmi_layout_gate_extf_support_invalid(
       %source: !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>) {
-    // CHECK: VMI-LAYOUT-CONTRACT: pto.vmi.extf has no registered layout support
-    // CHECK-SAME: source/result layouts do not match a legal cast table row
+    // The generated-layout gate fails closed when no graph matches this
+    // ExtF source/result relation. Bind the rejection to the exact op and
+    // types so the test still proves this shape is refused.
+    // CHECK: VMI-LAYOUT-CONTRACT: VMIPAT-only root has no generated layout support
+    // CHECK-SAME: no graph matches the assigned operand/result types and attributes
     // CHECK: note: see current operation: %{{.*}} = "pto.vmi.extf"
+    // CHECK-SAME: !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>
+    // CHECK-SAME: -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
     %out = pto.vmi.vcvt %source
         : !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>
         -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>

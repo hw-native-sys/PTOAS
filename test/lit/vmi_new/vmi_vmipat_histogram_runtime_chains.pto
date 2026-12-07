@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Exercise the real runtime kernels through normalization, assignment and lowering.
+// RUN: pto-test-opt %S/../../vpto/cases/vmi_new/vdhist-tail-mask-store/kernel.pto -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=VDHIST --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
+// RUN: pto-test-opt %S/../../vpto/cases/vmi_new/vchist-tail-mask-store/kernel.pto -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=VCHIST --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
+
+// VDHIST-LABEL: func.func @vmi_vdhist_tail_mask_store_kernel
+// VDHIST: %[[LEN:.*]] = arith.constant 44 : i32
+// VDHIST: %[[ZERO:.*]] = arith.constant 0 : index
+// VDHIST: %[[CHUNK:.*]] = arith.constant 256 : index
+// VDHIST: %[[SRC0:.*]] = pto.vlds %[[SRCBASE:.*]][%[[ZERO]]] : !pto.ptr<ui8, ub>
+// VDHIST: %[[SRC1:.*]] = pto.vlds %[[SRCBASE]][%[[CHUNK]]] : !pto.ptr<ui8, ub>
+// VDHIST: %[[FULL:.*]] = pto.pset_b8 "PAT_ALL"
+// VDHIST: %[[TAIL:[^,]+]], {{.*}} = pto.plt_b8 %[[LEN]]
+// VDHIST: %[[LO:.*]] = pto.dhistv2 {{.*}}, %[[SRC0]], %[[FULL]],
+// VDHIST: %[[HI:.*]] = pto.dhistv2 {{.*}}, %[[SRC0]], %[[FULL]],
+// VDHIST: %[[OUT0:.*]] = pto.dhistv2 %[[LO]], %[[SRC1]], %[[TAIL]],
+// VDHIST: %[[OUT1:.*]] = pto.dhistv2 %[[HI]], %[[SRC1]], %[[TAIL]],
+// VDHIST: %[[MASK0:.*]] = pto.pset_b16 "PAT_ALL"
+// VDHIST: pto.vsts %[[OUT0]], %[[DST:.*]][%[[ZERO]]], %[[MASK0]]
+// VDHIST: %[[MASK1:.*]] = pto.pset_b16 "PAT_ALL"
+// VDHIST: %[[C128:.*]] = pto.constant 128 : index
+// VDHIST: %[[HALF:.*]] = pto.addi %[[C128]], %[[ZERO]] : index
+// VDHIST: pto.vsts %[[OUT1]], %[[DST]][%[[HALF]]], %[[MASK1]]
+
+// VCHIST-LABEL: func.func @vmi_vchist_tail_mask_store_kernel
+// VCHIST: %[[LEN:.*]] = arith.constant 44 : i32
+// VCHIST: %[[ZERO:.*]] = arith.constant 0 : index
+// VCHIST: %[[CHUNK:.*]] = arith.constant 256 : index
+// VCHIST: %[[SRC0:.*]] = pto.vlds %[[SRCBASE:.*]][%[[ZERO]]] : !pto.ptr<ui8, ub>
+// VCHIST: %[[SRC1:.*]] = pto.vlds %[[SRCBASE]][%[[CHUNK]]] : !pto.ptr<ui8, ub>
+// VCHIST: %[[FULL:.*]] = pto.pset_b8 "PAT_ALL"
+// VCHIST: %[[TAIL:[^,]+]], {{.*}} = pto.plt_b8 %[[LEN]]
+// VCHIST: %[[LO:.*]] = pto.chistv2 {{.*}}, %[[SRC0]], %[[FULL]],
+// VCHIST: %[[HI:.*]] = pto.chistv2 {{.*}}, %[[SRC0]], %[[FULL]],
+// VCHIST: %[[OUT0:.*]] = pto.chistv2 %[[LO]], %[[SRC1]], %[[TAIL]],
+// VCHIST: %[[OUT1:.*]] = pto.chistv2 %[[HI]], %[[SRC1]], %[[TAIL]],
+// VCHIST: %[[MASK0:.*]] = pto.pset_b16 "PAT_ALL"
+// VCHIST: pto.vsts %[[OUT0]], %[[DST:.*]][%[[ZERO]]], %[[MASK0]]
+// VCHIST: %[[MASK1:.*]] = pto.pset_b16 "PAT_ALL"
+// VCHIST: %[[C128:.*]] = pto.constant 128 : index
+// VCHIST: %[[HALF:.*]] = pto.addi %[[C128]], %[[ZERO]] : index
+// VCHIST: pto.vsts %[[OUT1]], %[[DST]][%[[HALF]]], %[[MASK1]]

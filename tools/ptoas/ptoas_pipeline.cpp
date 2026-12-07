@@ -18,6 +18,7 @@
 #include "PTO/Transforms/VPTOBridgeTokens.h"
 #include "PTO/Transforms/VMIFastmathState.h"
 #include "PTO/Transforms/VMILayoutPlanner.h"
+#include "PTO/Transforms/VMILoadSafety.h"
 
 #include "mlir/Dialect/Arith/Transforms/BufferizableOpInterfaceImpl.h"
 #include "mlir/Dialect/Tensor/Transforms/BufferizableOpInterfaceImpl.h"
@@ -819,7 +820,18 @@ static bool shouldDeclareVariablesAtTop(ModuleOp module)
            llvm::any_of(module.getOps<emitc::FuncOp>(), hasMultiBlockFunc);
 }
 
-static void appendVMISemanticPipeline(OpPassManager& pm);
+static void appendVMISemanticPipeline(OpPassManager& pm, pto::VMILoadSafetyPolicy loadSafety);
+
+static FailureOr<pto::VMILoadSafetyPolicy> getConfiguredVmiLoadSafetyPolicy()
+{
+    std::optional<pto::VMILoadSafetyPolicy> policy = pto::parseVMILoadSafetyPolicy(vmiLoadSafety);
+    if (!policy) {
+        llvm::errs() << "Error: invalid --vmi-load-safety value \"" << vmiLoadSafety
+                     << "\"; expected \"policy\", \"warn\" or \"error\".\n";
+        return failure();
+    }
+    return *policy;
+}
 
 static VPTOSchedulerCLIMode getEffectiveVPTOSchedulerMode(llvm::StringRef arch)
 {
@@ -862,6 +874,10 @@ static void prepareVPTOForEmission(PassManager& pm, VPTOSchedulerCLIMode schedul
     // backend checks catch any illegal barrier that still leaks through.
     kernelModulePM.addNestedPass<func::FuncOp>(pto::createLoweringSyncToPipePass());
     addPersistentFragmentLowering(kernelModulePM);
+    // VMIPAT fragments can introduce generic PTO scalar address arithmetic.
+    // Normalize it before address analysis and post-update optimization, which
+    // consume arith operations just as the former C++ VMI lowering produced.
+    kernelModulePM.addNestedPass<func::FuncOp>(pto::createPTOLowerGenericOpsPass());
     kernelModulePM.addPass(pto::createVPTOPtrNormalizePass());
     kernelModulePM.addPass(pto::createVPTOPtrCastCleanupPass());
     kernelModulePM.addPass(pto::createVPTOOptimizeVcvtPass());
@@ -1106,6 +1122,10 @@ static int emitVPTOBackendResult(
 
 static LogicalResult runVPTOBackendPipeline(OwningOpRef<ModuleOp>& module, bool hasTileOpsToExpand)
 {
+    FailureOr<pto::VMILoadSafetyPolicy> loadSafety = getConfiguredVmiLoadSafetyPolicy();
+    if (failed(loadSafety)) {
+        return failure();
+    }
     PassManager pm(module->getContext());
     pm.enableVerifier();
     if (!hasTileOpsToExpand) {
@@ -1130,7 +1150,7 @@ static LogicalResult runVPTOBackendPipeline(OwningOpRef<ModuleOp>& module, bool 
     // the pipeline can use MLIR's standard Func inliner implementation.
     kernelModulePM.addPass(std::make_unique<ApplySIMTEntryNoInlinePass>());
     kernelModulePM.addPass(createInlinerPass());
-    appendVMISemanticPipeline(kernelModulePM);
+    appendVMISemanticPipeline(kernelModulePM, *loadSafety);
     std::string arch = resolveEffectiveTargetArch(*module, ptoTargetArch);
     VPTOSchedulerCLIMode schedulerMode = getEffectiveVPTOSchedulerMode(arch);
     bool rematerialize = getEffectiveVPTOSchedulerRematerialization(arch, schedulerMode);
@@ -1144,16 +1164,18 @@ static LogicalResult runVPTOBackendPipeline(OwningOpRef<ModuleOp>& module, bool 
     // which lowering the pipeline is allowed to emit.  The state is removed again
     // after the pipeline so it does not leak into emitted IR.
     pto::setVMIFastmathState(*module, enableVmiFastmath);
-    if (failed(pm.run(module.get()))) {
+    bool pipelineFailed = failed(pm.run(module.get()));
+    pto::clearVMIFastmathState(*module);
+    if (pipelineFailed) {
         llvm::errs() << "Error: VPTO emission pipeline failed.\n";
         return failure();
     }
-    pto::clearVMIFastmathState(*module);
     return success();
 }
 
-static void appendVMISemanticPipeline(OpPassManager& pm)
+static void appendVMISemanticPipeline(OpPassManager& pm, pto::VMILoadSafetyPolicy loadSafety)
 {
+    const std::string loadSafetyOption = pto::stringifyVMILoadSafetyPolicy(loadSafety).str();
     // Materialize unsigned carriers for sign-sensitive VMI ops before any
     // verifier, layout, or lowering pass sees signless integer element types.
     pm.addNestedPass<func::FuncOp>(pto::createVMINormalizeSignlessIntToUnsignedPass());
@@ -1172,33 +1194,18 @@ static void appendVMISemanticPipeline(OpPassManager& pm)
     pm.addPass(pto::createVMILegalizeArithSelectPass());
     pm.addPass(pto::createVMIMaskGranularityAssignmentPass());
     pm.addPass(pto::createVMILayoutRematerializeWeakProducersPass());
-    pto::VMILayoutPlannerOptions layoutOptions;
-    layoutOptions.maxFrontierEntriesPerComponent = vmiLayoutMaxFrontierEntries;
-    layoutOptions.maxTransitionsPerComponent = vmiLayoutMaxTransitions;
+    pto::VMILayoutAssignmentOptions layoutOptions;
+    layoutOptions.loadSafety = loadSafetyOption;
+    layoutOptions.maxFrontierEntries = vmiLayoutMaxFrontierEntries;
+    layoutOptions.maxTransitions = vmiLayoutMaxTransitions;
     pm.addPass(pto::createVMILayoutAssignmentPass(layoutOptions));
-    pm.addPass(createCanonicalizerPass());
-    pm.addPass(createCSEPass());
-    // Post-assignment rematerialization is explicit opt-in. Pushing a result
-    // conversion through a producer can introduce multiple operand conversions
-    // and override the solver's costed layout choice.
-    pm.addPass(pto::createVMILayoutFoldPass());
-    pm.addPass(createCanonicalizerPass());
-    pm.addPass(createCSEPass());
-    // Layout conversion placement belongs to the assignment solver. The legacy
-    // sink pass remains available as an explicit opt-in, but must not rewrite
-    // the solver's selected execution/result layouts in the default pipeline.
     pm.addPass(createCanonicalizerPass());
     pm.addPass(createCSEPass());
     pm.addPass(pto::createVMILegalizeArithSelectPass());
     pm.addPass(pto::createPTOValidateVMILayoutIRPass());
-    // Keep the layout selected by the solver through VMI-to-VPTO.  In
-    // particular, do not force an E2B deinterleaved result after assignment:
-    // that choice would add a d2/d4 -> contiguous materialization outside the
-    // solver's cost graph and could turn a costed BRC decision into E2B plus
-    // VINTLV.  The explicit -vmi-expand-implicit-ensure-layouts test pass remains
-    // available for callers that intentionally request that compatibility
-    // rewrite.
-    pm.addPass(pto::createVMIToVPTOPass());
+    pto::VMIToVPTOOptions vmiToVPTOOptions;
+    vmiToVPTOOptions.loadSafety = loadSafetyOption;
+    pm.addPass(pto::createVMIToVPTOPass(vmiToVPTOOptions));
     pm.addPass(pto::createVPTOPack4StoreMaskNormalizePass());
 
     pm.addPass(pto::createVPTOStatefulStreamFusionPass());

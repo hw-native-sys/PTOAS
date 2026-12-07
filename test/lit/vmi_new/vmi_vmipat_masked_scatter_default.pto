@@ -1,0 +1,112 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Native masked_store requires proven 32B alignment.
+// RUN: split-file %s %t
+// RUN: not pto-test-opt %t/masked_scatter_0.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/masked_scatter_1.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/masked_scatter_2.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/masked_scatter_3.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/masked_scatter_4.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/masked_scatter_5.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/masked_scatter_6.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/masked_scatter_7.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/masked_scatter_8.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/masked_scatter_9.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// CHECK: error:
+// CHECK-SAME: {{unsupported|failed to|VMI-UNSUPPORTED}}
+
+//--- masked_scatter_0.pto
+module {
+func.func @masked_scatter_0(%value: !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>, %dst: !pto.ptr<f32, ub>, %mask: !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>) {
+%off = arith.constant 1 : index
+pto.vmi.masked_store %value, %dst[%off], %mask : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>
+return
+}
+}
+
+//--- masked_scatter_1.pto
+module {
+func.func @masked_scatter_1(%value: !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous>>, %dst: memref<8192xf16, #pto.address_space<vec>>, %mask: !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous>>) {
+%off = arith.constant 1 : index
+pto.vmi.masked_store %value, %dst[%off], %mask : !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous>>, memref<8192xf16, #pto.address_space<vec>>, index, !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous>>
+return
+}
+}
+
+//--- masked_scatter_2.pto
+module {
+func.func @masked_scatter_2(%value: !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>, %dst: !pto.ptr<ui8, ub>, %mask: !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous, lane_stride = 2>>) {
+%off = arith.constant 1 : index
+pto.vmi.masked_store %value, %dst[%off], %mask : !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>, !pto.ptr<ui8, ub>, index, !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous, lane_stride = 2>>
+return
+}
+}
+
+//--- masked_scatter_3.pto
+module {
+func.func @masked_scatter_3(%value: !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous, lane_stride = 2>>, %dst: memref<8192xf16, #pto.address_space<vec>>, %mask: !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous, lane_stride = 2>>) {
+%off = arith.constant 1 : index
+pto.vmi.masked_store %value, %dst[%off], %mask : !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous, lane_stride = 2>>, memref<8192xf16, #pto.address_space<vec>>, index, !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+return
+}
+}
+
+//--- masked_scatter_4.pto
+module {
+func.func @masked_scatter_4(%value: !pto.vmi.vreg<256x!pto.hif8, #pto.vmi.layout<deinterleaved = 2>>, %dst: !pto.ptr<!pto.hif8, ub>, %mask: !pto.vmi.mask<256xb8, #pto.vmi.layout<deinterleaved = 2>>) {
+%off = arith.constant 1 : index
+pto.vmi.masked_store %value, %dst[%off], %mask : !pto.vmi.vreg<256x!pto.hif8, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<!pto.hif8, ub>, index, !pto.vmi.mask<256xb8, #pto.vmi.layout<deinterleaved = 2>>
+return
+}
+}
+
+//--- masked_scatter_5.pto
+module {
+func.func @masked_scatter_5(%value: !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>, %dst: memref<8192xf32, #pto.address_space<vec>>, %mask: !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 2>>) {
+%off = arith.constant 1 : index
+pto.vmi.masked_store %value, %dst[%off], %mask : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>, memref<8192xf32, #pto.address_space<vec>>, index, !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 2>>
+return
+}
+}
+
+//--- masked_scatter_6.pto
+module {
+func.func @masked_scatter_6(%value: !pto.vmi.vreg<256x!pto.hif8x2, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>, %dst: !pto.ptr<!pto.hif8x2, ub>, %mask: !pto.vmi.mask<256xb16, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>) {
+%off = arith.constant 1 : index
+pto.vmi.masked_store %value, %dst[%off], %mask : !pto.vmi.vreg<256x!pto.hif8x2, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>, !pto.ptr<!pto.hif8x2, ub>, index, !pto.vmi.mask<256xb16, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>
+return
+}
+}
+
+//--- masked_scatter_7.pto
+module {
+func.func @masked_scatter_7(%value: !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>, %dst: memref<8192xf32, #pto.address_space<vec>>, %mask: !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>) {
+%off = arith.constant 1 : index
+pto.vmi.masked_store %value, %dst[%off], %mask : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>, memref<8192xf32, #pto.address_space<vec>>, index, !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>
+return
+}
+}
+
+//--- masked_scatter_8.pto
+module {
+func.func @masked_scatter_8(%value: !pto.vmi.vreg<256x!pto.bf16x2, #pto.vmi.layout<block_deinterleaved = 2>>, %dst: !pto.ptr<!pto.bf16x2, ub>, %mask: !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 2>>) {
+%off = arith.constant 1 : index
+pto.vmi.masked_store %value, %dst[%off], %mask : !pto.vmi.vreg<256x!pto.bf16x2, #pto.vmi.layout<block_deinterleaved = 2>>, !pto.ptr<!pto.bf16x2, ub>, index, !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 2>>
+return
+}
+}
+
+//--- masked_scatter_9.pto
+module {
+func.func @masked_scatter_9(%value: !pto.vmi.vreg<256xui8, #pto.vmi.layout<block_deinterleaved = 2>>, %dst: memref<8192xui8, #pto.address_space<vec>>, %mask: !pto.vmi.mask<256xb8, #pto.vmi.layout<block_deinterleaved = 2>>) {
+%off = arith.constant 1 : index
+pto.vmi.masked_store %value, %dst[%off], %mask : !pto.vmi.vreg<256xui8, #pto.vmi.layout<block_deinterleaved = 2>>, memref<8192xui8, #pto.address_space<vec>>, index, !pto.vmi.mask<256xb8, #pto.vmi.layout<block_deinterleaved = 2>>
+return
+}
+}

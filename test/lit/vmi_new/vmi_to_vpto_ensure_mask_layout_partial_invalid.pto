@@ -18,6 +18,5 @@ module {
   }
 }
 
-// CHECK: VMI{{-}}UNSUPPORTED{{:}} pto.vmi.ensure_mask_layout cannot materialize the requested mask layout conversion
-// CHECK-SAME: source/result mask layouts do not match a supported ensure_mask_layout table row
-// CHECK-SAME: partial/tail predicate layout materialization requires an explicit packing plan
+// CHECK: VMI{{-}}UNSUPPORTED{{:}} no generated VMIPAT graph matches the signature
+// CHECK: "pto.vmi.ensure_mask_layout"

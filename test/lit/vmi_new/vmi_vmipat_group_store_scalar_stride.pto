@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. See LICENSE in the root of the software repository.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+
+// RUN: split-file %s %t
+// RUN: not pto-test-opt %t/scalar_ptr_dynamic.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/scalar_ptr_two.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/scalar_memref_dynamic.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t/scalar_memref_two.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+// CHECK: VMI-UNSUPPORTED{{:}}
+// CHECK: pto.vmi.group_store
+
+//--- scalar_ptr_dynamic.pto
+func.func @scalar_ptr_dynamic(%v: !pto.vmi.vreg<1xf32, #pto.vmi.layout<num_groups = 1, slots = 8>>, %dst: !pto.ptr<f32, ub>, %off: index, %stride: index) {
+  pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 1 : i64} : !pto.vmi.vreg<1xf32, #pto.vmi.layout<num_groups = 1, slots = 8>>, !pto.ptr<f32, ub>, index
+  return
+}
+
+//--- scalar_ptr_two.pto
+func.func @scalar_ptr_two(%v: !pto.vmi.vreg<1xf32, #pto.vmi.layout<num_groups = 1, slots = 8>>, %dst: !pto.ptr<f32, ub>, %off: index) {
+  %stride = arith.constant 2 : index
+  pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 1 : i64} : !pto.vmi.vreg<1xf32, #pto.vmi.layout<num_groups = 1, slots = 8>>, !pto.ptr<f32, ub>, index
+  return
+}
+
+//--- scalar_memref_dynamic.pto
+func.func @scalar_memref_dynamic(%v: !pto.vmi.vreg<1xf32, #pto.vmi.layout<num_groups = 1, slots = 8>>, %dst: memref<?xf32, #pto.address_space<vec>>, %off: index, %stride: index) {
+  pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 1 : i64} : !pto.vmi.vreg<1xf32, #pto.vmi.layout<num_groups = 1, slots = 8>>, memref<?xf32, #pto.address_space<vec>>, index
+  return
+}
+
+//--- scalar_memref_two.pto
+func.func @scalar_memref_two(%v: !pto.vmi.vreg<1xf32, #pto.vmi.layout<num_groups = 1, slots = 8>>, %dst: memref<?xf32, #pto.address_space<vec>>, %off: index) {
+  %stride = arith.constant 2 : index
+  pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 1 : i64} : !pto.vmi.vreg<1xf32, #pto.vmi.layout<num_groups = 1, slots = 8>>, memref<?xf32, #pto.address_space<vec>>, index
+  return
+}

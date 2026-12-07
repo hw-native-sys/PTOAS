@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// f32 lane_stride=2 has a direct PK_B64 store. lane_stride=4 has
+// neither a direct store nor a supported data-layout bridge in mainline.
+// Keep ordinary and masked invalid inputs as independent negative tests.
+// RUN: split-file %s %t
+// RUN: pto-test-opt %t/direct.pto -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %t/direct.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
+// RUN: not pto-test-opt %t/store-invalid.pto -vmi-layout-assignment 2>&1 | FileCheck %s --check-prefix=STORE
+// RUN: not pto-test-opt %t/masked-invalid.pto -vmi-layout-assignment 2>&1 | FileCheck %s --check-prefix=MASKED
+
+// ASSIGN-LABEL: func.func @store_n64_f32_ls2_direct(
+// ASSIGN-NOT: pto.vmi.ensure_layout
+// ASSIGN: pto.vmi.store %{{.*}}, %{{.*}}[%{{.*}}] {{{.*}}} : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous, lane_stride = 2>>, !pto.ptr<f32, ub>, index
+// LOWER-LABEL: func.func @store_n64_f32_ls2_direct(
+// LOWER-NOT: pto.vselr
+// LOWER-COUNT-2: pto.vsts {{.*}} {dist = "PK_B64"}
+// LOWER-NOT: pto.vsts
+// LOWER: return
+
+// STORE: error: VMI-UNSUPPORTED{{:}}
+// STORE: pto.vmi.store %value
+// MASKED: error: VMI-UNSUPPORTED{{:}}
+// MASKED: pto.vmi.masked_store %value
+
+//--- direct.pto
+module {
+  func.func @store_n64_f32_ls2_direct(
+      %value: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous, lane_stride = 2>>,
+      %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    pto.vmi.store %value, %dst[%c0]
+      : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous, lane_stride = 2>>, !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+//--- store-invalid.pto
+module {
+  func.func @store_n64_f32_ls4_compose(
+      %value: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous, lane_stride = 4>>,
+      %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    pto.vmi.store %value, %dst[%c0]
+      : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous, lane_stride = 4>>, !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+//--- masked-invalid.pto
+module {
+  func.func @masked_store_n64_f32_ls4_compose(
+      %value: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous, lane_stride = 4>>,
+      %mask: !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous, lane_stride = 4>>,
+      %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    pto.vmi.masked_store %value, %dst[%c0], %mask
+      : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous, lane_stride = 4>>, !pto.ptr<f32, ub>, index,
+        !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous, lane_stride = 4>>
+    return
+  }
+}

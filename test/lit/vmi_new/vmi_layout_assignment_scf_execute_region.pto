@@ -30,7 +30,7 @@ module {
 
 // ASSIGN-LABEL: func.func @vmi_layout_assignment_scf_execute_region(
 // ASSIGN-SAME: %[[VAL_0:[a-zA-Z0-9_.$-]+]]: !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>) -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>> {
-// ASSIGN-NEXT: %[[VAL_1:[a-zA-Z0-9_.$-]+]] = pto.vmi.extf %[[VAL_0]] : !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
+// ASSIGN-NEXT: %[[VAL_1:[a-zA-Z0-9_.$-]+]] = pto.vmi.extf %[[VAL_0]]{{.*}} : !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
 // ASSIGN-NEXT: %[[VAL_2:[a-zA-Z0-9_.$-]+]] = scf.execute_region -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>> {
 // ASSIGN-NEXT: scf.yield %[[VAL_1]] : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
 // ASSIGN-NEXT: }

@@ -1,0 +1,152 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. See LICENSE in the root of the software repository.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Default assignment over explicit slots=8 group-slot signatures. Six cases
+// keep their packet layouts and emit unpack chains. Instruction-free layout
+// aliases must not win the solver's later-materialization tie-break.
+// The 1xsi8 -> 1xsi32 case still uses one vcvt rather than two unpacks.
+// Check assigned layouts and physical dataflow, not generated pattern IDs.
+//
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -verify-each | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=LOWER
+
+module {
+  func.func @dense_extui_ui8_ui16_g8(
+      %src: !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 8>>)
+      -> !pto.vmi.vreg<8xui16, #pto.vmi.layout<num_groups = 8, slots = 8>> {
+    %r = pto.vmi.extui %src
+        : !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 8>>
+        -> !pto.vmi.vreg<8xui16, #pto.vmi.layout<num_groups = 8, slots = 8>>
+    return %r : !pto.vmi.vreg<8xui16, #pto.vmi.layout<num_groups = 8, slots = 8>>
+  }
+
+  func.func @dense_extui_i8_i32_g2(
+      %src: !pto.vmi.vreg<2xi8, #pto.vmi.layout<num_groups = 2, slots = 8>>)
+      -> !pto.vmi.vreg<2xi32, #pto.vmi.layout<num_groups = 2, slots = 8>> {
+    %r = pto.vmi.extui %src
+        : !pto.vmi.vreg<2xi8, #pto.vmi.layout<num_groups = 2, slots = 8>>
+        -> !pto.vmi.vreg<2xi32, #pto.vmi.layout<num_groups = 2, slots = 8>>
+    return %r : !pto.vmi.vreg<2xi32, #pto.vmi.layout<num_groups = 2, slots = 8>>
+  }
+
+  func.func @dense_extui_ui16_i32_g4(
+      %src: !pto.vmi.vreg<4xui16, #pto.vmi.layout<num_groups = 4, slots = 8>>)
+      -> !pto.vmi.vreg<4xi32, #pto.vmi.layout<num_groups = 4, slots = 8>> {
+    %r = pto.vmi.extui %src
+        : !pto.vmi.vreg<4xui16, #pto.vmi.layout<num_groups = 4, slots = 8>>
+        -> !pto.vmi.vreg<4xi32, #pto.vmi.layout<num_groups = 4, slots = 8>>
+    return %r : !pto.vmi.vreg<4xi32, #pto.vmi.layout<num_groups = 4, slots = 8>>
+  }
+
+  func.func @dense_extui_i8_ui16_g1(
+      %src: !pto.vmi.vreg<1xi8, #pto.vmi.layout<num_groups = 1, slots = 8>>)
+      -> !pto.vmi.vreg<1xui16, #pto.vmi.layout<num_groups = 1, slots = 8>> {
+    %r = pto.vmi.extui %src
+        : !pto.vmi.vreg<1xi8, #pto.vmi.layout<num_groups = 1, slots = 8>>
+        -> !pto.vmi.vreg<1xui16, #pto.vmi.layout<num_groups = 1, slots = 8>>
+    return %r : !pto.vmi.vreg<1xui16, #pto.vmi.layout<num_groups = 1, slots = 8>>
+  }
+
+  func.func @dense_extsi_si16_si32_g8(
+      %src: !pto.vmi.vreg<8xsi16, #pto.vmi.layout<num_groups = 8, slots = 8>>)
+      -> !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>> {
+    %r = pto.vmi.extsi %src
+        : !pto.vmi.vreg<8xsi16, #pto.vmi.layout<num_groups = 8, slots = 8>>
+        -> !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>
+    return %r : !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>
+  }
+
+  func.func @dense_extsi_si8_si32_g1(
+      %src: !pto.vmi.vreg<1xsi8, #pto.vmi.layout<num_groups = 1, slots = 8>>)
+      -> !pto.vmi.vreg<1xsi32, #pto.vmi.layout<num_groups = 1, slots = 8>> {
+    %r = pto.vmi.extsi %src
+        : !pto.vmi.vreg<1xsi8, #pto.vmi.layout<num_groups = 1, slots = 8>>
+        -> !pto.vmi.vreg<1xsi32, #pto.vmi.layout<num_groups = 1, slots = 8>>
+    return %r : !pto.vmi.vreg<1xsi32, #pto.vmi.layout<num_groups = 1, slots = 8>>
+  }
+
+  func.func @dense_extsi_si8_si16_g4(
+      %src: !pto.vmi.vreg<4xsi8, #pto.vmi.layout<num_groups = 4, slots = 8>>)
+      -> !pto.vmi.vreg<4xsi16, #pto.vmi.layout<num_groups = 4, slots = 8>> {
+    %r = pto.vmi.extsi %src
+        : !pto.vmi.vreg<4xsi8, #pto.vmi.layout<num_groups = 4, slots = 8>>
+        -> !pto.vmi.vreg<4xsi16, #pto.vmi.layout<num_groups = 4, slots = 8>>
+    return %r : !pto.vmi.vreg<4xsi16, #pto.vmi.layout<num_groups = 4, slots = 8>>
+  }
+}
+
+// ASSIGN-LABEL: func.func @dense_extui_ui8_ui16_g8(
+// ASSIGN-NOT: pto.vmi.ensure_layout
+// ASSIGN: %[[R0:.*]] = pto.vmi.extui %arg0 {{.*}} : !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 8>> -> !pto.vmi.vreg<8xui16, #pto.vmi.layout<num_groups = 8, slots = 8>>
+// ASSIGN-NOT: pto.vmi.ensure_layout
+// ASSIGN: return %[[R0]]
+// ASSIGN-LABEL: func.func @dense_extui_i8_i32_g2(
+// ASSIGN-NOT: pto.vmi.ensure_layout
+// ASSIGN: %[[R1:.*]] = pto.vmi.extui %arg0 {{.*}} : !pto.vmi.vreg<2xi8, #pto.vmi.layout<num_groups = 2, slots = 8>> -> !pto.vmi.vreg<2xi32, #pto.vmi.layout<num_groups = 2, slots = 8>>
+// ASSIGN-NOT: pto.vmi.ensure_layout
+// ASSIGN: return %[[R1]]
+// ASSIGN-LABEL: func.func @dense_extui_ui16_i32_g4(
+// ASSIGN-NOT: pto.vmi.ensure_layout
+// ASSIGN: %[[R2:.*]] = pto.vmi.extui %arg0 {{.*}} : !pto.vmi.vreg<4xui16, #pto.vmi.layout<num_groups = 4, slots = 8>> -> !pto.vmi.vreg<4xi32, #pto.vmi.layout<num_groups = 4, slots = 8>>
+// ASSIGN-NOT: pto.vmi.ensure_layout
+// ASSIGN: return %[[R2]]
+// ASSIGN-LABEL: func.func @dense_extui_i8_ui16_g1(
+// ASSIGN-NOT: pto.vmi.ensure_layout
+// ASSIGN: %[[R3:.*]] = pto.vmi.extui %arg0 {{.*}} : !pto.vmi.vreg<1xi8, #pto.vmi.layout<num_groups = 1, slots = 8>> -> !pto.vmi.vreg<1xui16, #pto.vmi.layout<num_groups = 1, slots = 8>>
+// ASSIGN-NOT: pto.vmi.ensure_layout
+// ASSIGN: return %[[R3]]
+// ASSIGN-LABEL: func.func @dense_extsi_si16_si32_g8(
+// ASSIGN-NOT: pto.vmi.ensure_layout
+// ASSIGN: %[[R4:.*]] = pto.vmi.extsi %arg0 {{.*}} : !pto.vmi.vreg<8xsi16, #pto.vmi.layout<num_groups = 8, slots = 8>> -> !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>
+// ASSIGN-NOT: pto.vmi.ensure_layout
+// ASSIGN: return %[[R4]]
+// ASSIGN-LABEL: func.func @dense_extsi_si8_si32_g1(
+// ASSIGN-NOT: pto.vmi.ensure_layout
+// ASSIGN: %[[R5:.*]] = pto.vmi.extsi %arg0 {{.*}} : !pto.vmi.vreg<1xsi8, #pto.vmi.layout<num_groups = 1, slots = 8>> -> !pto.vmi.vreg<1xsi32, #pto.vmi.layout<num_groups = 1, slots = 8>>
+// ASSIGN: return %[[R5]]
+// ASSIGN-LABEL: func.func @dense_extsi_si8_si16_g4(
+// ASSIGN-NOT: pto.vmi.ensure_layout
+// ASSIGN: %[[R6:.*]] = pto.vmi.extsi %arg0 {{.*}} : !pto.vmi.vreg<4xsi8, #pto.vmi.layout<num_groups = 4, slots = 8>> -> !pto.vmi.vreg<4xsi16, #pto.vmi.layout<num_groups = 4, slots = 8>>
+// ASSIGN-NOT: pto.vmi.ensure_layout
+// ASSIGN: return %[[R6]]
+
+// LOWER-LABEL: func.func @dense_extui_ui8_ui16_g8(
+// LOWER: %[[Z0:.*]] = pto.constant 0 : index
+// LOWER: %[[U0:.*]] = pto.vzunpack %arg0, %[[Z0]] : !pto.vreg<256xui8> -> !pto.vreg<128xui16>
+// LOWER: return %[[U0]]
+// LOWER-LABEL: func.func @dense_extui_i8_i32_g2(
+// LOWER: %[[Z1:.*]] = pto.constant 0 : index
+// LOWER: %[[U1:.*]] = pto.vzunpack %arg0, %[[Z1]] : !pto.vreg<256xi8> -> !pto.vreg<128xi16>
+// LOWER: %[[U2:.*]] = pto.vzunpack %[[U1]], %[[Z1]] : !pto.vreg<128xi16> -> !pto.vreg<64xi32>
+// LOWER: return %[[U2]]
+// LOWER-LABEL: func.func @dense_extui_ui16_i32_g4(
+// LOWER: %[[Z2:.*]] = pto.constant 0 : index
+// LOWER: %[[U3:.*]] = pto.vzunpack %arg0, %[[Z2]] : !pto.vreg<128xui16> -> !pto.vreg<64xi32>
+// LOWER: return %[[U3]]
+// LOWER-LABEL: func.func @dense_extui_i8_ui16_g1(
+// LOWER: %[[Z3:.*]] = pto.constant 0 : index
+// LOWER: %[[U4:.*]] = pto.vzunpack %arg0, %[[Z3]] : !pto.vreg<256xi8> -> !pto.vreg<128xui16>
+// LOWER: return %[[U4]]
+// LOWER-LABEL: func.func @dense_extsi_si16_si32_g8(
+// LOWER: %[[Z4:.*]] = pto.constant 0 : index
+// LOWER: %[[S0:.*]] = pto.vsunpack %arg0, %[[Z4]] : !pto.vreg<128xsi16> -> !pto.vreg<64xsi32>
+// LOWER: return %[[S0]]
+// The lane_stride=4 signature keeps only group 0 live at physical lane 0;
+// one P0 conversion sign-extends that byte through the full 32-bit lane,
+// which is the same live result as the two-step vsunpack chain.
+// LOWER-LABEL: func.func @dense_extsi_si8_si32_g1(
+// LOWER: %[[ZERO:.*]] = pto.constant 0 : index
+// LOWER: %[[W16:.*]] = pto.vsunpack %arg0, %[[ZERO]] : !pto.vreg<256xsi8> -> !pto.vreg<128xsi16>
+// LOWER: %[[W32:.*]] = pto.vsunpack %[[W16]], %[[ZERO]] : !pto.vreg<128xsi16> -> !pto.vreg<64xsi32>
+// LOWER: return %[[W32]]
+// LOWER-LABEL: func.func @dense_extsi_si8_si16_g4(
+// LOWER: %[[Z6:.*]] = pto.constant 0 : index
+// LOWER: %[[S3:.*]] = pto.vsunpack %arg0, %[[Z6]] : !pto.vreg<256xsi8> -> !pto.vreg<128xsi16>
+// LOWER: return %[[S3]]
+// LOWER-NOT: pto.vmi.
+// LOWER-NOT: pto.vbitcast

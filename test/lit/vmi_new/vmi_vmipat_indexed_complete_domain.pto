@@ -1,0 +1,212 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Preserve original inputs against the actual native executable domain.
+// RUN: split-file %s %t
+// RUN: pto-test-opt %t/gather_partial_b32.pto -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=LOWER
+// RUN: not pto-test-opt %t/gather_i16_index.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=REJECT
+// RUN: not pto-test-opt %t/gather_b8_i16_index.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=REJECT
+// RUN: not pto-test-opt %t/expand_load_f16_64.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=REJECT
+// RUN: not pto-test-opt %t/expand_load_f32_256.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=REJECT
+// RUN: not pto-test-opt %t/expand_load_bf16x2_128.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=REJECT
+// RUN: not pto-test-opt %t/expand_load_hif8x2_128.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=REJECT
+// RUN: not pto-test-opt %t/scatter_f32_i16_index.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=WIDTH
+// RUN: not pto-test-opt %t/gather_bf16x2_i32_64.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=REJECT
+// RUN: not pto-test-opt %t/compress_f32_128.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=REJECT
+// RUN: not pto-test-opt %t/compress_store_f32_256.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=REJECT
+// LOWER: pto.vgather2_bc
+// LOWER: return
+// REJECT: error: VMI-UNSUPPORTED:
+// WIDTH: requires 32-bit offset vector elements for 32-bit values
+
+//--- gather_partial_b32.pto
+module {
+  func.func @gather_partial_b32(
+      %src: !pto.ptr<f32, ub>,
+      %indices: !pto.vmi.vreg<1xui32, #pto.vmi.layout<contiguous>>,
+      %mask: !pto.vmi.mask<1xb32, #pto.vmi.layout<contiguous>>,
+      %passthru: !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>> {
+    %0 = pto.vmi.gather %src[%indices], %mask, %passthru
+        : !pto.ptr<f32, ub>,
+          !pto.vmi.vreg<1xui32, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.mask<1xb32, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
+    return %0 : !pto.vmi.vreg<1xf32, #pto.vmi.layout<contiguous>>
+  }
+}
+
+//--- gather_i16_index.pto
+module {
+  func.func @gather_i16_index(
+      %src: !pto.ptr<f16, ub>,
+      %indices: !pto.vmi.vreg<64xi16, #pto.vmi.layout<contiguous>>,
+      %mask: !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous>>,
+      %passthru: !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>> {
+    %0 = pto.vmi.gather %src[%indices], %mask, %passthru
+        : !pto.ptr<f16, ub>,
+          !pto.vmi.vreg<64xi16, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+    return %0 : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+  }
+}
+
+//--- gather_b8_i16_index.pto
+module {
+  func.func @gather_b8_i16_index(
+      %src: !pto.ptr<i8, ub>,
+      %indices: !pto.vmi.vreg<4xi16, #pto.vmi.layout<contiguous>>,
+      %mask: !pto.vmi.mask<4xb16, #pto.vmi.layout<contiguous>>,
+      %passthru: !pto.vmi.vreg<4xi16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<4xi16, #pto.vmi.layout<contiguous>> {
+    %0 = pto.vmi.gather %src[%indices], %mask, %passthru
+        : !pto.ptr<i8, ub>,
+          !pto.vmi.vreg<4xi16, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.mask<4xb16, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.vreg<4xi16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<4xi16, #pto.vmi.layout<contiguous>>
+    return %0 : !pto.vmi.vreg<4xi16, #pto.vmi.layout<contiguous>>
+  }
+}
+
+//--- expand_load_f16_64.pto
+module {
+  func.func @expand_load_f16_64(
+      %src: !pto.ptr<f16, ub>,
+      %offset: index,
+      %mask: !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous>>,
+      %passthru: !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>> {
+    %0 = pto.vmi.expand_load %src[%offset], %mask, %passthru
+        : !pto.ptr<f16, ub>, index,
+          !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+    return %0 : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+  }
+}
+
+//--- expand_load_f32_256.pto
+module {
+  func.func @expand_load_f32_256(
+      %src: !pto.ptr<f32, ub>,
+      %offset: index,
+      %mask: !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>,
+      %passthru: !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>> {
+    %0 = pto.vmi.expand_load %src[%offset], %mask, %passthru
+        : !pto.ptr<f32, ub>, index,
+          !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+    return %0 : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+  }
+}
+
+//--- expand_load_bf16x2_128.pto
+module {
+  func.func @expand_load_bf16x2_128(
+      %src: !pto.ptr<!pto.bf16x2, ub>,
+      %offset: index,
+      %mask: !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>,
+      %passthru: !pto.vmi.vreg<128x!pto.bf16x2, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<128x!pto.bf16x2, #pto.vmi.layout<contiguous>> {
+    %0 = pto.vmi.expand_load %src[%offset], %mask, %passthru
+        : !pto.ptr<!pto.bf16x2, ub>, index,
+          !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.vreg<128x!pto.bf16x2, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<128x!pto.bf16x2, #pto.vmi.layout<contiguous>>
+    return %0 : !pto.vmi.vreg<128x!pto.bf16x2, #pto.vmi.layout<contiguous>>
+  }
+}
+
+//--- expand_load_hif8x2_128.pto
+module {
+  func.func @expand_load_hif8x2_128(
+      %src: !pto.ptr<!pto.hif8x2, ub>,
+      %offset: index,
+      %mask: !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>>,
+      %passthru: !pto.vmi.vreg<128x!pto.hif8x2, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<128x!pto.hif8x2, #pto.vmi.layout<contiguous>> {
+    %0 = pto.vmi.expand_load %src[%offset], %mask, %passthru
+        : !pto.ptr<!pto.hif8x2, ub>, index,
+          !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.vreg<128x!pto.hif8x2, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<128x!pto.hif8x2, #pto.vmi.layout<contiguous>>
+    return %0 : !pto.vmi.vreg<128x!pto.hif8x2, #pto.vmi.layout<contiguous>>
+  }
+}
+
+//--- scatter_f32_i16_index.pto
+module {
+  func.func @scatter_f32_i16_index(
+      %value: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+      %dst: !pto.ptr<f32, ub>,
+      %indices: !pto.vmi.vreg<64xi16, #pto.vmi.layout<contiguous>>,
+      %mask: !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>) {
+    pto.vmi.scatter %value, %dst[%indices], %mask
+        : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+          !pto.ptr<f32, ub>,
+          !pto.vmi.vreg<64xi16, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
+    return
+  }
+}
+
+//--- gather_bf16x2_i32_64.pto
+module {
+  func.func @gather_bf16x2_i32_64(
+      %src: !pto.ptr<!pto.bf16x2, ub>,
+      %indices: !pto.vmi.vreg<64xi32, #pto.vmi.layout<contiguous>>,
+      %mask: !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>,
+      %passthru: !pto.vmi.vreg<64x!pto.bf16x2, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<64x!pto.bf16x2, #pto.vmi.layout<contiguous>> {
+    %0 = pto.vmi.gather %src[%indices], %mask, %passthru
+        : !pto.ptr<!pto.bf16x2, ub>,
+          !pto.vmi.vreg<64xi32, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.vreg<64x!pto.bf16x2, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<64x!pto.bf16x2, #pto.vmi.layout<contiguous>>
+    return %0 : !pto.vmi.vreg<64x!pto.bf16x2, #pto.vmi.layout<contiguous>>
+  }
+}
+
+//--- compress_f32_128.pto
+module {
+  func.func @compress_f32_128(
+      %src: !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
+      %mask: !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>)
+      -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>> {
+    %0 = pto.vmi.compress %src, %mask
+        : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+    return %0 : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+  }
+}
+
+//--- compress_store_f32_256.pto
+module {
+  func.func @compress_store_f32_256(
+      %value: !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>,
+      %dst: !pto.ptr<f32, ub>,
+      %offset: index,
+      %mask: !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>) {
+    pto.vecscope {
+    pto.vmi.compress_store %value, %dst[%offset], %mask
+        : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>,
+          !pto.ptr<f32, ub>, index,
+          !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>
+    }
+    return
+  }
+}

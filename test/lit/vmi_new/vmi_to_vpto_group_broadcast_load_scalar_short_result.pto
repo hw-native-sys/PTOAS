@@ -85,33 +85,33 @@ module {
 }
 
 // ASSIGN-LABEL: func.func @gbl_scalar_short_i8(
-// ASSIGN: %[[R:.*]] = pto.vmi.group_broadcast_load {{.*}} {num_groups = 1 : i64}
+// ASSIGN: %[[R:.*]] = pto.vmi.group_broadcast_load {{.*}} {num_groups = 1 : i64{{[^}]*}}}
 // ASSIGN-SAME: -> !pto.vmi.vreg<8xi8, #pto.vmi.layout<contiguous>>
 // ASSIGN: pto.vmi.ensure_layout %[[R]]
 // ASSIGN-SAME: -> !pto.vmi.vreg<8xi8, #pto.vmi.layout<num_groups = 8, slots = 8>>
 // ASSIGN: pto.vmi.group_store
 
 // ASSIGN-LABEL: func.func @gbl_scalar_short_i16(
-// ASSIGN: %[[R:.*]] = pto.vmi.group_broadcast_load {{.*}} {num_groups = 1 : i64}
+// ASSIGN: %[[R:.*]] = pto.vmi.group_broadcast_load {{.*}} {num_groups = 1 : i64{{[^}]*}}}
 // ASSIGN-SAME: -> !pto.vmi.vreg<8xi16, #pto.vmi.layout<contiguous>>
 // ASSIGN: pto.vmi.ensure_layout %[[R]]
 // ASSIGN-SAME: -> !pto.vmi.vreg<8xi16, #pto.vmi.layout<num_groups = 8, slots = 8>>
 // ASSIGN: pto.vmi.group_store
 
 // ASSIGN-LABEL: func.func @gbl_scalar_short_i32(
-// ASSIGN: %[[R:.*]] = pto.vmi.group_broadcast_load {{.*}} {num_groups = 1 : i64}
+// ASSIGN: %[[R:.*]] = pto.vmi.group_broadcast_load {{.*}} {num_groups = 1 : i64{{[^}]*}}}
 // ASSIGN-SAME: -> !pto.vmi.vreg<8xi32, #pto.vmi.layout<contiguous>>
 // ASSIGN: pto.vmi.ensure_layout %[[R]]
 // ASSIGN-SAME: -> !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>
 // ASSIGN: pto.vmi.group_store
 
 // ASSIGN-LABEL: func.func @gbl_scalar_i8_half_part(
-// ASSIGN: %[[R:.*]] = pto.vmi.group_broadcast_load {{.*}} {num_groups = 1 : i64}
+// ASSIGN: %[[R:.*]] = pto.vmi.group_broadcast_load {{.*}} {num_groups = 1 : i64{{[^}]*}}}
 // ASSIGN-SAME: -> !pto.vmi.vreg<128xi8, #pto.vmi.layout<contiguous>>
 // ASSIGN: pto.vmi.store %[[R]]
 
 // ASSIGN-LABEL: func.func @gbl_scalar_dynamic_stride(
-// ASSIGN: %[[R:.*]] = pto.vmi.group_broadcast_load {{.*}}, %[[STRIDE:.*]] {num_groups = 1 : i64}
+// ASSIGN: %[[R:.*]] = pto.vmi.group_broadcast_load {{.*}}, %[[STRIDE:.*]] {num_groups = 1 : i64{{[^}]*}}}
 // ASSIGN-SAME: -> !pto.vmi.vreg<8xi16, #pto.vmi.layout<contiguous>>
 // ASSIGN: pto.vmi.ensure_layout %[[R]]
 // ASSIGN-SAME: -> !pto.vmi.vreg<8xi16, #pto.vmi.layout<num_groups = 8, slots = 8>>

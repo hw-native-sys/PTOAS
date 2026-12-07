@@ -30,14 +30,17 @@ module {
   }
 }
 
-// STRICT: dense same-layout BF16 narrowing relation
-// STRICT-SAME: NaN-relaxed fastmath
+// STRICT: error: VMI-{{UNSUPPORTED}}: no generated VMIPAT graph matches the signature
+// STRICT: note: see current operation: {{.*}}"pto.vmi.truncf"
 
 // The zero-paired vdintlv path is the only lowering that actually fills the
 // dense slot packet.
 // FAST-LABEL: func.func @group_reduce_result_8_slots8_dense(
-// FAST: pto.vdup
-// FAST: pto.vbitcast
-// FAST: pto.vdintlv
+// FAST: %[[MASK:.*]] = pto.pset_b16 "PAT_ALL" : !pto.mask<b16>
+// FAST: %[[ZERO:.*]] = pto.constant 0 : i16
+// FAST: %[[ZEROS:.*]] = pto.vdup %[[ZERO]], %[[MASK]] : i16, !pto.mask<b16> -> !pto.vreg<128xi16>
+// FAST: %[[BITS:.*]] = pto.vbitcast %arg0 : !pto.vreg<64xf32> -> !pto.vreg<128xi16>
+// FAST: %[[LOW:.*]], %[[HIGH:.*]] = pto.vdintlv %[[BITS]], %[[ZEROS]] : !pto.vreg<128xi16>, !pto.vreg<128xi16> -> !pto.vreg<128xi16>, !pto.vreg<128xi16>
+// FAST: %[[RESULT:.*]] = pto.vbitcast %[[HIGH]] : !pto.vreg<128xi16> -> !pto.vreg<128xbf16>
 // FAST-NOT: pto.vcvt
-// FAST: return
+// FAST: return %[[RESULT]] : !pto.vreg<128xbf16>

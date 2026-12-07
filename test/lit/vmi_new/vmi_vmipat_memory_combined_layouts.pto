@@ -1,0 +1,243 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License"). Please refer to the License for details.
+// You may not use this file except in compliance with the License. THIS SOFTWARE IS PROVIDED ON AN "AS IS"
+// BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+// NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE. See LICENSE in the root of the
+// software repository for the full text of the License.
+
+// Combined deinterleaved/lane-stride memory signatures are outside the native
+// layout contract. Keep each input independent so all boundaries are checked.
+// RUN: split-file %s %t
+// RUN: not pto-test-opt %t/combined_d2ls2_load_store_f32_ptr.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=BAD0
+// RUN: not pto-test-opt %t/combined_d2ls4_load_store_ui8_stream.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=BAD1
+// RUN: not pto-test-opt %t/combined_d4ls2_load_store_f16_memref.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=BAD2
+// RUN: not pto-test-opt %t/combined_d4ls4_load_store_tf32_ptr.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=BAD3
+// RUN: not pto-test-opt %t/combined_d4ls4_load_store_bf16x2_ptr.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=BAD4
+// RUN: not pto-test-opt %t/combined_d2ls2_load_store_f32_n8.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=BAD5
+// RUN: not pto-test-opt %t/combined_d4ls4_load_store_f32_n1.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=BAD6
+// RUN: not pto-test-opt %t/combined_d2ls2_masked_load_store_f32.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=BAD7
+// RUN: not pto-test-opt %t/combined_d4ls2_masked_store_f32.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=BAD8
+// RUN: not pto-test-opt %t/combined_d2ls4_masked_store_ui8.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=BAD9
+// RUN: not pto-test-opt %t/combined_load_vadd_store_f32.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=BAD10
+// RUN: not pto-test-opt %t/combined_default_store_f32.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=BAD11
+
+// BAD0: error: VMI-{{UNSUPPORTED}}:
+// BAD0: note: see current operation: {{.*}}"pto.vmi.load"
+
+// BAD1: error: VMI-{{UNSUPPORTED}}:
+// BAD1: note: see current operation: {{.*}}"pto.vmi.load"
+
+// BAD2: error: VMI-{{UNSUPPORTED}}:
+// BAD2: note: see current operation: {{.*}}"pto.vmi.load"
+
+// BAD3: error: VMI-{{UNSUPPORTED}}:
+// BAD3: note: see current operation: {{.*}}"pto.vmi.load"
+
+// BAD4: error: VMI-{{UNSUPPORTED}}:
+// BAD4: note: see current operation: {{.*}}"pto.vmi.load"
+
+// BAD5: error: VMI-{{UNSUPPORTED}}:
+// BAD5: note: see current operation: {{.*}}"pto.vmi.load"
+
+// BAD6: error: VMI-{{UNSUPPORTED}}:
+// BAD6: note: see current operation: {{.*}}"pto.vmi.load"
+
+// BAD7: error: VMI-{{UNSUPPORTED}}:
+// BAD7: note: see current operation: {{.*}}"pto.vmi.masked_load"
+
+// BAD8: error: VMI-{{UNSUPPORTED}}:
+// BAD8: note: see current operation: {{.*}}"pto.vmi.masked_store"
+
+// BAD9: error: VMI-{{UNSUPPORTED}}:
+// BAD9: note: see current operation: {{.*}}"pto.vmi.masked_store"
+
+// BAD10: error: VMI-{{UNSUPPORTED}}:
+// BAD10: note: see current operation: {{.*}}"pto.vmi.load"
+
+// BAD11: error: VMI-{{UNSUPPORTED}}:
+// BAD11: note: see current operation: {{.*}}"pto.vmi.store"
+
+//--- combined_d2ls2_load_store_f32_ptr.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @combined_d2ls2_load_store_f32_ptr(
+      %src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) {
+    %c0 = arith.constant 0 : index
+    %x = pto.vmi.load %src[%c0]
+        : !pto.ptr<f32, ub>, index
+          -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>
+    pto.vmi.store %x, %dst[%c0]
+        : !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>,
+          !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+//--- combined_d2ls4_load_store_ui8_stream.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @combined_d2ls4_load_store_ui8_stream(
+      %src: !pto.ptr<ui8, ub>, %dst: !pto.ptr<ui8, ub>, %off: index) {
+    %x = pto.vmi.load %src[%off]
+        : !pto.ptr<ui8, ub>, index
+          -> !pto.vmi.vreg<256xui8, #pto.vmi.layout<deinterleaved = 2, lane_stride = 4>>
+    pto.vmi.store %x, %dst[%off]
+        : !pto.vmi.vreg<256xui8, #pto.vmi.layout<deinterleaved = 2, lane_stride = 4>>,
+          !pto.ptr<ui8, ub>, index
+    return
+  }
+}
+
+//--- combined_d4ls2_load_store_f16_memref.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @combined_d4ls2_load_store_f16_memref(
+      %src: memref<1024xf16, #pto.address_space<vec>>,
+      %dst: !pto.ptr<f16, ub>) {
+    %c0 = arith.constant 0 : index
+    %x = pto.vmi.load %src[%c0]
+        : memref<1024xf16, #pto.address_space<vec>>, index
+          -> !pto.vmi.vreg<128xf16, #pto.vmi.layout<deinterleaved = 4, lane_stride = 2>>
+    pto.vmi.store %x, %dst[%c0]
+        : !pto.vmi.vreg<128xf16, #pto.vmi.layout<deinterleaved = 4, lane_stride = 2>>,
+          !pto.ptr<f16, ub>, index
+    return
+  }
+}
+
+//--- combined_d4ls4_load_store_tf32_ptr.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @combined_d4ls4_load_store_tf32_ptr(
+      %src: !pto.ptr<tf32, ub>, %dst: !pto.ptr<tf32, ub>, %off: index) {
+    %x = pto.vmi.load %src[%off]
+        : !pto.ptr<tf32, ub>, index
+          -> !pto.vmi.vreg<256xtf32, #pto.vmi.layout<deinterleaved = 4, lane_stride = 4>>
+    pto.vmi.store %x, %dst[%off]
+        : !pto.vmi.vreg<256xtf32, #pto.vmi.layout<deinterleaved = 4, lane_stride = 4>>,
+          !pto.ptr<tf32, ub>, index
+    return
+  }
+}
+
+//--- combined_d4ls4_load_store_bf16x2_ptr.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @combined_d4ls4_load_store_bf16x2_ptr(
+      %src: !pto.ptr<!pto.bf16x2, ub>, %dst: !pto.ptr<!pto.bf16x2, ub>,
+      %off: index) {
+    %x = pto.vmi.load %src[%off]
+        : !pto.ptr<!pto.bf16x2, ub>, index
+          -> !pto.vmi.vreg<128x!pto.bf16x2, #pto.vmi.layout<deinterleaved = 4, lane_stride = 4>>
+    pto.vmi.store %x, %dst[%off]
+        : !pto.vmi.vreg<128x!pto.bf16x2, #pto.vmi.layout<deinterleaved = 4, lane_stride = 4>>,
+          !pto.ptr<!pto.bf16x2, ub>, index
+    return
+  }
+}
+
+//--- combined_d2ls2_load_store_f32_n8.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @combined_d2ls2_load_store_f32_n8(
+      %src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) {
+    %c0 = arith.constant 0 : index
+    %x = pto.vmi.load %src[%c0]
+        : !pto.ptr<f32, ub>, index
+          -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>
+    pto.vmi.store %x, %dst[%c0]
+        : !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>,
+          !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+//--- combined_d4ls4_load_store_f32_n1.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @combined_d4ls4_load_store_f32_n1(
+      %src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) {
+    %c0 = arith.constant 0 : index
+    %x = pto.vmi.load %src[%c0]
+        : !pto.ptr<f32, ub>, index
+          -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<deinterleaved = 4, lane_stride = 4>>
+    pto.vmi.store %x, %dst[%c0]
+        : !pto.vmi.vreg<1xf32, #pto.vmi.layout<deinterleaved = 4, lane_stride = 4>>,
+          !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+//--- combined_d2ls2_masked_load_store_f32.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @combined_d2ls2_masked_load_store_f32(
+      %src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>, %off: index,
+      %mask: !pto.vmi.mask<64xb32, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>,
+      %passthru: !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>) {
+    %x = pto.vmi.masked_load %src[%off], %mask, %passthru
+        : !pto.ptr<f32, ub>, index,
+          !pto.vmi.mask<64xb32, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>,
+          !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>
+          -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>
+    pto.vmi.store %x, %dst[%off]
+        : !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>,
+          !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+//--- combined_d4ls2_masked_store_f32.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @combined_d4ls2_masked_store_f32(
+      %value: !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 4, lane_stride = 2>>,
+      %dst: !pto.ptr<f32, ub>,
+      %mask: !pto.vmi.mask<128xb32, #pto.vmi.layout<deinterleaved = 4, lane_stride = 2>>) {
+    %c0 = arith.constant 0 : index
+    pto.vmi.masked_store %value, %dst[%c0], %mask
+        : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 4, lane_stride = 2>>,
+          !pto.ptr<f32, ub>, index,
+          !pto.vmi.mask<128xb32, #pto.vmi.layout<deinterleaved = 4, lane_stride = 2>>
+    return
+  }
+}
+
+//--- combined_d2ls4_masked_store_ui8.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @combined_d2ls4_masked_store_ui8(
+      %value: !pto.vmi.vreg<256xui8, #pto.vmi.layout<deinterleaved = 2, lane_stride = 4>>,
+      %dst: !pto.ptr<ui8, ub>,
+      %mask: !pto.vmi.mask<256xb8, #pto.vmi.layout<deinterleaved = 2, lane_stride = 4>>) {
+    %c0 = arith.constant 0 : index
+    pto.vmi.masked_store %value, %dst[%c0], %mask
+        : !pto.vmi.vreg<256xui8, #pto.vmi.layout<deinterleaved = 2, lane_stride = 4>>,
+          !pto.ptr<ui8, ub>, index,
+          !pto.vmi.mask<256xb8, #pto.vmi.layout<deinterleaved = 2, lane_stride = 4>>
+    return
+  }
+}
+
+//--- combined_load_vadd_store_f32.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @combined_load_vadd_store_f32(
+      %src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) {
+    %c0 = arith.constant 0 : index
+    %x = pto.vmi.load %src[%c0]
+        : !pto.ptr<f32, ub>, index
+          -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>
+    %r = pto.vmi.vadd %x, %x
+        : !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>,
+          !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>
+          -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>
+    pto.vmi.store %r, %dst[%c0]
+        : !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>,
+          !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+//--- combined_default_store_f32.pto
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @combined_default_store_f32(
+      %value: !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4, lane_stride = 4>>,
+      %dst: !pto.ptr<f32, ub>) {
+    %c0 = arith.constant 0 : index
+    pto.vmi.store %value, %dst[%c0]
+        : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4, lane_stride = 4>>,
+          !pto.ptr<f32, ub>, index
+    return
+  }
+}

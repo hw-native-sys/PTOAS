@@ -6,37 +6,46 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
+// The three compaction roots require one full contiguous physical carrier.
+// Preserve live consumers so an expanded D2 implementation cannot hide behind
+// dead result elimination. Check assignment and direct lowering independently.
 // RUN: not pto-test-opt %s -split-input-file -vmi-to-vpto 2>&1 | FileCheck %s
+// CHECK: error: VMI-UNSUPPORTED:
+// CHECK: "pto.vmi.active_prefix_index"
+// CHECK: error: VMI-UNSUPPORTED:
+// CHECK: "pto.vmi.compress"
+// CHECK: error: VMI-UNSUPPORTED:
+// CHECK: "pto.vmi.compress_store"
 
 module {
   func.func @vmi_to_vpto_active_prefix_index_deint_invalid(
-      %mask: !pto.vmi.mask<64xb32, #pto.vmi.layout<deinterleaved = 2>>) {
+      %mask: !pto.vmi.mask<64xb32, #pto.vmi.layout<deinterleaved = 2>>,
+      %dst: !pto.ptr<i32, ub>, %off: index) {
     %idx = pto.vmi.active_prefix_index %mask
         : !pto.vmi.mask<64xb32, #pto.vmi.layout<deinterleaved = 2>>
         -> !pto.vmi.vreg<64xi32, #pto.vmi.layout<deinterleaved = 2>>
+    pto.vmi.vstore %idx, %dst[%off]
+        : !pto.vmi.vreg<64xi32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<i32, ub>, index
     return
   }
 }
-
-// CHECK: VMI{{-}}UNSUPPORTED{{:}} pto.vmi.active_prefix_index lowers through pto.vusqz only for one contiguous physical chunk
-// CHECK-SAME: requires contiguous mask and result layouts
 
 // -----
 
 module {
   func.func @vmi_to_vpto_compress_deint_invalid(
       %source: !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>,
-      %mask: !pto.vmi.mask<64xb32, #pto.vmi.layout<deinterleaved = 2>>) {
+      %mask: !pto.vmi.mask<64xb32, #pto.vmi.layout<deinterleaved = 2>>,
+      %dst: !pto.ptr<f32, ub>, %off: index) {
     %out = pto.vmi.compress %source, %mask
         : !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>,
           !pto.vmi.mask<64xb32, #pto.vmi.layout<deinterleaved = 2>>
         -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>
+    pto.vmi.vstore %out, %dst[%off]
+        : !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f32, ub>, index
     return
   }
 }
-
-// CHECK: VMI{{-}}UNSUPPORTED{{:}} pto.vmi.compress lowers through pto.vsqz only for one contiguous full physical chunk
-// CHECK-SAME: requires contiguous source, mask, and result layouts
 
 // -----
 
@@ -46,13 +55,12 @@ module {
       %dst: !pto.ptr<f32, ub>,
       %offset: index,
       %mask: !pto.vmi.mask<64xb32, #pto.vmi.layout<deinterleaved = 2>>) {
+    pto.vecscope {
     pto.vmi.compress_store %value, %dst[%offset], %mask
         : !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>,
-          !pto.ptr<f32, ub>,
-          index, !pto.vmi.mask<64xb32, #pto.vmi.layout<deinterleaved = 2>>
+          !pto.ptr<f32, ub>, index,
+            !pto.vmi.mask<64xb32, #pto.vmi.layout<deinterleaved = 2>>
+    }
     return
   }
 }
-
-// CHECK: VMI{{-}}UNSUPPORTED{{:}} pto.vmi.compress_store lowers through pto.vsqz + pto.vstur only for one contiguous full physical chunk
-// CHECK-SAME: requires contiguous value and mask layouts
