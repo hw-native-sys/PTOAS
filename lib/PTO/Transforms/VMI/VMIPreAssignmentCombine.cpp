@@ -9,6 +9,7 @@
 //===- VMIPreAssignmentCombine.cpp - Pre-assignment VMI combines ---------===//
 //===----------------------------------------------------------------------===//
 
+#include "PTO/Analysis/PTOAddressAnalysis.h"
 #include "PTO/IR/PTO.h"
 #include "PTO/IR/VMIUtils.h"
 #include "PTO/Transforms/VMILayoutPlanner.h"
@@ -775,6 +776,55 @@ static void combineInterleavedMemoryOps(ModuleOp module)
     }
 }
 
+// A `create_mask` predicate activates lanes [0, k). A masked store with such a
+// mask therefore writes a contiguous low-bit prefix, and `compress_store`
+// expresses exactly that write: it compacts the active lanes through the
+// alignment state, so an unaligned destination is legal and no scalar popcount
+// is needed. The aligned case stays on the cheaper `vsts` path.
+static bool hasConstantPrefixMask(Value mask, VMIVRegType valueType)
+{
+    auto createMask = mask.getDefiningOp<VMICreateMaskOp>();
+    if (!createMask) {
+        return false;
+    }
+    auto active = createMask.getActiveLanes().getDefiningOp<arith::ConstantOp>();
+    if (!active) {
+        return false;
+    }
+    auto activeAttr = dyn_cast<IntegerAttr>(active.getValue());
+    if (!activeAttr) {
+        return false;
+    }
+    int64_t activeLanes = activeAttr.getInt();
+    if (activeLanes <= 0) {
+        return false;
+    }
+    return activeLanes <= static_cast<int64_t>(valueType.getElementCount());
+}
+
+static void lowerUnalignedPrefixMaskedStores(ModuleOp module)
+{
+    constexpr int64_t kStoreAlignmentBytes = 32;
+    SmallVector<VMIMaskedStoreOp> stores;
+    module.walk([&](VMIMaskedStoreOp op) { stores.push_back(op); });
+    for (VMIMaskedStoreOp op : stores) {
+        auto valueType = dyn_cast<VMIVRegType>(op.getValue().getType());
+        if (!valueType || !hasConstantPrefixMask(op.getMask(), valueType)) {
+            continue;
+        }
+        bool aligned = isKnownAddressAligned(
+            op.getDestination(), op.getOffset(), valueType.getElementType(),
+            kStoreAlignmentBytes);
+        if (aligned) {
+            continue;
+        }
+        OpBuilder builder(op);
+        builder.create<VMICompressStoreOp>(
+            op.getLoc(), op.getValue(), op.getDestination(), op.getOffset(), op.getMask());
+        op.erase();
+    }
+}
+
 struct VMIPreAssignmentCombinePass : pto::impl::VMIPreAssignmentCombineBase<VMIPreAssignmentCombinePass> {
     void runOnOperation() override
     {
@@ -786,6 +836,7 @@ struct VMIPreAssignmentCombinePass : pto::impl::VMIPreAssignmentCombineBase<VMIP
         combineStride2Scatters(getOperation());
         combineInterleavedMemoryOps(getOperation());
         fusePackedOutputStores(getOperation());
+        lowerUnalignedPrefixMaskedStores(getOperation());
         AliasAnalysis& aliasAnalysis = getAnalysis<AliasAnalysis>();
         if (failed(canonicalizeContiguousGroupLoads(getOperation())) ||
             failed(fuseGroupSlotBroadcastLoads(getOperation())) ||

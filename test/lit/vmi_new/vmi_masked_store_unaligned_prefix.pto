@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-pre-assignment-combine | FileCheck %s --check-prefix=COMBINE
+// RUN: pto-test-opt %s -vmi-pre-assignment-combine -vmi-mask-granularity-assignment \
+// RUN:   -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+
+// A masked store whose mask is a `create_mask` prefix writes a contiguous
+// low-bit prefix. When the destination is not 32-byte aligned that write has an
+// exact form: `compress_store` compacts the active lanes through the alignment
+// state (vsqz + init_align + vstur + vstar) and needs no scalar popcount.
+
+module {
+  func.func @unaligned_prefix_masked_store(
+      %value: !pto.vmi.vreg<128xf32>,
+      %dst: !pto.ptr<f32, ub>) {
+    %c4 = arith.constant 4 : index
+    %prefix = pto.vmi.create_mask %c4 : index -> !pto.vmi.mask<128xpred>
+    pto.vmi.masked_store %value, %dst[%c4], %prefix
+        : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<128xpred>
+    return
+  }
+
+  func.func @aligned_prefix_masked_store(
+      %value: !pto.vmi.vreg<128xf32>,
+      %dst: !pto.ptr<f32, ub>) {
+    %c0 = arith.constant 0 : index
+    %c4 = arith.constant 4 : index
+    %prefix = pto.vmi.create_mask %c4 : index -> !pto.vmi.mask<128xpred>
+    pto.vmi.masked_store %value, %dst[%c0], %prefix
+        : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<128xpred>
+    return
+  }
+}
+
+// COMBINE-LABEL: func.func @unaligned_prefix_masked_store(
+// COMBINE: pto.vmi.compress_store
+// COMBINE-NOT: pto.vmi.masked_store
+
+// The aligned destination keeps the cheaper aligned store.
+// COMBINE-LABEL: func.func @aligned_prefix_masked_store(
+// COMBINE: pto.vmi.masked_store
+// COMBINE-NOT: pto.vmi.compress_store
+
+// LOWER-LABEL: func.func @unaligned_prefix_masked_store(
+// LOWER: pto.vsqz
+// LOWER: pto.vstur
+// LOWER: pto.vstar

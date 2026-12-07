@@ -1253,6 +1253,11 @@ def VMIPreAssignmentCombine
     the semantic pattern `group_broadcast(group_slot_load(...))` into the
     equivalent `group_broadcast_load` operation.
 
+    A `masked_store` whose mask is a constant `create_mask` prefix is rewritten
+    to `compress_store` when the destination is not provably 32-byte aligned:
+    the prefix has an exact unaligned form, and the aligned case keeps the
+    cheaper aligned store.
+
     With VMI fastmath enabled, a single-use FP32 `vmul` followed by `vadd`
     becomes `vmula`. Both operations must have identical masks and zero
     inactive-lane behavior. Contraction uses one rounding instead of two;
