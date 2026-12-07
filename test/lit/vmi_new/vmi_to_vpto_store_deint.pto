@@ -6,15 +6,16 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-to-vpto | FileCheck %s
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s
 
 module {
   func.func @vmi_to_vpto_store_deint2(
       %value: !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>,
       %dst: !pto.ptr<f32, ub>, %offset: index) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
     %c8 = arith.constant 8 : index
     %aligned_offset = arith.muli %offset, %c8 : index
-    pto.vmi.vstore %value, %dst[%aligned_offset]
+    pto.vmi.vstore %value, %dst_aligned[%aligned_offset]
         : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f32, ub>, index
     return
   }
@@ -24,7 +25,8 @@ module {
       %dst: !pto.ptr<f32, ub>, %offset: index) {
     %c8 = arith.constant 8 : index
     %aligned_offset = arith.muli %offset, %c8 : index
-    pto.vmi.vstore %value, %dst[%aligned_offset]
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    pto.vmi.vstore %value, %dst_aligned[%aligned_offset]
         : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index
     return
   }
@@ -34,7 +36,8 @@ module {
       %dst: !pto.ptr<f32, ub>, %offset: index) {
     %c8 = arith.constant 8 : index
     %aligned_offset = arith.muli %offset, %c8 : index
-    pto.vmi.vstore %value, %dst[%aligned_offset]
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    pto.vmi.vstore %value, %dst_aligned[%aligned_offset]
         : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f32, ub>, index
     return
   }

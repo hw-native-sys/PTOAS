@@ -482,6 +482,7 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
   // CHECK-NOT: pto.vgather2
   // CHECK: return
   func.func @gather_reuse_short_b16(%src: !f16ptr) attributes {no_inline} {
+    %src_aligned = pto.assume_divisible %src, 256 : !f16ptr
     %dst_addr = arith.constant 4096 : i64
     %dst = pto.castptr %dst_addr : i64 -> !f16ptr
     pto.vecscope {
@@ -496,9 +497,9 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
       %twos = pto.vmi.vbrc %two : i16 -> !i16short
       %even = pto.vmi.vmul %ramp, %twos, %m : !i16short, !i16short, !m8 -> !i16short
       %odd = pto.vmi.vadd %even, %ones, %m : !i16short, !i16short, !m8 -> !i16short
-      %row = pto.vmi.vload %src[%offset] : !f16ptr, index -> !f16row
-      %hi = pto.vmi.vgather %src, %odd, %m : !f16ptr, !i16short, !m8 -> !f16short
-      %lo = pto.vmi.vgather %src, %even, %m : !f16ptr, !i16short, !m8 -> !f16short
+      %row = pto.vmi.vload %src_aligned[%offset] : !f16ptr, index -> !f16row
+      %hi = pto.vmi.vgather %src_aligned, %odd, %m : !f16ptr, !i16short, !m8 -> !f16short
+      %lo = pto.vmi.vgather %src_aligned, %even, %m : !f16ptr, !i16short, !m8 -> !f16short
       pto.vmi.vstore %lo, %dst[%offset], %m : !f16short, !f16ptr, index, !m8
       pto.vmi.vstore %hi, %dst[%second], %m : !f16short, !f16ptr, index, !m8
       %row_out = arith.constant 128 : index

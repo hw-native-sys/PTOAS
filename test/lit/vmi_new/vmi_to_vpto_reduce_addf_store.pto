@@ -6,8 +6,8 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN --implicit-check-not=pto.vmi.ensure_mask_granularity --implicit-check-not=pto.vmi.ensure_mask_layout
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.ppack --implicit-check-not=pto.por --implicit-check-not=pto.vmi. --implicit-check-not='!pto.vmi.' --implicit-check-not=unrealized_conversion_cast
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-erase-assume-divisible | FileCheck %s --check-prefix=ASSIGN --implicit-check-not=pto.vmi.ensure_mask_granularity --implicit-check-not=pto.vmi.ensure_mask_layout
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.ppack --implicit-check-not=pto.por --implicit-check-not=pto.vmi. --implicit-check-not='!pto.vmi.' --implicit-check-not=unrealized_conversion_cast
 
 module {
   func.func @vmi_to_vpto_reduce_addf_store(
@@ -16,6 +16,8 @@ module {
       %dst_bf16: !pto.ptr<bf16, ub>,
       %dst: !pto.ptr<f32, ub>,
       %offset: index) {
+    %dst_bf16_aligned = pto.assume_divisible %dst_bf16, 256 : !pto.ptr<bf16, ub>
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
     %c16 = arith.constant 16 : index
     %c64 = arith.constant 64 : index
     %c1 = arith.constant 1 : index
@@ -27,12 +29,12 @@ module {
           !pto.vmi.mask<64xpred> -> !pto.vmi.vreg<64xf32>
     %narrow = pto.vmi.vcvt %sum {saturate = "SAT"}
         : !pto.vmi.vreg<64xf32> -> !pto.vmi.vreg<64xbf16>
-    pto.vmi.vstore %narrow, %dst_bf16[%aligned_offset], %mask64
+    pto.vmi.vstore %narrow, %dst_bf16_aligned[%aligned_offset], %mask64
         : !pto.vmi.vreg<64xbf16>, !pto.ptr<bf16, ub>, index, !pto.vmi.mask<64xpred>
     %reduce = pto.vmi.vcadd %sum, %mask64 {reassoc}
         : !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred>
         -> !pto.vmi.vreg<1xf32>
-    pto.vmi.vstore %reduce, %dst[%aligned_offset], %mask1
+    pto.vmi.vstore %reduce, %dst_aligned[%aligned_offset], %mask1
         : !pto.vmi.vreg<1xf32>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<1xpred>
     return
   }

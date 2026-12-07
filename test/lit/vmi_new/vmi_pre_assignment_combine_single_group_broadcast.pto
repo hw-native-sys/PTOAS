@@ -6,14 +6,16 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine | FileCheck %s
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -pto-erase-assume-divisible | FileCheck %s
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s --check-prefix=LOWER
 
 module {
   func.func @single_group(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>, %off: index) {
-    %lane = pto.vmi.vload %src[%off] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<1xf32>
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    %lane = pto.vmi.vload %src_aligned[%off] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<1xf32>
     %r = pto.vmi.vbrc %lane {group = 1 : i64} : !pto.vmi.vreg<1xf32> -> !pto.vmi.vreg<128xf32>
-    pto.vmi.vstore %r, %dst[%off] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
+    pto.vmi.vstore %r, %dst_aligned[%off] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
     return
   }
   func.func @intervening_write(%src: !pto.ptr<f32, ub>, %off: index) -> !pto.vmi.vreg<128xf32> {

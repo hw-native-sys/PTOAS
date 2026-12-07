@@ -6,21 +6,22 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-erase-assume-divisible | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s --check-prefix=LOWER
 // RUN: pto-test-opt %s -canonicalize -cse | FileCheck %s --check-prefix=PURE
 
 module {
   func.func @vmi_deinterleave_load(
       %src: !pto.ptr<f32, ub>,
       %offset: index) -> (!pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>) {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
     %c8 = arith.constant 8 : index
     %c64 = arith.constant 64 : index
     %aligned_offset = arith.muli %offset, %c8 : index
     %second_offset = arith.addi %aligned_offset, %c64 : index
-    %first = pto.vmi.vload %src[%aligned_offset]
+    %first = pto.vmi.vload %src_aligned[%aligned_offset]
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
-    %second = pto.vmi.vload %src[%second_offset]
+    %second = pto.vmi.vload %src_aligned[%second_offset]
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
     %mask = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<64xpred>
     %low, %high = pto.vmi.vdintlv %first, %second, %mask
@@ -42,9 +43,10 @@ module {
     %first, %second = pto.vmi.vintlv %low, %high, %mask
         : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred>
         -> !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
-    pto.vmi.vstore %first, %dst[%aligned_offset]
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    pto.vmi.vstore %first, %dst_aligned[%aligned_offset]
         : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
-    pto.vmi.vstore %second, %dst[%second_offset]
+    pto.vmi.vstore %second, %dst_aligned[%second_offset]
         : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
     return
   }

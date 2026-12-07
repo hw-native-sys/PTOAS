@@ -7,9 +7,9 @@
 // See LICENSE in the root of the software repository for the full text of the License.
 
 // RUN: split-file %s %t
-// RUN: pto-test-opt %t/compact.pto -vmi-layout-assignment | FileCheck %s --check-prefix=SELECT
-// RUN: pto-test-opt %t/compact.pto -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
-// RUN: not pto-test-opt %t/runtime_stride.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=REJECT
+// RUN: pto-test-opt %t/compact.pto -vmi-layout-assignment -pto-erase-assume-divisible  | FileCheck %s --check-prefix=SELECT
+// RUN: pto-test-opt %t/compact.pto -vmi-layout-assignment -vmi-to-vpto -verify-each -pto-erase-assume-divisible  | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
+// RUN: not pto-test-opt %t/runtime_stride.pto -vmi-layout-assignment -vmi-to-vpto -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=REJECT
 
 // Native slots=8 stores require constant unit row_stride. The compact graph
 // matches native lowering; the runtime-stride point recipe is outside its domain.
@@ -30,9 +30,10 @@
 module {
   func.func @compact(%value: !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>,
                      %dst: !pto.ptr<ui8, ub>) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<ui8, ub>
     %zero = arith.constant 0 : index
     %one = arith.constant 1 : index
-    pto.vmi.group_store %value, %dst[%zero], %one {num_groups = 8 : i64}
+    pto.vmi.group_store %value, %dst_aligned[%zero], %one {num_groups = 8 : i64}
         : !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>, !pto.ptr<ui8, ub>, index
     return
   }
@@ -42,8 +43,9 @@ module {
 module {
   func.func @runtime_stride(%value: !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>,
                             %dst: !pto.ptr<ui8, ub>, %stride: index) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<ui8, ub>
     %zero = arith.constant 0 : index
-    pto.vmi.group_store %value, %dst[%zero], %stride {num_groups = 8 : i64}
+    pto.vmi.group_store %value, %dst_aligned[%zero], %stride {num_groups = 8 : i64}
         : !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>, !pto.ptr<ui8, ub>, index
     return
   }

@@ -9,8 +9,8 @@
 // The memref group-broadcast source is rejected by the native mainline
 // pointer-only contract. Preserve it independently from the legal channel chain.
 // RUN: split-file %s %t
-// RUN: not pto-test-opt %t/group.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=NEG
-// RUN: pto-test-opt %t/channel.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast --implicit-check-not=pto.lowering. --implicit-check-not=pto.vmipat.selected
+// RUN: not pto-test-opt %t/group.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=NEG
+// RUN: pto-test-opt %t/channel.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -pto-erase-assume-divisible  | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast --implicit-check-not=pto.lowering. --implicit-check-not=pto.vmipat.selected
 // NEG: error: VMI-UNSUPPORTED{{:}} VMIPAT-only root has no generated layout relation
 // NEG: %biases = "pto.vmi.group_broadcast_load"
 
@@ -28,13 +28,16 @@ module {
   func.func @group_read_add_write(%src: memref<136xf32, #pto.address_space<vec>>,
                                  %bias: memref<2xf32, #pto.address_space<vec>>,
                                  %dst: !pto.ptr<f32, ub>) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    %bias_aligned = pto.assume_divisible %bias, 256 : memref<2xf32, #pto.address_space<vec>>
+    %src_aligned = pto.assume_divisible %src, 256 : memref<136xf32, #pto.address_space<vec>>
     %zero = arith.constant 0 : index
     %one = arith.constant 1 : index
     %stride = arith.constant 65 : index
-    %x = "pto.vmi.group_load"(%src, %zero, %stride) {num_groups = 2 : i64} : (memref<136xf32, #pto.address_space<vec>>, index, index) -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
-    %biases = "pto.vmi.group_broadcast_load"(%bias, %zero, %one) {num_groups = 2 : i64} : (memref<2xf32, #pto.address_space<vec>>, index, index) -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+    %x = "pto.vmi.group_load"(%src_aligned, %zero, %stride) {num_groups = 2 : i64} : (memref<136xf32, #pto.address_space<vec>>, index, index) -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+    %biases = "pto.vmi.group_broadcast_load"(%bias_aligned, %zero, %one) {num_groups = 2 : i64} : (memref<2xf32, #pto.address_space<vec>>, index, index) -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
     %sum = pto.vmi.vadd %x, %biases : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
-    pto.vmi.group_store %sum, %dst[%one], %stride {num_groups = 2 : i64} : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    pto.vmi.group_store %sum, %dst_aligned[%one], %stride {num_groups = 2 : i64} : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
     return
   }
 }
@@ -43,10 +46,12 @@ module {
 module {
   func.func @channel_read_add_write(%src: memref<264xf32, #pto.address_space<vec>>,
                                    %dst: !pto.ptr<f32, ub>) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    %src_aligned = pto.assume_divisible %src, 256 : memref<264xf32, #pto.address_space<vec>>
     %one = arith.constant 1 : index
-    %x = pto.vmi.load %src[%one] : memref<264xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+    %x = pto.vmi.load %src_aligned[%one] : memref<264xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
     %sum = pto.vmi.vadd %x, %x : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>> -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
-    pto.vmi.store %sum, %dst[%one] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index
+    pto.vmi.store %sum, %dst_aligned[%one] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index
     return
   }
 }

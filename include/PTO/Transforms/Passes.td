@@ -2098,4 +2098,25 @@ def PTODumpSyncExtract : Pass<"pto-dump-sync-extract", "func::FuncOp"> {
   ];
 }
 
+// `pto.assume_divisible` carries a value-attached divisibility/alignment fact
+// and returns its operand unchanged. It must outlive every analysis consumer and
+// then be erased, because VPTO and EmitC emission have no meaning for it.
+def PTOEraseAssumeDivisible
+    : Pass<"pto-erase-assume-divisible", "ModuleOp"> {
+  let summary = "Erase the value-only pto.assume_divisible fact op";
+  let description = [{
+    Replaces every `pto.assume_divisible` result with its operand and erases
+    the op. The address analysis consumes the fact; this pass is the single
+    erasure point and must run after the last consumer: after `vmi-to-vpto` in
+    the VPTO backend, and in the shared main lowering tail on the EmitC path
+    (before the final canonicalization and the EmitC conversion).
+  }];
+
+  let constructor = "mlir::pto::createPTOEraseAssumeDivisiblePass()";
+
+  let dependentDialects = [
+    "mlir::pto::PTODialect"
+  ];
+}
+
 #endif // MLIR_DIALECT_PTO_PASSES

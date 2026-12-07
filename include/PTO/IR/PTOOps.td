@@ -230,6 +230,14 @@ def CastPtrOp : PTO_Op<"castptr", [Pure]> {
 
     Pointer-to-pointer casts must stay within the same PTO memory space. Cross
     space casts such as gm <-> ub are rejected by the verifier.
+
+    A castptr is address-preserving and carries no alignment or divisibility
+    fact of its own. State such a fact on the value with
+    `pto.assume_divisible` (see AssumeDivisibleOp); the alignment analysis
+    consumes it through the cast and never invents one. In particular there is
+    no implicit alignment bound for a function argument: a `!pto.ptr` (or
+    memref) argument, and every derived pointer, stays unknown unless a
+    `pto.assume_divisible` states a fact.
   }];
 
   let arguments = (ins AnyType:$input);
@@ -240,6 +248,63 @@ def CastPtrOp : PTO_Op<"castptr", [Pure]> {
   let assemblyFormat = [{
     $input attr-dict `:` type($input) `->` type($result)
   }];
+}
+
+// The value a divisibility fact can be attached to: a typed PTO pointer, whose
+// address is what the fact constrains, or an integer address value. The op is
+// value-attached so the fact follows the value through casts and pointer
+// arithmetic; there is no function/argument attribute channel.
+def PTO_AssumeDivisibleValue :
+  AnyTypeOf<[PtrType, AnyMemRef, AnySignlessInteger, Index],
+            "!pto.ptr, memref, or integer address value">;
+
+def AssumeDivisibleOp : PTO_Op<"assume_divisible", [
+    Pure,
+    SameOperandsAndResultType
+  ]> {
+  let summary = "Assert that a value is an exact multiple of a divisor";
+  let description = [{
+    States that `value` is an exact multiple of `divisor`.
+
+    `value` is a `!pto.ptr<element, space>`, a memref, or an integer address
+    value (signless integer, or `index`). For a pointer or a memref the fact is
+    about the run-time base address in bytes: the address is a multiple of
+    `divisor` bytes, which is exactly a `divisor`-byte alignment. For an
+    integer the fact is the plain divisibility of that value, which is what an
+    address stored in an integer needs; the op name therefore states the fact
+    without calling an integer "aligned".
+
+    `divisor` is a strictly positive `i64`. The op is pure and returns its
+    operand unchanged, so it is a no-op: it never converts, moves, or aliases
+    anything. It only gives the address analysis a fact it can consume, and it
+    is erased before the final IR by `pto-erase-assume-divisible`, which runs
+    after the last analysis consumer: after `vmi-to-vpto` in the VPTO pipeline
+    and in the shared main lowering tail on the EmitC path.
+
+    A false assertion is undefined behaviour, like LLVM's `llvm.assume` with an
+    alignment attribute: the compiler may use it to prove a wider access
+    aligned. The assertion only proves a request whose boundary divides
+    `divisor`; for any other boundary it proves nothing and the analysis falls
+    back to what the operand itself proves.
+
+    IR examples:
+
+      // Integer address: the address is a multiple of 32 bytes.
+      %aligned = pto.assume_divisible %addr, 32 : i64
+      %dst = pto.castptr %aligned : i64 -> !pto.ptr<f32, ub>
+
+      // Typed pointer: the address is a multiple of 32 bytes.
+      %p = pto.assume_divisible %dst, 32 : !pto.ptr<f32, ub>
+  }];
+
+  let arguments = (ins PTO_AssumeDivisibleValue:$value, I64Attr:$divisor);
+  let results = (outs PTO_AssumeDivisibleValue:$result);
+
+  let hasVerifier = 1;
+
+  // Custom assembly prints the divisor as a bare integer, so the whole op
+  // reads `pto.assume_divisible %v, 32 : i64` (value, divisor, value type).
+  let hasCustomAssemblyFormat = 1;
 }
 
 def MakeTensorViewOp : PTO_Op<"make_tensor_view", [AttrSizedOperandSegments,
@@ -960,7 +1025,10 @@ def TensorDumpOp : PTO_TOp<"tdump", [
     - The destination address must be 4-byte aligned: the header is written
       with 32-bit stores. Dynamic offsets are accepted only when their strides
       preserve this alignment; a statically known offset that breaks alignment
-      is rejected. Alignment of the buffer base is the caller's responsibility.
+      is rejected. Alignment of the buffer base is the caller's responsibility;
+      this op checks only the view offsets it can analyze and does not analyze
+      the base pointer, so the producer must ensure the base itself is 4-byte
+      aligned.
     - The destination buffer must be unique per block. Every block executing
       the op writes the same header and payload, so a multi-block kernel has to
       derive the destination from the block id (for example by offsetting the

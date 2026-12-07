@@ -66,7 +66,8 @@ for n in LANES:
             out = compile_ir(f"{op}_{bins}_{n}", f"""module {{
   func.func @probe(%p: !pto.ptr<ui8, ub>, %a: {acc}, %m: {mask}) -> {acc} {{
     %c0 = arith.constant 0 : index
-    %s = pto.vmi.vload %p[%c0] : !pto.ptr<ui8, ub>, index -> {src}
+    %pa = pto.assume_divisible %p, 256 : !pto.ptr<ui8, ub>
+    %s = pto.vmi.vload %pa[%c0] : !pto.ptr<ui8, ub>, index -> {src}
     %r = pto.vmi.{op} %a, %s, %m : {acc}, {src}, {mask} -> {acc}
     return %r : {acc}
   }}

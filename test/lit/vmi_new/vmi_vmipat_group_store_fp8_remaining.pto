@@ -5,13 +5,37 @@
 // THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 
-// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=FORCED
-// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=DEFAULT
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each -pto-erase-assume-divisible  | FileCheck %s --check-prefix=FORCED
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each -pto-erase-assume-divisible  | FileCheck %s --check-prefix=DEFAULT
 module {
-func.func @case0(%v: !pto.vmi.vreg<64xf8E4M3, #pto.vmi.layout<contiguous>>, %p: !pto.ptr<f8E4M3, ub>, %o: index) { %s = arith.constant 32 : index %c = arith.constant 0 : index pto.vmi.group_store %v, %p[%c], %s {num_groups = 2 : i64} : !pto.vmi.vreg<64xf8E4M3, #pto.vmi.layout<contiguous>>, !pto.ptr<f8E4M3, ub>, index return }
-func.func @case12(%v: !pto.vmi.vreg<256xf8E4M3, #pto.vmi.layout<contiguous>>, %p: memref<?xf8E4M3, #pto.address_space<vec>>, %o: index) { %s = arith.constant 256 : index %c = arith.constant 0 : index pto.vmi.group_store %v, %p[%c], %s {num_groups = 1 : i64} : !pto.vmi.vreg<256xf8E4M3, #pto.vmi.layout<contiguous>>, memref<?xf8E4M3, #pto.address_space<vec>>, index return }
-func.func @case18(%v: !pto.vmi.vreg<2xf8E4M3, #pto.vmi.layout<num_groups = 2, slots = 8>>, %p: memref<?xf8E4M3, #pto.address_space<vec>>, %o: index) { %s = arith.constant 1 : index %c = arith.constant 0 : index pto.vmi.group_store %v, %p[%c], %s {num_groups = 2 : i64} : !pto.vmi.vreg<2xf8E4M3, #pto.vmi.layout<num_groups = 2, slots = 8>>, memref<?xf8E4M3, #pto.address_space<vec>>, index return }
-func.func @case24(%v: !pto.vmi.vreg<2xf8E4M3, #pto.vmi.layout<num_groups = 2, slots = 8, lane_stride = 2>>, %p: memref<?xf8E4M3, #pto.address_space<vec>>, %o: index) { %s = arith.constant 1 : index %c = arith.constant 0 : index pto.vmi.group_store %v, %p[%c], %s {num_groups = 2 : i64} : !pto.vmi.vreg<2xf8E4M3, #pto.vmi.layout<num_groups = 2, slots = 8, lane_stride = 2>>, memref<?xf8E4M3, #pto.address_space<vec>>, index return }
+func.func @case0(%v: !pto.vmi.vreg<64xf8E4M3, #pto.vmi.layout<contiguous>>, %p: !pto.ptr<f8E4M3, ub>, %o: index) {
+  %p_aligned = pto.assume_divisible %p, 256 : !pto.ptr<f8E4M3, ub>
+  %s = arith.constant 32 : index
+  %c = arith.constant 0 : index
+  pto.vmi.group_store %v, %p_aligned[%c], %s {num_groups = 2 : i64} : !pto.vmi.vreg<64xf8E4M3, #pto.vmi.layout<contiguous>>, !pto.ptr<f8E4M3, ub>, index
+  return
+}
+func.func @case12(%v: !pto.vmi.vreg<256xf8E4M3, #pto.vmi.layout<contiguous>>, %p: memref<?xf8E4M3, #pto.address_space<vec>>, %o: index) {
+  %p_aligned = pto.assume_divisible %p, 256 : memref<?xf8E4M3, #pto.address_space<vec>>
+  %s = arith.constant 256 : index
+  %c = arith.constant 0 : index
+  pto.vmi.group_store %v, %p_aligned[%c], %s {num_groups = 1 : i64} : !pto.vmi.vreg<256xf8E4M3, #pto.vmi.layout<contiguous>>, memref<?xf8E4M3, #pto.address_space<vec>>, index
+  return
+}
+func.func @case18(%v: !pto.vmi.vreg<2xf8E4M3, #pto.vmi.layout<num_groups = 2, slots = 8>>, %p: memref<?xf8E4M3, #pto.address_space<vec>>, %o: index) {
+  %p_aligned = pto.assume_divisible %p, 256 : memref<?xf8E4M3, #pto.address_space<vec>>
+  %s = arith.constant 1 : index
+  %c = arith.constant 0 : index
+  pto.vmi.group_store %v, %p_aligned[%c], %s {num_groups = 2 : i64} : !pto.vmi.vreg<2xf8E4M3, #pto.vmi.layout<num_groups = 2, slots = 8>>, memref<?xf8E4M3, #pto.address_space<vec>>, index
+  return
+}
+func.func @case24(%v: !pto.vmi.vreg<2xf8E4M3, #pto.vmi.layout<num_groups = 2, slots = 8, lane_stride = 2>>, %p: memref<?xf8E4M3, #pto.address_space<vec>>, %o: index) {
+  %p_aligned = pto.assume_divisible %p, 256 : memref<?xf8E4M3, #pto.address_space<vec>>
+  %s = arith.constant 1 : index
+  %c = arith.constant 0 : index
+  pto.vmi.group_store %v, %p_aligned[%c], %s {num_groups = 2 : i64} : !pto.vmi.vreg<2xf8E4M3, #pto.vmi.layout<num_groups = 2, slots = 8, lane_stride = 2>>, memref<?xf8E4M3, #pto.address_space<vec>>, index
+  return
+}
 }
 // FORCED-LABEL: func.func @case0
 // FORCED: pto.vsstb
@@ -24,11 +48,11 @@ func.func @case24(%v: !pto.vmi.vreg<2xf8E4M3, #pto.vmi.layout<num_groups = 2, sl
 // FORCED-NOT: pto.vmi.
 // DEFAULT-LABEL: func.func @case0
 // DEFAULT: pto.vsstb
-// A memref function argument carries the UB ABI base-alignment guarantee, so
-// the zero constant offset makes destination+offset provably aligned32.  The
-// full 256-byte contiguous row is therefore one aligned vsts instead of an
-// addptr plus the init_align/vstus/vstas stream; both write the same 256 bytes
-// at %p+0.
+// A memref function argument carries no implicit alignment; the fact is
+// stated on the value with pto.assume_divisible, and the zero constant offset
+// then makes destination+offset provably aligned32.  The full 256-byte
+// contiguous row is therefore one aligned vsts instead of an addptr plus the
+// init_align/vstus/vstas stream; both write the same 256 bytes at %p+0.
 // DEFAULT-LABEL: func.func @case12
 // DEFAULT: %[[OFF:.*]] = arith.constant 0 : index
 // DEFAULT: %[[MASK:.*]] = pto.pset_b8 "PAT_ALL" : !pto.mask<b8>

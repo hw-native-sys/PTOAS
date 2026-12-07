@@ -6,12 +6,14 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=warn -vmi-to-vpto=load-safety=warn -verify-each 2>&1 | FileCheck %s
+// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=warn -vmi-to-vpto=load-safety=warn -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s
 module {
  func.func @unknown_bounds(%src: !pto.ptr<ui8, ub>, %dst: !pto.ptr<ui8, ub>) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<ui8, ub>
+   %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<ui8, ub>
   %zero = arith.constant 0 : index
-  %x = pto.vmi.load %src[%zero] : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
-  pto.vmi.store %x, %dst[%zero] : !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>, !pto.ptr<ui8, ub>, index
+  %x = pto.vmi.load %src_aligned[%zero] : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
+  pto.vmi.store %x, %dst_aligned[%zero] : !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>, !pto.ptr<ui8, ub>, index
   return
  }
 }

@@ -577,21 +577,104 @@ pto.castptr(pto.addptr %p, %idx) == pto.castptr(%p) + idx * sizeof(elementType)
 Pointer-to-pointer conversion must preserve the memory space. The operation
 changes only the pointer's element interpretation; it does not move data.
 
-**Arguments:**
+A cast is address-preserving and states no alignment or divisibility fact of
+its own: an `i64` address carries none. State the fact on the value with
+[`pto.assume_divisible`](#ptoassume_divisible---assert-divisibility-of-a-value).
+There is no implicit alignment bound for a function argument: a `!pto.ptr` (or
+memref) argument, and every derived pointer, stays unknown unless an
+`assume_divisible` states a fact.
 
-| Name | Type | Description |
-|------|------|-------------|
-| `input` | `i64`, `memref`, or `!pto.ptr<T, space>` | Source address or pointer-like value |
+**Constraints & Verification:**
 
-**Results:** `i64` or `!pto.ptr<resultElementType, space>`
+- Integer-to-integer casts are rejected; use normal integer cast ops instead
+- Descriptor values such as `!pto.tensor_view<...>` and `!pto.partition_tensor_view<...>` are not legal direct inputs; extract a memref address first
+- Pointer-to-pointer casts are only legal when source and destination stay in the same PTO memory space (`gm` or `ub`)
+- The operation is pure (no side effects)
+
+**Hardware Mapping:**
+
+- No hardware pipeline (representation conversion only)
 
 **Basic Example:**
 
 ```mlir
 %p64_off = pto.addptr %p64, %idx : !pto.ptr<ui64>, index -> !pto.ptr<ui64>
 %addr = pto.castptr %p64_off : !pto.ptr<ui64> -> i64
-%p32 = pto.castptr %addr : i64 -> !pto.ptr<ui32>
+%aligned = pto.assume_divisible %addr, 32 : i64
+%p32 = pto.castptr %aligned : i64 -> !pto.ptr<ui32>
 %val = pto.load %p32[%c0] : !pto.ptr<ui32>, index -> ui32
+```
+
+##### `pto.assume_divisible` - Assert Divisibility of a Value
+
+**Summary:** States that a value is an exact multiple of a divisor. On a pointer
+or a memref the fact is about its byte base address, which is exactly an N-byte
+alignment; on an integer address value it is the plain divisibility of the
+value.
+
+**Syntax:**
+
+```mlir
+%result = pto.assume_divisible %value, N : <type>
+```
+
+**Semantics:**
+
+```
+result = value                        // no-op: the value is returned unchanged
+address(value) % N == 0  (pointer)    // N-byte alignment of the address
+value % N == 0           (integer)    // plain divisibility
+```
+
+**Arguments:**
+
+| Name | Type | Description |
+|------|------|-------------|
+| `value` | `!pto.ptr<elementType, space>`, memref, signless integer, or `index` | Value the fact is attached to |
+
+**Results:** The same type and the same value as `value` (`SameOperandsAndResultType`).
+
+**Attributes:**
+
+| Name | Type | Description |
+|------|------|-------------|
+| `divisor` | `i64` attribute, required | Strictly positive divisor the value is asserted to be a multiple of |
+
+The assertion is a promise about the run-time value. A false assertion is
+undefined behaviour because the compiler may use it to prove that a wider
+access is aligned. It only proves a requested boundary that divides `divisor`,
+so a truthful but weaker value (for example 4 for a 32-byte access) proves
+nothing for the wider access. The assertion never changes the value, so
+anything the operand itself proves stays valid.
+
+**Constraints & Verification:**
+
+- `divisor` must be a strictly positive `i64`; zero, negative and non-integer values are rejected
+- `value` must be a `!pto.ptr<...>`, a memref, or an integer address value; the result type must match the value type
+- The operation is pure and is a no-op: it is erased before the final IR by `pto-erase-assume-divisible`, so it never appears in emitted VPTO or EmitC output
+- There is no function-argument attribute and no implicit ABI bound: an entry-block argument is unknown unless an `assume_divisible` states a fact
+
+**Hardware Mapping:**
+
+- None (compile-time fact only; erased)
+
+**Examples:**
+
+```mlir
+module {
+  func.func @alignment_facts(%addr: i64, %dst: !pto.ptr<f32, ub>,
+                             %src: memref<128xf32, #pto.address_space<vec>>) {
+    // Integer address: the address is a multiple of 32 bytes.
+    %addr_aligned = pto.assume_divisible %addr, 32 : i64
+
+    // Typed pointer: the address held in %dst is a multiple of 32 bytes.
+    %dst_aligned = pto.assume_divisible %dst, 32 : !pto.ptr<f32, ub>
+
+    // Memref descriptor: its base address is a multiple of 32 bytes.
+    %src_aligned = pto.assume_divisible %src, 32 : memref<128xf32, #pto.address_space<vec>>
+    return
+  }
+}
 ```
 
 ##### `pto.addptr` - Add Element Offset to Pointer
@@ -639,38 +722,10 @@ result = ptr + offset   // offset is in elements, not bytes
 %ptr_off32 = pto.addptr %base, %off32 : !pto.ptr<f32>, i32 -> !pto.ptr<f32>
 ```
 
-##### `pto.castptr` - Explicit Pointer Cast
-
-**Summary:** Performs an explicit cast between integer addresses and `!pto.ptr`,
-or between two `!pto.ptr` types.
-
-**Semantics:**
-
-```mlir
-%p0 = pto.castptr %addr : i64 -> !pto.ptr<f32, ub>
-%p1 = pto.castptr %p0 : !pto.ptr<f32, ub> -> !pto.ptr<i8, ub>
-%addr2 = pto.castptr %p1 : !pto.ptr<i8, ub> -> i64
-```
-
-**Arguments:**
-
-| Name | Type | Description |
-|------|------|-------------|
-| `input` | `integer` or `!pto.ptr<...>` | Source value to cast |
-
-**Results:** `integer` or `!pto.ptr<...>`
-
-**Constraints & Verification:**
-
-- Integer-to-integer casts are rejected; use normal integer cast ops instead
-- Descriptor values such as `!pto.tensor_view<...>` and `!pto.partition_tensor_view<...>` are not legal direct inputs; extract a memref address first
-- Pointer-to-pointer casts are only legal when source and destination stay in
-  the same PTO memory space (`gm` or `ub`)
-- The operation is pure (no side effects)
-
-**Hardware Mapping:**
-
-- No hardware pipeline (representation conversion only)
+<!-- The duplicate `pto.castptr` section that used to sit here was removed:
+its content is merged into the canonical `pto.castptr` section in the
+pointer-conversion chapter above. Keep this manual to one reference per
+operation. -->
 
 ##### `pto.make_tensor_view` - Create Tensor View
 

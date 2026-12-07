@@ -6,19 +6,21 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN --implicit-check-not=pto.vmi.ensure_layout
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-validate-vmi-layout-ir -vmi-to-vpto | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi. --implicit-check-not='!pto.vmi.'
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-erase-assume-divisible  | FileCheck %s --check-prefix=ASSIGN --implicit-check-not=pto.vmi.ensure_layout
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-validate-vmi-layout-ir -vmi-to-vpto -pto-erase-assume-divisible  | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi. --implicit-check-not='!pto.vmi.'
 
 // A legal 64xi32 -> 64xf32 bitcast ties the load and store to one layout.
 module {
   func.func @plain_load_bitcast_store(
       %src: !pto.ptr<i32, ub>, %dst: !pto.ptr<f32, ub>) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<i32, ub>
     %c0 = arith.constant 0 : index
-    %v = pto.vmi.vload %src[%c0]
+    %v = pto.vmi.vload %src_aligned[%c0]
         : !pto.ptr<i32, ub>, index -> !pto.vmi.vreg<64xi32>
     %r = pto.vmi.vinterpret_cast %v
         : !pto.vmi.vreg<64xi32> -> !pto.vmi.vreg<64xf32>
-    pto.vmi.vstore %r, %dst[%c0]
+    pto.vmi.vstore %r, %dst_aligned[%c0]
         : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
     return
   }

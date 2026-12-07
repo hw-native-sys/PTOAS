@@ -18,11 +18,12 @@ module attributes {pto.target_arch = "a5"} {
         %scalar: f32,
         %dst: !pto.ptr<f32, ub>,
         %offset: index) {
+      %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
       %c8 = arith.constant 8 : index
       %aligned_offset = arith.muli %offset, %c8 : index
       %value = pto.vmi.vbrc %scalar
           : f32 -> !pto.vmi.vreg<128xf32>
-      pto.vmi.vstore %value, %dst[%aligned_offset]
+      pto.vmi.vstore %value, %dst_aligned[%aligned_offset]
           : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
       return
     }
@@ -33,11 +34,13 @@ module attributes {pto.target_arch = "a5"} {
         %offset: index) {
       %c16 = arith.constant 16 : index
       %aligned_offset = arith.muli %offset, %c16 : index
-      %x16 = pto.vmi.vload %src[%aligned_offset]
+      %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f16, ub>
+      %x16 = pto.vmi.vload %src_aligned[%aligned_offset]
           : !pto.ptr<f16, ub>, index -> !pto.vmi.vreg<128xf16>
       %x32 = pto.vmi.vcvt %x16
           : !pto.vmi.vreg<128xf16> -> !pto.vmi.vreg<128xf32>
-      pto.vmi.vstore %x32, %dst[%aligned_offset]
+      %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+      pto.vmi.vstore %x32, %dst_aligned[%aligned_offset]
           : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
       return
     }
@@ -48,11 +51,13 @@ module attributes {pto.target_arch = "a5"} {
         %offset: index) {
       %c64 = arith.constant 64 : index
       %aligned_offset = arith.muli %offset, %c64 : index
-      %wide = pto.vmi.vload %src[%aligned_offset]
+      %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
+      %wide = pto.vmi.vload %src_aligned[%aligned_offset]
           : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
       %narrow = pto.vmi.vcvt %wide {rounding = "Z", saturate = "NOSAT"}
           : !pto.vmi.vreg<64xf32> -> !pto.vmi.vreg<64xbf16>
-      pto.vmi.vstore %narrow, %dst[%aligned_offset]
+      %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<bf16, ub>
+      pto.vmi.vstore %narrow, %dst_aligned[%aligned_offset]
           : !pto.vmi.vreg<64xbf16>, !pto.ptr<bf16, ub>, index
       return
     }
@@ -63,13 +68,15 @@ module attributes {pto.target_arch = "a5"} {
         %src: !pto.ptr<f32, ub>,
         %dst: !pto.ptr<bf16, ub>,
         %offset: index) {
+      %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<bf16, ub>
+      %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
       %c128 = arith.constant 128 : index
       %aligned_offset = arith.muli %offset, %c128 : index
-      %wide = pto.vmi.vload %src[%aligned_offset]
+      %wide = pto.vmi.vload %src_aligned[%aligned_offset]
           : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<128xf32>
       %narrow = pto.vmi.vcvt %wide {rounding = "Z", saturate = "NOSAT"}
           : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xbf16>
-      pto.vmi.vstore %narrow, %dst[%aligned_offset]
+      pto.vmi.vstore %narrow, %dst_aligned[%aligned_offset]
           : !pto.vmi.vreg<128xbf16>, !pto.ptr<bf16, ub>, index
       return
     }

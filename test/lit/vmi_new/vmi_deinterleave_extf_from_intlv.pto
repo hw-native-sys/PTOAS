@@ -6,8 +6,8 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine | FileCheck %s --check-prefix=COMBINE
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -pto-erase-assume-divisible | FileCheck %s --check-prefix=COMBINE
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s --check-prefix=LOWER
 
 module {
   // Two adjacent BF16 loads, their F32 extensions and the deinterleave are one
@@ -18,11 +18,12 @@ module {
   // COMBINE-NOT: pto.vmi.vdintlv
   // COMBINE-NOT: pto.vmi.extf
   func.func @adjacent(%src: !pto.ptr<bf16, ub>) -> (!pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>) {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<bf16, ub>
     %c0 = arith.constant 0 : index
     %c64 = arith.constant 64 : index
     %mask = pto.vmi.create_mask %c64 : index -> !pto.vmi.mask<64xpred>
-    %first = pto.vmi.vload %src[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
-    %second = pto.vmi.vload %src[%c64] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %first = pto.vmi.vload %src_aligned[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %second = pto.vmi.vload %src_aligned[%c64] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
     %even = pto.vmi.vcvt %first : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
     %odd = pto.vmi.vcvt %second : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
     %low, %high = pto.vmi.vdintlv %even, %odd, %mask
@@ -41,8 +42,9 @@ module {
     %c64 = arith.constant 64 : index
     %c128 = arith.constant 128 : index
     %mask = pto.vmi.create_mask %c64 : index -> !pto.vmi.mask<64xpred>
-    %first = pto.vmi.vload %src[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
-    %second = pto.vmi.vload %src[%c128] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<bf16, ub>
+    %first = pto.vmi.vload %src_aligned[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %second = pto.vmi.vload %src_aligned[%c128] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
     %even = pto.vmi.vcvt %first : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
     %odd = pto.vmi.vcvt %second : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
     %low, %high = pto.vmi.vdintlv %even, %odd, %mask
@@ -64,8 +66,9 @@ module {
     %c32 = arith.constant 32 : index
     %mask = pto.vmi.create_mask %c64 : index -> !pto.vmi.mask<64xpred>
     %half = pto.vmi.create_mask %c32 : index -> !pto.vmi.mask<64xpred>
-    %first = pto.vmi.vload %src[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
-    %second = pto.vmi.vload %src[%c64] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<bf16, ub>
+    %first = pto.vmi.vload %src_aligned[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %second = pto.vmi.vload %src_aligned[%c64] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
     %even = pto.vmi.vcvt %first, %half {pmode = "zero"} : !pto.vmi.vreg<64xbf16>, !pto.vmi.mask<64xpred> -> !pto.vmi.vreg<64xf32>
     %odd = pto.vmi.vcvt %second, %half {pmode = "zero"} : !pto.vmi.vreg<64xbf16>, !pto.vmi.mask<64xpred> -> !pto.vmi.vreg<64xf32>
     %low, %high = pto.vmi.vdintlv %even, %odd, %mask
@@ -85,9 +88,10 @@ module {
     %c0 = arith.constant 0 : index
     %c64 = arith.constant 64 : index
     %mask = pto.vmi.create_mask %c64 : index -> !pto.vmi.mask<64xpred>
-    %first = pto.vmi.vload %src[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
-    %second = pto.vmi.vload %src[%c64] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
-    pto.vmi.vstore %value, %src[%c0] : !pto.vmi.vreg<64xbf16>, !pto.ptr<bf16, ub>, index
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<bf16, ub>
+    %first = pto.vmi.vload %src_aligned[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %second = pto.vmi.vload %src_aligned[%c64] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    pto.vmi.vstore %value, %src_aligned[%c0] : !pto.vmi.vreg<64xbf16>, !pto.ptr<bf16, ub>, index
     %even = pto.vmi.vcvt %first : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
     %odd = pto.vmi.vcvt %second : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
     %low, %high = pto.vmi.vdintlv %even, %odd, %mask
@@ -105,8 +109,9 @@ module {
     %c0 = pto.constant 0 : index
     %c64 = pto.constant 64 : index
     %mask = pto.vmi.create_mask %c64 : index -> !pto.vmi.mask<64xpred>
-    %first = pto.vmi.vload %src[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
-    %second = pto.vmi.vload %src[%c64] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<bf16, ub>
+    %first = pto.vmi.vload %src_aligned[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %second = pto.vmi.vload %src_aligned[%c64] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
     %even = pto.vmi.vcvt %first : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
     %odd = pto.vmi.vcvt %second : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
     %low, %high = pto.vmi.vdintlv %even, %odd, %mask
@@ -134,8 +139,9 @@ module {
     %base = pto.index_cast %base32 signed : i32 -> index
     %second32 = pto.addi %base32, %c64 : i32
     %second = pto.index_cast %second32 signed : i32 -> index
-    %first = pto.vmi.vload %src[%base] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
-    %next = pto.vmi.vload %src[%second] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<bf16, ub>
+    %first = pto.vmi.vload %src_aligned[%base] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %next = pto.vmi.vload %src_aligned[%second] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
     %even = pto.vmi.vcvt %first : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
     %odd = pto.vmi.vcvt %next : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
     %low, %high = pto.vmi.vdintlv %even, %odd, %mask
@@ -176,12 +182,13 @@ module {
   // COMBINE-NOT: pto.vmi.deinterleave_extf
   // COMBINE-NOT: pto.vmi.deinterleave_load
   func.func @half_active_mask(%src: !pto.ptr<bf16, ub>) -> (!pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>) {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<bf16, ub>
     %c0 = arith.constant 0 : index
     %c32 = arith.constant 32 : index
     %c64 = arith.constant 64 : index
     %mask = pto.vmi.create_mask %c32 : index -> !pto.vmi.mask<64xpred>
-    %first = pto.vmi.vload %src[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
-    %second = pto.vmi.vload %src[%c64] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %first = pto.vmi.vload %src_aligned[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %second = pto.vmi.vload %src_aligned[%c64] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
     %even = pto.vmi.vcvt %first : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
     %odd = pto.vmi.vcvt %second : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
     %low, %high = pto.vmi.vdintlv %even, %odd, %mask
@@ -196,11 +203,12 @@ module {
   // COMBINE-NOT: pto.vmi.deinterleave_extf
   // COMBINE-NOT: pto.vmi.deinterleave_load
   func.func @partial_chunk(%src: !pto.ptr<bf16, ub>) -> (!pto.vmi.vreg<8xf32>, !pto.vmi.vreg<8xf32>) {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<bf16, ub>
     %c0 = arith.constant 0 : index
     %c8 = arith.constant 8 : index
     %mask = pto.vmi.create_mask %c8 : index -> !pto.vmi.mask<8xpred>
-    %first = pto.vmi.vload %src[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<8xbf16>
-    %second = pto.vmi.vload %src[%c8] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<8xbf16>
+    %first = pto.vmi.vload %src_aligned[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<8xbf16>
+    %second = pto.vmi.vload %src_aligned[%c8] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<8xbf16>
     %even = pto.vmi.vcvt %first : !pto.vmi.vreg<8xbf16> -> !pto.vmi.vreg<8xf32>
     %odd = pto.vmi.vcvt %second : !pto.vmi.vreg<8xbf16> -> !pto.vmi.vreg<8xf32>
     %low, %high = pto.vmi.vdintlv %even, %odd, %mask
@@ -215,6 +223,7 @@ module {
   // COMBINE-NOT: pto.vmi.deinterleave_extf
   func.func @mixed_cast_signedness(%src: !pto.ptr<bf16, ub>, %row: i32)
       -> (!pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>) {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<bf16, ub>
     %c64 = pto.constant 64 : i32
     %c128 = pto.constant 128 : i32
     %c64i = pto.constant 64 : index
@@ -223,8 +232,8 @@ module {
     %base = pto.index_cast %base32 signed : i32 -> index
     %second32 = pto.addi %base32, %c64 : i32
     %second = pto.index_cast %second32 unsigned : i32 -> index
-    %first = pto.vmi.vload %src[%base] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
-    %next = pto.vmi.vload %src[%second] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %first = pto.vmi.vload %src_aligned[%base] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %next = pto.vmi.vload %src_aligned[%second] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
     %even = pto.vmi.vcvt %first : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
     %odd = pto.vmi.vcvt %next : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
     %low, %high = pto.vmi.vdintlv %even, %odd, %mask

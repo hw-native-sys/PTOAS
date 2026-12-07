@@ -9,14 +9,14 @@
 // Operation group counts exceed layout-label values, but each address plan
 // still has its native stride and result-layout restrictions.
 // RUN: split-file %s %t
-// RUN: pto-test-opt %t/positive.pto -vmi-layout-assignment -vmi-to-vpto -verify-each -o %t.vpto
+// RUN: pto-test-opt %t/positive.pto -vmi-layout-assignment -vmi-to-vpto -verify-each -o %t.vpto -pto-erase-assume-divisible
 // RUN: FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi. < %t.vpto
 // RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto-llvm-ir %t.vpto -o - | FileCheck %s --check-prefix=LLVM
 // RUN: %python %S/Inputs/strip_vmi_layouts.py %t/positive.pto %t.surface.pto
 // RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto-llvm-ir %t.surface.pto -o - | FileCheck %s --check-prefix=SURFACE
-// RUN: not pto-test-opt %t/negative0.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=NEG0
-// RUN: not pto-test-opt %t/negative1.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=NEG1
-// RUN: not pto-test-opt %t/negative2.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=NEG2
+// RUN: not pto-test-opt %t/negative0.pto -vmi-layout-assignment -vmi-to-vpto -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=NEG0
+// RUN: not pto-test-opt %t/negative1.pto -vmi-layout-assignment -vmi-to-vpto -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=NEG1
+// RUN: not pto-test-opt %t/negative2.pto -vmi-layout-assignment -vmi-to-vpto -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=NEG2
 
 // LOWER-LABEL: func.func @g16_unit(
 // LOWER-COUNT-1: pto.vlds
@@ -87,51 +87,63 @@
 //--- positive.pto
 module {
 func.func @g16_unit(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+  %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+  %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
     %c0 = arith.constant 0 : index
     %row = arith.constant 4 : index
-    %x = pto.vmi.group_load %src[%c0], %row {num_groups = 16 : i64}
+    %x = pto.vmi.group_load %src_aligned[%c0], %row {num_groups = 16 : i64}
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
-    pto.vmi.store %x, %dst[%c0] : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    pto.vmi.store %x, %dst_aligned[%c0] : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
     return
   }
 func.func @g16_unit_stream(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+  %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+  %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
     %c1 = arith.constant 1 : index
     %row = arith.constant 4 : index
-    %x = pto.vmi.group_load %src[%c1], %row {num_groups = 16 : i64}
+    %x = pto.vmi.group_load %src_aligned[%c1], %row {num_groups = 16 : i64}
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
-    pto.vmi.store %x, %dst[%c1] : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    pto.vmi.store %x, %dst_aligned[%c1] : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
     return
   }
 func.func @g32_unit(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+  %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+  %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
     %c0 = arith.constant 0 : index
     %row = arith.constant 2 : index
-    %x = pto.vmi.group_load %src[%c0], %row {num_groups = 32 : i64}
+    %x = pto.vmi.group_load %src_aligned[%c0], %row {num_groups = 32 : i64}
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
-    pto.vmi.store %x, %dst[%c0] : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    pto.vmi.store %x, %dst_aligned[%c0] : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
     return
   }
 func.func @n256_g64_unit(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+  %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+  %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
     %c0 = arith.constant 0 : index
     %row = arith.constant 4 : index
-    %x = pto.vmi.group_load %src[%c0], %row {num_groups = 64 : i64}
+    %x = pto.vmi.group_load %src_aligned[%c0], %row {num_groups = 64 : i64}
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
-    pto.vmi.store %x, %dst[%c0] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    pto.vmi.store %x, %dst_aligned[%c0] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
     return
   }
 func.func @n256_g32_block(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+  %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+  %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
     %c0 = arith.constant 0 : index
     %row = arith.constant 64 : index
-    %x = pto.vmi.group_load %src[%c0], %row {num_groups = 32 : i64}
+    %x = pto.vmi.group_load %src_aligned[%c0], %row {num_groups = 32 : i64}
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
-    pto.vmi.store %x, %dst[%c0] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    pto.vmi.store %x, %dst_aligned[%c0] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
     return
   }
 func.func @u8_g32_unit(%src: !pto.ptr<ui8, ub>, %dst: !pto.ptr<ui8, ub>) attributes {pto.kernel} {
+  %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<ui8, ub>
+  %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<ui8, ub>
     %c0 = arith.constant 0 : index
     %row = arith.constant 8 : index
-    %x = pto.vmi.group_load %src[%c0], %row {num_groups = 32 : i64}
+    %x = pto.vmi.group_load %src_aligned[%c0], %row {num_groups = 32 : i64}
         : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>
-    pto.vmi.store %x, %dst[%c0] : !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>, !pto.ptr<ui8, ub>, index
+    pto.vmi.store %x, %dst_aligned[%c0] : !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>, !pto.ptr<ui8, ub>, index
     return
   }
 }
@@ -139,11 +151,13 @@ func.func @u8_g32_unit(%src: !pto.ptr<ui8, ub>, %dst: !pto.ptr<ui8, ub>) attribu
 //--- negative0.pto
 module {
 func.func @g16_stride24(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+  %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+  %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
     %c0 = arith.constant 0 : index
     %row = arith.constant 24 : index
-    %x = pto.vmi.group_load %src[%c0], %row {num_groups = 16 : i64}
+    %x = pto.vmi.group_load %src_aligned[%c0], %row {num_groups = 16 : i64}
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
-    pto.vmi.store %x, %dst[%c0] : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    pto.vmi.store %x, %dst_aligned[%c0] : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
     return
   }
 }
@@ -151,11 +165,13 @@ func.func @g16_stride24(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) attrib
 //--- negative1.pto
 module {
 func.func @g64_scalar(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+  %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+  %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
     %c0 = arith.constant 0 : index
     %row = arith.constant 1 : index
-    %x = pto.vmi.group_load %src[%c0], %row {num_groups = 64 : i64}
+    %x = pto.vmi.group_load %src_aligned[%c0], %row {num_groups = 64 : i64}
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
-    pto.vmi.store %x, %dst[%c0] : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    pto.vmi.store %x, %dst_aligned[%c0] : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
     return
   }
 }
@@ -163,11 +179,13 @@ func.func @g64_scalar(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) attribut
 //--- negative2.pto
 module {
 func.func @n128_g8_bd2(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+  %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+  %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
     %c0 = arith.constant 0 : index
     %row = arith.constant 64 : index
-    %x = pto.vmi.group_load %src[%c0], %row {num_groups = 8 : i64}
+    %x = pto.vmi.group_load %src_aligned[%c0], %row {num_groups = 8 : i64}
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>
-    pto.vmi.store %x, %dst[%c0] : !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>, !pto.ptr<f32, ub>, index
+    pto.vmi.store %x, %dst_aligned[%c0] : !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>, !pto.ptr<f32, ub>, index
     return
   }
 }

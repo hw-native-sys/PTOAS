@@ -11,7 +11,9 @@
 
 from __future__ import annotations
 
+import ctypes
 import inspect
+import numbers
 from dataclasses import dataclass
 
 from ._diagnostics import host_tensor_metadata_error
@@ -74,6 +76,108 @@ def _extract_tensor_data_handle(tensor):
     raise host_tensor_metadata_error(
         "missing data handle; expected .data_ptr(), .ptr, or __array_interface__"
     )
+
+
+# ── Launch-time address observation ─────────────────────────────────────────
+#
+# Launch-time alignment specialization (docs/designs/
+# ptodsl-align-fact-specialization.md) turns "the buffer this caller passed
+# happens to be aligned" into a pto.assume_divisible fact on the entry argument
+# that carries it.  The platform guarantees nothing about kernel arguments, so
+# the fact is only sound when it is read from the address the caller actually
+# passes at launch time -- never from a declaration.
+
+#: The one alignment modulus M of launch-time alignment specialization.
+#:
+#: 32 is the byte boundary the VPTO lowering demands before it will select a
+#: direct memory form: the generated VMIPAT address-alignment predicate
+#: "aligned32" (the masked-store pattern in
+#: tools/vmipat-gen/patterns/memory_basic.py asks for a 32-byte aligned
+#: destination; the generated condition renders as "0,1=aligned32" in
+#: build/vmipat/VMIPATConditions.gen.inc) gates the pto.vmi.masked_store ->
+#: pto.vsts selection.  The design deliberately uses a single fixed modulus
+#: instead of deriving it per access or scanning a ladder of classes: an access
+#: that needs more than 32 bytes of alignment simply stays conservative, so
+#: moving the boundary later is a one-line change here.
+ALIGNMENT_FACT_MODULUS = 32
+
+
+def _known_device_address(handle):
+    """Normalize one raw pointer handle to a device byte address, or None.
+
+    Address 0 is the sentinel for "no device address", not an address.  PyTorch
+    returns it for empty and meta tensors, FakeTensor returns it with a
+    deprecation warning, and a lazy wrapper may raise instead.  Because
+    ``0 % 32 == 0``, treating it as observed would classify such an argument as
+    *maximally aligned* and select the aligned variant for a buffer that has no
+    device address at all.  A real allocation is never at address 0, so 0 --
+    and any non-integer handle -- is "unknown", which keeps the launch on the
+    conservative path.
+    """
+    if isinstance(handle, numbers.Integral) and not isinstance(handle, bool):
+        address = int(handle)
+        if address > 0:
+            return address
+    return None
+
+
+def observed_address(value):
+    """Return the byte address of one launch value, or None if it has none.
+
+    Reads exactly the handles the launcher marshals
+    (``_runtime/launch.py:_as_void_ptr``): a ctypes.c_void_p, an object with a
+    callable .data_ptr(), or a Python int address.  data_ptr() wins over a
+    ctypes .value when a handle exposes both, because that is the number the
+    launch actually passes.  Anything else -- a length, a float scalar, a
+    wrapper the launch cannot marshal -- reports None, so a warm-up can never
+    build a variant the launch cannot run.
+
+    A ``data_ptr()`` that raises is observed as unknown rather than propagated:
+    lazy/wrapper tensors are allowed to have no readable pointer (functorch
+    raises; FakeTensor warns today and is slated to raise), and the sound
+    decision is "state no fact", not "fail the front end".
+    """
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, ctypes.c_void_p):
+        return _known_device_address(value.value)
+    data_ptr = getattr(value, "data_ptr", None)
+    if callable(data_ptr):
+        try:
+            address = data_ptr()
+        except Exception:  # noqa: BLE001 - only the address observation is guarded
+            return None
+        return _known_device_address(address)
+    return _known_device_address(value)
+
+
+def address_satisfies_alignment(
+    address, modulus: int = ALIGNMENT_FACT_MODULUS
+) -> bool:
+    """Whether an already-observed byte address is a multiple of *modulus*.
+
+    The launcher snapshots each address exactly once and then asks this
+    question, so the modulo that selects a variant and the modulo that re-checks
+    a bound handle can never disagree.  A missing or non-positive address is
+    never turned into an assertion: :func:`observed_address` already reports 0
+    as unknown, and this guard keeps a directly supplied 0 from becoming a fact.
+    """
+    if address is None or address <= 0:
+        return False
+    return address % modulus == 0
+
+
+def satisfies_alignment(value, modulus: int = ALIGNMENT_FACT_MODULUS) -> bool:
+    """Whether the address this launch value carries is a multiple of *modulus*.
+
+    True is the only case in which stating pto.assume_divisible is sound, so
+    everything else reports False: a value with no readable device address, a
+    non-positive address (0 is not a real device buffer, so it must not be
+    turned into an assertion), and an address that does not divide by the
+    modulus.  Prefer :func:`address_satisfies_alignment` when the caller has
+    already read the address once.
+    """
+    return address_satisfies_alignment(observed_address(value), modulus)
 
 
 @dataclass(frozen=True)
@@ -232,10 +336,14 @@ def looks_like_host_tensor(value) -> bool:
 
 
 __all__ = [
+    "ALIGNMENT_FACT_MODULUS",
     "HostTensorMetadata",
     "TensorSpec",
     "HostTensorValue",
+    "address_satisfies_alignment",
     "bind_host_tensor_argument",
+    "observed_address",
+    "satisfies_alignment",
     "tensor_spec",
     "infer_jit_host_tensor_spec",
     "inspect_host_tensor_metadata",

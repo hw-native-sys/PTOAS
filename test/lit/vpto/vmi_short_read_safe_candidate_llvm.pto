@@ -9,14 +9,16 @@
 // Native mainline also rejects this input: the stream read reaches byte
 // 288, beyond the 284-byte memref allocation. Scalar point-read fallback
 // was outside the mainline domain. Preserve the original allocation and offset.
-// RUN: not pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s
 
 module {
   func.func @short_read_store(%src: memref<71xf32, #pto.address_space<vec>>, %dst: !pto.ptr<f32, ub>) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    %src_aligned = pto.assume_divisible %src, 256 : memref<71xf32, #pto.address_space<vec>>
     %off = arith.constant 1 : index
     %zero = arith.constant 0 : index
-    %v = pto.vmi.vload %src[%off] : memref<71xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xf32>
-    pto.vmi.vstore %v, %dst[%zero] : !pto.vmi.vreg<8xf32>, !pto.ptr<f32, ub>, index
+    %v = pto.vmi.vload %src_aligned[%off] : memref<71xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xf32>
+    pto.vmi.vstore %v, %dst_aligned[%zero] : !pto.vmi.vreg<8xf32>, !pto.ptr<f32, ub>, index
     return
   }
 }

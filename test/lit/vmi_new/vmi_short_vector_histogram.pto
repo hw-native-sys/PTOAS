@@ -6,15 +6,16 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --implicit-check-not=pto.vmi.
+// RUN: pto-test-opt %s -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s --implicit-check-not=pto.vmi.
 
 module {
   func.func @chist_ui8_vl1(%src: !pto.ptr<ui8, ub>,
                            %acc: !pto.vmi.vreg<128xui16>)
       -> !pto.vmi.vreg<128xui16> {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<ui8, ub>
     %c0 = arith.constant 0 : index
     %n = arith.constant 1 : index
-    %s = pto.vmi.load %src[%c0] : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<1xui8>
+    %s = pto.vmi.load %src_aligned[%c0] : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<1xui8>
     %m = pto.vmi.create_mask %n : index -> !pto.vmi.mask<1xpred>
     %h = pto.vmi.vchist %acc, %s, %m
         : !pto.vmi.vreg<128xui16>, !pto.vmi.vreg<1xui8>,
@@ -25,9 +26,10 @@ module {
   func.func @dhist_ui8_vl8(%src: !pto.ptr<ui8, ub>,
                            %acc: !pto.vmi.vreg<256xui16>)
       -> !pto.vmi.vreg<256xui16> {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<ui8, ub>
     %c0 = arith.constant 0 : index
     %n = arith.constant 8 : index
-    %s = pto.vmi.load %src[%c0] : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<8xui8>
+    %s = pto.vmi.load %src_aligned[%c0] : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<8xui8>
     %m = pto.vmi.create_mask %n : index -> !pto.vmi.mask<8xpred>
     %h = pto.vmi.vdhist %acc, %s, %m
         : !pto.vmi.vreg<256xui16>, !pto.vmi.vreg<8xui8>,

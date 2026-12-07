@@ -6,8 +6,8 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -vpto-combine-reductions | FileCheck %s --check-prefix=LOWER
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-erase-assume-divisible | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -vpto-combine-reductions -pto-erase-assume-divisible | FileCheck %s --check-prefix=LOWER
 
 module {
   func.func @vmi_layout_assignment_group_reduce_maxf_quant(
@@ -15,6 +15,9 @@ module {
       %scale_out: !pto.ptr<f32, ub>,
       %out8: !pto.ptr<f8E4M3FN, ub>,
       %off: index) {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
+    %scale_out_aligned = pto.assume_divisible %scale_out, 256 : !pto.ptr<f32, ub>
+    %out8_aligned = pto.assume_divisible %out8, 256 : !pto.ptr<f8E4M3FN, ub>
     %c8 = arith.constant 8 : index
     %c32 = arith.constant 32 : index
     %c256 = arith.constant 256 : index
@@ -22,7 +25,7 @@ module {
     %fp8_max = arith.constant 4.480000e+02 : f32
     %mask = pto.vmi.create_mask %c256 : index -> !pto.vmi.mask<256xpred>
     %aligned_off = arith.muli %off, %c32 : index
-    %x = pto.vmi.vload %src[%aligned_off] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<256xf32>
+    %x = pto.vmi.vload %src_aligned[%aligned_off] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<256xf32>
     %abs = pto.vmi.vabs %x : !pto.vmi.vreg<256xf32> -> !pto.vmi.vreg<256xf32>
     %amax_raw = pto.vmi.vcmax %abs, %mask {group = 2}
         : !pto.vmi.vreg<256xf32>, !pto.vmi.mask<256xpred>
@@ -35,7 +38,7 @@ module {
     %scale = pto.vmi.vdiv %amax, %fp8_max2
         : !pto.vmi.vreg<2xf32>, !pto.vmi.vreg<2xf32>
         -> !pto.vmi.vreg<2xf32>
-    pto.vmi.vstore %scale, %scale_out[%aligned_off], %c8 {group = 2}
+    pto.vmi.vstore %scale, %scale_out_aligned[%aligned_off], %c8 {group = 2}
         : !pto.vmi.vreg<2xf32>, !pto.ptr<f32, ub>, index
     %scale_vec = pto.vmi.vbrc %scale {group = 2}
         : !pto.vmi.vreg<2xf32> -> !pto.vmi.vreg<256xf32>
@@ -44,7 +47,7 @@ module {
         -> !pto.vmi.vreg<256xf32>
     %q8 = pto.vmi.vcvt %q {saturate = "SAT"}
         : !pto.vmi.vreg<256xf32> -> !pto.vmi.vreg<256xf8E4M3FN>
-    pto.vmi.vstore %q8, %out8[%aligned_off]
+    pto.vmi.vstore %q8, %out8_aligned[%aligned_off]
         : !pto.vmi.vreg<256xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index
     return
   }

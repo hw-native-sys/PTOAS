@@ -40,18 +40,22 @@
 module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
   func.func @load_store_tf32(%src: !pto.ptr<tf32, ub>,
                             %dst: !pto.ptr<tf32, ub>) attributes {pto.kernel} {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<tf32, ub>
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<tf32, ub>
     %c0 = arith.constant 0 : index
-    %x = pto.vmi.load %src[%c0] : !pto.ptr<tf32, ub>, index -> !pto.vmi.vreg<64xtf32>
-    pto.vmi.store %x, %dst[%c0] : !pto.vmi.vreg<64xtf32>, !pto.ptr<tf32, ub>, index
+    %x = pto.vmi.load %src_aligned[%c0] : !pto.ptr<tf32, ub>, index -> !pto.vmi.vreg<64xtf32>
+    pto.vmi.store %x, %dst_aligned[%c0] : !pto.vmi.vreg<64xtf32>, !pto.ptr<tf32, ub>, index
     return
   }
 
   func.func @load_store_f8(%src: !pto.ptr<!pto.f8E8M0, ub>,
                            %dst: !pto.ptr<!pto.f8E8M0, ub>) attributes {pto.kernel} {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<!pto.f8E8M0, ub>
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<!pto.f8E8M0, ub>
     %c0 = arith.constant 0 : index
-    %x = pto.vmi.load %src[%c0]
+    %x = pto.vmi.load %src_aligned[%c0]
         : !pto.ptr<!pto.f8E8M0, ub>, index -> !pto.vmi.vreg<256x!pto.f8E8M0>
-    pto.vmi.store %x, %dst[%c0]
+    pto.vmi.store %x, %dst_aligned[%c0]
         : !pto.vmi.vreg<256x!pto.f8E8M0>, !pto.ptr<!pto.f8E8M0, ub>, index
     return
   }
@@ -59,13 +63,15 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
   func.func @masked_tf32(%src: !pto.ptr<tf32, ub>,
                          %dst: !pto.ptr<tf32, ub>,
                          %active: index) attributes {pto.kernel} {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<tf32, ub>
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<tf32, ub>
     %c0 = arith.constant 0 : index
     %mask = pto.vmi.create_mask %active : index -> !pto.vmi.mask<64xpred>
-    %p = pto.vmi.load %dst[%c0] : !pto.ptr<tf32, ub>, index -> !pto.vmi.vreg<64xtf32>
-    %x = pto.vmi.masked_load %src[%c0], %mask, %p
+    %p = pto.vmi.load %dst_aligned[%c0] : !pto.ptr<tf32, ub>, index -> !pto.vmi.vreg<64xtf32>
+    %x = pto.vmi.masked_load %src_aligned[%c0], %mask, %p
         : !pto.ptr<tf32, ub>, index, !pto.vmi.mask<64xpred>,
           !pto.vmi.vreg<64xtf32> -> !pto.vmi.vreg<64xtf32>
-    pto.vmi.masked_store %x, %dst[%c0], %mask
+    pto.vmi.masked_store %x, %dst_aligned[%c0], %mask
         : !pto.vmi.vreg<64xtf32>, !pto.ptr<tf32, ub>, index, !pto.vmi.mask<64xpred>
     return
   }
@@ -73,12 +79,14 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
   func.func @stride_f8(%src: !pto.ptr<!pto.f8E8M0, ub>,
                        %dst: !pto.ptr<!pto.f8E8M0, ub>,
                        %active: index, %stride: i16) attributes {pto.kernel} {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<!pto.f8E8M0, ub>
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<!pto.f8E8M0, ub>
     %c0 = arith.constant 0 : index
     %mask = pto.vmi.create_mask %active : index -> !pto.vmi.mask<256xpred>
-    %x = pto.vmi.stride_load %src[%c0], %stride, %mask
+    %x = pto.vmi.stride_load %src_aligned[%c0], %stride, %mask
         : !pto.ptr<!pto.f8E8M0, ub>, index, i16, !pto.vmi.mask<256xpred>
           -> !pto.vmi.vreg<256x!pto.f8E8M0>
-    pto.vmi.stride_store %x, %dst[%c0], %stride, %mask
+    pto.vmi.stride_store %x, %dst_aligned[%c0], %stride, %mask
         : !pto.vmi.vreg<256x!pto.f8E8M0>, !pto.ptr<!pto.f8E8M0, ub>, index, i16,
           !pto.vmi.mask<256xpred>
     return
@@ -86,10 +94,12 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
 
   func.func @x2_tf32(%src: !pto.ptr<tf32, ub>,
                      %dst: !pto.ptr<tf32, ub>) attributes {pto.kernel} {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<tf32, ub>
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<tf32, ub>
     %c0 = arith.constant 0 : index
-    %lo, %hi = pto.vmi.deinterleave_load %src[%c0]
+    %lo, %hi = pto.vmi.deinterleave_load %src_aligned[%c0]
         : !pto.ptr<tf32, ub>, index -> !pto.vmi.vreg<64xtf32>, !pto.vmi.vreg<64xtf32>
-    pto.vmi.interleave_store %lo, %hi, %dst[%c0]
+    pto.vmi.interleave_store %lo, %hi, %dst_aligned[%c0]
         : !pto.vmi.vreg<64xtf32>, !pto.vmi.vreg<64xtf32>, !pto.ptr<tf32, ub>, index
     return
   }
@@ -100,10 +110,12 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
   func.func @group_tf32(%src: !pto.ptr<tf32, ub>,
                         %dst: !pto.ptr<tf32, ub>,
                         %rs: index) attributes {pto.kernel} {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<tf32, ub>
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<tf32, ub>
     %c0 = arith.constant 0 : index
-    %x = pto.vmi.group_load %src[%c0], %rs {num_groups = 8 : i64}
+    %x = pto.vmi.group_load %src_aligned[%c0], %rs {num_groups = 8 : i64}
         : !pto.ptr<tf32, ub>, index -> !pto.vmi.vreg<256xtf32>
-    pto.vmi.store %x, %dst[%c0] : !pto.vmi.vreg<256xtf32>, !pto.ptr<tf32, ub>, index
+    pto.vmi.store %x, %dst_aligned[%c0] : !pto.vmi.vreg<256xtf32>, !pto.ptr<tf32, ub>, index
     return
   }
 }
@@ -113,10 +125,12 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
   func.func @group_f8(%src: !pto.ptr<!pto.f8E8M0, ub>,
                       %dst: !pto.ptr<!pto.f8E8M0, ub>,
                       %rs: index) attributes {pto.kernel} {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<!pto.f8E8M0, ub>
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<!pto.f8E8M0, ub>
     %c0 = arith.constant 0 : index
-    %x = pto.vmi.group_load %src[%c0], %rs {num_groups = 8 : i64}
+    %x = pto.vmi.group_load %src_aligned[%c0], %rs {num_groups = 8 : i64}
         : !pto.ptr<!pto.f8E8M0, ub>, index -> !pto.vmi.vreg<256x!pto.f8E8M0>
-    pto.vmi.store %x, %dst[%c0]
+    pto.vmi.store %x, %dst_aligned[%c0]
         : !pto.vmi.vreg<256x!pto.f8E8M0>, !pto.ptr<!pto.f8E8M0, ub>, index
     return
   }

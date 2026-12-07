@@ -87,3 +87,16 @@ module {
     return
   }
 }
+
+// -----
+
+// The retired spelling of the fact: issue #1750's IR attached it to the cast as
+// `pto.alignment`. A conversion does not change the address, so it cannot state
+// an alignment fact; the attribute is rejected and points at the replacement.
+module {
+  func.func @retired_alignment_attribute(%addr: i64) {
+    // expected-error@+1 {{pto.alignment was retired; state the fact with pto.assume_divisible %p, N : <type> instead}}
+    %dst = pto.castptr %addr {pto.alignment = 32 : i64} : i64 -> !pto.ptr<f32, ub>
+    return
+  }
+}

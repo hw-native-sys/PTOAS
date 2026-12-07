@@ -6,8 +6,8 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-erase-assume-divisible  | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible  | FileCheck %s --check-prefix=LOWER
 
 // Exercise 32/64/128-byte rows. Offsets are in f32 elements, so each
 // dynamic block starts at a multiple of 8 elements (32 bytes).
@@ -16,17 +16,19 @@ module {
   func.func @whole_block_32b(
       %base: !pto.ptr<f32, ub>, %mask: !pto.vmi.mask<64xpred>,
       %dst: !pto.ptr<f32, ub>, %block: index) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    %base_aligned = pto.assume_divisible %base, 256 : !pto.ptr<f32, ub>
     %c8 = arith.constant 8 : index
     %off = arith.muli %block, %c8 : index
     %c1 = arith.constant 1 : index
     %stride16 = arith.constant 16 : index
-    %x = pto.vmi.vload %base[%off], %stride16 {group = 8}
+    %x = pto.vmi.vload %base_aligned[%off], %stride16 {group = 8}
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
     %sum = pto.vmi.vcadd %x, %mask
         {group = 8, reassoc}
         : !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred>
         -> !pto.vmi.vreg<8xf32>
-    pto.vmi.vstore %sum, %dst[%off], %c1 {group = 8}
+    pto.vmi.vstore %sum, %dst_aligned[%off], %c1 {group = 8}
         : !pto.vmi.vreg<8xf32>, !pto.ptr<f32, ub>, index
     return
   }
@@ -34,17 +36,19 @@ module {
   func.func @two_block_64b(
       %base: !pto.ptr<f32, ub>, %mask: !pto.vmi.mask<128xpred>,
       %dst: !pto.ptr<f32, ub>, %block: index) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    %base_aligned = pto.assume_divisible %base, 256 : !pto.ptr<f32, ub>
     %c8 = arith.constant 8 : index
     %off = arith.muli %block, %c8 : index
     %c1 = arith.constant 1 : index
     %stride32 = arith.constant 32 : index
-    %x = pto.vmi.vload %base[%off], %stride32 {group = 8}
+    %x = pto.vmi.vload %base_aligned[%off], %stride32 {group = 8}
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<128xf32>
     %sum = pto.vmi.vcadd %x, %mask
         {group = 8, reassoc}
         : !pto.vmi.vreg<128xf32>, !pto.vmi.mask<128xpred>
         -> !pto.vmi.vreg<8xf32>
-    pto.vmi.vstore %sum, %dst[%off], %c1 {group = 8}
+    pto.vmi.vstore %sum, %dst_aligned[%off], %c1 {group = 8}
         : !pto.vmi.vreg<8xf32>, !pto.ptr<f32, ub>, index
     return
   }
@@ -52,17 +56,19 @@ module {
   func.func @four_block_128b(
       %base: !pto.ptr<f32, ub>, %mask: !pto.vmi.mask<256xpred>,
       %dst: !pto.ptr<f32, ub>, %block: index) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    %base_aligned = pto.assume_divisible %base, 256 : !pto.ptr<f32, ub>
     %c8 = arith.constant 8 : index
     %off = arith.muli %block, %c8 : index
     %c1 = arith.constant 1 : index
     %stride64 = arith.constant 64 : index
-    %x = pto.vmi.vload %base[%off], %stride64 {group = 8}
+    %x = pto.vmi.vload %base_aligned[%off], %stride64 {group = 8}
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<256xf32>
     %sum = pto.vmi.vcadd %x, %mask
         {group = 8, reassoc}
         : !pto.vmi.vreg<256xf32>, !pto.vmi.mask<256xpred>
         -> !pto.vmi.vreg<8xf32>
-    pto.vmi.vstore %sum, %dst[%off], %c1 {group = 8}
+    pto.vmi.vstore %sum, %dst_aligned[%off], %c1 {group = 8}
         : !pto.vmi.vreg<8xf32>, !pto.ptr<f32, ub>, index
     return
   }

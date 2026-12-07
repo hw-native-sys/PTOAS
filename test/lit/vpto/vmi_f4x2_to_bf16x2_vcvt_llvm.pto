@@ -13,15 +13,17 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
   func.func @f4x2_to_bf16x2_vcvt_store(
       %src: !pto.ptr<!pto.f4E1M2x2, ub>,
       %dst: !pto.ptr<!pto.bf16x2, ub>) attributes {pto.kernel} {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<!pto.f4E1M2x2, ub>
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<!pto.bf16x2, ub>
     %c0 = arith.constant 0 : index
     pto.vecscope {
-      %packed = pto.vmi.vload %src[%c0]
+      %packed = pto.vmi.vload %src_aligned[%c0]
           : !pto.ptr<!pto.f4E1M2x2, ub>, index
          -> !pto.vmi.vreg<64x!pto.f4E1M2x2>
       %wide = pto.vmi.vcvt %packed
           : !pto.vmi.vreg<64x!pto.f4E1M2x2>
          -> !pto.vmi.vreg<64x!pto.bf16x2>
-      pto.vmi.vstore %wide, %dst[%c0]
+      pto.vmi.vstore %wide, %dst_aligned[%c0]
           : !pto.vmi.vreg<64x!pto.bf16x2>,
             !pto.ptr<!pto.bf16x2, ub>, index
     }
@@ -36,13 +38,15 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
       %dst: !pto.ptr<!pto.bf16x2, ub>) attributes {pto.kernel} {
     %c0 = arith.constant 0 : index
     pto.vecscope {
-      %packed = pto.vmi.vload %src[%c0]
+      %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<!pto.f4E1M2x2, ub>
+      %packed = pto.vmi.vload %src_aligned[%c0]
           : !pto.ptr<!pto.f4E1M2x2, ub>, index
          -> !pto.vmi.vreg<256x!pto.f4E1M2x2>
       %wide = pto.vmi.vcvt %packed
           : !pto.vmi.vreg<256x!pto.f4E1M2x2>
          -> !pto.vmi.vreg<256x!pto.bf16x2>
-      pto.vmi.vstore %wide, %dst[%c0]
+      %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<!pto.bf16x2, ub>
+      pto.vmi.vstore %wide, %dst_aligned[%c0]
           : !pto.vmi.vreg<256x!pto.bf16x2>,
             !pto.ptr<!pto.bf16x2, ub>, index
     }

@@ -6,15 +6,17 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy | FileCheck %s --check-prefix=LEGACY
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -pto-erase-assume-divisible | FileCheck %s --check-prefix=LEGACY
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s --check-prefix=LOWER
 
 module {
   func.func @compact_1(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>,
                        %off: index) {
-    %value = pto.vmi.vload %src[%off]
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    %value = pto.vmi.vload %src_aligned[%off]
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<1xf32>
-    pto.vmi.vstore %value, %dst[%off]
+    pto.vmi.vstore %value, %dst_aligned[%off]
         : !pto.vmi.vreg<1xf32>, !pto.ptr<f32, ub>, index
     return
   }
@@ -22,10 +24,12 @@ module {
   func.func @compact_1_after_addptr(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>,
                                     %element: index) {
     %zero = arith.constant 0 : index
-    %src_element = pto.addptr %src, %element : !pto.ptr<f32, ub>, index -> !pto.ptr<f32, ub>
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
+    %src_element = pto.addptr %src_aligned, %element : !pto.ptr<f32, ub>, index -> !pto.ptr<f32, ub>
     %value = pto.vmi.vload %src_element[%zero]
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<1xf32>
-    pto.vmi.vstore %value, %dst[%element]
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    pto.vmi.vstore %value, %dst_aligned[%element]
         : !pto.vmi.vreg<1xf32>, !pto.ptr<f32, ub>, index
     return
   }
@@ -35,9 +39,11 @@ module {
     // Keep the load block-aligned while the store retains its dynamic offset.
     %c8 = arith.constant 8 : index
     %loadOff = arith.muli %off, %c8 : index
-    %value = pto.vmi.vload %src[%loadOff]
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
+    %value = pto.vmi.vload %src_aligned[%loadOff]
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<2xf32>
-    pto.vmi.vstore %value, %dst[%off]
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    pto.vmi.vstore %value, %dst_aligned[%off]
         : !pto.vmi.vreg<2xf32>, !pto.ptr<f32, ub>, index
     return
   }
@@ -47,9 +53,11 @@ module {
     // Keep the load block-aligned while the store retains its dynamic offset.
     %c8 = arith.constant 8 : index
     %loadOff = arith.muli %off, %c8 : index
-    %value = pto.vmi.vload %src[%loadOff]
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
+    %value = pto.vmi.vload %src_aligned[%loadOff]
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<4xf32>
-    pto.vmi.vstore %value, %dst[%off]
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    pto.vmi.vstore %value, %dst_aligned[%off]
         : !pto.vmi.vreg<4xf32>, !pto.ptr<f32, ub>, index
     return
   }
@@ -59,9 +67,11 @@ module {
     // Keep the load block-aligned while the store retains its dynamic offset.
     %c8 = arith.constant 8 : index
     %loadOff = arith.muli %off, %c8 : index
-    %value = pto.vmi.vload %src[%loadOff]
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
+    %value = pto.vmi.vload %src_aligned[%loadOff]
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<8xf32>
-    pto.vmi.vstore %value, %dst[%off]
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    pto.vmi.vstore %value, %dst_aligned[%off]
         : !pto.vmi.vreg<8xf32>, !pto.ptr<f32, ub>, index
     return
   }
@@ -77,7 +87,8 @@ module {
     %scaled = pto.vmi.vdiv %max, %two
         : !pto.vmi.vreg<1xf32>, !pto.vmi.vreg<1xf32>
         -> !pto.vmi.vreg<1xf32>
-    pto.vmi.vstore %scaled, %dst[%off]
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    pto.vmi.vstore %scaled, %dst_aligned[%off]
         : !pto.vmi.vreg<1xf32>, !pto.ptr<f32, ub>, index
     return
   }

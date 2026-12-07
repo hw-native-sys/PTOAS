@@ -6,10 +6,10 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=SELECT
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-validate-vmi-layout-ir -vmi-to-vpto | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi.
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=NO-ID --implicit-check-not=pto.ptodsl_pattern
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment | pto-test-opt -vmi-to-vpto | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi.
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-erase-assume-divisible  | FileCheck %s --check-prefix=SELECT
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-validate-vmi-layout-ir -vmi-to-vpto -pto-erase-assume-divisible  | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi.
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-erase-assume-divisible  | FileCheck %s --check-prefix=NO-ID --implicit-check-not=pto.ptodsl_pattern
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment | pto-test-opt -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi.
 
 module {
   func.func @deinterleaved(
@@ -40,12 +40,14 @@ module {
   }
 
   func.func @unannotated(%src: !pto.ptr<f16, ub>, %dst: !pto.ptr<bf16, ub>) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<bf16, ub>
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f16, ub>
     %c0 = arith.constant 0 : index
-    %v = pto.vmi.vload %src[%c0]
+    %v = pto.vmi.vload %src_aligned[%c0]
         : !pto.ptr<f16, ub>, index -> !pto.vmi.vreg<128xf16>
     %r = pto.vmi.vinterpret_cast %v
         : !pto.vmi.vreg<128xf16> -> !pto.vmi.vreg<128xbf16>
-    pto.vmi.vstore %r, %dst[%c0]
+    pto.vmi.vstore %r, %dst_aligned[%c0]
         : !pto.vmi.vreg<128xbf16>, !pto.ptr<bf16, ub>, index
     return
   }

@@ -7,23 +7,27 @@
 // See LICENSE in the root of the software repository for the full text of the License.
 
 // RUN: split-file %s %t
-// RUN: not pto-test-opt %t/d4-short.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=REJECT
-// RUN: pto-test-opt %t/positive.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not=pto.vstsx2 --implicit-check-not=unrealized_conversion_cast
+// RUN: not pto-test-opt %t/d4-short.pto -vmi-layout-assignment -vmi-to-vpto -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=REJECT
+// RUN: pto-test-opt %t/positive.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -pto-erase-assume-divisible  | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not=pto.vstsx2 --implicit-check-not=unrealized_conversion_cast
 // REJECT: VMI-UNSUPPORTED{{:}}
 // REJECT: pto.vmi.load
 
 //--- positive.pto
 module {
  func.func @d2_n256(%src: memref<256xf32, #pto.address_space<vec>>, %dst: !pto.ptr<f32, ub>, %mask: !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 2>>) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+   %src_aligned = pto.assume_divisible %src, 256 : memref<256xf32, #pto.address_space<vec>>
   %zero = arith.constant 0 : index
-  %x = pto.vmi.load %src[%zero] : memref<256xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>
-  "pto.vmi.masked_store"(%x, %dst, %zero, %mask) : (!pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 2>>) -> ()
+  %x = pto.vmi.load %src_aligned[%zero] : memref<256xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>
+  "pto.vmi.masked_store"(%x, %dst_aligned, %zero, %mask) : (!pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 2>>) -> ()
   return
  }
  func.func @d4_n256(%src: memref<256xf32, #pto.address_space<vec>>, %dst: !pto.ptr<f32, ub>, %mask: !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 4>>) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+   %src_aligned = pto.assume_divisible %src, 256 : memref<256xf32, #pto.address_space<vec>>
   %zero = arith.constant 0 : index
-  %x = pto.vmi.load %src[%zero] : memref<256xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
-  "pto.vmi.masked_store"(%x, %dst, %zero, %mask) : (!pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 4>>) -> ()
+  %x = pto.vmi.load %src_aligned[%zero] : memref<256xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+  "pto.vmi.masked_store"(%x, %dst_aligned, %zero, %mask) : (!pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 4>>) -> ()
   return
  }
 }
@@ -57,9 +61,11 @@ module {
 //--- d4-short.pto
 module {
  func.func @d4_n8(%src: memref<256xf32, #pto.address_space<vec>>, %dst: !pto.ptr<f32, ub>, %mask: !pto.vmi.mask<8xb32, #pto.vmi.layout<deinterleaved = 4>>) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+   %src_aligned = pto.assume_divisible %src, 256 : memref<256xf32, #pto.address_space<vec>>
   %zero = arith.constant 0 : index
-  %x = pto.vmi.load %src[%zero] : memref<256xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 4>>
-  "pto.vmi.masked_store"(%x, %dst, %zero, %mask) : (!pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<8xb32, #pto.vmi.layout<deinterleaved = 4>>) -> ()
+  %x = pto.vmi.load %src_aligned[%zero] : memref<256xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 4>>
+  "pto.vmi.masked_store"(%x, %dst_aligned, %zero, %mask) : (!pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<8xb32, #pto.vmi.layout<deinterleaved = 4>>) -> ()
   return
  }
 }

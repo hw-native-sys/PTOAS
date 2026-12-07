@@ -1,0 +1,220 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -split-input-file -vmi-lower-unified-to-legacy \
+// RUN:   -vmi-mask-granularity-assignment -vmi-layout-assignment \
+// RUN:   -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s \
+// RUN:   --implicit-check-not=pto.vmi. --implicit-check-not='!pto.vmi.' \
+// RUN:   --implicit-check-not=pto.assume_divisible
+//
+// Pin the driver pipeline placement, not just the pass: `vmi-to-vpto` is the
+// last consumer of the alignment facts, so the fact op is erased there and no
+// residual pto.assume_divisible may survive into the emitted VPTO.
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto %s -o - 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=FACTCHECK \
+// RUN:   --implicit-check-not=pto.assume_divisible
+//
+// The masks state concrete `pred` granularity because the driver runs
+// pto-validate-vmi-ir before vmi-mask-granularity-assignment and rejects a
+// granularity-less b32 mask at that point.
+
+// The issue #1750 shape: an i64 kernel argument states the fact on the integer
+// value, the address is cast to a typed pointer, and the masked store lowers to
+// pto.vsts. The fact is attached to the value, not to the argument.
+module attributes {
+  pto.target_arch = "a5",
+  pto.kernel_kind = #pto.kernel_kind<vector>
+} {
+  func.func @integer_argument_assume(
+      %addr: i64,
+      %i: index,
+      %value: !pto.vmi.vreg<64xf32>,
+      %mask: !pto.vmi.mask<64xpred>) attributes {pto.kernel} {
+    %aligned = pto.assume_divisible %addr, 32 : i64
+    %dst = pto.castptr %aligned : i64 -> !pto.ptr<f32, ub>
+    %c64 = arith.constant 64 : index
+    %a = arith.muli %i, %c64 : index
+    pto.vmi.vstore %value, %dst[%a], %mask
+      : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<64xpred>
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @integer_argument_assume(
+// CHECK: pto.vsts
+
+// FACTCHECK-LABEL: func.func @integer_argument_assume(
+// FACTCHECK: pto.vsts
+
+// -----
+
+// The pointer form: the fact is attached to the typed pointer value itself.
+module attributes {
+  pto.target_arch = "a5",
+  pto.kernel_kind = #pto.kernel_kind<vector>
+} {
+  func.func @pointer_assume(
+      %dst: !pto.ptr<f32, ub>,
+      %i: index,
+      %value: !pto.vmi.vreg<64xf32>,
+      %mask: !pto.vmi.mask<64xpred>) attributes {pto.kernel} {
+    %aligned = pto.assume_divisible %dst, 32 : !pto.ptr<f32, ub>
+    %c64 = arith.constant 64 : index
+    %a = arith.muli %i, %c64 : index
+    pto.vmi.vstore %value, %aligned[%a], %mask
+      : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<64xpred>
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @pointer_assume(
+// CHECK: pto.vsts
+
+// -----
+
+// Control: the offset alone is a multiple of 64 f32 (256 bytes), so the
+// 32-byte destination remains aligned.
+module attributes {
+  pto.target_arch = "a5",
+  pto.kernel_kind = #pto.kernel_kind<vector>
+} {
+  func.func @aligned_offset_alone(
+      %addr: i64,
+      %i: index,
+      %value: !pto.vmi.vreg<64xf32>,
+      %mask: !pto.vmi.mask<64xpred>) {
+    %aligned = pto.assume_divisible %addr, 32 : i64
+    %dst = pto.castptr %aligned : i64 -> !pto.ptr<f32, ub>
+    %c64 = arith.constant 64 : index
+    %a = arith.muli %i, %c64 : index
+    pto.vmi.vstore %value, %dst[%a], %mask
+      : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<64xpred>
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @aligned_offset_alone(
+// CHECK: pto.vsts
+
+// -----
+
+// Both arms are multiples of 64 f32 (256 bytes), so the select's joined
+// remainder is 0 and the masked store keeps its alignment proof.
+module attributes {
+  pto.target_arch = "a5",
+  pto.kernel_kind = #pto.kernel_kind<vector>
+} {
+  func.func @selected_aligned_offset(
+      %addr: i64,
+      %cond: i1,
+      %i: index,
+      %j: index,
+      %value: !pto.vmi.vreg<64xf32>,
+      %mask: !pto.vmi.mask<64xpred>) {
+    %aligned = pto.assume_divisible %addr, 32 : i64
+    %dst = pto.castptr %aligned : i64 -> !pto.ptr<f32, ub>
+    %c64 = arith.constant 64 : index
+    %a = arith.muli %i, %c64 : index
+    %b = arith.muli %j, %c64 : index
+    %offset = arith.select %cond, %a, %b : index
+    pto.vmi.vstore %value, %dst[%offset], %mask
+      : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<64xpred>
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @selected_aligned_offset(
+// CHECK: pto.vsts
+
+// -----
+
+// A declaration stronger than the request is a valid bound: 64 is a multiple
+// of the 32-byte store boundary.
+module attributes {
+  pto.target_arch = "a5",
+  pto.kernel_kind = #pto.kernel_kind<vector>
+} {
+  func.func @stronger_declaration(
+      %addr: i64,
+      %value: !pto.vmi.vreg<64xf32>,
+      %mask: !pto.vmi.mask<64xpred>) {
+    %aligned = pto.assume_divisible %addr, 64 : i64
+    %dst = pto.castptr %aligned : i64 -> !pto.ptr<f32, ub>
+    %c0 = arith.constant 0 : index
+    pto.vmi.vstore %value, %dst[%c0], %mask
+      : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<64xpred>
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @stronger_declaration(
+// CHECK: pto.vsts
+
+// -----
+
+// The select join also works inside a loop body.
+module attributes {
+  pto.target_arch = "a5",
+  pto.kernel_kind = #pto.kernel_kind<vector>
+} {
+  func.func @select_inside_loop(
+      %addr: i64,
+      %cond: i1,
+      %i: index,
+      %j: index,
+      %value: !pto.vmi.vreg<64xf32>,
+      %mask: !pto.vmi.mask<64xpred>) {
+    %aligned = pto.assume_divisible %addr, 32 : i64
+    %dst = pto.castptr %aligned : i64 -> !pto.ptr<f32, ub>
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %c64 = arith.constant 64 : index
+    scf.for %iv = %c0 to %c4 step %c1 {
+      %a = arith.muli %i, %c64 : index
+      %b = arith.muli %j, %c64 : index
+      %offset = arith.select %cond, %a, %b : index
+      pto.vmi.vstore %value, %dst[%offset], %mask
+        : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<64xpred>
+    }
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @select_inside_loop(
+// CHECK: scf.for
+// CHECK: pto.vsts
+
+// -----
+
+// A weaker assertion proves nothing stronger, so the analysis falls through to
+// the operand: the constant base 1024 is a multiple of the 32-byte store
+// boundary even though the 4-byte divisor alone is not. The operand's own fact
+// stands, so the store still lowers to pto.vsts.
+module attributes {
+  pto.target_arch = "a5",
+  pto.kernel_kind = #pto.kernel_kind<vector>
+} {
+  func.func @weaker_assertion_falls_through_to_constant(
+      %value: !pto.vmi.vreg<64xf32>,
+      %mask: !pto.vmi.mask<64xpred>) {
+    %addr = arith.constant 1024 : i64
+    %weak = pto.assume_divisible %addr, 4 : i64
+    %dst = pto.castptr %weak : i64 -> !pto.ptr<f32, ub>
+    %c0 = arith.constant 0 : index
+    pto.vmi.vstore %value, %dst[%c0], %mask
+      : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<64xpred>
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @weaker_assertion_falls_through_to_constant(
+// CHECK: pto.vsts
+
+// FACTCHECK-LABEL: func.func @weaker_assertion_falls_through_to_constant(
+// FACTCHECK: pto.vsts

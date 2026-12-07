@@ -6,7 +6,7 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-validate-vmi-layout-ir | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-validate-vmi-layout-ir -pto-erase-assume-divisible  | FileCheck %s --check-prefix=ASSIGN
 // RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto %s -o - | FileCheck %s --check-prefix=EMIT --implicit-check-not=pto.vmi. --implicit-check-not='!pto.vmi.' --implicit-check-not=unrealized_conversion_cast
 
 // Regression coverage for the integer non-mask cases from issue #1373. The
@@ -30,78 +30,90 @@ module attributes {pto.target_arch = "a5"} {
   module attributes {pto.backend = "vpto", pto.kernel_kind = #pto.kernel_kind<vector>} {
     func.func @vneg_i8_vl1(
         %src: !pto.ptr<i8, ub>, %dst: !pto.ptr<i8, ub>, %offset: index) {
+      %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<i8, ub>
+      %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<i8, ub>
       %c32 = arith.constant 32 : index
       %aligned_offset = arith.muli %offset, %c32 : index
-      %value = pto.vmi.vload %src[%aligned_offset]
+      %value = pto.vmi.vload %src_aligned[%aligned_offset]
           : !pto.ptr<i8, ub>, index -> !pto.vmi.vreg<1xi8>
       %result = pto.vmi.vneg %value
           : !pto.vmi.vreg<1xi8> -> !pto.vmi.vreg<1xi8>
-      pto.vmi.vstore %result, %dst[%aligned_offset]
+      pto.vmi.vstore %result, %dst_aligned[%aligned_offset]
           : !pto.vmi.vreg<1xi8>, !pto.ptr<i8, ub>, index
       return
     }
 
     func.func @vneg_i8_vl64(
         %src: !pto.ptr<i8, ub>, %dst: !pto.ptr<i8, ub>, %offset: index) {
+      %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<i8, ub>
+      %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<i8, ub>
       %c32 = arith.constant 32 : index
       %aligned_offset = arith.muli %offset, %c32 : index
-      %value = pto.vmi.vload %src[%aligned_offset]
+      %value = pto.vmi.vload %src_aligned[%aligned_offset]
           : !pto.ptr<i8, ub>, index -> !pto.vmi.vreg<64xi8>
       %result = pto.vmi.vneg %value
           : !pto.vmi.vreg<64xi8> -> !pto.vmi.vreg<64xi8>
-      pto.vmi.vstore %result, %dst[%aligned_offset]
+      pto.vmi.vstore %result, %dst_aligned[%aligned_offset]
           : !pto.vmi.vreg<64xi8>, !pto.ptr<i8, ub>, index
       return
     }
 
     func.func @vneg_i8_vl128(
         %src: !pto.ptr<i8, ub>, %dst: !pto.ptr<i8, ub>, %offset: index) {
+      %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<i8, ub>
+      %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<i8, ub>
       %c32 = arith.constant 32 : index
       %aligned_offset = arith.muli %offset, %c32 : index
-      %value = pto.vmi.vload %src[%aligned_offset]
+      %value = pto.vmi.vload %src_aligned[%aligned_offset]
           : !pto.ptr<i8, ub>, index -> !pto.vmi.vreg<128xi8>
       %result = pto.vmi.vneg %value
           : !pto.vmi.vreg<128xi8> -> !pto.vmi.vreg<128xi8>
-      pto.vmi.vstore %result, %dst[%aligned_offset]
+      pto.vmi.vstore %result, %dst_aligned[%aligned_offset]
           : !pto.vmi.vreg<128xi8>, !pto.ptr<i8, ub>, index
       return
     }
 
     func.func @vneg_i16_vl1(
         %src: !pto.ptr<i16, ub>, %dst: !pto.ptr<i16, ub>, %offset: index) {
+      %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<i16, ub>
+      %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<i16, ub>
       %c16 = arith.constant 16 : index
       %aligned_offset = arith.muli %offset, %c16 : index
-      %value = pto.vmi.vload %src[%aligned_offset]
+      %value = pto.vmi.vload %src_aligned[%aligned_offset]
           : !pto.ptr<i16, ub>, index -> !pto.vmi.vreg<1xi16>
       %result = pto.vmi.vneg %value
           : !pto.vmi.vreg<1xi16> -> !pto.vmi.vreg<1xi16>
-      pto.vmi.vstore %result, %dst[%aligned_offset]
+      pto.vmi.vstore %result, %dst_aligned[%aligned_offset]
           : !pto.vmi.vreg<1xi16>, !pto.ptr<i16, ub>, index
       return
     }
 
     func.func @vneg_i16_vl64(
         %src: !pto.ptr<i16, ub>, %dst: !pto.ptr<i16, ub>, %offset: index) {
+      %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<i16, ub>
+      %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<i16, ub>
       %c16 = arith.constant 16 : index
       %aligned_offset = arith.muli %offset, %c16 : index
-      %value = pto.vmi.vload %src[%aligned_offset]
+      %value = pto.vmi.vload %src_aligned[%aligned_offset]
           : !pto.ptr<i16, ub>, index -> !pto.vmi.vreg<64xi16>
       %result = pto.vmi.vneg %value
           : !pto.vmi.vreg<64xi16> -> !pto.vmi.vreg<64xi16>
-      pto.vmi.vstore %result, %dst[%aligned_offset]
+      pto.vmi.vstore %result, %dst_aligned[%aligned_offset]
           : !pto.vmi.vreg<64xi16>, !pto.ptr<i16, ub>, index
       return
     }
 
     func.func @vneg_i32_vl1(
         %src: !pto.ptr<i32, ub>, %dst: !pto.ptr<i32, ub>, %offset: index) {
+      %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<i32, ub>
+      %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<i32, ub>
       %c8 = arith.constant 8 : index
       %aligned_offset = arith.muli %offset, %c8 : index
-      %value = pto.vmi.vload %src[%aligned_offset]
+      %value = pto.vmi.vload %src_aligned[%aligned_offset]
           : !pto.ptr<i32, ub>, index -> !pto.vmi.vreg<1xi32>
       %result = pto.vmi.vneg %value
           : !pto.vmi.vreg<1xi32> -> !pto.vmi.vreg<1xi32>
-      pto.vmi.vstore %result, %dst[%aligned_offset]
+      pto.vmi.vstore %result, %dst_aligned[%aligned_offset]
           : !pto.vmi.vreg<1xi32>, !pto.ptr<i32, ub>, index
       return
     }

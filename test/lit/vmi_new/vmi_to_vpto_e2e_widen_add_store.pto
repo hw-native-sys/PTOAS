@@ -6,14 +6,16 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-to-vpto | FileCheck %s
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s
 
 module {
   func.func @vmi_to_vpto_f16_widen_add_store(
       %src: !pto.ptr<f16, ub>, %dst: !pto.ptr<f32, ub>, %offset: index) {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f16, ub>
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
     %c16 = arith.constant 16 : index
     %aligned_offset = arith.muli %offset, %c16 : index
-    %narrow = pto.vmi.vload %src[%aligned_offset]
+    %narrow = pto.vmi.vload %src_aligned[%aligned_offset]
         : !pto.ptr<f16, ub>, index -> !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>
     %wide = pto.vmi.vcvt %narrow
         : !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>
@@ -22,7 +24,7 @@ module {
         : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>,
           !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
         -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
-    pto.vmi.vstore %sum, %dst[%aligned_offset]
+    pto.vmi.vstore %sum, %dst_aligned[%aligned_offset]
         : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f32, ub>, index
     return
   }
@@ -31,7 +33,8 @@ module {
       %src: !pto.ptr<f8E4M3FN, ub>, %dst: !pto.ptr<f32, ub>, %offset: index) {
     %c32 = arith.constant 32 : index
     %aligned_offset = arith.muli %offset, %c32 : index
-    %narrow = pto.vmi.vload %src[%aligned_offset]
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f8E4M3FN, ub>
+    %narrow = pto.vmi.vload %src_aligned[%aligned_offset]
         : !pto.ptr<f8E4M3FN, ub>, index -> !pto.vmi.vreg<256xf8E4M3FN, #pto.vmi.layout<contiguous>>
     %wide = pto.vmi.vcvt %narrow
         : !pto.vmi.vreg<256xf8E4M3FN, #pto.vmi.layout<contiguous>>
@@ -40,7 +43,8 @@ module {
         : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>,
           !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
         -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
-    pto.vmi.vstore %sum, %dst[%aligned_offset]
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    pto.vmi.vstore %sum, %dst_aligned[%aligned_offset]
         : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index
     return
   }

@@ -16,6 +16,8 @@ import numbers
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from ptoas.mlir.ir import InsertionPoint, Module
+
 from ._diagnostics import (
     invalid_jit_backend_error,
     invalid_jit_mode_error,
@@ -27,9 +29,11 @@ from ._diagnostics import (
     jit_source_entry_false_error,
     kernel_module_launch_error,
 )
+from ._host_tensors import ALIGNMENT_FACT_MODULUS
 from ._kernel_compilation import CompiledKernelHandle, KernelCompiler
 from ._kernel_signature import KernelSignature, parse_jit_kernel_signature
 from ._native_options import normalize_native_options
+from ._runtime.launch import parse_launch_spec
 from ._tracing import (
     KernelModuleSpec,
     ModuleArtifact,
@@ -37,7 +41,6 @@ from ._tracing import (
     current_runtime,
 )
 
-from ptoas.mlir.ir import InsertionPoint, Module, WalkResult
 
 
 _MODULE_ATTRS = ("pto.target_arch", "pto.backend")
@@ -243,6 +246,7 @@ class _JitOptions:
     native_options: Mapping | None
     ptoas_flags: tuple[str, ...]
     ast_rewrite: bool
+    do_not_specialize_on_alignment: object
 
 
 def _jit_source_file(fn) -> str | None:
@@ -345,6 +349,68 @@ def _normalize_sched_mode(value, *, entry: bool, source) -> int | None:
     return value
 
 
+def _normalize_alignment_opt_out(value, kernel_signature):
+    """Resolve the alignment opt-out decorator option to parameter names.
+
+    Accepts a parameter name, a positional parameter index, or an iterable of
+    either -- the same spelling Triton uses.  The result is canonical: names in
+    signature order, duplicates removed.  A parameter listed here never carries a
+    launch-time alignment fact and never contributes to the specialization key,
+    which is how an author caps the number of compiled variants when a kernel has
+    pointer parameters that are always aligned in practice.
+    """
+    if value is None:
+        return ()
+    if isinstance(value, bool):
+        raise TypeError(
+            "@pto.jit do_not_specialize_on_alignment expects parameter names or "
+            f"indexes; got {value!r}"
+        )
+    if isinstance(value, (str, int)):
+        entries = (value,)
+    else:
+        try:
+            entries = tuple(value)
+        except TypeError as exc:
+            raise TypeError(
+                "@pto.jit do_not_specialize_on_alignment expects a parameter "
+                f"name, an index, or an iterable of them; got {type(value).__name__}"
+            ) from exc
+
+    names = kernel_signature.positional_parameter_names()
+    resolved = set()
+    for entry in entries:
+        if isinstance(entry, bool):
+            raise TypeError(
+                "@pto.jit do_not_specialize_on_alignment does not accept bool; "
+                f"got {entry!r}"
+            )
+        if isinstance(entry, int):
+            if not 0 <= entry < len(names):
+                raise ValueError(
+                    "@pto.jit do_not_specialize_on_alignment index "
+                    f"{entry} is out of range for {len(names)} positional "
+                    f"parameter(s) {names!r}"
+                )
+            resolved.add(names[entry])
+            continue
+        if isinstance(entry, str):
+            if entry not in names:
+                raise ValueError(
+                    "@pto.jit do_not_specialize_on_alignment names unknown "
+                    f"positional parameter {entry!r}; this kernel takes {names!r} "
+                    "(keyword-only constexpr parameters are compile-time and "
+                    "cannot be selected at launch)"
+                )
+            resolved.add(entry)
+            continue
+        raise TypeError(
+            "@pto.jit do_not_specialize_on_alignment entries must be parameter "
+            f"names or indexes; got {type(entry).__name__}"
+        )
+    return tuple(name for name in names if name in resolved)
+
+
 def jit(
     name=None,
     *,
@@ -360,6 +426,7 @@ def jit(
     native_options: Mapping | None = None,
     ptoas_flags: tuple[str, ...] = (),
     source: str | None = None,
+    do_not_specialize_on_alignment=None,
 ):
     """
     Decorator that wraps a Python function as a PTODSL JIT kernel template.
@@ -417,6 +484,16 @@ def jit(
                  build, for example layout search budgets. Pass a tuple of
                  individual arguments. The options are part of the build cache
                  identity and do not affect other kernels.
+    do_not_specialize_on_alignment:
+                 Parameters to keep out of launch-time alignment
+                 specialization: names or positional indexes, a single one or an
+                 iterable of them. A listed parameter never carries a
+                 ``pto.assume_divisible`` fact and never contributes to the
+                 specialization cache key, so an extra alignment cannot multiply
+                 the compiled variants. It does not relax what the kernel body
+                 requires: a kernel whose accesses need a proof still needs an
+                 aligned buffer (compile the parameter in again, or state the
+                 fact in the source).
 
     The decorated function is replaced by a :class:`KernelHandle` that:
 
@@ -451,6 +528,7 @@ def jit(
         native_options=native_options,
         ptoas_flags=normalized_ptoas_flags,
         ast_rewrite=normalized_ast_rewrite,
+        do_not_specialize_on_alignment=do_not_specialize_on_alignment,
     )
 
     def decorator(fn):
@@ -461,6 +539,9 @@ def jit(
             kernel_signature,
             fn,
             ast_rewrite=options.ast_rewrite,
+            do_not_specialize_on_alignment=_normalize_alignment_opt_out(
+                options.do_not_specialize_on_alignment, kernel_signature
+            ),
         )
         return KernelHandle(fn.__name__, compiler)
 
@@ -479,9 +560,6 @@ class KernelHandle(ModuleArtifact):
         self._compiler = compiler
         super().__init__(py_name, module_factory=self._build_default_module)
 
-    def compile(self, **constexpr_bindings) -> CompiledKernelHandle:
-        return self._compiler.compile(**constexpr_bindings)
-
     def __call__(self, *args, **kwargs):
         if self._compiler._module_spec.entry is not False:
             raise TypeError(
@@ -499,10 +577,8 @@ class KernelHandle(ModuleArtifact):
     def __getitem__(self, launch_spec):
         if self._compiler._module_spec.entry is False:
             raise kernel_module_launch_error(self._py_name)
-        return self.compile().__getitem__(launch_spec)
-
-    def cached_specializations(self):
-        return self._compiler.cached_specializations()
+        grid, stream = parse_launch_spec(launch_spec)
+        return _KernelLaunchSite(self, grid, stream)
 
     def __ptodsl_cache_signature__(self):
         module_spec = self._compiler._module_spec
@@ -522,8 +598,111 @@ class KernelHandle(ModuleArtifact):
             module_spec.ptoas_flags,
         )
 
+    def compile(
+        self, *, launch_args=None, **constexpr_bindings
+    ) -> CompiledKernelHandle:
+        """Compile one specialization of this kernel.
+
+        With ``launch_args=(...)`` this is a warm-up: PTODSL observes the
+        addresses of those values and compiles the variant a launch with them
+        selects, so the first real launch does not stall on compilation.  It is
+        optional and cannot change correctness -- a launch re-derives the
+        combination from the values it is actually given.  Without
+        ``launch_args`` it builds the plain, alignment-agnostic specialization.
+        """
+        return self._compiler.compile(
+            launch_args=launch_args, **constexpr_bindings
+        )
+
+    #: Warm-up is the same operation under its intent-revealing name.
+    warmup = compile
+
+    def cached_specializations(self):
+        return self._compiler.cached_specializations()
+
+    def specialization_stats(self):
+        """Return this kernel's specialization counters.
+
+        One dict per kernel: ``variants`` (all cached artifacts),
+        ``fact_variants`` (the alignment-specialized ones the cap bounds),
+        ``hits``/``misses``, ``evictions`` (0 until the artifact-store byte
+        budget lands), ``cap_hits``, ``max_variants`` and ``enabled``.
+        """
+        return self._compiler.specialization_stats()
+
     def _build_default_module(self):
         return self.compile().build()
+
+
+class _KernelLaunchSite:
+    """One ``kernel[grid, stream]`` launch site.
+
+    Calling it is the authoritative launch path: it observes the arguments it is
+    given, selects (or compiles) the matching alignment specialization, and runs
+    it.  Nothing a caller did earlier -- including a warm-up for a different
+    combination -- can change which variant runs, because the combination is
+    re-derived from these values on every call.
+    """
+
+    def __init__(self, handle: KernelHandle, grid: int, stream):
+        self._handle = handle
+        self._grid = grid
+        self._stream = stream
+        # ctypes bindings are cached per compiled specialization by its launch
+        # handle; keep the last one so a steady launch stream does not rebuild
+        # them, while a different combination still picks its own variant.
+        self._last_compiled = None
+        self._last_launch = None
+
+    def __call__(self, *args):
+        compiler = self._handle._compiler
+        # One read of every launch value: the same snapshot selects the variant,
+        # is re-checked by the bound handle, and is what the native call passes.
+        snapshot = compiler.snapshot_launch_arguments(args)
+        compiled = compiler.compile_for_snapshot(snapshot)
+        if compiled is not self._last_compiled:
+            self._last_launch = compiled[self._grid, self._stream]
+            self._last_compiled = compiled
+            try:
+                # Resolve the native build before running so a failure here is
+                # unambiguously a build failure, never a failure of the call.
+                self._last_launch.bind()
+            except RuntimeError as exc:
+                # A build failure on this launch is where a missing alignment
+                # proof surfaces.  Forget the binding so a retry attempts the
+                # build again and can still explain the cause; the note names
+                # the buffers that were too weak so the compiler's "proven
+                # store alignment" complaint has an actionable cause next to it.
+                self._last_compiled = None
+                self._last_launch = None
+                note = self._weak_buffer_note(snapshot, compiled)
+                if note is None:
+                    raise
+                raise RuntimeError(f"{note}\n{exc}") from exc
+        return self._last_launch.launch(snapshot)
+
+    @staticmethod
+    def _weak_buffer_note(snapshot, compiled):
+        """Explain which address parameters this launch could not prove aligned."""
+        signature = compiled.kernel_signature
+        address_parameters = compiled.alignment_parameter_indices()
+        if not address_parameters:
+            return None
+        names = signature.positional_parameter_names()
+        weak = [
+            names[index]
+            for index in address_parameters
+            if not snapshot.satisfaction[index]
+        ]
+        if not weak:
+            return None
+        return (
+            f"PTODSL note: parameter(s) {weak} were not "
+            f"{ALIGNMENT_FACT_MODULUS}-byte aligned at this launch, so this "
+            "variant states no alignment fact for them. If the failure below "
+            "asks for a proven alignment, this kernel needs a buffer whose base "
+            f"address is {ALIGNMENT_FACT_MODULUS}-byte aligned."
+        )
 
 
 __all__ = ["CompiledKernelHandle", "jit", "KernelHandle", "merge_jit_modules"]

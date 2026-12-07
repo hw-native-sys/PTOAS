@@ -6,43 +6,48 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: not pto-test-opt %s -split-input-file -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %s -split-input-file -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s
 
 module {
  func.func @insufficient(%src: memref<8xui8, #pto.address_space<vec>>) -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous, lane_stride = 2>> {
+   %src_aligned = pto.assume_divisible %src, 256 : memref<8xui8, #pto.address_space<vec>>
   %off = arith.constant 0 : index
-  %x = pto.vmi.load %src[%off] : memref<8xui8, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
+  %x = pto.vmi.load %src_aligned[%off] : memref<8xui8, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
   return %x : !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
  }
 }
 // -----
 module {
  func.func @negative(%src: memref<128xui8, #pto.address_space<vec>>) -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous, lane_stride = 2>> {
+   %src_aligned = pto.assume_divisible %src, 256 : memref<128xui8, #pto.address_space<vec>>
   %off = arith.constant -32 : index
-  %x = pto.vmi.load %src[%off] : memref<128xui8, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
+  %x = pto.vmi.load %src_aligned[%off] : memref<128xui8, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
   return %x : !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
  }
 }
 // -----
 module {
  func.func @overflow(%src: memref<9223372036854775807xui8, #pto.address_space<vec>>) -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous, lane_stride = 2>> {
+   %src_aligned = pto.assume_divisible %src, 256 : memref<9223372036854775807xui8, #pto.address_space<vec>>
   %off = arith.constant 9223372036854775776 : index
-  %x = pto.vmi.load %src[%off] : memref<9223372036854775807xui8, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
+  %x = pto.vmi.load %src_aligned[%off] : memref<9223372036854775807xui8, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
   return %x : !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
  }
 }
 // -----
 module {
  func.func @stateful_suffix(%src: memref<257xui8, #pto.address_space<vec>>) -> !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>> {
+   %src_aligned = pto.assume_divisible %src, 256 : memref<257xui8, #pto.address_space<vec>>
   %one = arith.constant 1 : index
-  %x = pto.vmi.load %src[%one] : memref<257xui8, #pto.address_space<vec>>, index -> !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>
+  %x = pto.vmi.load %src_aligned[%one] : memref<257xui8, #pto.address_space<vec>>, index -> !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>
   return %x : !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>
  }
 }
 // -----
 module {
  func.func @view_provenance(%src: memref<1024xui8, #pto.address_space<vec>>) -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous>> {
-  %view = memref.subview %src[0] [512] [1] : memref<1024xui8, #pto.address_space<vec>> to memref<512xui8, #pto.address_space<vec>>
+   %src_aligned = pto.assume_divisible %src, 256 : memref<1024xui8, #pto.address_space<vec>>
+  %view = memref.subview %src_aligned[0] [512] [1] : memref<1024xui8, #pto.address_space<vec>> to memref<512xui8, #pto.address_space<vec>>
   %one = arith.constant 1 : index
   %x = pto.vmi.load %view[%one] : memref<512xui8, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous>>
   return %x : !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous>>
@@ -59,9 +64,11 @@ module {
 // Identity memrefs use full-carrier reads, unlike pointer bounded loads.
 module {
  func.func @bounded_block(%src: memref<32xui8, #pto.address_space<vec>>, %dst: !pto.ptr<ui8, ub>) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<ui8, ub>
+   %src_aligned = pto.assume_divisible %src, 256 : memref<32xui8, #pto.address_space<vec>>
   %zero = arith.constant 0 : index
-  %x = pto.vmi.load %src[%zero] : memref<32xui8, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous>>
-  pto.vmi.store %x, %dst[%zero] : !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous>>, !pto.ptr<ui8, ub>, index
+  %x = pto.vmi.load %src_aligned[%zero] : memref<32xui8, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous>>
+  pto.vmi.store %x, %dst_aligned[%zero] : !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous>>, !pto.ptr<ui8, ub>, index
   return
  }
 }

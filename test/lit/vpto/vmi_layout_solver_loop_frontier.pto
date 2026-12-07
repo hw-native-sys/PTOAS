@@ -6,7 +6,7 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not='!pto.vmi.'
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not='!pto.vmi.'
 
 // A loop-carried maximum feeds integer exponent extraction and two stores.
 // Separate mask and broadcast roots must not multiply the search frontier
@@ -15,6 +15,9 @@ module {
   func.func @quantization_loop_frontier(
       %src: !pto.ptr<bf16, ub>, %scale: !pto.ptr<f32, ub>,
       %packed: !pto.ptr<ui8, ub>) {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<bf16, ub>
+    %scale_aligned = pto.assume_divisible %scale, 256 : !pto.ptr<f32, ub>
+    %packed_aligned = pto.assume_divisible %packed, 256 : !pto.ptr<ui8, ub>
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
     %c4 = arith.constant 4 : index
@@ -34,7 +37,7 @@ module {
     %limit = pto.vmi.vbrc %i254 : ui32 -> !pto.vmi.vreg<128xui32>
     %max = scf.for %i = %c0 to %c4 step %c1 iter_args(%acc = %zero) -> (!pto.vmi.vreg<128xf32>) {
       %off = arith.muli %i, %c128 : index
-      %x = pto.vmi.vload %src[%off] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
+      %x = pto.vmi.vload %src_aligned[%off] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
       %wide = pto.vmi.vcvt %x : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
       %abs_mask = pto.vmi.create_mask %c128 : index -> !pto.vmi.mask<128xpred>
       %abs = pto.vmi.vabs %wide, %abs_mask : !pto.vmi.vreg<128xf32>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xf32>
@@ -50,12 +53,12 @@ module {
     %bias_add = pto.vmi.vbrc %i127 : ui32 -> !pto.vmi.vreg<128xui32>
     %c = pto.vmi.vadd %b, %bias_add : !pto.vmi.vreg<128xui32>, !pto.vmi.vreg<128xui32> -> !pto.vmi.vreg<128xui32>
     %bytes = pto.vmi.vcvt %c {saturate = "SAT"} : !pto.vmi.vreg<128xui32> -> !pto.vmi.vreg<128xui8>
-    pto.vmi.vstore %bytes, %packed[%c0] : !pto.vmi.vreg<128xui8>, !pto.ptr<ui8, ub>, index
+    pto.vmi.vstore %bytes, %packed_aligned[%c0] : !pto.vmi.vreg<128xui8>, !pto.ptr<ui8, ub>, index
     %d = pto.vmi.vsub %limit, %c : !pto.vmi.vreg<128xui32>, !pto.vmi.vreg<128xui32> -> !pto.vmi.vreg<128xui32>
     %shift_out = pto.vmi.vbrc %i23 : ui32 -> !pto.vmi.vreg<128xui32>
     %e = pto.vmi.vshl %d, %shift_out : !pto.vmi.vreg<128xui32>, !pto.vmi.vreg<128xui32> -> !pto.vmi.vreg<128xui32>
     %factor = pto.vmi.vinterpret_cast %e : !pto.vmi.vreg<128xui32> -> !pto.vmi.vreg<128xf32>
-    pto.vmi.vstore %factor, %scale[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
+    pto.vmi.vstore %factor, %scale_aligned[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
     return
   }
 }

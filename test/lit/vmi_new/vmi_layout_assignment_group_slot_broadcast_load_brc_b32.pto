@@ -6,8 +6,8 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-erase-assume-divisible | FileCheck %s --check-prefix=ASSIGN
 
 // Scalar BRC supports unit-stride and lane-strided layouts. The physical
 // memory cost must count every carrier: 128xf32 needs two contiguous carriers
@@ -20,7 +20,8 @@ module {
   func.func @vmi_layout_assignment_group_slot_broadcast_load_brc_b32(
       %src: !pto.ptr<f32, ub>, %off: index) -> !pto.vmi.vreg<64xf32> {
     %c1 = arith.constant 1 : index
-    %slot = pto.vmi.vload %src[%off], %c1 {group = 1}
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
+    %slot = pto.vmi.vload %src_aligned[%off], %c1 {group = 1}
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<1xf32>
     %out = pto.vmi.vbrc %slot {group = 1}
         : !pto.vmi.vreg<1xf32> -> !pto.vmi.vreg<64xf32>
@@ -30,7 +31,8 @@ module {
   func.func @vmi_layout_assignment_group_slot_broadcast_load_brc_b32_two_chunks(
       %src: !pto.ptr<f32, ub>, %off: index) -> !pto.vmi.vreg<128xf32> {
     %c1 = arith.constant 1 : index
-    %slot = pto.vmi.vload %src[%off], %c1 {group = 1}
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
+    %slot = pto.vmi.vload %src_aligned[%off], %c1 {group = 1}
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<1xf32>
     %out = pto.vmi.vbrc %slot {group = 1}
         : !pto.vmi.vreg<1xf32> -> !pto.vmi.vreg<128xf32>
@@ -40,7 +42,8 @@ module {
   func.func @vmi_layout_assignment_group_slot_broadcast_load_brc_b32_stride(
       %src: !pto.ptr<f32, ub>, %off: index, %stride: index)
       -> !pto.vmi.vreg<128xf32> {
-    %slot = pto.vmi.vload %src[%off], %stride {group = 2}
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
+    %slot = pto.vmi.vload %src_aligned[%off], %stride {group = 2}
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<2xf32>
     %out = pto.vmi.vbrc %slot {group = 2}
         : !pto.vmi.vreg<2xf32> -> !pto.vmi.vreg<128xf32>

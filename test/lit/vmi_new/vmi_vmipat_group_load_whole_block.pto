@@ -18,65 +18,77 @@
 // Unaligned constant offsets and memref block sources are outside the mainline
 // whole-block contract.
 //
-// RUN: pto-test-opt %s -vmi-layout-assignment -mlir-print-ir-after=vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
-// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
-// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -o %t.vpto
+// RUN: pto-test-opt %s -vmi-layout-assignment -mlir-print-ir-after=vmi-layout-assignment -pto-erase-assume-divisible  | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -pto-erase-assume-divisible  | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
+// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -o %t.vpto -pto-erase-assume-divisible
 // RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto-llvm-ir %t.vpto -o - | FileCheck %s --check-prefix=LLVM
 module {
   func.func @wb64(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
     %c0 = arith.constant 0 : index
     %row = arith.constant 64 : index
-    %x = pto.vmi.group_load %src[%c0], %row {num_groups = 8 : i64}
+    %x = pto.vmi.group_load %src_aligned[%c0], %row {num_groups = 8 : i64}
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
-    pto.vmi.store %x, %dst[%c0] : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    pto.vmi.store %x, %dst_aligned[%c0] : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
     return
   }
 
   func.func @wb128(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
     %c0 = arith.constant 0 : index
     %row = arith.constant 64 : index
-    %x = pto.vmi.group_load %src[%c0], %row {num_groups = 16 : i64}
+    %x = pto.vmi.group_load %src_aligned[%c0], %row {num_groups = 16 : i64}
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
-    pto.vmi.store %x, %dst[%c0] : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    pto.vmi.store %x, %dst_aligned[%c0] : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
     return
   }
 
   func.func @wb256(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
     %c0 = arith.constant 0 : index
     %row = arith.constant 64 : index
-    %x = pto.vmi.group_load %src[%c0], %row {num_groups = 32 : i64}
+    %x = pto.vmi.group_load %src_aligned[%c0], %row {num_groups = 32 : i64}
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
-    pto.vmi.store %x, %dst[%c0] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    pto.vmi.store %x, %dst_aligned[%c0] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
     return
   }
 
   // Non-power-of-two row stride: the block control is row_stride/8 = 3, not a
   // constant hidden in the recipe.
   func.func @wb128_stride24(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
     %c0 = arith.constant 0 : index
     %row = arith.constant 24 : index
-    %x = pto.vmi.group_load %src[%c0], %row {num_groups = 16 : i64}
+    %x = pto.vmi.group_load %src_aligned[%c0], %row {num_groups = 16 : i64}
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
-    pto.vmi.store %x, %dst[%c0] : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    pto.vmi.store %x, %dst_aligned[%c0] : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
     return
   }
 
   // Unit stride at the same finite shapes uses the contiguous-unit plan.
   func.func @unit128(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
     %c0 = arith.constant 0 : index
     %row = arith.constant 8 : index
-    %x = pto.vmi.group_load %src[%c0], %row {num_groups = 16 : i64}
+    %x = pto.vmi.group_load %src_aligned[%c0], %row {num_groups = 16 : i64}
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
-    pto.vmi.store %x, %dst[%c0] : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    pto.vmi.store %x, %dst_aligned[%c0] : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
     return
   }
 
   func.func @unit256(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
     %c0 = arith.constant 0 : index
     %row = arith.constant 8 : index
-    %x = pto.vmi.group_load %src[%c0], %row {num_groups = 32 : i64}
+    %x = pto.vmi.group_load %src_aligned[%c0], %row {num_groups = 32 : i64}
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
-    pto.vmi.store %x, %dst[%c0] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+    pto.vmi.store %x, %dst_aligned[%c0] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
     return
   }
 }

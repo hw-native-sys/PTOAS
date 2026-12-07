@@ -6,8 +6,8 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-erase-assume-divisible | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s --check-prefix=LOWER
 
 module {
   func.func @vmi_deinterleave_load_compare_histogram(
@@ -16,13 +16,14 @@ module {
       %acc: !pto.vmi.vreg<256xui16>,
       %full_mask: !pto.vmi.mask<256xpred>,
       %limit: ui32) -> !pto.vmi.vreg<256xui16> {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<ui32, ub>
     %c8 = arith.constant 8 : index
     %c256 = arith.constant 256 : index
     %aligned_offset = arith.muli %offset, %c8 : index
     %second_offset = arith.addi %aligned_offset, %c256 : index
-    %first = pto.vmi.vload %src[%aligned_offset]
+    %first = pto.vmi.vload %src_aligned[%aligned_offset]
         : !pto.ptr<ui32, ub>, index -> !pto.vmi.vreg<256xui32>
-    %second = pto.vmi.vload %src[%second_offset]
+    %second = pto.vmi.vload %src_aligned[%second_offset]
         : !pto.ptr<ui32, ub>, index -> !pto.vmi.vreg<256xui32>
     %deintlv_mask = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<256xpred>
     %low, %high = pto.vmi.vdintlv %first, %second, %deintlv_mask
@@ -46,9 +47,10 @@ module {
     %c256 = arith.constant 256 : index
     %aligned_offset = arith.muli %offset, %c8 : index
     %second_offset = arith.addi %aligned_offset, %c256 : index
-    %first = pto.vmi.vload %src[%aligned_offset]
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<ui32, ub>
+    %first = pto.vmi.vload %src_aligned[%aligned_offset]
         : !pto.ptr<ui32, ub>, index -> !pto.vmi.vreg<256xui32>
-    %second = pto.vmi.vload %src[%second_offset]
+    %second = pto.vmi.vload %src_aligned[%second_offset]
         : !pto.ptr<ui32, ub>, index -> !pto.vmi.vreg<256xui32>
     %deintlv_mask = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<256xpred>
     %low, %high = pto.vmi.vdintlv %first, %second, %deintlv_mask

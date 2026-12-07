@@ -13,16 +13,18 @@
 // safe dense fallback.  The explicit-layout files above are the assigned-role
 // input and are intentionally not fed to ptoas source.
 //
-// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=policy | FileCheck %s --check-prefix=POLICY
-// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=error | FileCheck %s --check-prefix=SAFE
+// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=policy -pto-erase-assume-divisible  | FileCheck %s --check-prefix=POLICY
+// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=error -pto-erase-assume-divisible  | FileCheck %s --check-prefix=SAFE
 // RUN: ptoas --pto-arch=a5 --pto-backend=vpto --vmi-load-safety=error --emit-vpto-llvm-ir %s -o - | FileCheck %s --check-prefix=LLVM
 
 module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
   func.func @surface_ptr_full_256(%source: !pto.ptr<tf32, ub>, %dst0: !pto.ptr<tf32, ub>) {
+    %dst0_aligned = pto.assume_divisible %dst0, 256 : !pto.ptr<tf32, ub>
+    %source_aligned = pto.assume_divisible %source, 256 : !pto.ptr<tf32, ub>
     %c0 = arith.constant 0 : index
     %cst = arith.constant 256 : index
-    %result = pto.vmi.group_load %source[%c0], %cst {num_groups = 1 : i64} : !pto.ptr<tf32, ub>, index -> !pto.vmi.vreg<256xtf32>
-    pto.vmi.store %result, %dst0[%c0] : !pto.vmi.vreg<256xtf32>, !pto.ptr<tf32, ub>, index
+    %result = pto.vmi.group_load %source_aligned[%c0], %cst {num_groups = 1 : i64} : !pto.ptr<tf32, ub>, index -> !pto.vmi.vreg<256xtf32>
+    pto.vmi.store %result, %dst0_aligned[%c0] : !pto.vmi.vreg<256xtf32>, !pto.ptr<tf32, ub>, index
     return
   }
 

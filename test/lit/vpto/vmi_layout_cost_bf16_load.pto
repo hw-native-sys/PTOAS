@@ -6,8 +6,8 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi.
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-erase-assume-divisible | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi.
 
 // A BF16 load can absorb lane_stride=2 and widen directly with vcvt. Charging
 // the internal vintlv of a same-layout cast makes this cheaper end to end.
@@ -17,14 +17,16 @@
 // exercise zero and saturated scope weights without executing the loops.
 module {
   func.func @bf16_zero(%src: !pto.ptr<bf16, ub>, %out: !pto.ptr<f32, ub>, %n: index) {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<bf16, ub>
+    %out_aligned = pto.assume_divisible %out, 256 : !pto.ptr<f32, ub>
     %c0 = arith.constant 0 : index
     %lb = arith.constant 0 : index
     %step = arith.constant 1 : index
     %ub = arith.constant 0 : index
     scf.for %i = %lb to %ub step %step {
-      %x = pto.vmi.vload %src[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+      %x = pto.vmi.vload %src_aligned[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
       %y = pto.vmi.vcvt %x : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
-      pto.vmi.vstore %y, %out[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
+      pto.vmi.vstore %y, %out_aligned[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
     }
     return
   }
@@ -34,9 +36,11 @@ module {
     %step = arith.constant 1 : index
     %ub = arith.constant 0 : index
     scf.for %i = %lb to %ub step %step {
-      %x = pto.vmi.vload %src[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+      %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<bf16, ub>
+      %x = pto.vmi.vload %src_aligned[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
       %y = pto.vmi.vcvt %x : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
-      pto.vmi.vstore %y, %out[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
+      %out_aligned = pto.assume_divisible %out, 256 : !pto.ptr<f32, ub>
+      pto.vmi.vstore %y, %out_aligned[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
     }
     return
   }
@@ -46,9 +50,11 @@ module {
     %step = arith.constant 2 : index
     %ub = arith.constant 15 : index
     scf.for %i = %lb to %ub step %step {
-      %x = pto.vmi.vload %src[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+      %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<bf16, ub>
+      %x = pto.vmi.vload %src_aligned[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
       %y = pto.vmi.vcvt %x : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
-      pto.vmi.vstore %y, %out[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
+      %out_aligned = pto.assume_divisible %out, 256 : !pto.ptr<f32, ub>
+      pto.vmi.vstore %y, %out_aligned[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
     }
     return
   }
@@ -58,9 +64,11 @@ module {
     %step = arith.constant 1 : index
     %ub = arith.constant 9223372036854775807 : index
     scf.for %i = %lb to %ub step %step {
-      %x = pto.vmi.vload %src[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+      %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<bf16, ub>
+      %x = pto.vmi.vload %src_aligned[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
       %y = pto.vmi.vcvt %x : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
-      pto.vmi.vstore %y, %out[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
+      %out_aligned = pto.assume_divisible %out, 256 : !pto.ptr<f32, ub>
+      pto.vmi.vstore %y, %out_aligned[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
     }
     return
   }  func.func @bf16_nested_huge(%src: !pto.ptr<bf16, ub>, %out: !pto.ptr<f32, ub>, %n: index) {
@@ -70,9 +78,11 @@ module {
     %ub = arith.constant 9223372036854775807 : index
     scf.for %outer = %lb to %ub step %step {
     scf.for %i = %lb to %ub step %step {
-      %x = pto.vmi.vload %src[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+      %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<bf16, ub>
+      %x = pto.vmi.vload %src_aligned[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
       %y = pto.vmi.vcvt %x : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
-      pto.vmi.vstore %y, %out[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
+      %out_aligned = pto.assume_divisible %out, 256 : !pto.ptr<f32, ub>
+      pto.vmi.vstore %y, %out_aligned[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
     }
     }
     return
@@ -82,9 +92,11 @@ module {
     %lb = arith.constant 0 : index
     %step = arith.constant 1 : index
     scf.for %i = %lb to %n step %step {
-      %x = pto.vmi.vload %src[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+      %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<bf16, ub>
+      %x = pto.vmi.vload %src_aligned[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
       %y = pto.vmi.vcvt %x : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
-      pto.vmi.vstore %y, %out[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
+      %out_aligned = pto.assume_divisible %out, 256 : !pto.ptr<f32, ub>
+      pto.vmi.vstore %y, %out_aligned[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
     }
     return
   }

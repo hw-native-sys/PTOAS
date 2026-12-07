@@ -6,7 +6,7 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-erase-assume-divisible | FileCheck %s --check-prefix=ASSIGN
 // RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto %s | FileCheck %s --check-prefix=VPTO --implicit-check-not=pto.vmi. --implicit-check-not='!pto.vmi' --implicit-check-not=pto.vcgmax --implicit-check-not=pto.vselr
 
 // Assignment and selected VPTO dataflow regression for block quantization.
@@ -19,14 +19,17 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
       %outUb8_u: !pto.ptr<ui8, ub>,
       %fp8MaxValue: f32,
       %minScale: f32) attributes {pto.kernel} {
+    %inUb16_u_aligned = pto.assume_divisible %inUb16_u, 256 : !pto.ptr<ui16, ub>
+    %scaleUb_aligned = pto.assume_divisible %scaleUb, 256 : !pto.ptr<f32, ub>
+    %outUb8_u_aligned = pto.assume_divisible %outUb8_u, 256 : !pto.ptr<ui8, ub>
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
     %c128 = arith.constant 128 : index
     %one = arith.constant 1.000000e+00 : f32
     %pos_inf = arith.constant 0x7F800000 : f32
 
-    %inUb = pto.castptr %inUb16_u : !pto.ptr<ui16, ub> -> !pto.ptr<f16, ub>
-    %outUbFp = pto.castptr %outUb8_u : !pto.ptr<ui8, ub> -> !pto.ptr<f8E4M3FN, ub>
+    %inUb = pto.castptr %inUb16_u_aligned : !pto.ptr<ui16, ub> -> !pto.ptr<f16, ub>
+    %outUbFp = pto.castptr %outUb8_u_aligned : !pto.ptr<ui8, ub> -> !pto.ptr<f8E4M3FN, ub>
     %recip_min_scale = arith.divf %one, %minScale : f32
 
     pto.vecscope {
@@ -62,7 +65,7 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
           : !pto.vmi.vreg<128xf32>, !pto.vmi.mask<128xpred>
           -> !pto.vmi.vreg<1xf32>
 
-      pto.vmi.vstore %scale, %scaleUb[%c0], %c1 {group = 1}
+      pto.vmi.vstore %scale, %scaleUb_aligned[%c0], %c1 {group = 1}
           : !pto.vmi.vreg<1xf32>, !pto.ptr<f32, ub>, index
       %q = pto.vmi.vdiv %x, %scale_vec
           : !pto.vmi.vreg<128xf32>, !pto.vmi.vreg<128xf32>

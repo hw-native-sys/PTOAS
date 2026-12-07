@@ -8,13 +8,14 @@
 
 // RUN: not pto-test-opt %s -vmi-lower-unified-to-legacy \
 // RUN:   -vmi-mask-granularity-assignment -vmi-layout-assignment=load-safety=error \
-// RUN:   -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s
+// RUN:   -vmi-to-vpto=load-safety=error -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s
 
 // A 288B stateful read exceeds this 284B allocation. Neither mainline nor
 // VMIPAT provides the former per-element broadcast fallback for this load.
 module {
-  func.func @unaligned_short_read_safe_candidate(%src: memref<71xf32, #pto.address_space<vec>>)
+  func.func @unaligned_short_read_safe_candidate(%src_raw: memref<71xf32, #pto.address_space<vec>>)
       -> !pto.vmi.vreg<8xf32> {
+    %src = pto.assume_divisible %src_raw, 256 : memref<71xf32, #pto.address_space<vec>>
     %off = arith.constant 1 : index
     %v = pto.vmi.vload %src[%off] : memref<71xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xf32>
     return %v : !pto.vmi.vreg<8xf32>

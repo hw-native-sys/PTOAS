@@ -10,9 +10,10 @@
 module attributes {pto.target_arch = "a5"} {
   module attributes {pto.backend = "vpto", pto.kernel_kind = #pto.kernel_kind<vector>} {
     func.func @iota_desc_store(%base: i32, %dst: !pto.ptr<i32, ub>) {
+      %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<i32, ub>
       %zero = arith.constant 0 : index
       %r = pto.vmi.iota %base {order = "DESC"} : i32 -> !pto.vmi.vreg<128xi32>
-      pto.vmi.vstore %r, %dst[%zero] : !pto.vmi.vreg<128xi32>, !pto.ptr<i32, ub>, index
+      pto.vmi.vstore %r, %dst_aligned[%zero] : !pto.vmi.vreg<128xi32>, !pto.ptr<i32, ub>, index
       return
     }
   }

@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -pto-erase-assume-divisible | FileCheck %s
+
+// The op is a no-op: erasure replaces every result with its operand, so the
+// emitted IR keeps the original values and no fact op survives.
+module {
+  func.func @erase_integer_and_pointer(%addr: i64, %p: !pto.ptr<f32, ub>) {
+    %a = pto.assume_divisible %addr, 32 : i64
+    %b = pto.assume_divisible %p, 64 : !pto.ptr<f32, ub>
+    %dst = pto.castptr %a : i64 -> !pto.ptr<f32, ub>
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @erase_integer_and_pointer(
+// CHECK-SAME: %[[ADDR:[^,]+]]: i64
+// CHECK-SAME: %[[PTR:[^)]+]]: !pto.ptr<f32, ub>
+// CHECK-NOT: pto.assume_divisible
+// CHECK: pto.castptr %[[ADDR]] : i64 -> !pto.ptr<f32, ub>
+// CHECK-NOT: pto.assume_divisible

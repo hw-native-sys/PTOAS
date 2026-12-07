@@ -128,47 +128,44 @@ static LogicalResult verifyStructLeafIsScalar(Operation* op, Type fieldTy)
 }
 
 template <typename PathRange>
-static LogicalResult verifyStructAccess(Operation *op, PathRange path,
-                                        Type valueType, StringRef valueLabel) {
-  Type fieldTy;
-  if (failed(walkStructPath(
-          op, cast<mlir::pto::StructType>(op->getOperand(0).getType()), path,
-          fieldTy)) ||
-      failed(verifyStructLeafIsScalar(op, fieldTy)))
-    return failure();
-  if (valueType != fieldTy)
-    return op->emitOpError()
-           << valueLabel << " type " << valueType << " does not match field type "
-           << fieldTy << " at the given path";
-  return success();
+static LogicalResult verifyStructAccess(Operation* op, PathRange path, Type valueType, StringRef valueLabel)
+{
+    Type fieldTy;
+    const auto structType = cast<mlir::pto::StructType>(op->getOperand(0).getType());
+    const bool pathUnresolved =
+        failed(walkStructPath(op, structType, path, fieldTy)) || failed(verifyStructLeafIsScalar(op, fieldTy));
+    if (pathUnresolved) {
+        return failure();
+    }
+    if (valueType != fieldTy) {
+        return op->emitOpError() << valueLabel << " type " << valueType << " does not match field type " << fieldTy
+                                 << " at the given path";
+    }
+    return success();
 }
 
 LogicalResult mlir::pto::StructGetOp::verify()
 {
-    return verifyStructAccess(getOperation(), getPath(), getValue().getType(),
-                              "result");
+    return verifyStructAccess(getOperation(), getPath(), getValue().getType(), "result");
 }
 
 LogicalResult mlir::pto::StructSetOp::verify()
 {
-    return verifyStructAccess(getOperation(), getPath(), getValue().getType(),
-                              "value");
+    return verifyStructAccess(getOperation(), getPath(), getValue().getType(), "value");
 }
 
 static bool isSignlessI64AddressType(Type type)
 {
     auto integer = dyn_cast<IntegerType>(type);
-    return integer && integer.getWidth() == mlir::pto::kValue64 &&
-           integer.isSignless();
+    return integer && integer.getWidth() == mlir::pto::kValue64 && integer.isSignless();
 }
 
-static LogicalResult verifyCastPtrKindSurface(Operation *op, Type inputType, Type resultType)
+static LogicalResult verifyCastPtrKindSurface(Operation* op, Type inputType, Type resultType)
 {
     bool inputIsInteger = isa<IntegerType>(inputType);
     bool resultIsInteger = isa<IntegerType>(resultType);
 
-    const bool inputKindSupported =
-        isa<mlir::pto::PtrType, mlir::BaseMemRefType>(inputType) || inputIsInteger;
+    const bool inputKindSupported = isa<mlir::pto::PtrType, mlir::BaseMemRefType>(inputType) || inputIsInteger;
     const bool resultKindSupported = isa<mlir::pto::PtrType>(resultType) || resultIsInteger;
 
     if (!inputKindSupported) {
@@ -189,25 +186,22 @@ static LogicalResult verifyCastPtrKindSurface(Operation *op, Type inputType, Typ
     return success();
 }
 
-static LogicalResult verifyCastPtrElementTypes(Operation *op, Type inputType, Type resultType)
+static LogicalResult verifyCastPtrElementTypes(Operation* op, Type inputType, Type resultType)
 {
     auto inputPtrType = dyn_cast<mlir::pto::PtrType>(inputType);
     auto resultPtrType = dyn_cast<mlir::pto::PtrType>(resultType);
 
-    if (inputPtrType &&
-        !isSupportedPTOPointerElementType(inputPtrType.getElementType())) {
-        return op->emitOpError("input pointer element type is not supported by PTO: ")
-               << inputPtrType.getElementType();
+    if (inputPtrType && !isSupportedPTOPointerElementType(inputPtrType.getElementType())) {
+        return op->emitOpError("input pointer element type is not supported by PTO: ") << inputPtrType.getElementType();
     }
-    if (resultPtrType &&
-        !isSupportedPTOPointerElementType(resultPtrType.getElementType())) {
+    if (resultPtrType && !isSupportedPTOPointerElementType(resultPtrType.getElementType())) {
         return op->emitOpError("result pointer element type is not supported by PTO: ")
                << resultPtrType.getElementType();
     }
     return success();
 }
 
-static LogicalResult verifyCastPtrMemorySpaces(Operation *op, Type inputType, Type resultType)
+static LogicalResult verifyCastPtrMemorySpaces(Operation* op, Type inputType, Type resultType)
 {
     auto inputPtrType = dyn_cast<mlir::pto::PtrType>(inputType);
     auto resultPtrType = dyn_cast<mlir::pto::PtrType>(resultType);
@@ -233,6 +227,16 @@ static LogicalResult verifyCastPtrMemorySpaces(Operation *op, Type inputType, Ty
 
 LogicalResult mlir::pto::CastPtrOp::verify()
 {
+    // The alignment fact used to be spelled as a `pto.alignment` attribute on
+    // the cast. That spelling is retired: a conversion does not change the
+    // address, so the fact belongs to the value and is stated by
+    // `pto.assume_divisible`. Reject the stale spelling loudly instead of
+    // ignoring it, otherwise a producer would believe it stated a fact that
+    // nothing reads.
+    if (getOperation()->hasAttr("pto.alignment")) {
+        return emitOpError() << "pto.alignment was retired; state the fact with "
+                                "pto.assume_divisible %p, N : <type> instead";
+    }
     Type inputType = getInput().getType();
     Type resultType = getResult().getType();
     if (failed(verifyCastPtrKindSurface(getOperation(), inputType, resultType))) {
@@ -244,6 +248,76 @@ LogicalResult mlir::pto::CastPtrOp::verify()
     if (failed(verifyCastPtrMemorySpaces(getOperation(), inputType, resultType))) {
         return failure();
     }
+    return success();
+}
+
+// `pto.assume_divisible` is printed as `%value, N : type(%value)`: the divisor
+// is a bare integer (the attr-dict form would print the redundant `: i64`
+// suffix), the op name supplies the rest. The result type is the value type,
+// which `SameOperandsAndResultType` also enforces.
+ParseResult mlir::pto::AssumeDivisibleOp::parse(OpAsmParser& parser, OperationState& result)
+{
+    OpAsmParser::UnresolvedOperand value;
+    int64_t divisor = 0;
+    Type valueType;
+    if (failed(parser.parseOperand(value))) {
+        return failure();
+    }
+    if (failed(parser.parseComma())) {
+        return failure();
+    }
+    if (failed(parser.parseInteger(divisor))) {
+        return failure();
+    }
+    if (failed(parser.parseOptionalAttrDict(result.attributes))) {
+        return failure();
+    }
+    if (failed(parser.parseColonType(valueType))) {
+        return failure();
+    }
+    if (parser.resolveOperand(value, valueType, result.operands)) {
+        return failure();
+    }
+    // The bare integer is authoritative: overwrite a same-named key so the
+    // op never carries two divisors.
+    result.attributes.set("divisor", parser.getBuilder().getI64IntegerAttr(divisor));
+    result.addTypes(valueType);
+    return success();
+}
+
+void mlir::pto::AssumeDivisibleOp::print(OpAsmPrinter& printer)
+{
+    printer << " " << getValue() << ", " << getDivisorAttr().getInt();
+    // The divisor is printed explicitly above, so drop it from the attr dict.
+    printer.printOptionalAttrDict((*this)->getAttrs(), {"divisor"});
+    printer << " : " << getValue().getType();
+}
+
+// `pto.assume_divisible` is the single divisibility/alignment fact channel. It is
+// value-attached, so the verifier owns two things: the divisor is a strictly
+// positive i64 (as the ODS I64Attr requires) and the value is a pointer or an
+// integer address value. `SameOperandsAndResultType` ties the result to the
+// value type for the assembly form; the explicit check below keeps the
+// diagnostic actionable on the generic form too. A false assertion is undefined
+// behaviour, exactly like an alignment attribute on llvm.assume.
+LogicalResult mlir::pto::AssumeDivisibleOp::verify()
+{
+    // The generated I64Attr accessor is unsigned; use the attribute's signed
+    // value so a negative divisor is reported instead of wrapping.
+    int64_t divisor = getDivisorAttr().getInt();
+    if (divisor <= 0) {
+        return emitOpError() << "divisor must be a strictly positive i64, got " << divisor;
+    }
+    Type valueType = getValue().getType();
+    bool isPtrOrMemRef = isa<mlir::pto::PtrType, mlir::BaseMemRefType>(valueType);
+    bool isIntegerAddress = valueType.isSignlessInteger() || valueType.isIndex();
+    if (!isPtrOrMemRef && !isIntegerAddress) {
+        return emitOpError() << "value must be a !pto.ptr<...>, a memref, or an "
+                                "integer address value, got "
+                             << valueType;
+    }
+    // The result type is the value type by construction (the assembly form infers
+    // it and SameOperandsAndResultType enforces it on the generic form).
     return success();
 }
 

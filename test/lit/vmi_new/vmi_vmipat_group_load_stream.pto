@@ -6,15 +6,17 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=error | FileCheck %s --check-prefix=ASSIGN
-// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
+// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=error -pto-erase-assume-divisible  | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -pto-erase-assume-divisible  | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
 module {
  func.func @group_read(%src: memref<72xf32, #pto.address_space<vec>>, %dst: !pto.ptr<f32, ub>) {
   %zero = arith.constant 0 : index
   %one = arith.constant 1 : index
   %stride = arith.constant 8 : index
-  %x = "pto.vmi.group_load"(%src, %one, %stride) {num_groups = 1 : i64} : (memref<72xf32, #pto.address_space<vec>>, index, index) -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>
-  pto.vmi.store %x, %dst[%zero] : !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+   %src_aligned = pto.assume_divisible %src, 256 : memref<72xf32, #pto.address_space<vec>>
+  %x = "pto.vmi.group_load"(%src_aligned, %one, %stride) {num_groups = 1 : i64} : (memref<72xf32, #pto.address_space<vec>>, index, index) -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>
+   %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+  pto.vmi.store %x, %dst_aligned[%zero] : !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
   return
  }
 }

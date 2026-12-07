@@ -6,15 +6,16 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-to-vpto='load-safety=error' | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not='!pto.vmi.' --implicit-check-not=unrealized_conversion_cast
+// RUN: pto-test-opt %s -vmi-to-vpto='load-safety=error' -pto-erase-assume-divisible | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not='!pto.vmi.' --implicit-check-not=unrealized_conversion_cast
 
 // The four phases of 128 f32 lanes occupy four carriers, although the
 // contiguous memory footprint is only two. Padding comes from registers.
 module {
   func.func @load_short_deint4(%src: !pto.ptr<f32, ub>)
       -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 4>> {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
     %c0 = arith.constant 0 : index
-    %v = pto.vmi.load %src[%c0]
+    %v = pto.vmi.load %src_aligned[%c0]
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 4>>
     return %v : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 4>>
   }

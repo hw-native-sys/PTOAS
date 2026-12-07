@@ -10,76 +10,93 @@
 // Unsupported original inputs are independently checked in the companion
 // memory_layout_completion_unsupported test. Three assignment cost-domain
 // differences from native mainline remain under investigation.
-// RUN: pto-test-opt %s -vmi-layout-assignment -mlir-print-ir-after=vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
-// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
-// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -o %t.vpto
+// RUN: pto-test-opt %s -vmi-layout-assignment -mlir-print-ir-after=vmi-layout-assignment -pto-erase-assume-divisible  | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -pto-erase-assume-divisible  | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
+// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -o %t.vpto -pto-erase-assume-divisible
 // RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto-llvm-ir %t.vpto -o - | FileCheck %s --check-prefix=LLVM
 
 module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
   func.func @probe_dense_partial_d2_x2_load(%source: memref<1024xf32, #pto.address_space<vec>>, %destination: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %destination_aligned = pto.assume_divisible %destination, 256 : !pto.ptr<f32, ub>
+    %source_aligned = pto.assume_divisible %source, 256 : memref<1024xf32, #pto.address_space<vec>>
     %c0 = arith.constant 0 : index
-    %value = pto.vmi.load %source[%c0] : memref<1024xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 2>>
-    pto.vmi.store %value, %destination[%c0] : !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f32, ub>, index
+    %value = pto.vmi.load %source_aligned[%c0] : memref<1024xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 2>>
+    pto.vmi.store %value, %destination_aligned[%c0] : !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f32, ub>, index
     return
   }
   func.func @probe_dense_stream_d2_x2_load(%source: memref<1024xf32, #pto.address_space<vec>>, %destination: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %destination_aligned = pto.assume_divisible %destination, 256 : !pto.ptr<f32, ub>
+    %source_aligned = pto.assume_divisible %source, 256 : memref<1024xf32, #pto.address_space<vec>>
     %c1 = arith.constant 1 : index
-    %value = pto.vmi.load %source[%c1] : memref<1024xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 2>>
-    pto.vmi.store %value, %destination[%c1] : !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f32, ub>, index
+    %value = pto.vmi.load %source_aligned[%c1] : memref<1024xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 2>>
+    pto.vmi.store %value, %destination_aligned[%c1] : !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f32, ub>, index
     return
   }
   func.func @probe_dense_stream_d2_quad_load(%source: memref<1024xf32, #pto.address_space<vec>>, %destination: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %destination_aligned = pto.assume_divisible %destination, 256 : !pto.ptr<f32, ub>
+    %source_aligned = pto.assume_divisible %source, 256 : memref<1024xf32, #pto.address_space<vec>>
     %c1 = arith.constant 1 : index
-    %value = pto.vmi.load %source[%c1] : memref<1024xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>
-    pto.vmi.store %value, %destination[%c1] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f32, ub>, index
+    %value = pto.vmi.load %source_aligned[%c1] : memref<1024xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>
+    pto.vmi.store %value, %destination_aligned[%c1] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f32, ub>, index
     return
   }
   func.func @probe_dense_stream_d4_quad_load(%source: memref<1024xf32, #pto.address_space<vec>>, %destination: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %destination_aligned = pto.assume_divisible %destination, 256 : !pto.ptr<f32, ub>
+    %source_aligned = pto.assume_divisible %source, 256 : memref<1024xf32, #pto.address_space<vec>>
     %c1 = arith.constant 1 : index
-    %value = pto.vmi.load %source[%c1] : memref<1024xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
-    pto.vmi.store %value, %destination[%c1] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index
+    %value = pto.vmi.load %source_aligned[%c1] : memref<1024xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+    pto.vmi.store %value, %destination_aligned[%c1] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index
     return
   }
   func.func @probe_dense_partial_d2_x2_store(%destination: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %destination_aligned = pto.assume_divisible %destination, 256 : !pto.ptr<f32, ub>
     %c0 = arith.constant 0 : index
     %value = "pto.vmi.constant"() {value = dense<0.0> : tensor<8xf32>} : () -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 2>>
-    pto.vmi.store %value, %destination[%c0] : !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f32, ub>, index
+    pto.vmi.store %value, %destination_aligned[%c0] : !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f32, ub>, index
     return
   }
   func.func @probe_dense_full_d4_aligned_store(%destination: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %destination_aligned = pto.assume_divisible %destination, 256 : !pto.ptr<f32, ub>
     %c0 = arith.constant 0 : index
     %value = "pto.vmi.constant"() {value = dense<0.0> : tensor<256xf32>} : () -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
-    pto.vmi.store %value, %destination[%c0] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index
+    pto.vmi.store %value, %destination_aligned[%c0] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index
     return
   }
   func.func @probe_dense_full_stream_d2_x2_store(%destination: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %destination_aligned = pto.assume_divisible %destination, 256 : !pto.ptr<f32, ub>
     %c1 = arith.constant 1 : index
     %value = "pto.vmi.constant"() {value = dense<0.0> : tensor<128xf32>} : () -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
-    pto.vmi.store %value, %destination[%c1] : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f32, ub>, index
+    pto.vmi.store %value, %destination_aligned[%c1] : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f32, ub>, index
     return
   }
   func.func @probe_dense_full_stream_d2_quad_store(%destination: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %destination_aligned = pto.assume_divisible %destination, 256 : !pto.ptr<f32, ub>
     %c1 = arith.constant 1 : index
     %value = "pto.vmi.constant"() {value = dense<0.0> : tensor<256xf32>} : () -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>
-    pto.vmi.store %value, %destination[%c1] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f32, ub>, index
+    pto.vmi.store %value, %destination_aligned[%c1] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f32, ub>, index
     return
   }
   func.func @probe_dense_full_stream_d4_store(%destination: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %destination_aligned = pto.assume_divisible %destination, 256 : !pto.ptr<f32, ub>
     %c1 = arith.constant 1 : index
     %value = "pto.vmi.constant"() {value = dense<0.0> : tensor<256xf32>} : () -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
-    pto.vmi.store %value, %destination[%c1] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index
+    pto.vmi.store %value, %destination_aligned[%c1] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index
     return
   }
   func.func @probe_dense_full_d2_ptr_load(%source: !pto.ptr<f32, ub>, %destination: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %destination_aligned = pto.assume_divisible %destination, 256 : !pto.ptr<f32, ub>
+    %source_aligned = pto.assume_divisible %source, 256 : !pto.ptr<f32, ub>
     %c0 = arith.constant 0 : index
-    %value = pto.vmi.load %source[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>
-    pto.vmi.store %value, %destination[%c0] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f32, ub>, index
+    %value = pto.vmi.load %source_aligned[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>
+    pto.vmi.store %value, %destination_aligned[%c0] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f32, ub>, index
     return
   }
   func.func @probe_dense_full_d4_ptr_load(%source: !pto.ptr<f32, ub>, %destination: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %destination_aligned = pto.assume_divisible %destination, 256 : !pto.ptr<f32, ub>
+    %source_aligned = pto.assume_divisible %source, 256 : !pto.ptr<f32, ub>
     %c0 = arith.constant 0 : index
-    %value = pto.vmi.load %source[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
-    pto.vmi.store %value, %destination[%c0] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index
+    %value = pto.vmi.load %source_aligned[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+    pto.vmi.store %value, %destination_aligned[%c0] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index
     return
   }
 }

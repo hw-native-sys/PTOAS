@@ -6,8 +6,8 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN --implicit-check-not=pto.vmi.ensure_layout
-// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vintlv --implicit-check-not=pto.vdintlv --implicit-check-not=pto.vmi.
+// RUN: pto-test-opt %s -vmi-layout-assignment -pto-erase-assume-divisible | FileCheck %s --check-prefix=ASSIGN --implicit-check-not=pto.vmi.ensure_layout
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vintlv --implicit-check-not=pto.vdintlv --implicit-check-not=pto.vmi.
 
 // Independent producers must share the control-flow component with their
 // consumers, regardless of definition order, block order or region nesting.
@@ -33,7 +33,8 @@ module {
     %1 = pto.vmi.broadcast %arg3 : f32 -> !pto.vmi.vreg<128xf32>
     cf.br ^bb3(%1 : !pto.vmi.vreg<128xf32>)
   ^bb3(%2: !pto.vmi.vreg<128xf32>):  // 2 preds: ^bb1, ^bb2
-    pto.vmi.store %2, %arg4[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
+    %arg4_aligned = pto.assume_divisible %arg4, 256 : !pto.ptr<f32, ub>
+    pto.vmi.store %2, %arg4_aligned[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
     return
   }
 }
@@ -58,7 +59,8 @@ module {
     %1 = pto.vmi.broadcast %arg2 : f32 -> !pto.vmi.vreg<128xf32>
     cf.br ^bb3(%1 : !pto.vmi.vreg<128xf32>)
   ^bb3(%2: !pto.vmi.vreg<128xf32>):  // 2 preds: ^bb1, ^bb2
-    pto.vmi.store %2, %arg4[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
+    %arg4_aligned = pto.assume_divisible %arg4, 256 : !pto.ptr<f32, ub>
+    pto.vmi.store %2, %arg4_aligned[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
     return
   }
 }
@@ -79,7 +81,8 @@ module {
     %1 = scf.execute_region -> !pto.vmi.vreg<128xf32> {
       scf.yield %0 : !pto.vmi.vreg<128xf32>
     }
-    pto.vmi.store %1, %arg4[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
+    %arg4_aligned = pto.assume_divisible %arg4, 256 : !pto.ptr<f32, ub>
+    pto.vmi.store %1, %arg4_aligned[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
     return
   }
 }
@@ -101,7 +104,8 @@ module {
     %2 = scf.for %arg5 = %c0 to %c2 step %c1 iter_args(%arg6 = %0) -> (!pto.vmi.vreg<128xf32>) {
       scf.yield %1 : !pto.vmi.vreg<128xf32>
     }
-    pto.vmi.store %2, %arg4[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
+    %arg4_aligned = pto.assume_divisible %arg4, 256 : !pto.ptr<f32, ub>
+    pto.vmi.store %2, %arg4_aligned[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
     return
   }
 }
@@ -123,7 +127,8 @@ module {
     %2 = scf.for %arg5 = %c0 to %c2 step %c1 iter_args(%arg6 = %1) -> (!pto.vmi.vreg<128xf32>) {
       scf.yield %0 : !pto.vmi.vreg<128xf32>
     }
-    pto.vmi.store %2, %arg4[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
+    %arg4_aligned = pto.assume_divisible %arg4, 256 : !pto.ptr<f32, ub>
+    pto.vmi.store %2, %arg4_aligned[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
     return
   }
 }
@@ -147,7 +152,8 @@ module {
     } else {
       scf.yield %1 : !pto.vmi.vreg<128xf32>
     }
-    pto.vmi.store %2, %arg4[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
+    %arg4_aligned = pto.assume_divisible %arg4, 256 : !pto.ptr<f32, ub>
+    pto.vmi.store %2, %arg4_aligned[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
     return
   }
 }
@@ -171,7 +177,8 @@ module {
       %1 = pto.vmi.broadcast %arg3 : f32 -> !pto.vmi.vreg<128xf32>
       scf.yield %1 : !pto.vmi.vreg<128xf32>
     }
-    pto.vmi.store %0, %arg4[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
+    %arg4_aligned = pto.assume_divisible %arg4, 256 : !pto.ptr<f32, ub>
+    pto.vmi.store %0, %arg4_aligned[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
     return
   }
 }
@@ -200,7 +207,8 @@ module {
     } else {
       scf.yield %1 : !pto.vmi.vreg<128xf32>
     }
-    pto.vmi.store %2, %arg4[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
+    %arg4_aligned = pto.assume_divisible %arg4, 256 : !pto.ptr<f32, ub>
+    pto.vmi.store %2, %arg4_aligned[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
     return
   }
 }
@@ -224,7 +232,8 @@ module {
     } else {
       scf.yield %0 : !pto.vmi.vreg<128xf32>
     }
-    pto.vmi.store %2, %arg4[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
+    %arg4_aligned = pto.assume_divisible %arg4, 256 : !pto.ptr<f32, ub>
+    pto.vmi.store %2, %arg4_aligned[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
     return
   }
 }
@@ -250,7 +259,8 @@ module {
     default {
       scf.yield %1 : !pto.vmi.vreg<128xf32>
     }
-    pto.vmi.store %2, %arg4[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
+    %arg4_aligned = pto.assume_divisible %arg4, 256 : !pto.ptr<f32, ub>
+    pto.vmi.store %2, %arg4_aligned[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
     return
   }
 }
@@ -275,7 +285,8 @@ module {
     ^bb0(%arg5: !pto.vmi.vreg<128xf32>):
       scf.yield %0 : !pto.vmi.vreg<128xf32>
     }
-    pto.vmi.store %2, %arg4[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
+    %arg4_aligned = pto.assume_divisible %arg4, 256 : !pto.ptr<f32, ub>
+    pto.vmi.store %2, %arg4_aligned[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
     return
   }
 }

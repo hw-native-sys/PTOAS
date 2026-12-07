@@ -6,8 +6,8 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -vpto-combine-reductions | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vdintlv
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-erase-assume-divisible | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -vpto-combine-reductions -pto-erase-assume-divisible | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vdintlv
 
 module {
   func.func @vmi_layout_assignment_widen_dense_reduce_multi_consumer(
@@ -16,15 +16,19 @@ module {
       %out0: !pto.ptr<f32, ub>,
       %out1: !pto.ptr<f32, ub>,
       %off: index) {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f16, ub>
+    %rhs_aligned = pto.assume_divisible %rhs, 256 : !pto.ptr<f32, ub>
+    %out0_aligned = pto.assume_divisible %out0, 256 : !pto.ptr<f32, ub>
+    %out1_aligned = pto.assume_divisible %out1, 256 : !pto.ptr<f32, ub>
     %c128 = arith.constant 128 : index
     %c0 = arith.constant 0 : index
     %c16 = arith.constant 16 : index
     %aligned_off = arith.muli %off, %c16 : index
-    %a = pto.vmi.vload %src[%aligned_off]
+    %a = pto.vmi.vload %src_aligned[%aligned_off]
         : !pto.ptr<f16, ub>, index -> !pto.vmi.vreg<128xf16>
     %w = pto.vmi.vcvt %a
         : !pto.vmi.vreg<128xf16> -> !pto.vmi.vreg<128xf32>
-    %k1 = pto.vmi.vload %rhs[%aligned_off]
+    %k1 = pto.vmi.vload %rhs_aligned[%aligned_off]
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<128xf32>
     %t1 = pto.vmi.vmul %w, %k1
         : !pto.vmi.vreg<128xf32>, !pto.vmi.vreg<128xf32>
@@ -33,12 +37,12 @@ module {
     %r0 = pto.vmi.vcadd %t1, %mask {reassoc}
         : !pto.vmi.vreg<128xf32>, !pto.vmi.mask<128xpred>
         -> !pto.vmi.vreg<1xf32>
-    pto.vmi.vstore %r0, %out0[%c0]
+    pto.vmi.vstore %r0, %out0_aligned[%c0]
         : !pto.vmi.vreg<1xf32>, !pto.ptr<f32, ub>, index
     %r = pto.vmi.vcadd %w, %mask {reassoc}
         : !pto.vmi.vreg<128xf32>, !pto.vmi.mask<128xpred>
         -> !pto.vmi.vreg<1xf32>
-    pto.vmi.vstore %r, %out1[%c0]
+    pto.vmi.vstore %r, %out1_aligned[%c0]
         : !pto.vmi.vreg<1xf32>, !pto.ptr<f32, ub>, index
     return
   }

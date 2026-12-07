@@ -8,16 +8,17 @@
 // FOR A PARTICULAR PURPOSE. See LICENSE in the root of the software repository
 // for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s --check-prefix=LOWER
 
 module {
   func.func @vmi_lane_stride2_masked_store_f16(
       %value: !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous, lane_stride = 2>>,
       %mask: !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous, lane_stride = 2>>,
       %dst: !pto.ptr<f16, ub>, %offset: index) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f16, ub>
     %c16 = arith.constant 16 : index
     %aligned_offset = arith.muli %offset, %c16 : index
-    pto.vmi.vstore %value, %dst[%aligned_offset], %mask
+    pto.vmi.vstore %value, %dst_aligned[%aligned_offset], %mask
         : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous, lane_stride = 2>>,
           !pto.ptr<f16, ub>,
           index, !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous, lane_stride = 2>>
@@ -28,9 +29,10 @@ module {
       %value: !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous, lane_stride = 4>>,
       %mask: !pto.vmi.mask<64xb8, #pto.vmi.layout<contiguous, lane_stride = 4>>,
       %dst: !pto.ptr<ui8, ub>, %offset: index) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<ui8, ub>
     %c32 = arith.constant 32 : index
     %aligned_offset = arith.muli %offset, %c32 : index
-    pto.vmi.vstore %value, %dst[%aligned_offset], %mask
+    pto.vmi.vstore %value, %dst_aligned[%aligned_offset], %mask
         : !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous, lane_stride = 4>>,
           !pto.ptr<ui8, ub>,
           index, !pto.vmi.mask<64xb8, #pto.vmi.layout<contiguous, lane_stride = 4>>

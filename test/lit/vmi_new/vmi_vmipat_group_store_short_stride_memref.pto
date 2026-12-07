@@ -6,9 +6,9 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 
 // RUN: split-file %s %t
-// RUN: pto-test-opt %t/positive.pto -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=DATA --implicit-check-not=pto.vmi.
-// RUN: not pto-test-opt %t/case325.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=REJECT
-// RUN: not pto-test-opt %t/case328.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=REJECT
+// RUN: pto-test-opt %t/positive.pto -vmi-layout-assignment -vmi-to-vpto -verify-each -pto-erase-assume-divisible  | FileCheck %s --check-prefix=DATA --implicit-check-not=pto.vmi.
+// RUN: not pto-test-opt %t/case325.pto -vmi-layout-assignment -vmi-to-vpto -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=REJECT
+// RUN: not pto-test-opt %t/case328.pto -vmi-layout-assignment -vmi-to-vpto -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=REJECT
 
 // Compact-small group stores require pointer destinations, as on mainline.
 // Preserve both rejected memref inputs independently of the supported packets.
@@ -43,36 +43,41 @@
 
 //--- positive.pto
 func.func @case13(%v: !pto.vmi.vreg<2xi8, #pto.vmi.layout<num_groups = 2, slots = 8, lane_stride = 4>>, %dst: memref<?xi8, #pto.address_space<vec>>) {
+  %dst_aligned = pto.assume_divisible %dst, 256 : memref<?xi8, #pto.address_space<vec>>
   %off = arith.constant 0 : index
   %stride = arith.constant 1 : index
-  pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 2 : i64} : !pto.vmi.vreg<2xi8, #pto.vmi.layout<num_groups = 2, slots = 8, lane_stride = 4>>, memref<?xi8, #pto.address_space<vec>>, index
+  pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 2 : i64} : !pto.vmi.vreg<2xi8, #pto.vmi.layout<num_groups = 2, slots = 8, lane_stride = 4>>, memref<?xi8, #pto.address_space<vec>>, index
   return
 }
 
 func.func @case16(%v: !pto.vmi.vreg<2xi8, #pto.vmi.layout<num_groups = 2, slots = 8, lane_stride = 4>>, %dst: memref<?xi8, #pto.address_space<vec>>, %off: index) {
+  %dst_aligned = pto.assume_divisible %dst, 256 : memref<?xi8, #pto.address_space<vec>>
   %stride = arith.constant 1 : index
-  pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 2 : i64} : !pto.vmi.vreg<2xi8, #pto.vmi.layout<num_groups = 2, slots = 8, lane_stride = 4>>, memref<?xi8, #pto.address_space<vec>>, index
+  pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 2 : i64} : !pto.vmi.vreg<2xi8, #pto.vmi.layout<num_groups = 2, slots = 8, lane_stride = 4>>, memref<?xi8, #pto.address_space<vec>>, index
   return
 }
 
 func.func @case412(%v: !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>, %dst: memref<?xf32, #pto.address_space<vec>>) {
+  %dst_aligned = pto.assume_divisible %dst, 256 : memref<?xf32, #pto.address_space<vec>>
   %off = arith.constant 0 : index
   %stride = arith.constant 1 : index
-  pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>, memref<?xf32, #pto.address_space<vec>>, index
+  pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>, memref<?xf32, #pto.address_space<vec>>, index
   return
 }
 
 //--- case325.pto
 func.func @case325(%v: !pto.vmi.vreg<4xbf16, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>>, %dst: memref<?xbf16, #pto.address_space<vec>>) {
+  %dst_aligned = pto.assume_divisible %dst, 256 : memref<?xbf16, #pto.address_space<vec>>
   %off = arith.constant 0 : index
   %stride = arith.constant 1 : index
-  pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 4 : i64} : !pto.vmi.vreg<4xbf16, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>>, memref<?xbf16, #pto.address_space<vec>>, index
+  pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 4 : i64} : !pto.vmi.vreg<4xbf16, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>>, memref<?xbf16, #pto.address_space<vec>>, index
   return
 }
 
 //--- case328.pto
 func.func @case328(%v: !pto.vmi.vreg<4xbf16, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>>, %dst: memref<?xbf16, #pto.address_space<vec>>, %off: index) {
+  %dst_aligned = pto.assume_divisible %dst, 256 : memref<?xbf16, #pto.address_space<vec>>
   %stride = arith.constant 1 : index
-  pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 4 : i64} : !pto.vmi.vreg<4xbf16, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>>, memref<?xbf16, #pto.address_space<vec>>, index
+  pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 4 : i64} : !pto.vmi.vreg<4xbf16, #pto.vmi.layout<num_groups = 4, slots = 8, lane_stride = 2>>, memref<?xbf16, #pto.address_space<vec>>, index
   return
 }

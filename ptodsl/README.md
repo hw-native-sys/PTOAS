@@ -232,6 +232,17 @@ artifacts are published without locking, a temporary name, or a fallback, so
 two processes can share a directory and fail. A follow-up should key on a
 content hash and publish atomically with a fallback and a size cap.
 
+#### Alignment specialization
+
+- `PTODSL_MAX_ALIGNMENT_VARIANTS=N` — per-kernel cap on fact-carrying variants
+  (default 32). Overflow warns once and runs the plain variant.
+- `PTODSL_SPEC_LIMIT_STRICT=1` — turn that overflow warning into an error (CI).
+- `PTODSL_DISABLE_ALIGNMENT_SPECIALIZATION=1` — every launch uses the plain
+  variant; warns once per kernel.
+- `PTODSL_SPEC_LOG=1` — one log line per newly built variant (facts, trigger,
+  counts, build time). `kernel.specialization_stats()` exposes the counters
+  programmatically.
+
 ---
 
 ## Running regression checks

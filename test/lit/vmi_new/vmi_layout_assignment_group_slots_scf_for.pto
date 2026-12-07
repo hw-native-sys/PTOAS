@@ -6,8 +6,8 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-erase-assume-divisible  | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible  | FileCheck %s --check-prefix=LOWER
 
 module {
   func.func @vmi_layout_assignment_group_slots_scf_for(
@@ -15,6 +15,9 @@ module {
       %base: !pto.ptr<f32, ub>,
       %out: !pto.ptr<f32, ub>,
       %offset_units: index) {
+    %out_aligned = pto.assume_divisible %out, 256 : !pto.ptr<f32, ub>
+    %base_aligned = pto.assume_divisible %base, 256 : !pto.ptr<f32, ub>
+    %init_aligned = pto.assume_divisible %init, 256 : !pto.ptr<f32, ub>
     // f32 offsets in multiples of eight provide 32-byte alignment.
     %c8 = arith.constant 8 : index
     %off = arith.muli %offset_units, %c8 : index
@@ -22,11 +25,11 @@ module {
     %c1 = arith.constant 1 : index
     %c2 = arith.constant 2 : index
     %c16 = arith.constant 16 : index
-    %acc0 = pto.vmi.vload %init[%off], %c1 {group = 8}
+    %acc0 = pto.vmi.vload %init_aligned[%off], %c1 {group = 8}
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<8xf32>
     %acc = scf.for %i = %c0 to %c2 step %c1
         iter_args(%arg = %acc0) -> (!pto.vmi.vreg<8xf32>) {
-      %x = pto.vmi.vload %base[%off], %c16 {group = 8}
+      %x = pto.vmi.vload %base_aligned[%off], %c16 {group = 8}
           : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<128xf32>
       %mask = pto.vmi.create_group_mask %c16
           {num_groups = 8, group_size = 16}
@@ -40,7 +43,7 @@ module {
           -> !pto.vmi.vreg<8xf32>
       scf.yield %next : !pto.vmi.vreg<8xf32>
     }
-    pto.vmi.vstore %acc, %out[%off], %c1 {group = 8}
+    pto.vmi.vstore %acc, %out_aligned[%off], %c1 {group = 8}
         : !pto.vmi.vreg<8xf32>, !pto.ptr<f32, ub>, index
     return
   }

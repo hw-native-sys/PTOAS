@@ -648,6 +648,53 @@ def unsupported_public_surface_error(name: str) -> AttributeError:
     )
 
 
+def launch_alignment_metadata_missing_error(function_name: str, *, facts: tuple) -> RuntimeError:
+    """Return one diagnostic for a fact-carrying handle with no metadata.
+
+    The build metadata records which positional parameters can carry an
+    alignment fact.  Without it the launcher cannot re-check the facts before
+    running, so the launch is refused instead of silently skipping the check.
+    """
+    return RuntimeError(
+        f"kernel {function_name!r} carries launch-time alignment facts "
+        f"{list(facts)}, but its build metadata states no address-parameter "
+        "list, so this launch cannot re-check those facts. Refusing to run IR "
+        "whose pto.assume_divisible facts may be false; rebuild the "
+        "specialization with a matching PTODSL runtime, or launch through "
+        "kernel[grid, stream](...), which selects a consistent variant."
+    )
+
+
+def launch_alignment_specialization_mismatch_error(
+    function_name: str,
+    *,
+    modulus: int,
+    expected: tuple,
+    observed: tuple,
+) -> RuntimeError:
+    """Return one diagnostic for a launch that breaks a fact of its handle.
+
+    Only a fact the handle actually carries matters: an argument *stronger* than
+    the bound combination is harmless (the variant simply does not use the extra
+    alignment), while one that is weaker would run IR whose
+    ``pto.assume_divisible`` is false.  The caller only raises this when a bound
+    fact no longer holds.
+    """
+    observed_set = set(observed)
+    lost = [name for name in expected if name not in observed_set]
+    return RuntimeError(
+        f"kernel {function_name!r} launch does not match the alignment "
+        "specialization this handle is bound to: it was compiled with "
+        f"{modulus}-byte-aligned launch facts on {list(expected)}, but "
+        f"parameter(s) {lost} no longer observe a {modulus}-byte-aligned address "
+        f"(these arguments observe {list(observed) or 'no such fact'}). Running "
+        "the bound variant would violate the pto.assume_divisible fact in its "
+        "IR. Launch through kernel[grid, stream](...) instead - it selects the "
+        "variant that matches its arguments - or pass buffers with the alignment "
+        "this handle was compiled for."
+    )
+
+
 __all__ = [
     "PTODSLDeprecationWarning",
     "PTODSLTracingMisuseError",
@@ -685,6 +732,8 @@ __all__ = [
     "jit_source_entry_error",
     "jit_source_file_error",
     "invalid_jit_mode_error",
+    "launch_alignment_metadata_missing_error",
+    "launch_alignment_specialization_mismatch_error",
     "invalid_jit_backend_error",
     "jit_legacy_tensor_spec_helper_error",
     "legacy_subkernel_decorator_error",

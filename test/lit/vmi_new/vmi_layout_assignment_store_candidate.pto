@@ -6,8 +6,8 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -canonicalize | FileCheck %s --check-prefix=ASSIGN
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -canonicalize -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -canonicalize -pto-erase-assume-divisible | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -canonicalize -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s --check-prefix=LOWER
 
 module {
   func.func @vmi_layout_assignment_store_candidate(
@@ -16,6 +16,8 @@ module {
       %out1: !pto.ptr<f32, ub>,
       %out2: !pto.ptr<f32, ub>,
       %offset: index) {
+    %out1_aligned = pto.assume_divisible %out1, 256 : !pto.ptr<f32, ub>
+    %out2_aligned = pto.assume_divisible %out2, 256 : !pto.ptr<f32, ub>
     %c8 = arith.constant 8 : index
     %aligned_offset = arith.muli %offset, %c8 : index
     %scale_v = pto.vmi.vbrc %scale
@@ -25,9 +27,9 @@ module {
     %prod = pto.vmi.vmul %wide, %scale_v
         : !pto.vmi.vreg<128xf32>, !pto.vmi.vreg<128xf32>
         -> !pto.vmi.vreg<128xf32>
-    pto.vmi.vstore %prod, %out1[%aligned_offset]
+    pto.vmi.vstore %prod, %out1_aligned[%aligned_offset]
         : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
-    pto.vmi.vstore %wide, %out2[%aligned_offset]
+    pto.vmi.vstore %wide, %out2_aligned[%aligned_offset]
         : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
     return
   }
