@@ -178,6 +178,33 @@ bool isVMIPATAllActiveMask(Value mask)
     return false;
 }
 
+bool isVMIPATStaticPrefixMask(Value mask)
+{
+    constexpr unsigned maxConversions = 32;
+    for (unsigned depth = 0; mask && depth <= maxConversions; ++depth) {
+        auto type = dyn_cast<VMIMaskType>(mask.getType());
+        if (!type || type.getElementCount() <= 0) {
+            return false;
+        }
+        auto prefix = mask.getDefiningOp<VMICreateMaskOp>();
+        if (prefix && prefix.getActiveLanes().getType().isIndex()) {
+            IntegerAttr value;
+            if (auto constant = prefix.getActiveLanes().getDefiningOp<arith::ConstantOp>()) {
+                value = dyn_cast<IntegerAttr>(constant.getValue());
+            } else if (auto constant = prefix.getActiveLanes().getDefiningOp<pto::ConstantOp>()) {
+                value = dyn_cast<IntegerAttr>(constant.getValue());
+            }
+            if (value && !value.getValue().isNegative() &&
+                value.getValue().getLimitedValue() <=
+                    static_cast<uint64_t>(type.getElementCount())) {
+                return true;
+            }
+        }
+        mask = getVMIPATAllActiveMaskSource(mask, type);
+    }
+    return false;
+}
+
 // Unlike policy-dependent ReadEnvelope, this is a mandatory admission check.
 // Keep it independent of root op names so query and emission share the contract.
 

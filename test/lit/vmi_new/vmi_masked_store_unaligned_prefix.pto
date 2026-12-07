@@ -7,14 +7,15 @@
 // See LICENSE in the root of the software repository for the full text of the License.
 
 // RUN: pto-test-opt %s -vmi-mask-granularity-assignment -vmi-layout-assignment \
-// RUN:   -vmi-masked-store-prefix-stream | FileCheck %s --check-prefix=COMBINE
+// RUN:   -vmi-to-vpto | FileCheck %s --check-prefix=UNALIGNED
 // RUN: pto-test-opt %s -vmi-mask-granularity-assignment -vmi-layout-assignment \
-// RUN:   -vmi-masked-store-prefix-stream -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+// RUN:   -vmi-to-vpto | FileCheck %s --check-prefix=ALIGNED
 
-// A masked store whose mask is a `create_mask` prefix writes a contiguous
-// low-bit prefix. When the destination is not 32-byte aligned that write has an
-// exact form: `compress_store` compacts the active lanes through the alignment
-// state (vsqz + init_align + vstur + vstar) and needs no scalar popcount.
+// A masked store whose mask is a compile-time `create_mask` prefix writes a
+// contiguous low-bit prefix. When the destination is not 32-byte aligned that
+// write has an exact form: the per-part squeeze feeds the alignment-state store
+// chain (vsqz -> vstur POST_UPDATE -> vstar) and needs no scalar popcount.
+// An aligned destination keeps the cheaper aligned store.
 
 module {
   func.func @unaligned_prefix_masked_store(
@@ -39,16 +40,12 @@ module {
   }
 }
 
-// COMBINE-LABEL: func.func @unaligned_prefix_masked_store(
-// COMBINE: pto.vmi.compress_store
-// COMBINE-NOT: pto.vmi.masked_store
+// UNALIGNED-LABEL: func.func @unaligned_prefix_masked_store(
+// UNALIGNED: pto.vsqz
+// UNALIGNED: pto.vstur
+// UNALIGNED: pto.vstar
+// UNALIGNED-NOT: pto.vsts
 
-// The aligned destination keeps the cheaper aligned store.
-// COMBINE-LABEL: func.func @aligned_prefix_masked_store(
-// COMBINE: pto.vmi.masked_store
-// COMBINE-NOT: pto.vmi.compress_store
-
-// LOWER-LABEL: func.func @unaligned_prefix_masked_store(
-// LOWER: pto.vsqz
-// LOWER: pto.vstur
-// LOWER: pto.vstar
+// ALIGNED-LABEL: func.func @aligned_prefix_masked_store(
+// ALIGNED: pto.vsts
+// ALIGNED-NOT: pto.vstur

@@ -131,7 +131,6 @@ add_mlir_dialect_library(PTOTransforms
   VMI/VMIPackedOutputCombine.cpp
   VMI/VMIControlFlowSupport.cpp
   VMI/VMILegalizeArithSelect.cpp
-  VMI/VMIMaskedStorePrefixStream.cpp
   VMI/VMIMaskGranularityAssignment.cpp
   VMI/VMILowerUnifiedToLegacy.cpp
   VMI/VMINormalizeSignlessIntToUnsigned.cpp

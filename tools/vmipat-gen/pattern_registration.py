@@ -106,7 +106,7 @@ def _attribute_domains(attrs):
 
 ENCODED_OPERAND_CONDITIONS = (
     AlignedAddress, ConstantRange, StaticReadExtent, ReadEnvelope, LoadPolicy, ExactMaskedRead,
-    AllActiveMask, NotProvenAllActiveMask, ZeroSplat, NotProvenZeroSplat,
+    AllActiveMask, NotProvenAllActiveMask, ZeroSplat, NotProvenZeroSplat, StaticPrefixMask,
 )
 ADDRESS_CONDITIONS = frozenset(
     f"{prefix}aligned{alignment}"

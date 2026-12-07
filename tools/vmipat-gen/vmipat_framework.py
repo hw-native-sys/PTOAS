@@ -913,6 +913,20 @@ class NotProvenZeroSplat:
 
 
 @dataclass(frozen=True)
+@dataclass(frozen=True)
+class StaticPrefixMask:
+    """Require the bound mask to be a compile-time `create_mask` prefix.
+
+    A `create_mask` predicate activates lanes [0, k), so a masked store with such
+    a mask writes a contiguous low-bit prefix. The active count itself stays a
+    runtime value of the emitted graph, so no scalar is bound here.
+    """
+
+    @staticmethod
+    def encode():
+        return "static_prefix_mask"
+
+
 class AllActiveMask:
     """Require proof that every logical lane of one root mask is active.
 

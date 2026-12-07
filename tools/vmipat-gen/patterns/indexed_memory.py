@@ -172,7 +172,7 @@ from type_expansion import (LEGAL_ELEMENT_COUNTS, MEMREF_INCOMPATIBLE_ELEMENTS,
 from vmipat_framework import AlignedAddress
 from vmipat_framework import (AttrLiteral, ExactMaskedRead, RootMaskedRead, IdentityMemRef, ODSOps,
                               AllActiveMask, LoadPolicy, NotProvenAllActiveMask,
-                              ZeroSplat, NotProvenZeroSplat)
+                              StaticPrefixMask, ZeroSplat, NotProvenZeroSplat)
 
 
 B32_ELEMENTS = ("i32", "si32", "ui32", "f32", "tf32", "!pto.bf16x2")
@@ -602,11 +602,36 @@ def register(pattern, vreg, mask_type, scalar_type, n, pto, physical_type):
                            offset: scalar_type[("index", "i32", "i64")], mask: predicate) -> ():
             base = pto.addptr(dst[0], offset[0], result=dst[0].type, role="scalar")
             _reset_ar(pto)
-            squeezed = _squeeze(pto, value[0], mask[0], count, physical,
-                                element, physical_type, store_coupled=True)
             align = pto.init_align(result="!pto.align", role="memorySetup")
-            align = pto.vstur(align, squeezed, base, mode="POST_UPDATE",
-                              align_out="!pto.align", role="memoryWrite")
+            for data, active in zip(value, mask):
+                squeezed = _squeeze(pto, data, active, count, physical,
+                                    element, physical_type, store_coupled=True)
+                align = pto.vstur(align, squeezed, base, mode="POST_UPDATE",
+                                  align_out="!pto.align", role="memoryWrite")
+            pto.vstar(align, base, role="memoryWrite")
+            return ()
+
+    def masked_prefix_store(element, count):
+        vector = vreg[count, element, "contiguous"]
+        predicate = mask_type[count, f"b{STORAGE_BITS[element]}", "contiguous"]
+        destination = pointer(element)
+        physical = physical_type(element)
+
+        @pattern("pto.vmi.masked_store", N=(count,),
+                 name=f"indexed_masked_prefix_store_{_tag(element)}",
+                 where={"destination,offset": AlignedAddress("destination", "offset",
+                                                             bytes=32, negate=True),
+                        "mask": StaticPrefixMask()})
+        def masked_store(value: vector, dst: destination,
+                         offset: scalar_type[("index", "i32", "i64")], mask: predicate) -> ():
+            base = pto.addptr(dst[0], offset[0], result=dst[0].type, role="scalar")
+            _reset_ar(pto)
+            align = pto.init_align(result="!pto.align", role="memorySetup")
+            for data, active in zip(value, mask):
+                squeezed = _squeeze(pto, data, active, count, physical,
+                                    element, physical_type, store_coupled=True)
+                align = pto.vstur(align, squeezed, base, mode="POST_UPDATE",
+                                  align_out="!pto.align", role="memoryWrite")
             pto.vstar(align, base, role="memoryWrite")
             return ()
 
@@ -615,4 +640,9 @@ def register(pattern, vreg, mask_type, scalar_type, n, pto, physical_type):
     for element in COMPRESS_ELEMENTS:
         compress(element, 2048 // STORAGE_BITS[element])
     for element in COMPRESS_NATIVE_ELEMENTS:
-        compress_store(element, 2048 // STORAGE_BITS[element])
+        carrier = 2048 // STORAGE_BITS[element]
+        compress_store(element, carrier)
+        for count in sorted(LEGAL_ELEMENT_COUNTS):
+            if count > carrier:
+                compress_store(element, count)
+            masked_prefix_store(element, count)
