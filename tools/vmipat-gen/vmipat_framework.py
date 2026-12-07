@@ -913,7 +913,6 @@ class NotProvenZeroSplat:
 
 
 @dataclass(frozen=True)
-@dataclass(frozen=True)
 class StaticPrefixMask:
     """Require the bound mask to be a compile-time `create_mask` prefix.
 

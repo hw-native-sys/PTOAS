@@ -15,7 +15,7 @@ from itertools import product
 from vmipat_framework import (
     Rule, AlignedAddress, ConstantRange, StaticReadExtent, ReadEnvelope, LoadPolicy,
     ExactMaskedRead, AllActiveMask, NotProvenAllActiveMask, ZeroSplat,
-    NotProvenZeroSplat, AttributePredicate, ModuleState, PATTERN_TYPE_SPECS,
+    NotProvenZeroSplat, StaticPrefixMask, AttributePredicate, ModuleState, PATTERN_TYPE_SPECS,
     ScalarSpec, COUNT_SYMBOL, IdentityMemRefSpec, ContiguousMemRefSpec,
 )
 
