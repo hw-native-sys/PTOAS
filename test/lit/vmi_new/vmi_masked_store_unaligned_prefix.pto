@@ -23,8 +23,10 @@ module {
       %dst: !pto.ptr<f32, ub>) {
     %c4 = arith.constant 4 : index
     %prefix = pto.vmi.create_mask %c4 : index -> !pto.vmi.mask<128xpred>
-    pto.vmi.masked_store %value, %dst[%c4], %prefix
-        : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<128xpred>
+    pto.vecscope {
+      pto.vmi.masked_store %value, %dst[%c4], %prefix
+          : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<128xpred>
+    }
     return
   }
 
@@ -34,8 +36,10 @@ module {
     %c0 = arith.constant 0 : index
     %c4 = arith.constant 4 : index
     %prefix = pto.vmi.create_mask %c4 : index -> !pto.vmi.mask<128xpred>
-    pto.vmi.masked_store %value, %dst[%c0], %prefix
-        : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<128xpred>
+    pto.vecscope {
+      pto.vmi.masked_store %value, %dst[%c0], %prefix
+          : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<128xpred>
+    }
     return
   }
 }
@@ -45,6 +49,8 @@ module {
 // UNALIGNED: pto.vstur
 // UNALIGNED: pto.vstar
 // UNALIGNED-NOT: pto.vsts
+// The next label ends the NOT region.
+// UNALIGNED-LABEL: func.func @aligned_prefix_masked_store(
 
 // ALIGNED-LABEL: func.func @aligned_prefix_masked_store(
 // ALIGNED: pto.vsts
