@@ -1203,6 +1203,7 @@ static void appendVMISemanticPipeline(OpPassManager& pm, pto::VMILoadSafetyPolic
     pm.addPass(createCSEPass());
     pm.addPass(pto::createVMILegalizeArithSelectPass());
     pm.addPass(pto::createPTOValidateVMILayoutIRPass());
+    pm.addPass(pto::createVMIMaskedStorePrefixStreamPass());
     pto::VMIToVPTOOptions vmiToVPTOOptions;
     vmiToVPTOOptions.loadSafety = loadSafetyOption;
     pm.addPass(pto::createVMIToVPTOPass(vmiToVPTOOptions));

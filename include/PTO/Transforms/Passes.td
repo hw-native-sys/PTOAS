@@ -1421,6 +1421,24 @@ def VMILegalizeArithSelect : Pass<"vmi-legalize-arith-select", "ModuleOp"> {
                            "mlir::scf::SCFDialect"];
 }
 
+def VMIMaskedStorePrefixStream
+    : Pass<"vmi-masked-store-prefix-stream", "ModuleOp"> {
+  let summary = "Rewrite an unaligned static-prefix masked store to compress_store";
+  let description = [{
+    A `masked_store` whose mask is a constant `create_mask` prefix writes a
+    contiguous low-bit prefix, and that write has an exact unaligned form.
+    Rewrite it to `compress_store`, whose lowering compacts the active lanes
+    through the alignment state (vsqz / vstur / vstar) and needs no scalar
+    popcount. Aligned destinations keep the cheaper aligned store.
+
+    Runs after VMI layout assignment: `compress_store` is a VMIPAT-only root and
+    inherits the layouts assigned to its operands.
+  }];
+  let constructor = "mlir::pto::createVMIMaskedStorePrefixStreamPass()";
+  let dependentDialects = ["mlir::arith::ArithDialect",
+                           "mlir::pto::PTODialect"];
+}
+
 def VMINormalizeSignlessIntToUnsigned :
     Pass<"pto-vmi-normalize-signless-int-to-unsigned", "func::FuncOp"> {
   let summary =

@@ -6,9 +6,10 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-pre-assignment-combine | FileCheck %s --check-prefix=COMBINE
-// RUN: pto-test-opt %s -vmi-pre-assignment-combine -vmi-mask-granularity-assignment \
-// RUN:   -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+// RUN: pto-test-opt %s -vmi-mask-granularity-assignment -vmi-layout-assignment \
+// RUN:   -vmi-masked-store-prefix-stream | FileCheck %s --check-prefix=COMBINE
+// RUN: pto-test-opt %s -vmi-mask-granularity-assignment -vmi-layout-assignment \
+// RUN:   -vmi-masked-store-prefix-stream -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
 
 // A masked store whose mask is a `create_mask` prefix writes a contiguous
 // low-bit prefix. When the destination is not 32-byte aligned that write has an
