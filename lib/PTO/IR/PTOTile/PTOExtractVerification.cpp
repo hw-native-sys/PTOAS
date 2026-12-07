@@ -527,7 +527,7 @@ static LogicalResult verifyTExtractA5Acc(TExtractOp op, const TExtractCommon& c)
         if (!isA5AccQuantExtractTypePair(c.srcElem, c.dstElem)) {
             return op.emitOpError(
                 "expects A5 acc preQuantScalar textract element types to be "
-                "(src=f32,dst=i8/fp8/f16/bf16/f32) or (src=i32,dst=i8/f16/bf16)");
+                "(src=f32,dst=i8/fp8/hif8/f16/bf16/f32) or (src=i32,dst=i8/f16/bf16)");
         }
     } else if (!isA5AccCastExtractTypePair(c.srcElem, c.dstElem)) {
         return op.emitOpError(

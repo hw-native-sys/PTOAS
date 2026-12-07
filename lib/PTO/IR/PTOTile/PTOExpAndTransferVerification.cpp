@@ -132,6 +132,7 @@ static bool isA5AccCastExtractTypePair(Type srcElem, Type dstElem) {
 static bool isA5AccQuantExtractTypePair(Type srcElem, Type dstElem) {
   if (srcElem.isF32()) {
       return dstElem.isInteger(mlir::pto::kValue8) || dstElem.isF16() || dstElem.isBF16() || dstElem.isF32() ||
+             isPTOHiFloat8Type(dstElem) ||
              (llvm::isa<FloatType>(dstElem) && llvm::cast<FloatType>(dstElem).getWidth() == mlir::pto::kValue8);
   }
   if (srcElem.isInteger(mlir::pto::kValue32)) {

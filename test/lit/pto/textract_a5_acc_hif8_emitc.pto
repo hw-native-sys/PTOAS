@@ -1,0 +1,54 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 %s | FileCheck %s
+
+!acc_mat = !pto.tile_buf<acc, 16x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!mat = !pto.tile_buf<mat, 16x32x!pto.hif8, blayout=col_major, slayout=row_major>
+!fp_mat = !pto.tile_buf<scaling, 1x32xi64>
+!acc_vec = !pto.tile_buf<acc, 64x64xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!vec = !pto.tile_buf<vec, 64x32x!pto.hif8, blayout=row_major, slayout=none_box>
+!fp_vec = !pto.tile_buf<scaling, 1x64xi64>
+
+module {
+  // CHECK-LABEL: AICORE void extract_mat_scalar(
+  // CHECK-SAME: Tile<TileType::Mat, hifloat8_t,
+  // CHECK: TEXTRACT(
+  func.func private @extract_mat_scalar(%src: !acc_mat, %dst: !mat, %word: i64, %i: index) {
+    pto.textract ins(%src, %i, %i, %word : !acc_mat, index, index, i64) outs(%dst : !mat)
+    return
+  }
+
+  // CHECK-LABEL: AICORE void extract_mat_fbuf(
+  // CHECK-SAME: Tile<TileType::Mat, hifloat8_t,
+  // CHECK: TEXTRACT_FP(
+  func.func private @extract_mat_fbuf(%src: !acc_mat, %dst: !mat, %fp: !fp_mat, %i: index) {
+    pto.textract ins(%src, %i, %i : !acc_mat, index, index fp %fp : !fp_mat) outs(%dst : !mat)
+    return
+  }
+
+  // CHECK-LABEL: AICORE void extract_vec_scalar(
+  // CHECK: TEXTRACT<{{.*}}hifloat8_t{{.*}}AccToVecMode::SingleModeVec0{{.*}}ReluPreMode::NoRelu>(
+  func.func private @extract_vec_scalar(%src: !acc_vec, %dst: !vec, %word: i64) {
+    %c0 = arith.constant 0 : index
+    %c16 = arith.constant 16 : index
+    pto.textract ins(%src, %c0, %c16, %word : !acc_vec, index, index, i64) outs(%dst : !vec)
+                 {accToVecMode = #pto.acc_to_vec_mode<single_mode_vec0>}
+    return
+  }
+
+  // CHECK-LABEL: AICORE void extract_vec_fbuf(
+  // CHECK: TEXTRACT<{{.*}}hifloat8_t{{.*}}AccToVecMode::SingleModeVec1{{.*}}ReluPreMode::NoRelu>(
+  func.func private @extract_vec_fbuf(%src: !acc_vec, %dst: !vec, %fp: !fp_vec) {
+    %c0 = arith.constant 0 : index
+    %c16 = arith.constant 16 : index
+    pto.textract ins(%src, %c0, %c16 : !acc_vec, index, index fp %fp : !fp_vec) outs(%dst : !vec)
+                 {accToVecMode = #pto.acc_to_vec_mode<single_mode_vec1>}
+    return
+  }
+}
