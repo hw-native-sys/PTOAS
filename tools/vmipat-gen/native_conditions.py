@@ -66,8 +66,9 @@ def operand_expr(indices, condition):
     if condition in ("all_active_mask", "not_proven_all_active_mask"):
         negate = "!" if condition.startswith("not_") else ""
         return f"{negate}nativeAllActive(op->getOperand({index}), knownAllActive)"
-    if condition == "static_prefix_mask":
-        return f"isVMIPATStaticPrefixMask(op->getOperand({index}))"
+    if condition.startswith("static_prefix_mask:"):
+        active = int(condition.split(":")[1])
+        return f"isVMIPATStaticPrefixMask(op->getOperand({index}), {active})"
     if condition in ("zero_splat", "not_proven_zero_splat"):
         negate = "!" if condition.startswith("not_") else ""
         return f"{negate}isZeroPassthru(op->getOperand({index}))"
