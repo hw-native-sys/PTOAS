@@ -921,9 +921,10 @@ class StaticPrefixMask:
     runtime value of the emitted graph, so no scalar is bound here.
     """
 
-    @staticmethod
-    def encode():
-        return "static_prefix_mask"
+    active_lanes: int
+
+    def encode(self):
+        return f"static_prefix_mask:{self.active_lanes}"
 
 
 class AllActiveMask:

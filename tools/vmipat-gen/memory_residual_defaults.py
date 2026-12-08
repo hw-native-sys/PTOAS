@@ -160,7 +160,7 @@ RESIDUAL_FAMILIES = (
     _family("masked-prefix-stream-store", ("masked_store",),
             ("pto.vmi.masked_store",), ("contiguous",),
             ("pointer", "identity_memref"),
-            ("not_aligned32", "static_prefix_mask"), (), 91),
+            ("not_aligned32", "static_prefix_mask"), (), 364),
     _family("lane-stride-masked-store", ("masked_store",),
             ("pto.vmi.masked_store",), ("lane_stride",),
             ("pointer", "identity_memref"), ("aligned32",), (), 441),

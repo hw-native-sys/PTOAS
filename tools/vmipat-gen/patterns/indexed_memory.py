@@ -610,28 +610,40 @@ def register(pattern, vreg, mask_type, scalar_type, n, pto, physical_type):
             pto.vstar(align, base, role="memoryWrite")
             return ()
 
-    def masked_prefix_store(element, count):
+    def masked_prefix_store(element, count, prefix_lanes):
         vector = vreg[count, element, "contiguous"]
         predicate = mask_type[count, f"b{STORAGE_BITS[element]}", "contiguous"]
         destination = pointer(element)
-        physical = physical_type(element)
+        lanes_per_part = 2048 // STORAGE_BITS[element]
 
         @pattern("pto.vmi.masked_store", N=(count,),
-                 name=f"indexed_masked_prefix_store_{_tag(element)}",
+                 name=f"indexed_masked_prefix_store_{_tag(element)}_k{prefix_lanes}",
                  where={"destination,offset": AlignedAddress("destination", "offset",
                                                              bytes=32, negate=True),
-                        "mask": StaticPrefixMask()})
+                        "mask": StaticPrefixMask(prefix_lanes)})
         def masked_store(value: vector, dst: destination,
                          offset: scalar_type[("index", "i32", "i64")], mask: predicate) -> ():
+            # The mask activates lanes [0, k), so the low k lanes already are the
+            # contiguous prefix: nothing needs compaction. vstus carries the write
+            # length as a scalar, so the parts are written straight through.
+            arith = ODSOps(pto.graph, pto.schemas, "arith")
             base = pto.addptr(dst[0], offset[0], result=dst[0].type, role="scalar")
             _reset_ar(pto)
             align = pto.init_align(result="!pto.align", role="memorySetup")
-            for data, active in zip(value, mask):
-                squeezed = _squeeze(pto, data, active, count, physical,
-                                    element, physical_type, store_coupled=True)
-                align = pto.vstur(align, squeezed, base, mode="POST_UPDATE",
-                                  align_out="!pto.align", role="memoryWrite")
-            pto.vstar(align, base, role="memoryWrite")
+            advanced = base
+            remaining = prefix_lanes
+            for data in value:
+                if remaining <= 0:
+                    break
+                write_lanes = min(remaining, lanes_per_part)
+                advance = arith.constant(value=AttrLiteral(f"{write_lanes} : i32"),
+                                         result="i32", role="scalar")
+                align, advanced = pto.vstus(align, advance, data, base,
+                                            align_out="!pto.align", base_out=base.type,
+                                            role="memoryWrite")
+                remaining -= write_lanes
+            zero = arith.constant(value=AttrLiteral("0 : i32"), result="i32", role="scalar")
+            pto.vstas(align, advanced, zero, role="memoryWrite")
             return ()
 
     # The native contract is one full contiguous carrier. Custom storage
@@ -641,4 +653,6 @@ def register(pattern, vreg, mask_type, scalar_type, n, pto, physical_type):
     for element in COMPRESS_NATIVE_ELEMENTS:
         compress_store(element, 2048 // STORAGE_BITS[element])
         for count in sorted(LEGAL_ELEMENT_COUNTS):
-            masked_prefix_store(element, count)
+            for prefix_lanes in sorted(LEGAL_ELEMENT_COUNTS):
+                if prefix_lanes <= count:
+                    masked_prefix_store(element, count, prefix_lanes)
