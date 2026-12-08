@@ -9,9 +9,9 @@
 // A 129-element source exactly covers rows [0,64) and [65,129).
 // Negative row addresses and int64 overflow remain independent safety errors.
 // RUN: split-file %s %t
-// RUN: pto-test-opt %t/exact.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each | FileCheck %s --check-prefix=EXACT --implicit-check-not=pto.vmi.
-// RUN: not pto-test-opt %t/negative.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=NEG
-// RUN: not pto-test-opt %t/overflow.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=OVERFLOW
+// RUN: pto-test-opt %t/exact.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -pto-erase-assume-divisible  | FileCheck %s --check-prefix=EXACT --implicit-check-not=pto.vmi.
+// RUN: not pto-test-opt %t/negative.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=NEG
+// RUN: not pto-test-opt %t/overflow.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=OVERFLOW
 // EXACT-LABEL: func.func @row_0
 // EXACT-COUNT-2: pto.vlds
 // EXACT-COUNT-2: pto.vsts
@@ -22,11 +22,13 @@
 //--- exact.pto
 module {
  func.func @row_0(%src: memref<129xf32, #pto.address_space<vec>>, %dst: !pto.ptr<f32, ub>) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+   %src_aligned = pto.assume_divisible %src, 256 : memref<129xf32, #pto.address_space<vec>>
   %zero = arith.constant 0 : index
   %off = arith.constant 0 : index
   %stride = arith.constant 65 : index
-  %x = "pto.vmi.group_load"(%src, %off, %stride) {num_groups = 2 : i64} : (memref<129xf32, #pto.address_space<vec>>, index, index) -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
-  pto.vmi.store %x, %dst[%zero] : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+  %x = "pto.vmi.group_load"(%src_aligned, %off, %stride) {num_groups = 2 : i64} : (memref<129xf32, #pto.address_space<vec>>, index, index) -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+  pto.vmi.store %x, %dst_aligned[%zero] : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
   return
  }
 }
@@ -34,11 +36,13 @@ module {
 //--- negative.pto
 module {
  func.func @row_1(%src: memref<136xf32, #pto.address_space<vec>>, %dst: !pto.ptr<f32, ub>) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+   %src_aligned = pto.assume_divisible %src, 256 : memref<136xf32, #pto.address_space<vec>>
   %zero = arith.constant 0 : index
   %off = arith.constant 0 : index
   %stride = arith.constant -65 : index
-  %x = "pto.vmi.group_load"(%src, %off, %stride) {num_groups = 2 : i64} : (memref<136xf32, #pto.address_space<vec>>, index, index) -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
-  pto.vmi.store %x, %dst[%zero] : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+  %x = "pto.vmi.group_load"(%src_aligned, %off, %stride) {num_groups = 2 : i64} : (memref<136xf32, #pto.address_space<vec>>, index, index) -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+  pto.vmi.store %x, %dst_aligned[%zero] : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
   return
  }
 }
@@ -46,11 +50,13 @@ module {
 //--- overflow.pto
 module {
  func.func @row_2(%src: memref<136xf32, #pto.address_space<vec>>, %dst: !pto.ptr<f32, ub>) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+   %src_aligned = pto.assume_divisible %src, 256 : memref<136xf32, #pto.address_space<vec>>
   %zero = arith.constant 0 : index
   %off = arith.constant 0 : index
   %stride = arith.constant 9223372036854775807 : index
-  %x = "pto.vmi.group_load"(%src, %off, %stride) {num_groups = 2 : i64} : (memref<136xf32, #pto.address_space<vec>>, index, index) -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
-  pto.vmi.store %x, %dst[%zero] : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+  %x = "pto.vmi.group_load"(%src_aligned, %off, %stride) {num_groups = 2 : i64} : (memref<136xf32, #pto.address_space<vec>>, index, index) -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+  pto.vmi.store %x, %dst_aligned[%zero] : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
   return
  }
 }

@@ -6,11 +6,12 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: not pto-test-opt %s -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %s -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s
 module {
  func.func @insufficient(%src: memref<8xf32, #pto.address_space<vec>>) -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 4>> {
+   %src_aligned = pto.assume_divisible %src, 256 : memref<8xf32, #pto.address_space<vec>>
   %zero = arith.constant 0 : index
-  %x = pto.vmi.load %src[%zero] : memref<8xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 4>>
+  %x = pto.vmi.load %src_aligned[%zero] : memref<8xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 4>>
   return %x : !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 4>>
  }
 }

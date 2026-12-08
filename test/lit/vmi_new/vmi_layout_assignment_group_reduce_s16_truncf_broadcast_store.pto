@@ -6,8 +6,8 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-erase-assume-divisible | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s --check-prefix=LOWER
 
 module {
   func.func @vmi_layout_assignment_group_reduce_s16_truncf_broadcast_store(
@@ -15,6 +15,7 @@ module {
       %mask: !pto.vmi.mask<128xpred>,
       %dst: !pto.ptr<f16, ub>,
       %off: index) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f16, ub>
     %c16 = arith.constant 16 : index
     %aligned_off = arith.muli %off, %c16 : index
     %sum32 = pto.vmi.vcadd %source, %mask {group = 8, reassoc}
@@ -24,7 +25,7 @@ module {
         : !pto.vmi.vreg<8xf32> -> !pto.vmi.vreg<128xf32>
     %rows16 = pto.vmi.vcvt %rows32 {saturate = "SAT"}
         : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf16>
-    pto.vmi.vstore %rows16, %dst[%aligned_off]
+    pto.vmi.vstore %rows16, %dst_aligned[%aligned_off]
         : !pto.vmi.vreg<128xf16>, !pto.ptr<f16, ub>, index
     return
   }

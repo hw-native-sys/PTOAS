@@ -29,14 +29,17 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
       %headAlign_fp16: i32,
       %is_neox: i1)
       attributes {pto.kernel} {
+    %x_ub_u_aligned = pto.assume_divisible %x_ub_u, 256 : !pto.ptr<ui16, ub>
+    %y_ub_u_aligned = pto.assume_divisible %y_ub_u, 256 : !pto.ptr<ui16, ub>
+    %cs_ub_u_aligned = pto.assume_divisible %cs_ub_u, 256 : !pto.ptr<ui16, ub>
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
     %c16 = arith.constant 16 : index
     %c32 = arith.constant 32 : index
 
-    %x_ub = pto.castptr %x_ub_u : !pto.ptr<ui16, ub> -> !pto.ptr<f16, ub>
-    %y_ub = pto.castptr %y_ub_u : !pto.ptr<ui16, ub> -> !pto.ptr<f16, ub>
-    %cs_ub = pto.castptr %cs_ub_u : !pto.ptr<ui16, ub> -> !pto.ptr<f16, ub>
+    %x_ub = pto.castptr %x_ub_u_aligned : !pto.ptr<ui16, ub> -> !pto.ptr<f16, ub>
+    %y_ub = pto.castptr %y_ub_u_aligned : !pto.ptr<ui16, ub> -> !pto.ptr<f16, ub>
+    %cs_ub = pto.castptr %cs_ub_u_aligned : !pto.ptr<ui16, ub> -> !pto.ptr<f16, ub>
 
     %cur_tokens = arith.index_cast %curTokens : i32 to index
     %num_heads_idx = arith.index_cast %num_heads : i32 to index

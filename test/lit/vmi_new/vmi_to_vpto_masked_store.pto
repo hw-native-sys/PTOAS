@@ -6,7 +6,7 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-lower-unified-to-legacy -vmi-to-vpto | FileCheck %s
+// RUN: pto-test-opt %s -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-lower-unified-to-legacy -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s
 
 module {
   func.func @vmi_to_vpto_masked_store_contiguous(
@@ -14,9 +14,10 @@ module {
       %mask: !pto.vmi.mask<128xb32>,
       %dst: !pto.ptr<f32, ub>,
       %offset: index) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
     %c8 = arith.constant 8 : index
     %aligned_offset = arith.muli %offset, %c8 : index
-    pto.vmi.vstore %value, %dst[%aligned_offset], %mask
+    pto.vmi.vstore %value, %dst_aligned[%aligned_offset], %mask
         : !pto.vmi.vreg<128xf32>,
           !pto.ptr<f32, ub>,
           index, !pto.vmi.mask<128xb32>

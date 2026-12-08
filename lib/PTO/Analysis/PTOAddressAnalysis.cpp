@@ -100,6 +100,11 @@ static std::optional<int64_t> getKnownIndexRemainder(Value value,
                                                      int64_t modulus,
                                                      unsigned depth);
 
+// Defined with the pointer rules below; the index rules call it too because
+// pto.assume_divisible is value-attached and works on integer address values.
+static std::optional<int64_t> getDeclaredDivisibleRemainder(
+    AssumeDivisibleOp assume, int64_t modulus);
+
 // A ForOp induction variable is congruent to its lower bound modulo `modulus`
 // only when the step is a multiple of the modulus (remainder 0).
 static std::optional<int64_t>
@@ -193,39 +198,98 @@ static bool tryIndexRemainderThroughBinaryOp(Value value, int64_t modulus,
   return false;
 }
 
-static std::optional<int64_t>
-getKnownIndexRemainder(Value value, int64_t modulus, unsigned depth = 0) {
-  if (modulus <= 1) {
-    return 0;
-  }
-  if (depth > kPointerTraceMaxDepth) {
-    return std::nullopt;
-  }
-  if (auto constant = getConstantIndexValue(value)) {
-    return normalizeRemainder(*constant, modulus);
-  }
-  if (auto blockArgument = dyn_cast<BlockArgument>(value)) {
-    return indexRemainderFromInductionVar(blockArgument, value, modulus, depth);
-  }
-  std::optional<int64_t> result;
-  if (tryIndexRemainderThroughCast(value, modulus, depth, result)) {
-    return result;
-  }
-  if (tryIndexRemainderThroughBinaryOp(value, modulus, depth, result)) {
-    return result;
-  }
-  return std::nullopt;
+// Join the remainders of an arith.select's two arms. This is the only value
+// merge the index-remainder analysis implements: pointer selects, scf.if
+// results and loop-carried iter_args are still unknown (see
+// docs/designs/vmi-alignment-contract.md). A select yields a fact only when
+// both arms prove the same remainder: a single predicate can choose either arm
+// at run time, so an unknown arm or a disagreement between the arms makes the
+// joined value unknown. Returns true when `value` is a select; the joined
+// result is written to `out`.
+static bool tryIndexRemainderThroughSelect(Value value, int64_t modulus, unsigned depth, std::optional<int64_t>& out)
+{
+    auto select = value.getDefiningOp<arith::SelectOp>();
+    if (!select) {
+        return false;
+    }
+    auto trueRemainder = getKnownIndexRemainder(select.getTrueValue(), modulus, depth + 1);
+    auto falseRemainder = getKnownIndexRemainder(select.getFalseValue(), modulus, depth + 1);
+    out = trueRemainder && falseRemainder && *trueRemainder == *falseRemainder ? trueRemainder : std::nullopt;
+    return true;
 }
 
 static std::optional<int64_t> getKnownPointerRemainder(
-    Value pointer, int64_t alignmentBytes, bool assumeAlignedBlockArguments, unsigned depth);
+    Value pointer, int64_t alignmentBytes, unsigned depth);
+
+static std::optional<int64_t> getKnownIndexRemainder(Value value, int64_t modulus, unsigned depth = 0)
+{
+    if (modulus <= 1) {
+        return 0;
+    }
+    if (depth > kPointerTraceMaxDepth) {
+        return std::nullopt;
+    }
+    if (auto constant = getConstantIndexValue(value)) {
+        return normalizeRemainder(*constant, modulus);
+    }
+    if (auto assume = value.getDefiningOp<AssumeDivisibleOp>()) {
+        if (auto declared = getDeclaredDivisibleRemainder(assume, modulus)) {
+            return declared;
+        }
+        // The declared divisor does not divide the request; the assertion proves
+        // nothing stronger, so fall through to what the operand itself proves.
+        return getKnownIndexRemainder(assume.getValue(), modulus, depth + 1);
+    }
+    if (auto blockArgument = dyn_cast<BlockArgument>(value)) {
+        return indexRemainderFromInductionVar(blockArgument, value, modulus, depth);
+    }
+    std::optional<int64_t> result;
+    if (tryIndexRemainderThroughCast(value, modulus, depth, result)) {
+        return result;
+    }
+    if (tryIndexRemainderThroughBinaryOp(value, modulus, depth, result)) {
+        return result;
+    }
+    if (tryIndexRemainderThroughSelect(value, modulus, depth, result)) {
+        return result;
+    }
+    return std::nullopt;
+}
+
+// `pto.assume_divisible` is the single explicit fact channel. It is
+// value-attached, so it states the same thing for a pointer (its byte address is
+// a multiple of the divisor) and for an integer address value (the integer is a
+// multiple). It proves a request only when the declared divisor is a multiple of
+// the requested boundary; a weaker (but truthful) assertion proves nothing for a
+// wider boundary, and the caller then falls through to the operand. The
+// assertion never changes the value, so anything the operand itself proves
+// stays valid.
+static std::optional<int64_t> getDeclaredDivisibleRemainder(
+    AssumeDivisibleOp assume, int64_t modulus)
+{
+    // A zero request boundary would make the remainder below undefined, and a
+    // negative one is not an alignment at all.  The op verifier rejects such a
+    // divisor and callers only pass a positive boundary, but the analysis may
+    // also run on unverified IR.
+    if (modulus <= 0) {
+        return std::nullopt;
+    }
+    // The generated I64Attr accessor is unsigned; read the signed value so a
+    // negative divisor (rejected by the verifier, but possible on unverified
+    // IR) cannot wrap into a huge positive bound.
+    const int64_t divisor = assume.getDivisorAttr().getInt();
+    if (divisor <= 0 || divisor % modulus != 0) {
+        return std::nullopt;
+    }
+    return 0;
+}
 
 // Fold an AddPtr into the remainder of its base by scaling the element offset
 // by the element size, using the gcd-reduced modulus for the offset query.
 static std::optional<int64_t> pointerRemainderThroughAddPtr(
-    AddPtrOp add, int64_t alignmentBytes, bool assumeAlignedBlockArguments, unsigned depth)
+    AddPtrOp add, int64_t alignmentBytes, unsigned depth)
 {
-    auto base = getKnownPointerRemainder(add.getPtr(), alignmentBytes, assumeAlignedBlockArguments, depth + 1);
+    auto base = getKnownPointerRemainder(add.getPtr(), alignmentBytes, depth + 1);
     auto pointerType = dyn_cast<PtrType>(add.getPtr().getType());
     if (!base || !pointerType) {
         return std::nullopt;
@@ -236,6 +300,8 @@ static std::optional<int64_t> pointerRemainderThroughAddPtr(
     }
     int64_t elementBytes = static_cast<int64_t>(elementBits / 8);
     int64_t offsetModulus = alignmentBytes / std::gcd(alignmentBytes, elementBytes);
+    // The element offset is a separate query from the pointer base, so it
+    // gets its own depth budget instead of inheriting the pointer chain's.
     auto offset = getKnownIndexRemainder(add.getOffset(), offsetModulus);
     if (!offset) {
         return std::nullopt;
@@ -243,41 +309,47 @@ static std::optional<int64_t> pointerRemainderThroughAddPtr(
     return normalizeRemainder(*base + *offset * elementBytes, alignmentBytes);
 }
 
-// Descriptor-preserving views share the aligned allocation base. Only
-// function arguments inherit the ABI assumption; region arguments need proof
-// from their incoming values and remain unknown here.
+// Descriptor-preserving views share the aligned allocation base.  Nothing is
+// assumed about a block argument, including a memref: an address is proven
+// aligned only when pto.assume_divisible states the fact on the value.  See
+// docs/designs/vmi-alignment-contract.md.
 static std::optional<int64_t> getMemRefBaseRemainder(
-    Value value, int64_t alignmentBytes, bool assumeAlignedBlockArguments, unsigned depth)
+    Value value, int64_t alignmentBytes, unsigned depth)
 {
     if (depth > kPointerTraceMaxDepth) {
         return std::nullopt;
     }
-    if (auto argument = dyn_cast<BlockArgument>(value)) {
-        if (assumeAlignedBlockArguments && isa<func::FuncOp>(argument.getOwner()->getParentOp())) {
-            return 0;
+    if (auto assume = value.getDefiningOp<AssumeDivisibleOp>()) {
+        if (auto declared = getDeclaredDivisibleRemainder(assume, alignmentBytes)) {
+            return declared;
         }
+        // A weaker assertion proves nothing for this boundary; the assertion
+        // never changes the value, so fall through to what the operand proves.
+        return getMemRefBaseRemainder(assume.getValue(), alignmentBytes, depth + 1);
+    }
+    if (isa<BlockArgument>(value)) {
         return std::nullopt;
     }
     if (auto view = value.getDefiningOp<memref::SubViewOp>()) {
-        return getMemRefBaseRemainder(view.getSource(), alignmentBytes, assumeAlignedBlockArguments, depth + 1);
+        return getMemRefBaseRemainder(view.getSource(), alignmentBytes, depth + 1);
     }
     if (auto view = value.getDefiningOp<memref::ReinterpretCastOp>()) {
-        return getMemRefBaseRemainder(view.getSource(), alignmentBytes, assumeAlignedBlockArguments, depth + 1);
+        return getMemRefBaseRemainder(view.getSource(), alignmentBytes, depth + 1);
     }
     if (auto cast = value.getDefiningOp<memref::CastOp>()) {
-        return getMemRefBaseRemainder(cast.getSource(), alignmentBytes, assumeAlignedBlockArguments, depth + 1);
+        return getMemRefBaseRemainder(cast.getSource(), alignmentBytes, depth + 1);
     }
     return std::nullopt;
 }
 
 static std::optional<int64_t> getMemRefFirstElementRemainder(
-    Value value, int64_t alignmentBytes, bool assumeAlignedBlockArguments, unsigned depth)
+    Value value, int64_t alignmentBytes, unsigned depth)
 {
     auto type = cast<MemRefType>(value.getType());
     SmallVector<int64_t> strides;
     int64_t offset = 0;
     auto bytes = getElementBytes(value);
-    auto base = getMemRefBaseRemainder(value, alignmentBytes, assumeAlignedBlockArguments, depth);
+    auto base = getMemRefBaseRemainder(value, alignmentBytes, depth);
     if (!base || !bytes || failed(getPTOMemRefStridesAndOffset(type, strides, offset)) ||
         ShapedType::isDynamic(offset)) {
         return std::nullopt;
@@ -291,38 +363,63 @@ static std::optional<int64_t> getMemRefFirstElementRemainder(
 }
 
 static std::optional<int64_t> getKnownPointerRemainder(
-    Value pointer, int64_t alignmentBytes, bool assumeAlignedBlockArguments, unsigned depth)
+    Value pointer, int64_t alignmentBytes, unsigned depth)
 {
-    if (alignmentBytes <= 1) {
+    // The public entry point rejects non-positive boundaries before calling in,
+    // and the recursive calls forward the same value, so the boundary is always
+    // positive here; the modulo below therefore cannot divide by zero.
+    if (alignmentBytes <= 0) {
+        return std::nullopt;
+    }
+    if (alignmentBytes == 1) {
         return 0;
     }
     if (depth > kPointerTraceMaxDepth) {
         return std::nullopt;
     }
+    if (auto assume = pointer.getDefiningOp<AssumeDivisibleOp>()) {
+        if (auto declared = getDeclaredDivisibleRemainder(assume, alignmentBytes)) {
+            return declared;
+        }
+        // The declared divisor does not divide the request; fall through to what
+        // the operand itself proves (the assertion never changes the value).
+        return getKnownPointerRemainder(assume.getValue(), alignmentBytes, depth + 1);
+    }
     if (isa<MemRefType>(pointer.getType())) {
-        return getMemRefFirstElementRemainder(pointer, alignmentBytes, assumeAlignedBlockArguments, depth);
+        return getMemRefFirstElementRemainder(pointer, alignmentBytes, depth);
     }
     if (isa<BlockArgument>(pointer)) {
-        return assumeAlignedBlockArguments ? std::optional<int64_t>(0) : std::nullopt;
+        // There is no implicit alignment bound for a function argument: the
+        // runtime guarantees nothing about a kernel buffer, and a nested-region
+        // block argument (scf.for iter_arg, scf.if / cf.br value) is a value
+        // computed inside the function anyway. A fact must be stated explicitly
+        // with pto.assume_divisible.
+        return std::nullopt;
     }
     if (auto cast = pointer.getDefiningOp<CastPtrOp>()) {
+        // castptr is address-preserving: the fact is whatever the input value
+        // proves, whether that input is a pointer, a memref, or an integer
+        // address. Following the input is also what lets a fact stated on a
+        // memref value reach the pointer a lowering derives from it.
         Value input = cast.getInput();
         if (isa<PtrType>(input.getType())) {
-            return getKnownPointerRemainder(input, alignmentBytes, assumeAlignedBlockArguments, depth + 1);
+            return getKnownPointerRemainder(input, alignmentBytes, depth + 1);
         }
         if (isa<IntegerType>(input.getType())) {
+            // An integer address query starts its own depth budget; it is not part
+            // of the pointer chain that reached the cast.
             return getKnownIndexRemainder(input, alignmentBytes);
         }
         // ODS castptr extracts the aligned base, not the view's first element.
         if (isa<MemRefType>(input.getType())) {
-            return getMemRefBaseRemainder(input, alignmentBytes, assumeAlignedBlockArguments, depth + 1);
+            return getMemRefBaseRemainder(input, alignmentBytes, depth + 1);
         }
         return std::nullopt;
     }
     if (auto cast = pointer.getDefiningOp<UnrealizedConversionCastOp>()) {
         bool isSingleCast = cast->getNumOperands() == 1 && cast->getNumResults() == 1;
         if (isSingleCast) {
-            return getKnownPointerRemainder(cast.getOperand(0), alignmentBytes, assumeAlignedBlockArguments, depth + 1);
+            return getKnownPointerRemainder(cast.getOperand(0), alignmentBytes, depth + 1);
         }
         return std::nullopt;
     }
@@ -330,7 +427,7 @@ static std::optional<int64_t> getKnownPointerRemainder(
     if (!add) {
         return std::nullopt;
     }
-    return pointerRemainderThroughAddPtr(add, alignmentBytes, assumeAlignedBlockArguments, depth);
+    return pointerRemainderThroughAddPtr(add, alignmentBytes, depth);
 }
 
 struct NormalizedPointer {
@@ -349,6 +446,14 @@ normalizePointer(Value pointer, PTOValueEvolutionAnalysis &valueEvolution) {
                            makePTOConstantExpr(0, pointer.getType()),
                            *elementBytes};
   while (true) {
+    // `pto.assume_divisible` returns its operand unchanged, so it is a no-op
+    // wrapper like the casts below. Strip it: two pointers that each state a
+    // fact on the same base must still normalize to that base, otherwise their
+    // known byte difference is lost.
+    if (auto assume = result.root.getDefiningOp<AssumeDivisibleOp>()) {
+        result.root = assume.getValue();
+        continue;
+    }
     if (auto add = result.root.getDefiningOp<AddPtrOp>()) {
       auto parentBytes = getElementBytes(add.getPtr());
       if (!parentBytes || *parentBytes != result.elementBytes) {
@@ -378,16 +483,24 @@ normalizePointer(Value pointer, PTOValueEvolutionAnalysis &valueEvolution) {
 std::optional<int64_t> mlir::pto::getKnownAddressRemainderBytes(
     Value pointer, Value elementOffset, Type elementType, int64_t alignmentBytes, bool assumeAlignedBlockArguments)
 {
+    // `assumeAlignedBlockArguments` is accepted for source compatibility only
+    // (the gather/scatter combine passes false when it introduces a stricter
+    // boundary).  The analysis has no implicit block-argument alignment rule at
+    // all, so the switch cannot re-enable one and is deliberately not threaded
+    // through the rules below.  See docs/designs/vmi-alignment-contract.md.
+    (void)assumeAlignedBlockArguments;
     if (alignmentBytes <= 0) {
         return std::nullopt;
     }
-    auto base = getKnownPointerRemainder(pointer, alignmentBytes, assumeAlignedBlockArguments, 0);
+    auto base = getKnownPointerRemainder(pointer, alignmentBytes, 0);
     unsigned elementBits = getPTOStorageElemBitWidth(elementType);
     if (!base || elementBits == 0 || elementBits % kBitsPerByte != 0) {
         return std::nullopt;
     }
     int64_t elementBytes = static_cast<int64_t>(elementBits / 8);
     int64_t offsetModulus = alignmentBytes / std::gcd(alignmentBytes, elementBytes);
+    // The element offset is a separate query from the pointer base, so it starts
+    // its own depth budget at zero.
     auto offset = getKnownIndexRemainder(elementOffset, offsetModulus);
     if (!offset) {
         return std::nullopt;
@@ -821,7 +934,13 @@ static std::optional<PTOReadEnvelopeProof> checkReadEnvelopeView(
     // Unrounded unit-stride reads use the view's own extent. Other view reads
     // require composing offsets/strides with allocation provenance; never use
     // a view's extent as the originating allocation for rounded accesses.
-    if (Operation* definition = source.getDefiningOp()) {
+    // `pto.assume_divisible` is a value-only wrapper, so provenance must look
+    // through it: the fact does not change the underlying view.
+    Value provenance = source;
+    while (auto assume = provenance.getDefiningOp<AssumeDivisibleOp>()) {
+        provenance = assume.getValue();
+    }
+    if (Operation* definition = provenance.getDefiningOp()) {
         StringRef name = definition->getName().getStringRef();
         if (!contiguousView && name != "memref.alloc" && name != "memref.alloca" && name != "memref.get_global") {
             return unknownReadEnvelope("read envelope has unproven memref view provenance");

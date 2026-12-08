@@ -9,60 +9,72 @@
 // Kernel ABI fixture: physical vector values remain inside load/cast/store.
 module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
   func.func @extf_fp8_c_d4(%input: !pto.ptr<f8E4M3, ub>, %output: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %output_aligned = pto.assume_divisible %output, 256 : !pto.ptr<f32, ub>
+    %input_aligned = pto.assume_divisible %input, 256 : !pto.ptr<f8E4M3, ub>
     %zero = arith.constant 0 : index
-    %src = pto.vmi.load %input[%zero] : !pto.ptr<f8E4M3, ub>, index -> !pto.vmi.vreg<256xf8E4M3, #pto.vmi.layout<contiguous>>
+    %src = pto.vmi.load %input_aligned[%zero] : !pto.ptr<f8E4M3, ub>, index -> !pto.vmi.vreg<256xf8E4M3, #pto.vmi.layout<contiguous>>
     %r = pto.vmi.extf %src
         : !pto.vmi.vreg<256xf8E4M3, #pto.vmi.layout<contiguous>>
        -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
-    pto.vmi.store %r, %output[%zero] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index
+    pto.vmi.store %r, %output_aligned[%zero] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index
     return
   }
   func.func @extf_f4_ls2_d2(%input: !pto.ptr<!pto.f4E2M1x2, ub>, %output: !pto.ptr<!pto.bf16x2, ub>) attributes {pto.kernel} {
+    %output_aligned = pto.assume_divisible %output, 256 : !pto.ptr<!pto.bf16x2, ub>
+    %input_aligned = pto.assume_divisible %input, 256 : !pto.ptr<!pto.f4E2M1x2, ub>
     %zero = arith.constant 0 : index
-    %src = pto.vmi.load %input[%zero] : !pto.ptr<!pto.f4E2M1x2, ub>, index -> !pto.vmi.vreg<256x!pto.f4E2M1x2, #pto.vmi.layout<contiguous, lane_stride = 2>>
+    %src = pto.vmi.load %input_aligned[%zero] : !pto.ptr<!pto.f4E2M1x2, ub>, index -> !pto.vmi.vreg<256x!pto.f4E2M1x2, #pto.vmi.layout<contiguous, lane_stride = 2>>
     %r = pto.vmi.extf %src
         : !pto.vmi.vreg<256x!pto.f4E2M1x2,
                         #pto.vmi.layout<contiguous, lane_stride = 2>>
        -> !pto.vmi.vreg<256x!pto.bf16x2, #pto.vmi.layout<deinterleaved = 2>>
-    pto.vmi.store %r, %output[%zero] : !pto.vmi.vreg<256x!pto.bf16x2, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<!pto.bf16x2, ub>, index
+    pto.vmi.store %r, %output_aligned[%zero] : !pto.vmi.vreg<256x!pto.bf16x2, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<!pto.bf16x2, ub>, index
     return
   }
   func.func @extf_bf16_d2_d4(%input: !pto.ptr<bf16, ub>, %output: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %output_aligned = pto.assume_divisible %output, 256 : !pto.ptr<f32, ub>
+    %input_aligned = pto.assume_divisible %input, 256 : !pto.ptr<bf16, ub>
     %zero = arith.constant 0 : index
-    %src = pto.vmi.load %input[%zero] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<256xbf16, #pto.vmi.layout<deinterleaved = 2>>
+    %src = pto.vmi.load %input_aligned[%zero] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<256xbf16, #pto.vmi.layout<deinterleaved = 2>>
     %r = pto.vmi.extf %src
         : !pto.vmi.vreg<256xbf16, #pto.vmi.layout<deinterleaved = 2>>
        -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
-    pto.vmi.store %r, %output[%zero] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index
+    pto.vmi.store %r, %output_aligned[%zero] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index
     return
   }
   func.func @truncf_f32_hif8_c_ls4(%input: !pto.ptr<f32, ub>, %output: !pto.ptr<!pto.hif8, ub>) attributes {pto.kernel} {
+    %output_aligned = pto.assume_divisible %output, 256 : !pto.ptr<!pto.hif8, ub>
+    %input_aligned = pto.assume_divisible %input, 256 : !pto.ptr<f32, ub>
     %zero = arith.constant 0 : index
-    %src = pto.vmi.load %input[%zero] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
+    %src = pto.vmi.load %input_aligned[%zero] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
     %r = pto.vmi.truncf %src {saturate = "SAT"}
         : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
        -> !pto.vmi.vreg<256x!pto.hif8,
                         #pto.vmi.layout<contiguous, lane_stride = 4>>
-    pto.vmi.store %r, %output[%zero] : !pto.vmi.vreg<256x!pto.hif8, #pto.vmi.layout<contiguous, lane_stride = 4>>, !pto.ptr<!pto.hif8, ub>, index
+    pto.vmi.store %r, %output_aligned[%zero] : !pto.vmi.vreg<256x!pto.hif8, #pto.vmi.layout<contiguous, lane_stride = 4>>, !pto.ptr<!pto.hif8, ub>, index
     return
   }
   func.func @truncf_bf16x2_f4_d2_ls2(%input: !pto.ptr<!pto.bf16x2, ub>, %output: !pto.ptr<!pto.f4E2M1x2, ub>) attributes {pto.kernel} {
+    %output_aligned = pto.assume_divisible %output, 256 : !pto.ptr<!pto.f4E2M1x2, ub>
+    %input_aligned = pto.assume_divisible %input, 256 : !pto.ptr<!pto.bf16x2, ub>
     %zero = arith.constant 0 : index
-    %src = pto.vmi.load %input[%zero] : !pto.ptr<!pto.bf16x2, ub>, index -> !pto.vmi.vreg<256x!pto.bf16x2, #pto.vmi.layout<deinterleaved = 2>>
+    %src = pto.vmi.load %input_aligned[%zero] : !pto.ptr<!pto.bf16x2, ub>, index -> !pto.vmi.vreg<256x!pto.bf16x2, #pto.vmi.layout<deinterleaved = 2>>
     %r = pto.vmi.truncf %src {rounding = "A"}
         : !pto.vmi.vreg<256x!pto.bf16x2, #pto.vmi.layout<deinterleaved = 2>>
        -> !pto.vmi.vreg<256x!pto.f4E2M1x2,
                         #pto.vmi.layout<contiguous, lane_stride = 2>>
-    pto.vmi.store %r, %output[%zero] : !pto.vmi.vreg<256x!pto.f4E2M1x2, #pto.vmi.layout<contiguous, lane_stride = 2>>, !pto.ptr<!pto.f4E2M1x2, ub>, index
+    pto.vmi.store %r, %output_aligned[%zero] : !pto.vmi.vreg<256x!pto.f4E2M1x2, #pto.vmi.layout<contiguous, lane_stride = 2>>, !pto.ptr<!pto.f4E2M1x2, ub>, index
     return
   }
   func.func @truncf_f32_f16_d2_c(%input: !pto.ptr<f32, ub>, %output: !pto.ptr<f16, ub>) attributes {pto.kernel} {
+    %output_aligned = pto.assume_divisible %output, 256 : !pto.ptr<f16, ub>
+    %input_aligned = pto.assume_divisible %input, 256 : !pto.ptr<f32, ub>
     %zero = arith.constant 0 : index
-    %src = pto.vmi.load %input[%zero] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>
+    %src = pto.vmi.load %input_aligned[%zero] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>
     %r = pto.vmi.truncf %src {saturate = "SAT"}
         : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 2>>
        -> !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous>>
-    pto.vmi.store %r, %output[%zero] : !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous>>, !pto.ptr<f16, ub>, index
+    pto.vmi.store %r, %output_aligned[%zero] : !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous>>, !pto.ptr<f16, ub>, index
     return
   }
 }

@@ -6,7 +6,7 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-to-vpto | FileCheck %s
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s
 
 // Grouped vci on a *pre-annotated* deinterleaved result → contiguous group
 // iota + ensure_layout (vdintlv), then sitofp vcvt + interleaved store.
@@ -18,13 +18,14 @@
 module {
   func.func @vmi_to_vpto_iota_group2_deint_vcvt(
       %base: i32, %dst: !pto.ptr<f32, ub>) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
     %c0 = arith.constant 0 : index
     %idx = pto.vmi.vci %base {group = 2 : i64}
         : i32 -> !pto.vmi.vreg<128xsi32, #pto.vmi.layout<deinterleaved = 2>>
     %fp = pto.vmi.vcvt %idx
         : !pto.vmi.vreg<128xsi32, #pto.vmi.layout<deinterleaved = 2>>
         -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
-    pto.vmi.vstore %fp, %dst[%c0]
+    pto.vmi.vstore %fp, %dst_aligned[%c0]
         : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>,
           !pto.ptr<f32, ub>, index
     return

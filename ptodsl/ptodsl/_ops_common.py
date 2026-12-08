@@ -190,8 +190,28 @@ def _explicit_mode_only(surface: str):
 
 # ── Constants ────────────────────────────────────────────────────────────────
 
+def _validate_assume_divisible_divisor(divisor):
+    """Reject values the AssumeDivisibleOp verifier would reject, in Python."""
+    context = "pto.assume_divisible divisor"
+    if isinstance(divisor, bool):
+        raise TypeError(f"{context} does not accept bool values")
+    if not isinstance(divisor, int):
+        raise TypeError(
+            f"{context} expects a positive Python int, got {type(divisor).__name__}"
+        )
+    if divisor <= 0:
+        raise ValueError(f"{context} expects a positive value, got {divisor}")
+    return divisor
+
+
 def castptr(int_addr, result_ptr_type):
-    """``pto.castptr`` – cast an integer address to a typed PTO pointer."""
+    """``pto.castptr`` – cast an integer address to a typed PTO pointer.
+
+    A cast is address-preserving and states no alignment fact: an ``i64``
+    address carries none.  Use :func:`assume_divisible` on the address or on
+    the produced pointer when the value is known to be a multiple of a byte
+    count.
+    """
     result_type = _resolve(result_ptr_type)
     raw_addr = unwrap_surface_value(int_addr)
     # Generic PTO IR uses signless i64 for pointer carriers. Keep the
@@ -202,9 +222,30 @@ def castptr(int_addr, result_ptr_type):
         )
     if IntegerType.isinstance(result_type):
         result_type = IntegerType.get_signless(64)
-    return wrap_surface_value(
-        _pto.CastPtrOp(result_type, raw_addr).result
-    )
+    op = _pto.CastPtrOp(result_type, raw_addr)
+    return wrap_surface_value(op.result)
+
+
+def assume_divisible(value, divisor):
+    """``pto.assume_divisible`` – assert that ``value`` is a multiple of ``divisor``.
+
+    ``value`` is a typed pointer (or memref), whose run-time base address is
+    asserted to be a multiple of ``divisor`` bytes, or an integer address value,
+    whose plain divisibility is asserted.  The op is a no-op that returns ``value``
+    unchanged and is erased before the final IR; it only gives the compiler a
+    fact it can use to prove a memory access aligned.
+
+    The assertion is a promise, not a request: the program is undefined if it is
+    false.  It proves a boundary only when ``divisor`` is a multiple of it, so a
+    truthful but weaker value (say 4 for a 32-byte access) proves nothing.
+    ``divisor`` must be a strictly positive Python int.
+    """
+    divisor = _validate_assume_divisible_divisor(divisor)
+    raw_value = unwrap_surface_value(value)
+    # The ODS builder infers the result type from the value
+    # (SameOperandsAndResultType), so the divisor is the only extra field.
+    op = _pto.AssumeDivisibleOp(value=raw_value, divisor=divisor)
+    return wrap_surface_value(op.result)
 
 
 def addptr(base_ptr, index_offset):

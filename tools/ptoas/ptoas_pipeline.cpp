@@ -1206,6 +1206,12 @@ static void appendVMISemanticPipeline(OpPassManager& pm, pto::VMILoadSafetyPolic
     pto::VMIToVPTOOptions vmiToVPTOOptions;
     vmiToVPTOOptions.loadSafety = loadSafetyOption;
     pm.addPass(pto::createVMIToVPTOPass(vmiToVPTOOptions));
+    // `vmi-to-vpto` is the last consumer of the alignment facts: the generated
+    // VMIPAT patterns are where VMI memory ops consult PTOAddressAnalysis, so the
+    // value-only `pto.assume_divisible` ops can be erased once lowering is done.
+    // VPTO-side analyses (scheduler, soft post update) only see VPTO pointers
+    // afterwards and must not see the fact op. Emission must not see it either.
+    pm.addPass(pto::createPTOEraseAssumeDivisiblePass());
     pm.addPass(pto::createVPTOPack4StoreMaskNormalizePass());
 
     pm.addPass(pto::createVPTOStatefulStreamFusionPass());
@@ -1759,6 +1765,10 @@ static LogicalResult appendMainLoweringTailPasses(PassManager& pm, PTOBackend ef
     pm.addPass(pto::createPTOInlineBackendHelpersPass());
     if (effectiveBackend == PTOBackend::EmitC) {
         pm.addPass(createNarrowUnusedMultiResultProvenancePass());
+        // The EmitC path has no address-analysis consumer, so erase the
+        // value-only `pto.assume_divisible` fact ops before the seam dump and the
+        // EmitC conversion. The VPTO path erases them after `vmi-to-vpto`.
+        pm.addPass(pto::createPTOEraseAssumeDivisiblePass());
     }
     pm.addPass(createCanonicalizerPass());
     pm.addPass(createCSEPass());

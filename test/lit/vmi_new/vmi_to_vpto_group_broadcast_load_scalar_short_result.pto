@@ -6,8 +6,8 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY OR CONDITIONS OF ANY KIND, EITHER EXPRESS OR IMPLIED.
 // See the License in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vsldb --implicit-check-not=pto.vsel
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-erase-assume-divisible | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vsldb --implicit-check-not=pto.vsel
 
 // A one-lane load followed by an ungrouped broadcast fuses into a scalar
 // group_broadcast_load (num_groups = 1).  Its equal-valued result fills whole
@@ -20,12 +20,14 @@
 module {
   // i8, VL 8: gb(1,4) sub-block scalar broadcast, compact group store.
   func.func @gbl_scalar_short_i8(%src: !pto.ptr<i8, ub>, %dst: !pto.ptr<i8, ub>) {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<i8, ub>
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<i8, ub>
     %c0 = arith.constant 0 : index
-    %lane = pto.vmi.vload %src[%c0]
+    %lane = pto.vmi.vload %src_aligned[%c0]
         : !pto.ptr<i8, ub>, index -> !pto.vmi.vreg<1xi8>
     %r = pto.vmi.vbrc %lane
         : !pto.vmi.vreg<1xi8> -> !pto.vmi.vreg<8xi8>
-    pto.vmi.vstore %r, %dst[%c0]
+    pto.vmi.vstore %r, %dst_aligned[%c0]
         : !pto.vmi.vreg<8xi8>, !pto.ptr<i8, ub>, index
     return
   }
@@ -33,11 +35,13 @@ module {
   // i16, VL 8: gb(1,2) sub-block scalar broadcast.
   func.func @gbl_scalar_short_i16(%src: !pto.ptr<i16, ub>, %dst: !pto.ptr<i16, ub>) {
     %c0 = arith.constant 0 : index
-    %lane = pto.vmi.vload %src[%c0]
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<i16, ub>
+    %lane = pto.vmi.vload %src_aligned[%c0]
         : !pto.ptr<i16, ub>, index -> !pto.vmi.vreg<1xi16>
     %r = pto.vmi.vbrc %lane
         : !pto.vmi.vreg<1xi16> -> !pto.vmi.vreg<8xi16>
-    pto.vmi.vstore %r, %dst[%c0]
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<i16, ub>
+    pto.vmi.vstore %r, %dst_aligned[%c0]
         : !pto.vmi.vreg<8xi16>, !pto.ptr<i16, ub>, index
     return
   }
@@ -46,11 +50,13 @@ module {
   // part, so the per-group merge form has no whole part to assemble.
   func.func @gbl_scalar_short_i32(%src: !pto.ptr<i32, ub>, %dst: !pto.ptr<i32, ub>) {
     %c0 = arith.constant 0 : index
-    %lane = pto.vmi.vload %src[%c0]
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<i32, ub>
+    %lane = pto.vmi.vload %src_aligned[%c0]
         : !pto.ptr<i32, ub>, index -> !pto.vmi.vreg<1xi32>
     %r = pto.vmi.vbrc %lane
         : !pto.vmi.vreg<1xi32> -> !pto.vmi.vreg<8xi32>
-    pto.vmi.vstore %r, %dst[%c0]
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<i32, ub>
+    pto.vmi.vstore %r, %dst_aligned[%c0]
         : !pto.vmi.vreg<8xi32>, !pto.ptr<i32, ub>, index
     return
   }
@@ -60,11 +66,13 @@ module {
   // dense store without an unpack/pack pair.
   func.func @gbl_scalar_i8_half_part(%src: !pto.ptr<i8, ub>, %dst: !pto.ptr<i8, ub>) {
     %c0 = arith.constant 0 : index
-    %lane = pto.vmi.vload %src[%c0]
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<i8, ub>
+    %lane = pto.vmi.vload %src_aligned[%c0]
         : !pto.ptr<i8, ub>, index -> !pto.vmi.vreg<1xi8>
     %r = pto.vmi.vbrc %lane
         : !pto.vmi.vreg<1xi8> -> !pto.vmi.vreg<128xi8>
-    pto.vmi.vstore %r, %dst[%c0]
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<i8, ub>
+    pto.vmi.vstore %r, %dst_aligned[%c0]
         : !pto.vmi.vreg<128xi8>, !pto.ptr<i8, ub>, index
     return
   }
@@ -76,9 +84,11 @@ module {
                                        %dst: !pto.ptr<i16, ub>,
                                        %stride: index) {
     %c0 = arith.constant 0 : index
-    %r = pto.vmi.group_broadcast_load %src[%c0], %stride {num_groups = 1 : i64}
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<i16, ub>
+    %r = pto.vmi.group_broadcast_load %src_aligned[%c0], %stride {num_groups = 1 : i64}
         : !pto.ptr<i16, ub>, index -> !pto.vmi.vreg<8xi16>
-    pto.vmi.vstore %r, %dst[%c0]
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<i16, ub>
+    pto.vmi.vstore %r, %dst_aligned[%c0]
         : !pto.vmi.vreg<8xi16>, !pto.ptr<i16, ub>, index
     return
   }

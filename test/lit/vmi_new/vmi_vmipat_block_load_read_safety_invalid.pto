@@ -9,16 +9,16 @@
 // Small memrefs reject before emission. Pointer inputs fail either layout
 // compatibility under policy mode or the earlier safety check in error mode.
 // RUN: split-file %s %t
-// RUN: not pto-test-opt %t/case0.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=EXTENT
-// RUN: not pto-test-opt %t/case0.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=EXTENT
-// RUN: not pto-test-opt %t/case1.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=EXTENT
-// RUN: not pto-test-opt %t/case1.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=EXTENT
-// RUN: not pto-test-opt %t/case2.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=EXTENT
-// RUN: not pto-test-opt %t/case2.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=EXTENT
-// RUN: not pto-test-opt %t/case3.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=PIN
-// RUN: not pto-test-opt %t/case3.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=SAFETY
-// RUN: not pto-test-opt %t/case4.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=BRIDGE
-// RUN: not pto-test-opt %t/case4.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=MASKED-SAFETY
+// RUN: not pto-test-opt %t/case0.pto -vmi-layout-assignment -vmi-to-vpto -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=EXTENT
+// RUN: not pto-test-opt %t/case0.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=EXTENT
+// RUN: not pto-test-opt %t/case1.pto -vmi-layout-assignment -vmi-to-vpto -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=EXTENT
+// RUN: not pto-test-opt %t/case1.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=EXTENT
+// RUN: not pto-test-opt %t/case2.pto -vmi-layout-assignment -vmi-to-vpto -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=EXTENT
+// RUN: not pto-test-opt %t/case2.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=EXTENT
+// RUN: not pto-test-opt %t/case3.pto -vmi-layout-assignment -vmi-to-vpto -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=PIN
+// RUN: not pto-test-opt %t/case3.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=SAFETY
+// RUN: not pto-test-opt %t/case4.pto -vmi-layout-assignment -vmi-to-vpto -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=BRIDGE
+// RUN: not pto-test-opt %t/case4.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=MASKED-SAFETY
 
 // Ordinary loads report the read envelope; masked loads reject the same
 // insufficient extent through their generated operand constraint.
@@ -38,11 +38,13 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
   func.func @aligned_memref_too_small(
       %src: memref<4xf32, #pto.address_space<vec>>,
       %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    %src_aligned = pto.assume_divisible %src, 256 : memref<4xf32, #pto.address_space<vec>>
     %c0 = arith.constant 0 : index
-    %x = pto.vmi.load %src[%c0]
+    %x = pto.vmi.load %src_aligned[%c0]
         : memref<4xf32, #pto.address_space<vec>>, index
           -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<block_deinterleaved = 4>>
-    pto.vmi.store %x, %dst[%c0]
+    pto.vmi.store %x, %dst_aligned[%c0]
         : !pto.vmi.vreg<8xf32, #pto.vmi.layout<block_deinterleaved = 4>>,
           !pto.ptr<f32, ub>, index
     return
@@ -56,11 +58,13 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
   func.func @stream_memref_too_small(
       %src: memref<100xf32, #pto.address_space<vec>>,
       %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    %src_aligned = pto.assume_divisible %src, 256 : memref<100xf32, #pto.address_space<vec>>
     %c1 = arith.constant 1 : index
-    %x = pto.vmi.load %src[%c1]
+    %x = pto.vmi.load %src_aligned[%c1]
         : memref<100xf32, #pto.address_space<vec>>, index
           -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>
-    pto.vmi.store %x, %dst[%c1]
+    pto.vmi.store %x, %dst_aligned[%c1]
         : !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>,
           !pto.ptr<f32, ub>, index
     return
@@ -76,13 +80,15 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
       %mask: !pto.vmi.mask<8xb32, #pto.vmi.layout<block_deinterleaved = 4>>,
       %passthru: !pto.vmi.vreg<8xf32, #pto.vmi.layout<block_deinterleaved = 4>>)
       attributes {pto.kernel} {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    %src_aligned = pto.assume_divisible %src, 256 : memref<4xf32, #pto.address_space<vec>>
     %c0 = arith.constant 0 : index
-    %x = pto.vmi.masked_load %src[%c0], %mask, %passthru
+    %x = pto.vmi.masked_load %src_aligned[%c0], %mask, %passthru
         : memref<4xf32, #pto.address_space<vec>>, index,
           !pto.vmi.mask<8xb32, #pto.vmi.layout<block_deinterleaved = 4>>,
           !pto.vmi.vreg<8xf32, #pto.vmi.layout<block_deinterleaved = 4>>
           -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<block_deinterleaved = 4>>
-    pto.vmi.store %x, %dst[%c0]
+    pto.vmi.store %x, %dst_aligned[%c0]
         : !pto.vmi.vreg<8xf32, #pto.vmi.layout<block_deinterleaved = 4>>,
           !pto.ptr<f32, ub>, index
     return
@@ -94,11 +100,13 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
   // A bare pointer cannot prove the 32B-rounded stream footprint.
   func.func @stream_pointer_unknown(
       %src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
     %c1 = arith.constant 1 : index
-    %x = pto.vmi.load %src[%c1]
+    %x = pto.vmi.load %src_aligned[%c1]
         : !pto.ptr<f32, ub>, index
           -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>
-    pto.vmi.store %x, %dst[%c1]
+    pto.vmi.store %x, %dst_aligned[%c1]
         : !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>,
           !pto.ptr<f32, ub>, index
     return
@@ -113,13 +121,15 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
       %mask: !pto.vmi.mask<128xb32, #pto.vmi.layout<block_deinterleaved = 2>>,
       %passthru: !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>)
       attributes {pto.kernel} {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
     %c1 = arith.constant 1 : index
-    %x = pto.vmi.masked_load %src[%c1], %mask, %passthru
+    %x = pto.vmi.masked_load %src_aligned[%c1], %mask, %passthru
         : !pto.ptr<f32, ub>, index,
           !pto.vmi.mask<128xb32, #pto.vmi.layout<block_deinterleaved = 2>>,
           !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>
           -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>
-    pto.vmi.store %x, %dst[%c1]
+    pto.vmi.store %x, %dst_aligned[%c1]
         : !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>,
           !pto.ptr<f32, ub>, index
     return

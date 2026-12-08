@@ -6,8 +6,8 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -canonicalize -cse -verify-each | FileCheck %s --check-prefix=ASSIGN
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -canonicalize -cse -verify-each -vmi-to-vpto | FileCheck %s --check-prefix=LOWER --implicit-check-not="pto.vmi." --implicit-check-not="!pto.vmi."
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -canonicalize -cse -verify-each -pto-erase-assume-divisible  | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -canonicalize -cse -verify-each -vmi-to-vpto -pto-erase-assume-divisible  | FileCheck %s --check-prefix=LOWER --implicit-check-not="pto.vmi." --implicit-check-not="!pto.vmi."
 
 module {
   func.func @vmi_layout_assignment_masked_store_conversion(
@@ -15,9 +15,10 @@ module {
       %mask: !pto.vmi.mask<128xb32>,
       %dst: !pto.ptr<f32, ub>,
       %offset: index) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
     %c8 = arith.constant 8 : index
     %aligned_offset = arith.muli %offset, %c8 : index
-    pto.vmi.vstore %value, %dst[%aligned_offset], %mask
+    pto.vmi.vstore %value, %dst_aligned[%aligned_offset], %mask
         : !pto.vmi.vreg<128xf32>,
           !pto.ptr<f32, ub>, index,
           !pto.vmi.mask<128xb32>

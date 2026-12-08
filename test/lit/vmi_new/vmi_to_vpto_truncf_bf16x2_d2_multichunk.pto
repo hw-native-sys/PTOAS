@@ -6,8 +6,8 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER --implicit-check-not='part = "P1"' --implicit-check-not='part = "P3"' --implicit-check-not=pto.vmi. --implicit-check-not='!pto.vmi.' --implicit-check-not=unrealized_conversion_cast
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-erase-assume-divisible | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s --check-prefix=LOWER --implicit-check-not='part = "P1"' --implicit-check-not='part = "P3"' --implicit-check-not=pto.vmi. --implicit-check-not='!pto.vmi.' --implicit-check-not=unrealized_conversion_cast
 
 // Protect part-major source indexing for a two-chunk d2 conversion. Output
 // chunk 0 consumes P0C0/P2C0, output chunk 1 consumes P0C1/P2C1, and the
@@ -19,13 +19,14 @@ module {
                            #pto.vmi.layout<deinterleaved = 2>>,
       %dst: !pto.ptr<!pto.f4E2M1x2, ub>,
       %off: index) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<!pto.f4E2M1x2, ub>
     %c32 = arith.constant 32 : index
     %aligned_off = arith.muli %off, %c32 : index
     %packed = pto.vmi.vcvt %src {rounding = "C"}
         : !pto.vmi.vreg<256x!pto.bf16x2,
                         #pto.vmi.layout<deinterleaved = 2>>
        -> !pto.vmi.vreg<256x!pto.f4E2M1x2>
-    pto.vmi.vstore %packed, %dst[%aligned_off]
+    pto.vmi.vstore %packed, %dst_aligned[%aligned_off]
         : !pto.vmi.vreg<256x!pto.f4E2M1x2>,
           !pto.ptr<!pto.f4E2M1x2, ub>, index
     return

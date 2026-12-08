@@ -6,16 +6,17 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-erase-assume-divisible | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s --check-prefix=LOWER
 
 module {
   func.func @vmi_layout_assignment_load_truncf(
       %src: !pto.ptr<f32, ub>,
       %offset: index) -> !pto.vmi.vreg<128xf16> {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
     %c8 = arith.constant 8 : index
     %aligned_offset = arith.muli %offset, %c8 : index
-    %wide = pto.vmi.vload %src[%aligned_offset]
+    %wide = pto.vmi.vload %src_aligned[%aligned_offset]
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<128xf32>
     %narrow = pto.vmi.vcvt %wide {saturate = "SAT"}
         : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf16>
@@ -28,9 +29,11 @@ module {
       %offset: index) -> !pto.vmi.vreg<128xf16> {
     %c8 = arith.constant 8 : index
     %aligned_offset = arith.muli %offset, %c8 : index
-    %wide = pto.vmi.vload %src[%aligned_offset]
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
+    %wide = pto.vmi.vload %src_aligned[%aligned_offset]
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<128xf32>
-    pto.vmi.vstore %wide, %dst[%aligned_offset]
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    pto.vmi.vstore %wide, %dst_aligned[%aligned_offset]
         : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
     %narrow = pto.vmi.vcvt %wide {saturate = "SAT"}
         : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf16>

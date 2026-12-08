@@ -18,11 +18,13 @@ from dataclasses import dataclass
 from ._ast_rewrite_errors import PTODSLAstRewriteError
 from ._ast_rewrite_analysis import (
     _NameInfo,
+    _ScopeBindingVisitor,
     _SlotInfo,
     _SubscriptSlot,
     _definite_out_stmt,
     _drop_unreachable_tails,
     _is_pto_attr_call,
+    _local_bindings,
     _live_before_block,
     _live_before_stmt,
     _loop_control_flags,
@@ -50,6 +52,26 @@ def _flag_const(value):
 
 def _name(name: str, ctx=ast.Load()):
     return ast.Name(id=name, ctx=ctx)
+
+
+def _external_scope_names(body):
+    visitor = _ScopeBindingVisitor()
+    for stmt in body:
+        visitor.visit(stmt)
+    return visitor.globals | visitor.nonlocals
+
+
+def _can_functionalize_if(stmt):
+    """Keep Python scope and early-exit semantics on the existing path."""
+    unsupported = (
+        ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda,
+        ast.Global, ast.Nonlocal, ast.Return, ast.Yield, ast.YieldFrom,
+    )
+    for branch in (stmt.body, stmt.orelse):
+        nodes = ast.walk(ast.Module(body=branch, type_ignores=[]))
+        if any(isinstance(node, unsupported) for node in nodes):
+            return False
+    return True
 
 
 def _slot_subscript(slot: _SubscriptSlot, ctx=ast.Load()):
@@ -293,6 +315,7 @@ class _ControlFlowRewriter:
         self,
         static_env=None,
         *,
+        function_body=None,
         section_uninitialized_aliases=None,
         reject_bare_returns: bool = False,
     ):
@@ -303,6 +326,8 @@ class _ControlFlowRewriter:
         # for the corresponding innermost runtime loop.
         self._loop_control_stack = []
         self._reject_bare_returns = reject_bare_returns
+        self._function_body_known = function_body is not None
+        self._external_scope_names = _external_scope_names(function_body or ())
 
     @staticmethod
     def _build_dynamic_if_with_stmt(
@@ -1073,14 +1098,19 @@ class _ControlFlowRewriter:
         inner_params = set()
         for arg in stmt.args.posonlyargs + stmt.args.args + stmt.args.kwonlyargs:
             inner_params.add(arg.arg)
-        stmt.body = self.rewrite_block(
-            stmt.body,
-            live_after=set(),
-            live_after_slots=set(),
-            allow_loop_control=False,
-            static_iters={},
-            bound_on_entry=inner_params,
-        )
+        saved_scope_names = self._external_scope_names
+        self._external_scope_names = _external_scope_names(stmt.body)
+        try:
+            stmt.body = self.rewrite_block(
+                stmt.body,
+                live_after=set(),
+                live_after_slots=set(),
+                allow_loop_control=False,
+                static_iters={},
+                bound_on_entry=inner_params,
+            )
+        finally:
+            self._external_scope_names = saved_scope_names
         return stmt
 
     def _rewrite_nested_statement_fields(
@@ -1188,6 +1218,8 @@ class _ControlFlowRewriter:
 
     def _rewrite_dynamic_if(self, stmt, *, live_after, live_after_slots, static_iters, bound_before):
         """Lower a runtime ``if`` into a traced branch and a BranchHandle merge."""
+        functionalize = self._function_body_known and _can_functionalize_if(stmt)
+        branch_bindings = _local_bindings(stmt.body + stmt.orelse)[0] if functionalize else set()
         _reject_control_flow_exits(
             stmt.body,
             "if branches",
@@ -1217,6 +1249,33 @@ class _ControlFlowRewriter:
             slot_value_names=slot_value_names,
             old_slot_value_names=old_slot_value_names,
         )
+        branch_functions = []
+        # Slot substitution needs separate branch trees; explicit scope writes
+        # must retain their declaration in the original Python function.
+        # Scope bindings include imports and static loop targets, which the
+        # liveness analysis does not treat as branch assignments. A name first
+        # bound in a branch may also be read by a later loop carry.
+        parent_bindings = set(bound_before or ()) | set(analysis.merge_names)
+        compatible_bindings = (
+            analysis.assigned_any.isdisjoint(self._external_scope_names)
+            and branch_bindings.isdisjoint(self._external_scope_names)
+            and branch_bindings <= parent_bindings
+            and analysis.assigned_any <= parent_bindings
+        )
+        if functionalize and not analysis.merge_slots and compatible_bindings:
+            bound_names = branch_bindings | (analysis.assigned_any & set(bound_before or ()))
+            branch_functions, then_body, else_body = self._functionize_if_branches(
+                analysis, stmt, then_body, else_body, trace_time_if, bound_names
+            )
+        result = self._finish_dynamic_if(
+            analysis, branch_plan, stmt, then_body, else_body, trace_time_if, static_iters
+        )
+        return branch_functions + result
+
+    def _finish_dynamic_if(
+        self, analysis, branch_plan, stmt, then_body, else_body, trace_time_if, static_iters
+    ):
+        """Assemble the trace-time and runtime paths after branch selection."""
         dynamic_then_body, dynamic_else_body = self._restore_and_rewrite_if_branch_bodies(
             analysis, branch_plan, then_body, else_body, static_iters,
         )
@@ -1234,6 +1293,30 @@ class _ControlFlowRewriter:
         return self._assemble_dynamic_if_result(
             analysis, branch_plan, stmt, dynamic_body, trace_time_if
         )
+
+    def _functionize_if_branches(
+        self, analysis, stmt, then_body, else_body, trace_time_if, bound_names
+    ):
+        """Use each lowered branch once for both Python and device conditions."""
+        nonlocal_names = sorted(set(analysis.merge_names) | bound_names)
+        functions = []
+        calls = []
+        for body in (then_body, else_body):
+            function_name = self._fresh("if_body")
+            function_body = ([ast.Nonlocal(names=nonlocal_names)] if nonlocal_names else [])
+            function_body.extend(body or [ast.Pass()])
+            function = ast.FunctionDef(
+                name=function_name,
+                args=ast.arguments(posonlyargs=[], args=[], vararg=None,
+                                   kwonlyargs=[], kw_defaults=[], kwarg=None, defaults=[]),
+                body=function_body,
+                decorator_list=[],
+            )
+            functions.append(ast.copy_location(function, stmt))
+            calls.append(ast.Expr(value=ast.Call(func=_name(function_name), args=[], keywords=[])))
+        trace_time_if.body = [copy.deepcopy(calls[0])]
+        trace_time_if.orelse = [copy.deepcopy(calls[1])]
+        return functions, [calls[0]], [calls[1]]
 
     def _analyze_if_rewrite(self, stmt, *, live_after, live_after_slots, static_iters):
         """Compute liveness/merge state needed to lower a runtime ``if``."""
@@ -1316,8 +1399,8 @@ class _ControlFlowRewriter:
         )
         trace_time_if = ast.If(
             test=_name(analysis.cond_name),
-            body=copy.deepcopy(then_body) or [ast.Pass()],
-            orelse=copy.deepcopy(else_body) or [ast.Pass()],
+            body=then_body or [ast.Pass()],
+            orelse=else_body or [ast.Pass()],
         )
         branch_name = self._fresh("br")
         return then_body, else_body, trace_time_if, branch_name, if_entry_names
@@ -1353,8 +1436,15 @@ class _ControlFlowRewriter:
         static_iters,
     ):
         """Prefix both executable branches with entry restores and slot rewrites."""
-        dynamic_then_body = copy.deepcopy(then_body)
-        dynamic_else_body = copy.deepcopy(else_body)
+        # The trace-time and runtime paths may share their already-lowered AST
+        # nodes.  Keep separate statement lists for branch-specific restores
+        # and merges; only slot replacement mutates the nodes themselves.
+        if branch_plan.slot_value_names:
+            dynamic_then_body = copy.deepcopy(then_body)
+            dynamic_else_body = copy.deepcopy(else_body)
+        else:
+            dynamic_then_body = list(then_body)
+            dynamic_else_body = list(else_body)
         if branch_plan.if_entry_names or branch_plan.old_slot_value_names:
             # The restore assignments below emit no IR: they only reset the
             # trace-time Python bindings so every dynamic branch starts from the

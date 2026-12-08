@@ -8,14 +8,15 @@
 
 // Planning and commit must enumerate relations under the same read policy.
 // Error selects an exact block read; policy/warn use the dense carrier.
-// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each | FileCheck %s --check-prefix=EXACT --implicit-check-not=pto.vmi.
-// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=policy -vmi-to-vpto=load-safety=policy -verify-each | FileCheck %s --check-prefix=DENSE --implicit-check-not=pto.vmi.
-// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=warn -vmi-to-vpto=load-safety=warn -verify-each | FileCheck %s --check-prefix=DENSE --implicit-check-not=pto.vmi.
+// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -pto-erase-assume-divisible  | FileCheck %s --check-prefix=EXACT --implicit-check-not=pto.vmi.
+// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=policy -vmi-to-vpto=load-safety=policy -verify-each -pto-erase-assume-divisible  | FileCheck %s --check-prefix=DENSE --implicit-check-not=pto.vmi.
+// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=warn -vmi-to-vpto=load-safety=warn -verify-each -pto-erase-assume-divisible  | FileCheck %s --check-prefix=DENSE --implicit-check-not=pto.vmi.
 module {
   func.func @f16_pointer(%src: !pto.ptr<f16, ub>)
       -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>> {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f16, ub>
     %zero = arith.constant 0 : index
-    %v = pto.vmi.load %src[%zero] : !pto.ptr<f16, ub>, index
+    %v = pto.vmi.load %src_aligned[%zero] : !pto.ptr<f16, ub>, index
         -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
     return %v : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
   }

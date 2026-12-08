@@ -6,17 +6,18 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -canonicalize -cse -verify-each | FileCheck %s --check-prefix=ASSIGN
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -canonicalize -cse -verify-each -vmi-to-vpto | FileCheck %s --check-prefix=LOWER --implicit-check-not="pto.vmi." --implicit-check-not="!pto.vmi."
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -canonicalize -cse -verify-each -pto-erase-assume-divisible | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -canonicalize -cse -verify-each -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s --check-prefix=LOWER --implicit-check-not="pto.vmi." --implicit-check-not="!pto.vmi."
 
 module {
   func.func @vmi_assigned_load_shared_conversion(
       %src: !pto.ptr<f32, ub>, %off: index)
       -> (!pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>,
           !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>) {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
     %c8 = arith.constant 8 : index
     %aligned_off = arith.muli %off, %c8 : index
-    %load = pto.vmi.vload %src[%aligned_off]
+    %load = pto.vmi.vload %src_aligned[%aligned_off]
         : !pto.ptr<f32, ub>, index
         -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
     %split0 = pto.vmi.ensure_layout %load
@@ -34,9 +35,10 @@ module {
       %src: !pto.ptr<f32, ub>, %off: index)
       -> (!pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
           !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>) {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
     %c8 = arith.constant 8 : index
     %aligned_off = arith.muli %off, %c8 : index
-    %load = pto.vmi.vload %src[%aligned_off]
+    %load = pto.vmi.vload %src_aligned[%aligned_off]
         : !pto.ptr<f32, ub>, index
         -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
     %split = pto.vmi.ensure_layout %load

@@ -6,7 +6,7 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s
 
 // Sub-VL group-periodic contiguous iota: S < physVL and physVL % S == 0.
 // Integer pow2 S: vand(vci(0), S-1) + vadds(base) — O(1), independent of G.
@@ -18,6 +18,7 @@
 module {
   func.func @vmi_to_vpto_iota_subvl_i32_g2(
       %base: i32, %dst: !pto.ptr<i32, ub>, %mask: !pto.vmi.mask<64xpred>) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<i32, ub>
     %c0 = arith.constant 0 : index
     %idx = pto.vmi.vci %base {group = 2 : i64}
         : i32 -> !pto.vmi.vreg<64xi32>
@@ -25,7 +26,7 @@ module {
     %out = pto.vmi.vadds %idx, %c1000, %mask
         : !pto.vmi.vreg<64xi32>, i32, !pto.vmi.mask<64xpred>
         -> !pto.vmi.vreg<64xi32>
-    pto.vmi.vstore %out, %dst[%c0]
+    pto.vmi.vstore %out, %dst_aligned[%c0]
         : !pto.vmi.vreg<64xi32>, !pto.ptr<i32, ub>, index
     return
   }
@@ -39,7 +40,8 @@ module {
     %out = pto.vmi.vadds %idx, %c1000, %mask
         : !pto.vmi.vreg<64xi32>, i32, !pto.vmi.mask<64xpred>
         -> !pto.vmi.vreg<64xi32>
-    pto.vmi.vstore %out, %dst[%c0]
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<i32, ub>
+    pto.vmi.vstore %out, %dst_aligned[%c0]
         : !pto.vmi.vreg<64xi32>, !pto.ptr<i32, ub>, index
     return
   }
@@ -53,7 +55,8 @@ module {
     %out = pto.vmi.vadds %idx, %c1000, %mask
         : !pto.vmi.vreg<64xi32>, i32, !pto.vmi.mask<64xpred>
         -> !pto.vmi.vreg<64xi32>
-    pto.vmi.vstore %out, %dst[%c0]
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<i32, ub>
+    pto.vmi.vstore %out, %dst_aligned[%c0]
         : !pto.vmi.vreg<64xi32>, !pto.ptr<i32, ub>, index
     return
   }
@@ -67,7 +70,8 @@ module {
     %out = pto.vmi.vadds %idx, %c1000, %mask
         : !pto.vmi.vreg<128xi16>, i16, !pto.vmi.mask<128xpred>
         -> !pto.vmi.vreg<128xi16>
-    pto.vmi.vstore %out, %dst[%c0]
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<i16, ub>
+    pto.vmi.vstore %out, %dst_aligned[%c0]
         : !pto.vmi.vreg<128xi16>, !pto.ptr<i16, ub>, index
     return
   }
@@ -81,7 +85,8 @@ module {
     %out = pto.vmi.vadds %idx, %c1000, %mask
         : !pto.vmi.vreg<128xi16>, i16, !pto.vmi.mask<128xpred>
         -> !pto.vmi.vreg<128xi16>
-    pto.vmi.vstore %out, %dst[%c0]
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<i16, ub>
+    pto.vmi.vstore %out, %dst_aligned[%c0]
         : !pto.vmi.vreg<128xi16>, !pto.ptr<i16, ub>, index
     return
   }

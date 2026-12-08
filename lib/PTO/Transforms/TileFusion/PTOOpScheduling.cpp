@@ -9,6 +9,7 @@
 #include "PTO/Support/CodeConstants.h"
 #include "PTO/Transforms/TileFusion/FusionAnalysis.h"
 #include "PTO/Transforms/TileFusion/FusionOpSemantics.h"
+#include "Utils.h"
 
 #include "PTO/IR/PTO.h"
 #include "PTO/Transforms/Passes.h"
@@ -72,13 +73,16 @@ static bool hasIncompleteFusionMetadata(Operation *op) {
   return hasGroupId != hasOrder;
 }
 
-static bool sharesAnyValue(ArrayRef<Value> lhs, ArrayRef<Value> rhs) {
-  for (Value value : lhs) {
-    if (llvm::is_contained(rhs, value)) {
-      return true;
+static bool mayAliasAnyTile(ArrayRef<Value> lhs, ArrayRef<Value> rhs)
+{
+    for (Value left : lhs) {
+        for (Value right : rhs) {
+            if (pto::mayAliasTileRanges(left, right)) {
+                return true;
+            }
+        }
     }
-  }
-  return false;
+    return false;
 }
 
 static SchedulingBarrierKind classifySchedulingBarrier(Operation *op) {
@@ -109,25 +113,26 @@ static SchedulingBarrierKind classifySchedulingBarrier(Operation *op) {
   return SchedulingBarrierKind::Movable;
 }
 
-static bool hasTileDependency(Operation *opA, Operation *opB) {
-  // alloc_tile is a pure buffer allocation with no tile-level data dependency
-  // on any compute op — it does not consume or produce tile data.
-  if (isa<pto::AllocTileOp>(opA) || isa<pto::AllocTileOp>(opB)) {
-    return false;
-  }
+static bool hasTileDependency(Operation *opA, Operation *opB)
+{
+    // alloc_tile is a pure buffer allocation with no tile-level data dependency
+    // on any compute op — it does not consume or produce tile data.
+    if (isa<pto::AllocTileOp>(opA) || isa<pto::AllocTileOp>(opB)) {
+        return false;
+    }
 
-  FailureOr<pto::FusionOpSemantics> aSemOr = pto::getFusionOpSemantics(opA);
-  FailureOr<pto::FusionOpSemantics> bSemOr = pto::getFusionOpSemantics(opB);
-  if (failed(aSemOr) || failed(bSemOr)) {
-    return true;
-  }
+    FailureOr<pto::FusionOpSemantics> aSemOr = pto::getFusionOpSemantics(opA);
+    FailureOr<pto::FusionOpSemantics> bSemOr = pto::getFusionOpSemantics(opB);
+    if (failed(aSemOr) || failed(bSemOr)) {
+        return true;
+    }
 
-  const pto::FusionOpSemantics &a = *aSemOr;
-  const pto::FusionOpSemantics &b = *bSemOr;
+    const pto::FusionOpSemantics &a = *aSemOr;
+    const pto::FusionOpSemantics &b = *bSemOr;
 
-  return sharesAnyValue(a.tileOutputs, b.tileInputs) ||
-         sharesAnyValue(b.tileOutputs, a.tileInputs) ||
-         sharesAnyValue(a.tileOutputs, b.tileOutputs);
+    return mayAliasAnyTile(a.tileOutputs, b.tileInputs) ||
+        mayAliasAnyTile(b.tileOutputs, a.tileInputs) ||
+        mayAliasAnyTile(a.tileOutputs, b.tileOutputs);
 }
 
 static bool crossesOperandDefinition(Operation *movingOp,

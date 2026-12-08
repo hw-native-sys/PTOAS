@@ -6,8 +6,8 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy | FileCheck %s --check-prefix=LEGACY
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -pto-erase-assume-divisible | FileCheck %s --check-prefix=LEGACY
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s --check-prefix=LOWER
 
 // `stride == groupSize` makes a group_store a plain dense store: rows are packed
 // back to back, so the group form carries no extra addressing.  The alias only
@@ -17,11 +17,13 @@
 module {
   func.func @group_store_dense_alias(
       %src: !pto.ptr<ui8, ub>, %dst: !pto.ptr<ui8, ub>, %off: index) {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<ui8, ub>
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<ui8, ub>
     %c0 = arith.constant 0 : index
     %c8 = arith.constant 8 : index
-    %v = pto.vmi.vload %src[%c0]
+    %v = pto.vmi.vload %src_aligned[%c0]
         : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<64xui8>
-    pto.vmi.vstore %v, %dst[%c0], %c8 {group = 8}
+    pto.vmi.vstore %v, %dst_aligned[%c0], %c8 {group = 8}
         : !pto.vmi.vreg<64xui8>, !pto.ptr<ui8, ub>, index
     return
   }
@@ -32,9 +34,11 @@ module {
       %src: !pto.ptr<i32, ub>, %dst: !pto.ptr<i32, ub>, %off: index) {
     %c0 = arith.constant 0 : index
     %c16 = arith.constant 16 : index
-    %v = pto.vmi.vload %src[%c0]
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<i32, ub>
+    %v = pto.vmi.vload %src_aligned[%c0]
         : !pto.ptr<i32, ub>, index -> !pto.vmi.vreg<64xi32>
-    pto.vmi.vstore %v, %dst[%c0], %c16 {group = 8}
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<i32, ub>
+    pto.vmi.vstore %v, %dst_aligned[%c0], %c16 {group = 8}
         : !pto.vmi.vreg<64xi32>, !pto.ptr<i32, ub>, index
     return
   }
@@ -43,9 +47,11 @@ module {
       %src: !pto.ptr<ui8, ub>, %dst: !pto.ptr<ui8, ub>, %off: index) {
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
-    %v = pto.vmi.vload %src[%c0]
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<ui8, ub>
+    %v = pto.vmi.vload %src_aligned[%c0]
         : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<8xui8>
-    pto.vmi.vstore %v, %dst[%c0], %c1 {group = 8}
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<ui8, ub>
+    pto.vmi.vstore %v, %dst_aligned[%c0], %c1 {group = 8}
         : !pto.vmi.vreg<8xui8>, !pto.ptr<ui8, ub>, index
     return
   }

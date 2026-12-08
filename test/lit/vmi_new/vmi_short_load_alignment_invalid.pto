@@ -8,16 +8,17 @@
 
 // RUN: pto-test-opt %s -split-input-file -vmi-lower-unified-to-legacy \
 // RUN:   -vmi-mask-granularity-assignment -vmi-layout-assignment=load-safety=error \
-// RUN:   -vmi-to-vpto=load-safety=error -verify-diagnostics
+// RUN:   -vmi-to-vpto=load-safety=error -verify-diagnostics -pto-erase-assume-divisible
 
 // The logical 32B payload fits, but the unaligned stateful sequence accesses
 // a 288B envelope. An allocation of 284B is insufficient by one f32.
 module {
   func.func @unaligned_read_envelope_too_small(%src: memref<71xf32, #pto.address_space<vec>>)
       -> !pto.vmi.vreg<8xf32> {
+    %src_aligned = pto.assume_divisible %src, 256 : memref<71xf32, #pto.address_space<vec>>
     %off = arith.constant 1 : index
     // expected-error@+1 {{physical read envelope exceeds static memref extent}}
-    %v = pto.vmi.vload %src[%off] : memref<71xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xf32>
+    %v = pto.vmi.vload %src_aligned[%off] : memref<71xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xf32>
     return %v : !pto.vmi.vreg<8xf32>
   }
 }

@@ -10,10 +10,10 @@
 // ASSIGN checks the selected implementation; LLVM checks calls in each kernel
 // body so an unused intrinsic declaration cannot satisfy the integration test.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -verify-each | FileCheck %s --check-prefix=ASSIGN
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -verify-each -o %t.vpto
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -verify-each -pto-erase-assume-divisible  | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -verify-each -o %t.vpto -pto-erase-assume-divisible
 // RUN: FileCheck %s --check-prefix=LOWER --input-file=%t.vpto
-// RUN: pto-test-opt %S/Inputs/float_cast_completion_kernel.pto -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -verify-each -o %t.kernel.vpto
+// RUN: pto-test-opt %S/Inputs/float_cast_completion_kernel.pto -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -verify-each -o %t.kernel.vpto -pto-erase-assume-divisible
 // RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto-llvm-ir %t.kernel.vpto -o - | FileCheck %s --check-prefix=LLVM
 
 module {

@@ -6,8 +6,8 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -vpto-combine-reductions | FileCheck %s --check-prefix=LOWER
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-erase-assume-divisible | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -vpto-combine-reductions -pto-erase-assume-divisible | FileCheck %s --check-prefix=LOWER
 
 module {
   func.func @vmi_layout_assignment_broadcast_dense_group_users(
@@ -22,12 +22,14 @@ module {
     %aligned_off = arith.muli %off, %c8 : index
     %scale_v = pto.vmi.vbrc %scale
         : f32 -> !pto.vmi.vreg<256xf32>
-    %x = pto.vmi.vload %base[%aligned_off]
+    %base_aligned = pto.assume_divisible %base, 256 : !pto.ptr<f32, ub>
+    %x = pto.vmi.vload %base_aligned[%aligned_off]
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<256xf32>
     %copy = pto.vmi.vadd %x, %scale_v
         : !pto.vmi.vreg<256xf32>, !pto.vmi.vreg<256xf32>
         -> !pto.vmi.vreg<256xf32>
-    pto.vmi.vstore %copy, %copy_out[%aligned_off]
+    %copy_out_aligned = pto.assume_divisible %copy_out, 256 : !pto.ptr<f32, ub>
+    pto.vmi.vstore %copy, %copy_out_aligned[%aligned_off]
         : !pto.vmi.vreg<256xf32>, !pto.ptr<f32, ub>, index
     %mask = pto.vmi.create_group_mask %c32
         {num_groups = 8, group_size = 32}
@@ -39,7 +41,8 @@ module {
         {group = 8, reassoc}
         : !pto.vmi.vreg<256xf32>, !pto.vmi.mask<256xpred>
         -> !pto.vmi.vreg<8xf32>
-    pto.vmi.vstore %sum, %sum_out[%aligned_off], %c1 {group = 8}
+    %sum_out_aligned = pto.assume_divisible %sum_out, 256 : !pto.ptr<f32, ub>
+    pto.vmi.vstore %sum, %sum_out_aligned[%aligned_off], %c1 {group = 8}
         : !pto.vmi.vreg<8xf32>, !pto.ptr<f32, ub>, index
     return
   }

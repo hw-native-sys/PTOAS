@@ -8,7 +8,7 @@
 // FOR A PARTICULAR PURPOSE. See LICENSE in the root of the software repository
 // for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-erase-assume-divisible | FileCheck %s --check-prefix=ASSIGN
 // RUN: ptoas --pto-arch=a5 --pto-backend=vpto --vpto-scheduler=off --emit-vpto %s | FileCheck %s --check-prefix=VPTO --implicit-check-not=pto.vmi. --implicit-check-not='!pto.vmi' --implicit-check-not=pto.vdintlv --implicit-check-not=pto.vsldb --implicit-check-not=pto.vsstb --implicit-check-not=pto.vcmax --implicit-check-not=pto.vldsx2 --implicit-check-not='pto.vcvt ' --implicit-check-not=pto.vcgmax --implicit-check-not='pto.vmax ' --implicit-check-not=pto.vpack --implicit-check-not=pto.vselr --implicit-check-not='pto.vmul ' --implicit-check-not=pto.vintlv --implicit-check-not=pto.vbitcast --implicit-check-not='pto.vsts '
 
 // Per-block BF16 group=8 quantization over two adjacent 128-column strips.
@@ -30,7 +30,8 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
     %mask = pto.vmi.create_mask %c256
         : index -> !pto.vmi.mask<256xpred>
     %zero = pto.vmi.vbrc %cst : bf16 -> !pto.vmi.vreg<256xbf16>
-    %x = pto.vmi.vload %src[%off]
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<bf16, ub>
+    %x = pto.vmi.vload %src_aligned[%off]
         : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<256xbf16>
     %x_f32 = pto.vmi.vcvt %x
         : !pto.vmi.vreg<256xbf16> -> !pto.vmi.vreg<256xf32>
@@ -56,11 +57,12 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
         : !pto.vmi.vreg<256xbf16> -> !pto.vmi.vreg<128xf32>
     %low8 = pto.vmi.vcvt %low32 {rounding = "R", saturate = "SAT"}
         : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f8E4M3FN, ub>
     %high8 = pto.vmi.vcvt %high32 {rounding = "R", saturate = "SAT"}
         : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
-    pto.vmi.vstore %low8, %dst[%off]
+    pto.vmi.vstore %low8, %dst_aligned[%off]
         : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index
-    pto.vmi.vstore %high8, %dst[%off128]
+    pto.vmi.vstore %high8, %dst_aligned[%off128]
         : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index
     return
   }

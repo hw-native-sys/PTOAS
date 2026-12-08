@@ -6,7 +6,7 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s
 
 // A 128-column scale tail asks for four groups over 128 lanes with the
 // deinterleaved=2 result layout layout assignment picks for it.  One E2B load
@@ -20,10 +20,11 @@ module {
   func.func @group_broadcast_load_e2b_four_group_bf16(
       %src: !pto.ptr<bf16, ub>, %off: index)
       -> !pto.vmi.vreg<128xbf16, #pto.vmi.layout<deinterleaved = 2>> {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<bf16, ub>
     %c1 = arith.constant 1 : index
     %c16 = arith.constant 16 : index
     %aligned_off = arith.muli %off, %c16 : index
-    %slots = pto.vmi.vload %src[%aligned_off], %c1 {group = 4}
+    %slots = pto.vmi.vload %src_aligned[%aligned_off], %c1 {group = 4}
         : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<4xbf16>
     %out = pto.vmi.vbrc %slots {group = 4}
         : !pto.vmi.vreg<4xbf16> -> !pto.vmi.vreg<128xbf16, #pto.vmi.layout<deinterleaved = 2>>

@@ -6,17 +6,18 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -canonicalize -cse -verify-each | FileCheck %s --check-prefix=ASSIGN
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -canonicalize -cse -verify-each -vmi-to-vpto | FileCheck %s --check-prefix=LOWER --implicit-check-not="pto.vmi." --implicit-check-not="!pto.vmi."
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -canonicalize -cse -verify-each -pto-erase-assume-divisible  | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -canonicalize -cse -verify-each -vmi-to-vpto -pto-erase-assume-divisible  | FileCheck %s --check-prefix=LOWER --implicit-check-not="pto.vmi." --implicit-check-not="!pto.vmi."
 
 module {
   func.func @vmi_assigned_store_deint4_direct(
       %value: !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>,
       %dst: !pto.ptr<f32, ub>,
       %offset: index) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
     %c8 = arith.constant 8 : index
     %aligned_offset = arith.muli %offset, %c8 : index
-    pto.vmi.vstore %value, %dst[%aligned_offset]
+    pto.vmi.vstore %value, %dst_aligned[%aligned_offset]
         : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>,
           !pto.ptr<f32, ub>, index
     return
@@ -27,12 +28,13 @@ module {
       %value: !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>,
       %dst: !pto.ptr<f32, ub>,
       %offset: index) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
     %c8 = arith.constant 8 : index
     %aligned_offset = arith.muli %offset, %c8 : index
     %value_c = pto.vmi.ensure_layout %value
         : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
         -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>
-    pto.vmi.vstore %value_c, %dst[%aligned_offset]
+    pto.vmi.vstore %value_c, %dst_aligned[%aligned_offset]
         : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>,
           !pto.ptr<f32, ub>, index
     return
@@ -43,6 +45,7 @@ module {
       %mask: !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 4>>,
       %dst: !pto.ptr<f32, ub>,
       %offset: index) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
     %c8 = arith.constant 8 : index
     %aligned_offset = arith.muli %offset, %c8 : index
     %value_c = pto.vmi.ensure_layout %value
@@ -51,7 +54,7 @@ module {
     %mask_c = pto.vmi.ensure_mask_layout %mask
         : !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 4>>
         -> !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>
-    pto.vmi.vstore %value_c, %dst[%aligned_offset], %mask_c
+    pto.vmi.vstore %value_c, %dst_aligned[%aligned_offset], %mask_c
         : !pto.vmi.vreg<256xf32, #pto.vmi.layout<contiguous>>,
           !pto.ptr<f32, ub>, index,
           !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>

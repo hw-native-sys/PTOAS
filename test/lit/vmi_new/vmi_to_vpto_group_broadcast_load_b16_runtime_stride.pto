@@ -9,9 +9,9 @@
 // A multi-group D2 packet requires unit source stride. Preserve runtime
 // and zero-stride rejection; an aligned unit-stride packet is executable.
 // RUN: split-file %s %t
-// RUN: not pto-test-opt %t/runtime.pto -vmi-layout-assignment -vmi-to-vpto 2>&1 | FileCheck %s --check-prefix=REJECT
-// RUN: not pto-test-opt %t/zero.pto -vmi-layout-assignment -vmi-to-vpto 2>&1 | FileCheck %s --check-prefix=REJECT
-// RUN: pto-test-opt %t/unit.pto -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=UNIT
+// RUN: not pto-test-opt %t/runtime.pto -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=REJECT
+// RUN: not pto-test-opt %t/zero.pto -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=REJECT
+// RUN: pto-test-opt %t/unit.pto -vmi-layout-assignment -vmi-to-vpto -verify-each -pto-erase-assume-divisible  | FileCheck %s --check-prefix=UNIT
 // REJECT: VMI-UNSUPPORTED
 // UNIT: pto.vlds {{.*}} {dist = "E2B_B16"}
 // UNIT: return
@@ -21,7 +21,8 @@ module {
   func.func @vmi_to_vpto_group_broadcast_load_b16_runtime_stride(
       %src: !pto.ptr<bf16, ub>, %off: index, %stride: index)
       -> !pto.vmi.vreg<256xbf16, #pto.vmi.layout<deinterleaved = 2>> {
-    %out = pto.vmi.group_broadcast_load %src[%off], %stride
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<bf16, ub>
+    %out = pto.vmi.group_broadcast_load %src_aligned[%off], %stride
         {num_groups = 8}
         : !pto.ptr<bf16, ub>, index
         -> !pto.vmi.vreg<256xbf16, #pto.vmi.layout<deinterleaved = 2>>
@@ -35,9 +36,10 @@ module {
   func.func @vmi_to_vpto_group_broadcast_load_b16_runtime_stride(
       %src: !pto.ptr<bf16, ub>, %off: index, %stride: index)
       -> !pto.vmi.vreg<256xbf16, #pto.vmi.layout<deinterleaved = 2>> {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<bf16, ub>
     %zero = arith.constant 0 : index
     %fixed = arith.constant 0 : index
-    %out = pto.vmi.group_broadcast_load %src[%zero], %fixed
+    %out = pto.vmi.group_broadcast_load %src_aligned[%zero], %fixed
         {num_groups = 8}
         : !pto.ptr<bf16, ub>, index
         -> !pto.vmi.vreg<256xbf16, #pto.vmi.layout<deinterleaved = 2>>
@@ -51,9 +53,10 @@ module {
   func.func @vmi_to_vpto_group_broadcast_load_b16_runtime_stride(
       %src: !pto.ptr<bf16, ub>, %off: index, %stride: index)
       -> !pto.vmi.vreg<256xbf16, #pto.vmi.layout<deinterleaved = 2>> {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<bf16, ub>
     %zero = arith.constant 0 : index
     %fixed = arith.constant 1 : index
-    %out = pto.vmi.group_broadcast_load %src[%zero], %fixed
+    %out = pto.vmi.group_broadcast_load %src_aligned[%zero], %fixed
         {num_groups = 8}
         : !pto.ptr<bf16, ub>, index
         -> !pto.vmi.vreg<256xbf16, #pto.vmi.layout<deinterleaved = 2>>

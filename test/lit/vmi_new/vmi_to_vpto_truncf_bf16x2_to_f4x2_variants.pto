@@ -6,7 +6,7 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s --check-prefix=LOWER
 
 // L1: contiguous bf16x2 -> f4x2 variants matrix.
 // The conversion contract accepts {R,A,F,Z,C}; this matrix exercises every
@@ -18,13 +18,14 @@ module {
       %src: !pto.vmi.vreg<128xbf16>,
       %dst: !pto.ptr<!pto.f4E1M2x2, ub>,
       %off: index) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<!pto.f4E1M2x2, ub>
     %c32 = arith.constant 32 : index
     %aligned_off = arith.muli %off, %c32 : index
     %pair = pto.vmi.vinterpret_cast %src
         : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<64x!pto.bf16x2>
     %r = pto.vmi.vcvt %pair {rounding = "R"}
         : !pto.vmi.vreg<64x!pto.bf16x2> -> !pto.vmi.vreg<64x!pto.f4E1M2x2>
-    pto.vmi.vstore %r, %dst[%aligned_off]
+    pto.vmi.vstore %r, %dst_aligned[%aligned_off]
         : !pto.vmi.vreg<64x!pto.f4E1M2x2>, !pto.ptr<!pto.f4E1M2x2, ub>, index
     return
   }
@@ -40,7 +41,8 @@ module {
         : !pto.vmi.vreg<256xbf16> -> !pto.vmi.vreg<128x!pto.bf16x2>
     %r = pto.vmi.vcvt %pair {rounding = "A"}
         : !pto.vmi.vreg<128x!pto.bf16x2> -> !pto.vmi.vreg<128x!pto.f4E2M1x2>
-    pto.vmi.vstore %r, %dst[%aligned_off]
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<!pto.f4E2M1x2, ub>
+    pto.vmi.vstore %r, %dst_aligned[%aligned_off]
         : !pto.vmi.vreg<128x!pto.f4E2M1x2>, !pto.ptr<!pto.f4E2M1x2, ub>, index
     return
   }
@@ -56,7 +58,8 @@ module {
         : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<64x!pto.bf16x2>
     %r = pto.vmi.vcvt %pair {rounding = "Z"}
         : !pto.vmi.vreg<64x!pto.bf16x2> -> !pto.vmi.vreg<64x!pto.f4E1M2x2>
-    pto.vmi.vstore %r, %dst[%aligned_off]
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<!pto.f4E1M2x2, ub>
+    pto.vmi.vstore %r, %dst_aligned[%aligned_off]
         : !pto.vmi.vreg<64x!pto.f4E1M2x2>, !pto.ptr<!pto.f4E1M2x2, ub>, index
     return
   }
@@ -72,7 +75,8 @@ module {
         : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<64x!pto.bf16x2>
     %r = pto.vmi.vcvt %pair {rounding = "F"}
         : !pto.vmi.vreg<64x!pto.bf16x2> -> !pto.vmi.vreg<64x!pto.f4E1M2x2>
-    pto.vmi.vstore %r, %dst[%aligned_off]
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<!pto.f4E1M2x2, ub>
+    pto.vmi.vstore %r, %dst_aligned[%aligned_off]
         : !pto.vmi.vreg<64x!pto.f4E1M2x2>, !pto.ptr<!pto.f4E1M2x2, ub>, index
     return
   }
@@ -88,7 +92,8 @@ module {
         : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<64x!pto.bf16x2>
     %r = pto.vmi.vcvt %pair {rounding = "C"}
         : !pto.vmi.vreg<64x!pto.bf16x2> -> !pto.vmi.vreg<64x!pto.f4E2M1x2>
-    pto.vmi.vstore %r, %dst[%aligned_off]
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<!pto.f4E2M1x2, ub>
+    pto.vmi.vstore %r, %dst_aligned[%aligned_off]
         : !pto.vmi.vreg<64x!pto.f4E2M1x2>, !pto.ptr<!pto.f4E2M1x2, ub>, index
     return
   }
@@ -104,7 +109,8 @@ module {
         : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<64x!pto.bf16x2>
     %r = pto.vmi.vcvt %pair
         : !pto.vmi.vreg<64x!pto.bf16x2> -> !pto.vmi.vreg<64x!pto.f4E2M1x2>
-    pto.vmi.vstore %r, %dst[%aligned_off]
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<!pto.f4E2M1x2, ub>
+    pto.vmi.vstore %r, %dst_aligned[%aligned_off]
         : !pto.vmi.vreg<64x!pto.f4E2M1x2>, !pto.ptr<!pto.f4E2M1x2, ub>, index
     return
   }

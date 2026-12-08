@@ -6,8 +6,8 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -canonicalize -cse -vmi-pre-assignment-combine -canonicalize -cse | FileCheck %s
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -canonicalize -cse -vmi-pre-assignment-combine -canonicalize -cse -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -canonicalize -cse -vmi-pre-assignment-combine -canonicalize -cse -pto-erase-assume-divisible | FileCheck %s
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -canonicalize -cse -vmi-pre-assignment-combine -canonicalize -cse -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s --check-prefix=LOWER
 
 !ptr = !pto.ptr<ui16, ub>
 !wide = !pto.vmi.vreg<128xi32>
@@ -18,6 +18,8 @@
 module {
 
   func.func @strided_broadcast(%src: !ptr, %dst: !ptr) {
+    %src_aligned = pto.assume_divisible %src, 256 : !ptr
+    %dst_aligned = pto.assume_divisible %dst, 256 : !ptr
     %zero = arith.constant 0 : index
     %one = arith.constant 1 : index
     %rows = arith.constant 16 : index
@@ -44,16 +46,18 @@ module {
         %scaled = pto.vmi.vmul %group, %strides, %m : !signed, !signed, !mask -> !signed
         %shifted = pto.vmi.vadd %scaled, %signed_offset, %m : !signed, !signed, !mask -> !signed
         %indices = pto.vmi.vcvt %shifted {saturate = "NOSAT"} : !signed -> !index
-        %gather = pto.vmi.vgather %src, %indices, %m : !ptr, !index, !mask -> !index
+        %gather = pto.vmi.vgather %src_aligned, %indices, %m : !ptr, !index, !mask -> !index
         %out_chunk = arith.muli %index, %store_step : i32
         %out = arith.addi %out_offset, %out_chunk : i32
-        pto.vmi.vstore %gather, %dst[%out], %m : !index, !ptr, i32, !mask
+        pto.vmi.vstore %gather, %dst_aligned[%out], %m : !index, !ptr, i32, !mask
       }
     }
     return
   }
 
   func.func @contiguous_broadcast(%src: !ptr, %dst: !ptr) {
+    %src_aligned = pto.assume_divisible %src, 256 : !ptr
+    %dst_aligned = pto.assume_divisible %dst, 256 : !ptr
     %zero = arith.constant 0 : index
     %one = arith.constant 1 : index
     %rows = arith.constant 16 : index
@@ -76,16 +80,18 @@ module {
         %group = pto.vmi.vshrs %signed_ramp, %shift, %m : !signed, i16, !mask -> !signed
         %shifted = pto.vmi.vadd %group, %signed_offset, %m : !signed, !signed, !mask -> !signed
         %indices = pto.vmi.vcvt %shifted {saturate = "NOSAT"} : !signed -> !index
-        %gather = pto.vmi.vgather %src, %indices, %m : !ptr, !index, !mask -> !index
+        %gather = pto.vmi.vgather %src_aligned, %indices, %m : !ptr, !index, !mask -> !index
         %out_chunk = arith.muli %index, %store_step : i32
         %out = arith.addi %out_offset, %out_chunk : i32
-        pto.vmi.vstore %gather, %dst[%out], %m : !index, !ptr, i32, !mask
+        pto.vmi.vstore %gather, %dst_aligned[%out], %m : !index, !ptr, i32, !mask
       }
     }
     return
   }
 
   func.func @unaligned_ramp(%src: !ptr, %dst: !ptr) {
+    %src_aligned = pto.assume_divisible %src, 256 : !ptr
+    %dst_aligned = pto.assume_divisible %dst, 256 : !ptr
     %zero = arith.constant 0 : index
     %one = arith.constant 1 : index
     %rows = arith.constant 16 : index
@@ -108,16 +114,18 @@ module {
         %group = pto.vmi.vshrs %signed_ramp, %shift, %m : !signed, i16, !mask -> !signed
         %shifted = pto.vmi.vadd %group, %signed_offset, %m : !signed, !signed, !mask -> !signed
         %indices = pto.vmi.vcvt %shifted {saturate = "NOSAT"} : !signed -> !index
-        %gather = pto.vmi.vgather %src, %indices, %m : !ptr, !index, !mask -> !index
+        %gather = pto.vmi.vgather %src_aligned, %indices, %m : !ptr, !index, !mask -> !index
         %out_chunk = arith.muli %index, %store_step : i32
         %out = arith.addi %out_offset, %out_chunk : i32
-        pto.vmi.vstore %gather, %dst[%out], %m : !index, !ptr, i32, !mask
+        pto.vmi.vstore %gather, %dst_aligned[%out], %m : !index, !ptr, i32, !mask
       }
     }
     return
   }
 
   func.func @partial_mask(%src: !ptr, %dst: !ptr) {
+    %src_aligned = pto.assume_divisible %src, 256 : !ptr
+    %dst_aligned = pto.assume_divisible %dst, 256 : !ptr
     %zero = arith.constant 0 : index
     %one = arith.constant 1 : index
     %rows = arith.constant 16 : index
@@ -140,16 +148,18 @@ module {
         %group = pto.vmi.vshrs %signed_ramp, %shift, %m : !signed, i16, !mask -> !signed
         %shifted = pto.vmi.vadd %group, %signed_offset, %m : !signed, !signed, !mask -> !signed
         %indices = pto.vmi.vcvt %shifted {saturate = "NOSAT"} : !signed -> !index
-        %gather = pto.vmi.vgather %src, %indices, %m : !ptr, !index, !mask -> !index
+        %gather = pto.vmi.vgather %src_aligned, %indices, %m : !ptr, !index, !mask -> !index
         %out_chunk = arith.muli %index, %store_step : i32
         %out = arith.addi %out_offset, %out_chunk : i32
-        pto.vmi.vstore %gather, %dst[%out], %m : !index, !ptr, i32, !mask
+        pto.vmi.vstore %gather, %dst_aligned[%out], %m : !index, !ptr, i32, !mask
       }
     }
     return
   }
 
   func.func @potential_overflow(%src: !ptr, %dst: !ptr) {
+    %src_aligned = pto.assume_divisible %src, 256 : !ptr
+    %dst_aligned = pto.assume_divisible %dst, 256 : !ptr
     %zero = arith.constant 0 : index
     %one = arith.constant 1 : index
     %rows = arith.constant 65536 : index
@@ -172,10 +182,10 @@ module {
         %group = pto.vmi.vshrs %signed_ramp, %shift, %m : !signed, i16, !mask -> !signed
         %shifted = pto.vmi.vadd %group, %signed_offset, %m : !signed, !signed, !mask -> !signed
         %indices = pto.vmi.vcvt %shifted {saturate = "NOSAT"} : !signed -> !index
-        %gather = pto.vmi.vgather %src, %indices, %m : !ptr, !index, !mask -> !index
+        %gather = pto.vmi.vgather %src_aligned, %indices, %m : !ptr, !index, !mask -> !index
         %out_chunk = arith.muli %index, %store_step : i32
         %out = arith.addi %out_offset, %out_chunk : i32
-        pto.vmi.vstore %gather, %dst[%out], %m : !index, !ptr, i32, !mask
+        pto.vmi.vstore %gather, %dst_aligned[%out], %m : !index, !ptr, i32, !mask
       }
     }
     return

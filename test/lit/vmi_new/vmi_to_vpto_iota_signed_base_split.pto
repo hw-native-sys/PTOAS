@@ -6,7 +6,7 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | \
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible | \
 // RUN:   FileCheck %s --implicit-check-not='arith.addi{{.*}}: si32' \
 // RUN:     --implicit-check-not='arith.subi{{.*}}: si32' \
 // RUN:     --implicit-check-not='arith.addi{{.*}}: ui32'
@@ -17,7 +17,8 @@ module {
       %base: si32, %dst: !pto.ptr<si32, ub>) {
     %c0 = arith.constant 0 : index
     %idx = pto.vmi.vci %base : si32 -> !pto.vmi.vreg<64xsi32>
-    pto.vmi.vstore %idx, %dst[%c0]
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<si32, ub>
+    pto.vmi.vstore %idx, %dst_aligned[%c0]
         : !pto.vmi.vreg<64xsi32>, !pto.ptr<si32, ub>, index
     return
   }
@@ -26,7 +27,8 @@ module {
       %base: si32, %dst: !pto.ptr<si32, ub>) {
     %c0 = arith.constant 0 : index
     %idx = pto.vmi.vci %base : si32 -> !pto.vmi.vreg<128xsi32>
-    pto.vmi.vstore %idx, %dst[%c0]
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<si32, ub>
+    pto.vmi.vstore %idx, %dst_aligned[%c0]
         : !pto.vmi.vreg<128xsi32>, !pto.ptr<si32, ub>, index
     return
   }
@@ -36,7 +38,8 @@ module {
     %c0 = arith.constant 0 : index
     %idx = pto.vmi.vci %base {order = "DESC"}
         : si32 -> !pto.vmi.vreg<128xsi32>
-    pto.vmi.vstore %idx, %dst[%c0]
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<si32, ub>
+    pto.vmi.vstore %idx, %dst_aligned[%c0]
         : !pto.vmi.vreg<128xsi32>, !pto.ptr<si32, ub>, index
     return
   }
@@ -45,7 +48,8 @@ module {
       %base: si32, %dst: !pto.ptr<si32, ub>) {
     %c0 = arith.constant 0 : index
     %idx = pto.vmi.vci %base : si32 -> !pto.vmi.vreg<256xsi32>
-    pto.vmi.vstore %idx, %dst[%c0]
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<si32, ub>
+    pto.vmi.vstore %idx, %dst_aligned[%c0]
         : !pto.vmi.vreg<256xsi32>, !pto.ptr<si32, ub>, index
     return
   }
@@ -54,7 +58,8 @@ module {
       %base: ui32, %dst: !pto.ptr<ui32, ub>) {
     %c0 = arith.constant 0 : index
     %idx = pto.vmi.vci %base : ui32 -> !pto.vmi.vreg<256xui32>
-    pto.vmi.vstore %idx, %dst[%c0]
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<ui32, ub>
+    pto.vmi.vstore %idx, %dst_aligned[%c0]
         : !pto.vmi.vreg<256xui32>, !pto.ptr<ui32, ub>, index
     return
   }

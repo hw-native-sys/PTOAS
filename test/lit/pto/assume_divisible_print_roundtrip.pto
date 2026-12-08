@@ -1,0 +1,29 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s | pto-test-opt | FileCheck %s --implicit-check-not={{divisor}}
+
+// The divisor is printed explicitly as the second operand, before the type, so
+// the attr dict must not repeat it. Printing then re-parsing and printing again
+// exercises the round-trip: the second pto-test-opt re-parses the printed form,
+// which also proves that the printed IR is valid.
+
+module {
+  func.func @roundtrip(%arg0: i64, %p: !pto.ptr<f32, ub>) {
+    %a = pto.assume_divisible %arg0, 32 : i64
+    %b = pto.assume_divisible %p, 64 : !pto.ptr<f32, ub>
+    // Generic form: another attribute stays in the dict, the divisor does not.
+    %c = "pto.assume_divisible"(%arg0) {divisor = 8 : i64, some_attr = 1 : i32} : (i64) -> i64
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @roundtrip(
+// CHECK: %0 = pto.assume_divisible %arg0, 32 : i64
+// CHECK: %1 = pto.assume_divisible %arg1, 64 : !pto.ptr<f32, ub>
+// CHECK: %2 = pto.assume_divisible %arg0, 8 {some_attr = 1 : i32} : i64

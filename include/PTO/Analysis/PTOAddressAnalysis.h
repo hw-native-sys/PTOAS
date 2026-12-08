@@ -48,14 +48,14 @@ struct PTOAddressExpr {
   int64_t elementBytes = 0;
 };
 
-/// Prove that a pointer plus an element offset is aligned to the requested
-/// byte boundary. Pointer block arguments are assumed to satisfy their
-/// address-space ABI alignment; derived addptr/cast expressions are accepted
-/// only when their byte remainder can be proven. A memref denotes its first
-/// element (including the descriptor offset); castptr(memref) denotes its
-/// aligned base. Memref view bases are traced through descriptor-preserving
-/// operations, with the ABI assumption applied only to function arguments.
-/// Disable the ABI assumption when introducing stricter access alignment.
+/// Prove that a pointer plus an element offset is aligned to the requested byte
+/// boundary. Nothing is assumed: a block argument or any value without a stated
+/// fact stays unknown, and the only explicit channel is pto.assume_divisible.
+/// A memref denotes its first element (including the descriptor offset);
+/// castptr(memref) denotes its aligned base. Memref view bases are traced through
+/// descriptor-preserving operations. assumeAlignedBlockArguments is kept for
+/// source compatibility only and cannot re-enable an implicit bound; see
+/// docs/designs/vmi-alignment-contract.md.
 bool isKnownAddressAligned(Value pointer, Value elementOffset,
                            Type elementType, int64_t alignmentBytes,
                            bool assumeAlignedBlockArguments = true);

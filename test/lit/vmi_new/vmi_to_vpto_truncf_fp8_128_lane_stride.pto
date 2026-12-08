@@ -6,19 +6,20 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-erase-assume-divisible | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s --check-prefix=LOWER
 
 module {
   func.func @vmi_to_vpto_truncf_fp8_128_lane_stride(
       %input: !pto.vmi.vreg<128xf32>,
       %dst: !pto.ptr<f8E4M3FN, ub>,
       %off: index) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f8E4M3FN, ub>
     %c32 = arith.constant 32 : index
     %aligned_off = arith.muli %off, %c32 : index
     %packed = pto.vmi.vcvt %input {saturate = "SAT"}
         : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
-    pto.vmi.vstore %packed, %dst[%aligned_off]
+    pto.vmi.vstore %packed, %dst_aligned[%aligned_off]
         : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index
     return
   }

@@ -10,19 +10,21 @@
 // scalar fallback was an unsupported expansion and is no longer registered.
 // Strict policy rejects the unproven padding at both entry points; default
 // policy keeps the native carrier load and reports the unknown read envelope.
-// RUN: not pto-test-opt %s -vmi-layout-assignment=load-safety=error 2>&1 | FileCheck %s --check-prefix=ERROR
-// RUN: not pto-test-opt %s -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=ERROR
-// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=DEFAULT
-// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each -o %t.vpto
+// RUN: not pto-test-opt %s -vmi-layout-assignment=load-safety=error -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=ERROR
+// RUN: not pto-test-opt %s -vmi-to-vpto=load-safety=error -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=ERROR
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=DEFAULT
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each -o %t.vpto -pto-erase-assume-divisible
 // RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto-llvm-ir %t.vpto -o - | FileCheck %s --check-prefix=LLVM
 
 module {
   func.func @group_load_unit_ptr(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) attributes {pto.kernel} {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
     %c0 = arith.constant 0 : index
     %row = arith.constant 8 : index
-    %x = pto.vmi.group_load %src[%c0], %row {num_groups = 1 : i64}
+    %x = pto.vmi.group_load %src_aligned[%c0], %row {num_groups = 1 : i64}
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>
-    pto.vmi.store %x, %dst[%c0]
+    pto.vmi.store %x, %dst_aligned[%c0]
         : !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
     return
   }

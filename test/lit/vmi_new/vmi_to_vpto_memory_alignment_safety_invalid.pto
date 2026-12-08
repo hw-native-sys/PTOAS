@@ -20,15 +20,17 @@
 //
 // The last two masked stores lack proven 32B destination alignment and
 // must be rejected, matching the native masked-store contract.
-// RUN: not pto-test-opt %s -split-input-file -vmi-mask-granularity-assignment -vmi-layout-assignment=load-safety=error -vmi-lower-unified-to-legacy -vmi-to-vpto=load-safety=error 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %s -split-input-file -vmi-mask-granularity-assignment -vmi-layout-assignment=load-safety=error -vmi-lower-unified-to-legacy -vmi-to-vpto=load-safety=error -pto-erase-assume-divisible  2>&1 | FileCheck %s
 
 module {
   func.func @full_chunk_unaligned_load_without_read_envelope(
       %src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>, %offset: index) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
     %c0 = arith.constant 0 : index
-    %value = pto.vmi.vload %src[%offset]
+    %value = pto.vmi.vload %src_aligned[%offset]
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
-    pto.vmi.vstore %value, %dst[%c0]
+    pto.vmi.vstore %value, %dst_aligned[%c0]
         : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
     return
   }
@@ -40,11 +42,13 @@ module {
   func.func @full_chunk_unaligned_load_exceeds_static_read_envelope(
       %src: memref<65xf32, #pto.address_space<vec>>,
       %dst: !pto.ptr<f32, ub>) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    %src_aligned = pto.assume_divisible %src, 256 : memref<65xf32, #pto.address_space<vec>>
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
-    %value = pto.vmi.vload %src[%c1]
+    %value = pto.vmi.vload %src_aligned[%c1]
         : memref<65xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<64xf32>
-    pto.vmi.vstore %value, %dst[%c0]
+    pto.vmi.vstore %value, %dst_aligned[%c0]
         : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
     return
   }
@@ -57,7 +61,8 @@ module {
       %value: !pto.vmi.vreg<64xf32>,
       %mask: !pto.vmi.mask<64xb32>,
       %dst: !pto.ptr<f32, ub>, %offset: index) {
-    pto.vmi.vstore %value, %dst[%offset], %mask
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    pto.vmi.vstore %value, %dst_aligned[%offset], %mask
         : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<64xb32>
     return
   }
@@ -72,7 +77,8 @@ module {
       %mask: !pto.vmi.mask<64xb16,
           #pto.vmi.layout<contiguous, lane_stride = 2>>,
       %dst: !pto.ptr<f16, ub>, %offset: index) {
-    pto.vmi.masked_store %value, %dst[%offset], %mask
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f16, ub>
+    pto.vmi.masked_store %value, %dst_aligned[%offset], %mask
         : !pto.vmi.vreg<64xf16,
               #pto.vmi.layout<contiguous, lane_stride = 2>>,
           !pto.ptr<f16, ub>,

@@ -7,12 +7,12 @@
 // See LICENSE in the root of the software repository for the full text of the License.
 
 // RUN: split-file %s %t
-// RUN: pto-test-opt %t/positive.pto -vmi-layout-assignment=load-safety=policy -vmi-to-vpto=load-safety=policy -verify-each | FileCheck %s --check-prefixes=POLICY,COMMON --implicit-check-not=pto.vmi.
-// RUN: not pto-test-opt %t/insufficient.pto -vmi-layout-assignment=load-safety=policy -vmi-to-vpto=load-safety=policy -verify-each 2>&1 | FileCheck %s --check-prefix=INSUFFICIENT
-// RUN: pto-test-opt %t/positive.pto -vmi-layout-assignment=load-safety=warn -vmi-to-vpto=load-safety=warn -verify-each | FileCheck %s --check-prefixes=POLICY,COMMON --implicit-check-not=pto.vmi.
-// RUN: not pto-test-opt %t/insufficient.pto -vmi-layout-assignment=load-safety=warn -vmi-to-vpto=load-safety=warn -verify-each 2>&1 | FileCheck %s --check-prefix=INSUFFICIENT
-// RUN: pto-test-opt %t/positive.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each | FileCheck %s --check-prefixes=ERROR,COMMON --implicit-check-not=pto.vmi.
-// RUN: not pto-test-opt %t/insufficient.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=INSUFFICIENT
+// RUN: pto-test-opt %t/positive.pto -vmi-layout-assignment=load-safety=policy -vmi-to-vpto=load-safety=policy -verify-each -pto-erase-assume-divisible  | FileCheck %s --check-prefixes=POLICY,COMMON --implicit-check-not=pto.vmi.
+// RUN: not pto-test-opt %t/insufficient.pto -vmi-layout-assignment=load-safety=policy -vmi-to-vpto=load-safety=policy -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=INSUFFICIENT
+// RUN: pto-test-opt %t/positive.pto -vmi-layout-assignment=load-safety=warn -vmi-to-vpto=load-safety=warn -verify-each -pto-erase-assume-divisible  | FileCheck %s --check-prefixes=POLICY,COMMON --implicit-check-not=pto.vmi.
+// RUN: not pto-test-opt %t/insufficient.pto -vmi-layout-assignment=load-safety=warn -vmi-to-vpto=load-safety=warn -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=INSUFFICIENT
+// RUN: pto-test-opt %t/positive.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -pto-erase-assume-divisible  | FileCheck %s --check-prefixes=ERROR,COMMON --implicit-check-not=pto.vmi.
+// RUN: not pto-test-opt %t/insufficient.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=INSUFFICIENT
 
 // Pointer multi-block reads use a full carrier in policy/warn and exact
 // blocks in error mode. Padded memrefs read full carriers in all modes.
@@ -47,29 +47,33 @@
 module {
   func.func @f16_pointer(%src: !pto.ptr<f16, ub>)
       -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>> {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f16, ub>
     %zero = arith.constant 0 : index
-    %v = pto.vmi.load %src[%zero] : !pto.ptr<f16, ub>, index
+    %v = pto.vmi.load %src_aligned[%zero] : !pto.ptr<f16, ub>, index
         -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
     return %v : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
   }
   func.func @bf16_padded(%src: memref<128xbf16, #pto.address_space<vec>>)
       -> !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>> {
+    %src_aligned = pto.assume_divisible %src, 256 : memref<128xbf16, #pto.address_space<vec>>
     %zero = arith.constant 0 : index
-    %v = pto.vmi.load %src[%zero] : memref<128xbf16, #pto.address_space<vec>>, index
+    %v = pto.vmi.load %src_aligned[%zero] : memref<128xbf16, #pto.address_space<vec>>, index
         -> !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>>
     return %v : !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous>>
   }
   func.func @ui8_block(%src: !pto.ptr<ui8, ub>)
       -> !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>> {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<ui8, ub>
     %zero = arith.constant 0 : index
-    %v = pto.vmi.load %src[%zero] : !pto.ptr<ui8, ub>, index
+    %v = pto.vmi.load %src_aligned[%zero] : !pto.ptr<ui8, ub>, index
         -> !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>
     return %v : !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>
   }
   func.func @f32_single_block(%src: !pto.ptr<f32, ub>)
       -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>> {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
     %zero = arith.constant 0 : index
-    %v = pto.vmi.load %src[%zero] : !pto.ptr<f32, ub>, index
+    %v = pto.vmi.load %src_aligned[%zero] : !pto.ptr<f32, ub>, index
         -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>
     return %v : !pto.vmi.vreg<8xf32, #pto.vmi.layout<contiguous>>
   }
@@ -79,8 +83,9 @@ module {
 module {
   func.func @i16_exact_allocation(%src: memref<64xi16, #pto.address_space<vec>>)
       -> !pto.vmi.vreg<64xi16, #pto.vmi.layout<contiguous>> {
+    %src_aligned = pto.assume_divisible %src, 256 : memref<64xi16, #pto.address_space<vec>>
     %zero = arith.constant 0 : index
-    %v = pto.vmi.load %src[%zero] : memref<64xi16, #pto.address_space<vec>>, index
+    %v = pto.vmi.load %src_aligned[%zero] : memref<64xi16, #pto.address_space<vec>>, index
         -> !pto.vmi.vreg<64xi16, #pto.vmi.layout<contiguous>>
     return %v : !pto.vmi.vreg<64xi16, #pto.vmi.layout<contiguous>>
   }

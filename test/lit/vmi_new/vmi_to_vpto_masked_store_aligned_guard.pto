@@ -11,16 +11,17 @@
 // lowers under the production pipeline.  This pins the legal domain that the
 // negative test must not silently shrink: the rejection there is about an
 // unproven address, not about masked stores or lane-stride layouts.
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -verify-each -pto-erase-assume-divisible  | FileCheck %s
 
 module {
   func.func @aligned_f32_masked_store(
       %value: !pto.vmi.vreg<64xf32>,
       %mask: !pto.vmi.mask<64xb32>,
       %dst: !pto.ptr<f32, ub>, %offset: index) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
     %c8 = arith.constant 8 : index
     %aligned_offset = arith.muli %offset, %c8 : index
-    pto.vmi.masked_store %value, %dst[%aligned_offset], %mask
+    pto.vmi.masked_store %value, %dst_aligned[%aligned_offset], %mask
         : !pto.vmi.vreg<64xf32>,
           !pto.ptr<f32, ub>, index,
           !pto.vmi.mask<64xb32>
@@ -33,9 +34,10 @@ module {
       %mask: !pto.vmi.mask<64xb16,
           #pto.vmi.layout<contiguous, lane_stride = 2>>,
       %dst: !pto.ptr<f16, ub>, %offset: index) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f16, ub>
     %c16 = arith.constant 16 : index
     %aligned_offset = arith.muli %offset, %c16 : index
-    pto.vmi.masked_store %value, %dst[%aligned_offset], %mask
+    pto.vmi.masked_store %value, %dst_aligned[%aligned_offset], %mask
         : !pto.vmi.vreg<64xf16,
               #pto.vmi.layout<contiguous, lane_stride = 2>>,
           !pto.ptr<f16, ub>, index,

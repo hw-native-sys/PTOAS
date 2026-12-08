@@ -281,6 +281,7 @@ add_mlir_dialect_library(PTOTransforms
   Passes/PTONormalizeUncoveredTileSections.cpp
   Passes/PTOValidatePhysicalSectionBoundaries.cpp
   Passes/PTOMaterializeTileOpSections.cpp
+  Passes/PTOEraseAssumeDivisible.cpp
   VPTO/VPTONormalizeContainer.cpp
   VPTO/VPTOSplitCVModule.cpp
   VPTO/VPTOPack4StoreMaskNormalize.cpp

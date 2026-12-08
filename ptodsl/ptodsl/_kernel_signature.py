@@ -50,6 +50,14 @@ class KernelSpecializationKey:
     kernel_identity: int
     abi_signature: tuple
     constexpr_signature: tuple[tuple[str, object], ...]
+    # Per-parameter launch-time alignment fact satisfaction, in signature order:
+    # the names of the positional parameters whose observed launch address is a
+    # multiple of _host_tensors.ALIGNMENT_FACT_MODULUS and which therefore carry
+    # a pto.assume_divisible fact.  A fact set is exactly determined by the set of
+    # satisfied parameters, so the empty tuple is the plain,
+    # alignment-agnostic specialization: the one a launch that observed no
+    # aligned buffer selects, and the one compile() without launch_args builds.
+    alignment_facts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -187,7 +195,86 @@ class KernelSignature:
     def abi_signature(self):
         return tuple(param.abi_signature() for param in self.positional_parameters)
 
-    def specialization_key(self, kernel_identity, constexpr_bindings):
+    def positional_parameter_names(self):
+        """Return the positional parameter names, in launch order."""
+        return tuple(param.name for param in self.positional_parameters)
+
+    def normalize_alignment_facts(self, alignment_facts):
+        """Validate one launch-time alignment-fact tuple and canonicalize it.
+
+        ``alignment_facts`` names the positional parameters whose observed launch
+        address is a multiple of the alignment modulus.  Only a satisfied
+        parameter can carry a fact, so a name set fully describes the emitted
+        IR facts; the result is returned in signature order so two equal
+        combinations always produce one cache key.
+        """
+        if alignment_facts is None:
+            return ()
+        names = tuple(alignment_facts)
+        if not names:
+            return ()
+        known = self.positional_parameter_names()
+        unsatisfied = [name for name in names if name not in known]
+        if unsatisfied:
+            raise ValueError(
+                "launch-time alignment facts must name positional parameters of "
+                f"this kernel; got unknown parameter(s) {unsatisfied!r} out of "
+                f"{known!r}"
+            )
+        if len(set(names)) != len(names):
+            raise ValueError(
+                "launch-time alignment facts must name each parameter at most "
+                f"once; got {names!r}"
+            )
+        observed = set(names)
+        return tuple(name for name in known if name in observed)
+
+    def alignment_facts_from_satisfaction(self, satisfaction, address_parameters, opted_out=()):
+        """The alignment facts a set of already-observed values implies.
+
+        This is the single fact derivation: the launcher's one-read snapshot,
+        the first-launch provisional key and the canonical re-key all call it.
+
+        ``satisfaction`` is one boolean per positional parameter, in signature
+        order, as produced by the launcher's single-read argument snapshot.
+        ``address_parameters`` indexes the positional parameters whose entry
+        argument is a device address (learned from the trace).  A parameter that
+        is only a length is not in that set, so a length that happens to divide
+        the modulus never contributes a fact or a combination.  ``opted_out``
+        names parameters the author excluded from launch-time specialization;
+        they never contribute a fact.
+
+        The result is returned in signature order so two equal combinations
+        always produce one cache key.
+        """
+        satisfaction = tuple(satisfaction)
+        names = self.positional_parameter_names()
+        if len(satisfaction) != len(names):
+            raise TypeError(
+                f"expected {len(names)} alignment observation(s), got "
+                f"{len(satisfaction)}"
+            )
+        indices = []
+        for index in sorted(set(address_parameters)):
+            if not isinstance(index, int) or isinstance(index, bool):
+                raise TypeError(
+                    "alignment address parameter indices must be integers; "
+                    f"got {index!r}"
+                )
+            if index < 0 or index >= len(names):
+                raise TypeError(
+                    f"alignment address parameter index {index} is out of "
+                    f"range for {len(names)} positional parameter(s)"
+                )
+            indices.append(index)
+        excluded = frozenset(opted_out)
+        return tuple(
+            names[index]
+            for index in indices
+            if satisfaction[index] and names[index] not in excluded
+        )
+
+    def specialization_key(self, kernel_identity, constexpr_bindings, alignment_facts=()):
         return KernelSpecializationKey(
             kernel_identity=kernel_identity,
             abi_signature=self.abi_signature(),
@@ -195,6 +282,7 @@ class KernelSignature:
                 (param.name, constexpr_bindings[param.name])
                 for param in self.constexpr_parameters
             ),
+            alignment_facts=self.normalize_alignment_facts(alignment_facts),
         )
 
 

@@ -6,8 +6,8 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vintlv
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-erase-assume-divisible | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vintlv
 
 module {
   func.func @vmi_layout_assignment_f8_compute_f8(
@@ -15,9 +15,11 @@ module {
       %scale: f32,
       %dst: !pto.ptr<f8E4M3FN, ub>,
       %off: index) {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f8E4M3FN, ub>
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f8E4M3FN, ub>
     %c32 = arith.constant 32 : index
     %aligned_off = arith.muli %off, %c32 : index
-    %x8 = pto.vmi.vload %src[%aligned_off]
+    %x8 = pto.vmi.vload %src_aligned[%aligned_off]
         : !pto.ptr<f8E4M3FN, ub>, index -> !pto.vmi.vreg<256xf8E4M3FN>
     %x32 = pto.vmi.vcvt %x8
         : !pto.vmi.vreg<256xf8E4M3FN> -> !pto.vmi.vreg<256xf32>
@@ -28,7 +30,7 @@ module {
         -> !pto.vmi.vreg<256xf32>
     %y8 = pto.vmi.vcvt %y32 {saturate = "SAT"}
         : !pto.vmi.vreg<256xf32> -> !pto.vmi.vreg<256xf8E4M3FN>
-    pto.vmi.vstore %y8, %dst[%aligned_off]
+    pto.vmi.vstore %y8, %dst_aligned[%aligned_off]
         : !pto.vmi.vreg<256xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index
     return
   }

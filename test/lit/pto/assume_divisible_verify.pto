@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -split-input-file -verify-diagnostics
+
+// The op is value-attached: it accepts a pointer (address divisibility) and an
+// integer address value (`i64` or `index`). The divisor is a bare positive
+// integer and the result keeps the value type.
+module {
+  func.func @accepted(
+      %addr: i64,
+      %p: !pto.ptr<f32, ub>,
+      %idx: index,
+      %m: memref<128xf32, #pto.address_space<vec>>) {
+    %a = pto.assume_divisible %addr, 32 : i64
+    %b = pto.assume_divisible %p, 64 : !pto.ptr<f32, ub>
+    %c = pto.assume_divisible %idx, 8 : index
+    %d = pto.assume_divisible %m, 256 : memref<128xf32, #pto.address_space<vec>>
+    return
+  }
+}
+
+// -----
+
+// Zero is not a divisibility fact.
+module {
+  func.func @invalid_zero(%addr: i64) {
+    // expected-error@+1 {{divisor must be a strictly positive i64, got 0}}
+    %a = pto.assume_divisible %addr, 0 : i64
+    return
+  }
+}
+
+// -----
+
+// A negative divisor is not a divisibility fact.
+module {
+  func.func @invalid_negative(%addr: i64) {
+    // expected-error@+1 {{divisor must be a strictly positive i64, got -8}}
+    %a = pto.assume_divisible %addr, -8 : i64
+    return
+  }
+}
+
+// -----
+
+// Generic form: a non-integer divisor attribute is rejected. The assembly form
+// cannot express it because it parses a bare integer.
+module {
+  func.func @invalid_non_integer(%addr: i64) {
+    // expected-error@+1 {{'pto.assume_divisible' op attribute 'divisor' failed to satisfy constraint: 64-bit signless integer attribute}}
+    %a = "pto.assume_divisible"(%addr) {divisor = 32.0 : f64} : (i64) -> i64
+    return
+  }
+}
+
+// -----
+
+// Generic form: a pointer result type that differs from the value type is
+// rejected.
+module {
+  func.func @invalid_result_type(%p: !pto.ptr<f32, ub>) {
+    // expected-error@+1 {{'pto.assume_divisible' op requires the same type for all operands and results}}
+    %a = "pto.assume_divisible"(%p) {divisor = 32 : i64} : (!pto.ptr<f32, ub>) -> !pto.ptr<f16, ub>
+    return
+  }
+}

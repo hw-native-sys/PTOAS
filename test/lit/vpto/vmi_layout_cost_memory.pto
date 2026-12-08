@@ -6,8 +6,8 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
-// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -canonicalize -cse | FileCheck %s --check-prefix=LOWER
+// RUN: pto-test-opt %s -vmi-layout-assignment -pto-erase-assume-divisible | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -canonicalize -cse -pto-erase-assume-divisible | FileCheck %s --check-prefix=LOWER
 
 // Memory actions break ties after arithmetic and shuffle work. The solver
 // chooses contiguous widening and lane-strided FP8 stores rather than packing
@@ -83,45 +83,54 @@ module {
  func.func @quant_chain(%src: !pto.ptr<bf16, ub>, %scale: !pto.ptr<bf16, ub>, %out: !pto.ptr<f8E4M3FN, ub>) {
   %c0 = arith.constant 0 : index
   %c1 = arith.constant 1 : index
-  %s = pto.vmi.group_broadcast_load %scale[%c0], %c1 {num_groups = 8 : i64} : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<256xbf16>
-  %x = pto.vmi.load %src[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<256xbf16>
+  %scale_aligned = pto.assume_divisible %scale, 256 : !pto.ptr<bf16, ub>
+  %s = pto.vmi.group_broadcast_load %scale_aligned[%c0], %c1 {num_groups = 8 : i64} : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<256xbf16>
+  %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<bf16, ub>
+  %x = pto.vmi.load %src_aligned[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<256xbf16>
   %q = pto.vmi.vmul %x, %s : !pto.vmi.vreg<256xbf16>, !pto.vmi.vreg<256xbf16> -> !pto.vmi.vreg<256xbf16>
   %f = pto.vmi.extf %q : !pto.vmi.vreg<256xbf16> -> !pto.vmi.vreg<256xf32>
   %y = pto.vmi.truncf %f {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<256xf32> -> !pto.vmi.vreg<256xf8E4M3FN>
-  pto.vmi.store %y, %out[%c0] : !pto.vmi.vreg<256xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index
+  %out_aligned = pto.assume_divisible %out, 256 : !pto.ptr<f8E4M3FN, ub>
+  pto.vmi.store %y, %out_aligned[%c0] : !pto.vmi.vreg<256xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index
   return
  }
  func.func @row_results(%src: !pto.ptr<f32, ub>, %out: !pto.ptr<f32, ub>) {
   %c0 = arith.constant 0 : index
   %c1 = arith.constant 1 : index
   %count = arith.constant 128 : index
-  %x = pto.vmi.load %src[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<128xf32>
+  %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
+  %x = pto.vmi.load %src_aligned[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<128xf32>
   %m = pto.vmi.create_mask %count : index -> !pto.vmi.mask<128xb32>
   %z = pto.vmi.vabs %x, %m : !pto.vmi.vreg<128xf32>, !pto.vmi.mask<128xb32> -> !pto.vmi.vreg<128xf32>
   %r = pto.vmi.group_reduce_maxf %z, %m {num_groups = 4 : i64} : !pto.vmi.vreg<128xf32>, !pto.vmi.mask<128xb32> -> !pto.vmi.vreg<4xf32>
-  pto.vmi.group_store %r, %out[%c0], %c1 {num_groups = 4 : i64} : !pto.vmi.vreg<4xf32>, !pto.ptr<f32, ub>, index
+  %out_aligned = pto.assume_divisible %out, 256 : !pto.ptr<f32, ub>
+  pto.vmi.group_store %r, %out_aligned[%c0], %c1 {num_groups = 4 : i64} : !pto.vmi.vreg<4xf32>, !pto.ptr<f32, ub>, index
   return
  }
  func.func @integer_group_results(%src: !pto.ptr<ui16, ub>, %out: !pto.ptr<ui32, ub>) {
   %c0 = arith.constant 0 : index
   %c1 = arith.constant 1 : index
   %count = arith.constant 256 : index
-  %x = pto.vmi.load %src[%c0] : !pto.ptr<ui16, ub>, index -> !pto.vmi.vreg<256xui16>
+  %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<ui16, ub>
+  %x = pto.vmi.load %src_aligned[%c0] : !pto.ptr<ui16, ub>, index -> !pto.vmi.vreg<256xui16>
   %m = pto.vmi.create_mask %count : index -> !pto.vmi.mask<256xb16>
   %r = pto.vmi.group_reduce_maxi %x, %m {num_groups = 8 : i64} : !pto.vmi.vreg<256xui16>, !pto.vmi.mask<256xb16> -> !pto.vmi.vreg<8xui16>
   %w = pto.vmi.extui %r : !pto.vmi.vreg<8xui16> -> !pto.vmi.vreg<8xui32>
-  pto.vmi.group_store %w, %out[%c0], %c1 {num_groups = 8 : i64} : !pto.vmi.vreg<8xui32>, !pto.ptr<ui32, ub>, index
+  %out_aligned = pto.assume_divisible %out, 256 : !pto.ptr<ui32, ub>
+  pto.vmi.group_store %w, %out_aligned[%c0], %c1 {num_groups = 8 : i64} : !pto.vmi.vreg<8xui32>, !pto.ptr<ui32, ub>, index
   return
  }
  func.func @integer_tail_results(%src: !pto.ptr<ui16, ub>, %out: !pto.ptr<ui32, ub>) {
   %c0 = arith.constant 0 : index
   %c1 = arith.constant 1 : index
   %count = arith.constant 128 : index
-  %x = pto.vmi.load %src[%c0] : !pto.ptr<ui16, ub>, index -> !pto.vmi.vreg<128xui16>
+  %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<ui16, ub>
+  %x = pto.vmi.load %src_aligned[%c0] : !pto.ptr<ui16, ub>, index -> !pto.vmi.vreg<128xui16>
   %m = pto.vmi.create_mask %count : index -> !pto.vmi.mask<128xb16>
   %r = pto.vmi.group_reduce_maxi %x, %m {num_groups = 4 : i64} : !pto.vmi.vreg<128xui16>, !pto.vmi.mask<128xb16> -> !pto.vmi.vreg<4xui16>
   %w = pto.vmi.extui %r : !pto.vmi.vreg<4xui16> -> !pto.vmi.vreg<4xui32>
-  pto.vmi.group_store %w, %out[%c0], %c1 {num_groups = 4 : i64} : !pto.vmi.vreg<4xui32>, !pto.ptr<ui32, ub>, index
+  %out_aligned = pto.assume_divisible %out, 256 : !pto.ptr<ui32, ub>
+  pto.vmi.group_store %w, %out_aligned[%c0], %c1 {num_groups = 4 : i64} : !pto.vmi.vreg<4xui32>, !pto.ptr<ui32, ub>, index
   return
  }
 }

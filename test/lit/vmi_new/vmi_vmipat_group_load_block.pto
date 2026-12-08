@@ -8,7 +8,7 @@
 
 
 
-// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --implicit-check-not=pto.vlds --implicit-check-not=pto.vsel
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each -pto-erase-assume-divisible  | FileCheck %s --implicit-check-not=pto.vlds --implicit-check-not=pto.vsel
 // Block reads use an offset divisible by eight f32 elements (32 bytes).
 module {
 // CHECK-LABEL: func.func @case_372(
@@ -21,10 +21,11 @@ module {
 // CHECK-NEXT: %[[R0:.*]] = pto.vsldb %[[PTR0]], %[[STRIDE]], %[[ZERO]], %[[MASK0]] : !pto.ptr<f32, ub>, i16, i16, !pto.mask<b32> -> !pto.vreg<64xf32>
 // CHECK-NEXT: return %[[R0]] : !pto.vreg<64xf32>
 func.func @case_372(%a0: !pto.ptr<f32, ub>, %a1: index) -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>> {
+  %a0_aligned = pto.assume_divisible %a0, 256 : !pto.ptr<f32, ub>
 %a2 = arith.constant 16 : index
 %eight = arith.constant 8 : index
 %offset = arith.muli %a1, %eight : index
-%r = "pto.vmi.group_load"(%a0, %offset, %a2) {num_groups = 8 : i64} : (!pto.ptr<f32, ub>, index, index) -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+%r = "pto.vmi.group_load"(%a0_aligned, %offset, %a2) {num_groups = 8 : i64} : (!pto.ptr<f32, ub>, index, index) -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
 return %r : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
 }
 // CHECK-LABEL: func.func @case_373(
@@ -42,10 +43,11 @@ return %r : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
 // CHECK-NEXT: %[[R1:.*]] = pto.vsldb %[[PTR1]], %[[STRIDE]], %[[ZERO]], %[[MASK1]] : !pto.ptr<f32, ub>, i16, i16, !pto.mask<b32> -> !pto.vreg<64xf32>
 // CHECK-NEXT: return %[[R0]], %[[R1]] : !pto.vreg<64xf32>, !pto.vreg<64xf32>
 func.func @case_373(%a0: !pto.ptr<f32, ub>, %a1: index) -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>> {
+  %a0_aligned = pto.assume_divisible %a0, 256 : !pto.ptr<f32, ub>
 %a2 = arith.constant 8 : index
 %eight = arith.constant 8 : index
 %offset = arith.muli %a1, %eight : index
-%r = "pto.vmi.group_load"(%a0, %offset, %a2) {num_groups = 8 : i64} : (!pto.ptr<f32, ub>, index, index) -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>
+%r = "pto.vmi.group_load"(%a0_aligned, %offset, %a2) {num_groups = 8 : i64} : (!pto.ptr<f32, ub>, index, index) -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>
 return %r : !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>
 }
 // CHECK-LABEL: func.func @case_374(
@@ -73,10 +75,11 @@ return %r : !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>
 // CHECK-NEXT: %[[R3:.*]] = pto.vsldb %[[PTR3]], %[[STRIDE]], %[[ZERO]], %[[MASK3]] : !pto.ptr<f32, ub>, i16, i16, !pto.mask<b32> -> !pto.vreg<64xf32>
 // CHECK-NEXT: return %[[R0]], %[[R1]], %[[R2]], %[[R3]] : !pto.vreg<64xf32>, !pto.vreg<64xf32>, !pto.vreg<64xf32>, !pto.vreg<64xf32>
 func.func @case_374(%a0: !pto.ptr<f32, ub>, %a1: index) -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 4>> {
+  %a0_aligned = pto.assume_divisible %a0, 256 : !pto.ptr<f32, ub>
 %a2 = arith.constant 8 : index
 %eight = arith.constant 8 : index
 %offset = arith.muli %a1, %eight : index
-%r = "pto.vmi.group_load"(%a0, %offset, %a2) {num_groups = 8 : i64} : (!pto.ptr<f32, ub>, index, index) -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 4>>
+%r = "pto.vmi.group_load"(%a0_aligned, %offset, %a2) {num_groups = 8 : i64} : (!pto.ptr<f32, ub>, index, index) -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 4>>
 return %r : !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 4>>
 }
 }

@@ -51,9 +51,10 @@ module {
 module {
   func.func @stale_alignment_selection(%value: !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>,
                                       %dst: !pto.ptr<f32, ub>) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
     %zero = arith.constant 0 : index
     %stride = arith.constant 1 : index
-    pto.vmi.group_store %value, %dst[%zero], %stride
+    pto.vmi.group_store %value, %dst_aligned[%zero], %stride
         {num_groups = 8 : i64}
         : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<f32, ub>, index
     return

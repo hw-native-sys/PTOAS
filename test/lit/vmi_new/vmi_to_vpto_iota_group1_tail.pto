@@ -6,13 +6,14 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s
 
 module {
   func.func @vmi_to_vpto_iota_group1_full_vl(
       %base: i32, %offset: i32,
       %mask: !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>,
       %dst: !pto.ptr<i32, ub>) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<i32, ub>
     %c0 = arith.constant 0 : index
     %value = pto.vmi.vci %base {group = 1 : i64}
         : i32 -> !pto.vmi.vreg<64xi32, #pto.vmi.layout<contiguous>>
@@ -20,7 +21,7 @@ module {
         : !pto.vmi.vreg<64xi32, #pto.vmi.layout<contiguous>>, i32,
           !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
         -> !pto.vmi.vreg<64xi32, #pto.vmi.layout<contiguous>>
-    pto.vmi.store %out, %dst[%c0]
+    pto.vmi.store %out, %dst_aligned[%c0]
         : !pto.vmi.vreg<64xi32, #pto.vmi.layout<contiguous>>,
           !pto.ptr<i32, ub>, index
     return

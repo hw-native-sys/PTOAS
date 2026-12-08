@@ -120,6 +120,7 @@ def _rewrite_body_control_flow(function_def, static_env, section_rewriter, rejec
     """Lower the whole function body through the control-flow rewriter."""
     rewriter = _ControlFlowRewriter(
         static_env,
+        function_body=function_def.body,
         section_uninitialized_aliases=section_rewriter.section_uninitialized_aliases,
         reject_bare_returns=reject_bare_returns,
     )
@@ -136,6 +137,26 @@ def _rewrite_body_control_flow(function_def, static_env, section_rewriter, rejec
     return function_def
 
 
+def _increment_lineno_once(tree, offset):
+    """Shift shared AST nodes once when restoring source file line numbers."""
+    seen = set()
+    pending = [tree]
+    while pending:
+        node = pending.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
+        pending.extend(ast.iter_child_nodes(node))
+        if isinstance(node, ast.TypeIgnore):
+            node.lineno = getattr(node, "lineno", 0) + offset
+            continue
+        if hasattr(node, "lineno"):
+            node.lineno += offset
+        end_lineno = getattr(node, "end_lineno", None)
+        if end_lineno is not None:
+            node.end_lineno = end_lineno + offset
+
+
 def _exec_rewritten_function(
     function_def, fn, source_start_line, function_first_lineno, closure_vars
 ):
@@ -143,7 +164,7 @@ def _exec_rewritten_function(
     function_def.lineno = function_first_lineno
     tree = ast.Module(body=[function_def], type_ignores=[])
     ast.fix_missing_locations(tree)
-    ast.increment_lineno(tree, source_start_line - 1)
+    _increment_lineno_once(tree, source_start_line - 1)
 
     locals_ns = {}
     try:

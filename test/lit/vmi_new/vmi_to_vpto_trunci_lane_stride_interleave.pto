@@ -6,7 +6,7 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-to-vpto | FileCheck %s
+// RUN: pto-test-opt %s -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s
 
 // A lane-strided result with several physical chunks takes its source chunks
 // interleaved across the chunks (partIndex * resultCount + resultIndex), not as
@@ -16,11 +16,13 @@
 module {
   func.func @trunci_lane_stride_interleave(
       %src: !pto.ptr<si32, ub>, %dst: !pto.ptr<si8, ub>) {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<si32, ub>
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<si8, ub>
     %c0 = arith.constant 0 : index
     pto.vecscope {
-      %v = pto.vmi.load %src[%c0] : !pto.ptr<si32, ub>, index -> !pto.vmi.vreg<256xsi32, #pto.vmi.layout<deinterleaved = 2>>
+      %v = pto.vmi.load %src_aligned[%c0] : !pto.ptr<si32, ub>, index -> !pto.vmi.vreg<256xsi32, #pto.vmi.layout<deinterleaved = 2>>
       %w = pto.vmi.trunci %v {saturate = "NOSAT"} : !pto.vmi.vreg<256xsi32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<256xsi8, #pto.vmi.layout<contiguous, lane_stride = 2>>
-      pto.vmi.store %w, %dst[%c0] : !pto.vmi.vreg<256xsi8, #pto.vmi.layout<contiguous, lane_stride = 2>>, !pto.ptr<si8, ub>, index
+      pto.vmi.store %w, %dst_aligned[%c0] : !pto.vmi.vreg<256xsi8, #pto.vmi.layout<contiguous, lane_stride = 2>>, !pto.ptr<si8, ub>, index
     }
     return
   }

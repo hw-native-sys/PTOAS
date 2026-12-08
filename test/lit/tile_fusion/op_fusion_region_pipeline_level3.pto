@@ -13,13 +13,7 @@
 
 module {
   func.func @fusion_region_pipeline_level3(
-      %dst_ptr: !pto.ptr<f32>,
-      %full0: !pto.tile_buf<vec, 32x32xf32>,
-      %full1: !pto.tile_buf<vec, 32x32xf32>,
-      %full2: !pto.tile_buf<vec, 32x32xf32>,
-      %full3: !pto.tile_buf<vec, 32x32xf32>,
-      %row0: !pto.tile_buf<vec, 32x1xf32, blayout=col_major>,
-      %row1: !pto.tile_buf<vec, 32x1xf32, blayout=col_major>) {
+      %dst_ptr: !pto.ptr<f32>) {
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
     %c32 = arith.constant 32 : index
@@ -38,12 +32,26 @@ module {
     %c16384_i64 = arith.constant 16384 : i64
     %c20480_i64 = arith.constant 20480 : i64
     %c24576_i64 = arith.constant 24576 : i64
+    %c28672_i64 = arith.constant 28672 : i64
+    %c32768_i64 = arith.constant 32768 : i64
+    %c36864_i64 = arith.constant 36864 : i64
+    %c40960_i64 = arith.constant 40960 : i64
+    %c45056_i64 = arith.constant 45056 : i64
+    %c49152_i64 = arith.constant 49152 : i64
 
     %tmp0 = pto.alloc_tile addr = %c0_i64 : !pto.tile_buf<vec, 32x32xf32>
     %noise0 = pto.alloc_tile addr = %c12288_i64 : !pto.tile_buf<vec, 32x32xf32>
     %tmp1 = pto.alloc_tile addr = %c4096_i64 : !pto.tile_buf<vec, 32x32xf32>
     %noise1 = pto.alloc_tile addr = %c16384_i64 : !pto.tile_buf<vec, 32x32xf32>
     %tmp2 = pto.alloc_tile addr = %c8192_i64 : !pto.tile_buf<vec, 32x32xf32>
+    // Give every source a known disjoint interval so this test exercises
+    // fusion across the unrelated noise writes, not unknown input aliasing.
+    %full0 = pto.alloc_tile addr = %c28672_i64 : !pto.tile_buf<vec, 32x32xf32>
+    %full1 = pto.alloc_tile addr = %c32768_i64 : !pto.tile_buf<vec, 32x32xf32>
+    %full2 = pto.alloc_tile addr = %c36864_i64 : !pto.tile_buf<vec, 32x32xf32>
+    %full3 = pto.alloc_tile addr = %c40960_i64 : !pto.tile_buf<vec, 32x32xf32>
+    %row0 = pto.alloc_tile addr = %c45056_i64 : !pto.tile_buf<vec, 32x1xf32, blayout=col_major>
+    %row1 = pto.alloc_tile addr = %c49152_i64 : !pto.tile_buf<vec, 32x1xf32, blayout=col_major>
 
     pto.trowexpandmul ins(%full0, %row0 : !pto.tile_buf<vec, 32x32xf32>, !pto.tile_buf<vec, 32x1xf32, blayout=col_major>) outs(%tmp0 : !pto.tile_buf<vec, 32x32xf32>)
     pto.tadd ins(%full2, %full3 : !pto.tile_buf<vec, 32x32xf32>, !pto.tile_buf<vec, 32x32xf32>) outs(%noise0 : !pto.tile_buf<vec, 32x32xf32>)

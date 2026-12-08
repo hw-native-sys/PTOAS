@@ -6,7 +6,7 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s
 
 module {
   func.func @vmi_to_vpto_dequant_matrix_f16_to_f32(
@@ -21,6 +21,8 @@ module {
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
     %c128 = arith.constant 128 : index
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f16, ub>
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
     %src_stride = arith.muli %src_stride_tiles, %c128 : index
     %dst_stride = arith.muli %dst_stride_tiles, %c128 : index
     %has_tail = arith.cmpi ne, %tail, %c0 : index
@@ -31,7 +33,7 @@ module {
         %block_offset = arith.muli %block, %c128 : index
         %src_offset = arith.addi %src_row, %block_offset : index
         %dst_offset = arith.addi %dst_row, %block_offset : index
-        %packed = pto.vmi.vload %src[%src_offset]
+        %packed = pto.vmi.vload %src_aligned[%src_offset]
             : !pto.ptr<f16, ub>, index -> !pto.vmi.vreg<128xf16>
         %wide = pto.vmi.vcvt %packed
             : !pto.vmi.vreg<128xf16> -> !pto.vmi.vreg<128xf32>
@@ -40,7 +42,7 @@ module {
         %dequant = pto.vmi.vmul %wide, %scale_vec
             : !pto.vmi.vreg<128xf32>, !pto.vmi.vreg<128xf32>
             -> !pto.vmi.vreg<128xf32>
-        pto.vmi.vstore %dequant, %dst[%dst_offset]
+        pto.vmi.vstore %dequant, %dst_aligned[%dst_offset]
             : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
       }
       scf.if %has_tail {
@@ -49,7 +51,7 @@ module {
         %dst_offset = arith.addi %dst_row, %tail_offset : index
         %tail_mask = pto.vmi.create_mask %tail
             : index -> !pto.vmi.mask<128xpred>
-        %packed = pto.vmi.vload %src[%src_offset]
+        %packed = pto.vmi.vload %src_aligned[%src_offset]
             : !pto.ptr<f16, ub>, index -> !pto.vmi.vreg<128xf16>
         %wide = pto.vmi.vcvt %packed
             : !pto.vmi.vreg<128xf16> -> !pto.vmi.vreg<128xf32>
@@ -58,7 +60,7 @@ module {
         %dequant = pto.vmi.vmul %wide, %scale_vec
             : !pto.vmi.vreg<128xf32>, !pto.vmi.vreg<128xf32>
             -> !pto.vmi.vreg<128xf32>
-        pto.vmi.vstore %dequant, %dst[%dst_offset], %tail_mask
+        pto.vmi.vstore %dequant, %dst_aligned[%dst_offset], %tail_mask
             : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>,
               index, !pto.vmi.mask<128xpred>
       }
@@ -78,6 +80,8 @@ module {
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
     %c128 = arith.constant 128 : index
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f16, ub>
     %src_stride = arith.muli %src_stride_tiles, %c128 : index
     %dst_stride = arith.muli %dst_stride_tiles, %c128 : index
     %has_tail = arith.cmpi ne, %tail, %c0 : index
@@ -88,7 +92,7 @@ module {
         %block_offset = arith.muli %block, %c128 : index
         %src_offset = arith.addi %src_row, %block_offset : index
         %dst_offset = arith.addi %dst_row, %block_offset : index
-        %wide = pto.vmi.vload %src[%src_offset]
+        %wide = pto.vmi.vload %src_aligned[%src_offset]
             : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<128xf32>
         %scale_vec = pto.vmi.vbrc %inv_scale
             : f32 -> !pto.vmi.vreg<128xf32>
@@ -97,7 +101,7 @@ module {
             -> !pto.vmi.vreg<128xf32>
         %packed = pto.vmi.vcvt %scaled {saturate = "SAT"}
             : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf16>
-        pto.vmi.vstore %packed, %dst[%dst_offset]
+        pto.vmi.vstore %packed, %dst_aligned[%dst_offset]
             : !pto.vmi.vreg<128xf16>, !pto.ptr<f16, ub>, index
       }
       scf.if %has_tail {
@@ -106,7 +110,7 @@ module {
         %dst_offset = arith.addi %dst_row, %tail_offset : index
         %tail_mask = pto.vmi.create_mask %tail
             : index -> !pto.vmi.mask<128xpred>
-        %wide = pto.vmi.vload %src[%src_offset]
+        %wide = pto.vmi.vload %src_aligned[%src_offset]
             : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<128xf32>
         %scale_vec = pto.vmi.vbrc %inv_scale
             : f32 -> !pto.vmi.vreg<128xf32>
@@ -115,7 +119,7 @@ module {
             -> !pto.vmi.vreg<128xf32>
         %packed = pto.vmi.vcvt %scaled {saturate = "SAT"}
             : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf16>
-        pto.vmi.vstore %packed, %dst[%dst_offset], %tail_mask
+        pto.vmi.vstore %packed, %dst_aligned[%dst_offset], %tail_mask
             : !pto.vmi.vreg<128xf16>, !pto.ptr<f16, ub>,
               index, !pto.vmi.mask<128xpred>
       }
@@ -135,6 +139,8 @@ module {
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
     %c256 = arith.constant 256 : index
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f8E4M3FN, ub>
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
     %src_stride = arith.muli %src_stride_tiles, %c256 : index
     %dst_stride = arith.muli %dst_stride_tiles, %c256 : index
     %has_tail = arith.cmpi ne, %tail, %c0 : index
@@ -145,7 +151,7 @@ module {
         %block_offset = arith.muli %block, %c256 : index
         %src_offset = arith.addi %src_row, %block_offset : index
         %dst_offset = arith.addi %dst_row, %block_offset : index
-        %packed = pto.vmi.vload %src[%src_offset]
+        %packed = pto.vmi.vload %src_aligned[%src_offset]
             : !pto.ptr<f8E4M3FN, ub>, index -> !pto.vmi.vreg<256xf8E4M3FN>
         %wide = pto.vmi.vcvt %packed
             : !pto.vmi.vreg<256xf8E4M3FN> -> !pto.vmi.vreg<256xf32>
@@ -154,7 +160,7 @@ module {
         %dequant = pto.vmi.vmul %wide, %scale_vec
             : !pto.vmi.vreg<256xf32>, !pto.vmi.vreg<256xf32>
             -> !pto.vmi.vreg<256xf32>
-        pto.vmi.vstore %dequant, %dst[%dst_offset]
+        pto.vmi.vstore %dequant, %dst_aligned[%dst_offset]
             : !pto.vmi.vreg<256xf32>, !pto.ptr<f32, ub>, index
       }
       scf.if %has_tail {
@@ -163,7 +169,7 @@ module {
         %dst_offset = arith.addi %dst_row, %tail_offset : index
         %tail_mask = pto.vmi.create_mask %tail
             : index -> !pto.vmi.mask<256xpred>
-        %packed = pto.vmi.vload %src[%src_offset]
+        %packed = pto.vmi.vload %src_aligned[%src_offset]
             : !pto.ptr<f8E4M3FN, ub>, index -> !pto.vmi.vreg<256xf8E4M3FN>
         %wide = pto.vmi.vcvt %packed
             : !pto.vmi.vreg<256xf8E4M3FN> -> !pto.vmi.vreg<256xf32>
@@ -172,7 +178,7 @@ module {
         %dequant = pto.vmi.vmul %wide, %scale_vec
             : !pto.vmi.vreg<256xf32>, !pto.vmi.vreg<256xf32>
             -> !pto.vmi.vreg<256xf32>
-        pto.vmi.vstore %dequant, %dst[%dst_offset], %tail_mask
+        pto.vmi.vstore %dequant, %dst_aligned[%dst_offset], %tail_mask
             : !pto.vmi.vreg<256xf32>, !pto.ptr<f32, ub>,
               index, !pto.vmi.mask<256xpred>
       }
@@ -192,6 +198,8 @@ module {
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
     %c256 = arith.constant 256 : index
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f8E4M3FN, ub>
     %src_stride = arith.muli %src_stride_tiles, %c256 : index
     %dst_stride = arith.muli %dst_stride_tiles, %c256 : index
     %has_tail = arith.cmpi ne, %tail, %c0 : index
@@ -202,7 +210,7 @@ module {
         %block_offset = arith.muli %block, %c256 : index
         %src_offset = arith.addi %src_row, %block_offset : index
         %dst_offset = arith.addi %dst_row, %block_offset : index
-        %wide = pto.vmi.vload %src[%src_offset]
+        %wide = pto.vmi.vload %src_aligned[%src_offset]
             : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<256xf32>
         %scale_vec = pto.vmi.vbrc %inv_scale
             : f32 -> !pto.vmi.vreg<256xf32>
@@ -211,7 +219,7 @@ module {
             -> !pto.vmi.vreg<256xf32>
         %packed = pto.vmi.vcvt %scaled {saturate = "SAT"}
             : !pto.vmi.vreg<256xf32> -> !pto.vmi.vreg<256xf8E4M3FN>
-        pto.vmi.vstore %packed, %dst[%dst_offset]
+        pto.vmi.vstore %packed, %dst_aligned[%dst_offset]
             : !pto.vmi.vreg<256xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index
       }
       scf.if %has_tail {
@@ -220,7 +228,7 @@ module {
         %dst_offset = arith.addi %dst_row, %tail_offset : index
         %tail_mask = pto.vmi.create_mask %tail
             : index -> !pto.vmi.mask<256xpred>
-        %wide = pto.vmi.vload %src[%src_offset]
+        %wide = pto.vmi.vload %src_aligned[%src_offset]
             : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<256xf32>
         %scale_vec = pto.vmi.vbrc %inv_scale
             : f32 -> !pto.vmi.vreg<256xf32>
@@ -229,7 +237,7 @@ module {
             -> !pto.vmi.vreg<256xf32>
         %packed = pto.vmi.vcvt %scaled {saturate = "SAT"}
             : !pto.vmi.vreg<256xf32> -> !pto.vmi.vreg<256xf8E4M3FN>
-        pto.vmi.vstore %packed, %dst[%dst_offset], %tail_mask
+        pto.vmi.vstore %packed, %dst_aligned[%dst_offset], %tail_mask
             : !pto.vmi.vreg<256xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>,
               index, !pto.vmi.mask<256xpred>
       }

@@ -6,45 +6,55 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
+// RUN: pto-test-opt %s -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -pto-erase-assume-divisible  | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
 module {
  func.func @partial_unpk(%src: memref<128xui8, #pto.address_space<vec>>, %dst: !pto.ptr<ui8, ub>) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<ui8, ub>
+   %src_aligned = pto.assume_divisible %src, 256 : memref<128xui8, #pto.address_space<vec>>
   %zero = arith.constant 0 : index
-  %x = pto.vmi.load %src[%zero] : memref<128xui8, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
-  pto.vmi.store %x, %dst[%zero] : !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>, !pto.ptr<ui8, ub>, index
+  %x = pto.vmi.load %src_aligned[%zero] : memref<128xui8, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
+  pto.vmi.store %x, %dst_aligned[%zero] : !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>, !pto.ptr<ui8, ub>, index
   return
  }
  func.func @stateful_padding(%src: memref<288xui8, #pto.address_space<vec>>, %dst: !pto.ptr<ui8, ub>) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<ui8, ub>
+   %src_aligned = pto.assume_divisible %src, 256 : memref<288xui8, #pto.address_space<vec>>
   %one = arith.constant 1 : index
   %zero = arith.constant 0 : index
-  %x = pto.vmi.load %src[%one] : memref<288xui8, #pto.address_space<vec>>, index -> !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>
-  pto.vmi.store %x, %dst[%zero] : !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>, !pto.ptr<ui8, ub>, index
+  %x = pto.vmi.load %src_aligned[%one] : memref<288xui8, #pto.address_space<vec>>, index -> !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>
+  pto.vmi.store %x, %dst_aligned[%zero] : !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>, !pto.ptr<ui8, ub>, index
   return
  }
 
  func.func @masked_stream(%src: memref<288xf16, #pto.address_space<vec>>, %dst: !pto.ptr<f16, ub>, %mask: !pto.vmi.mask<8xb16, #pto.vmi.layout<contiguous>>, %passthru: !pto.vmi.vreg<8xf16, #pto.vmi.layout<contiguous>>) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f16, ub>
+   %src_aligned = pto.assume_divisible %src, 256 : memref<288xf16, #pto.address_space<vec>>
   %one = arith.constant 1 : index
   %zero = arith.constant 0 : index
-  %x = pto.vmi.masked_load %src[%one], %mask, %passthru : memref<288xf16, #pto.address_space<vec>>, index, !pto.vmi.mask<8xb16, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<8xf16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<8xf16, #pto.vmi.layout<contiguous>>
-  pto.vmi.store %x, %dst[%zero] : !pto.vmi.vreg<8xf16, #pto.vmi.layout<contiguous>>, !pto.ptr<f16, ub>, index
+  %x = pto.vmi.masked_load %src_aligned[%one], %mask, %passthru : memref<288xf16, #pto.address_space<vec>>, index, !pto.vmi.mask<8xb16, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<8xf16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<8xf16, #pto.vmi.layout<contiguous>>
+  pto.vmi.store %x, %dst_aligned[%zero] : !pto.vmi.vreg<8xf16, #pto.vmi.layout<contiguous>>, !pto.ptr<f16, ub>, index
   return
  }
 
  func.func @paired_stream(%src: memref<544xui8, #pto.address_space<vec>>, %dst: !pto.ptr<ui8, ub>) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<ui8, ub>
+   %src_aligned = pto.assume_divisible %src, 256 : memref<544xui8, #pto.address_space<vec>>
   %one = arith.constant 1 : index
   %zero = arith.constant 0 : index
-  %a, %b = pto.vmi.deinterleave_load %src[%one] : memref<544xui8, #pto.address_space<vec>>, index -> !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>
-  pto.vmi.interleave_store %a, %b, %dst[%zero] : !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>, !pto.ptr<ui8, ub>, index
+  %a, %b = pto.vmi.deinterleave_load %src_aligned[%one] : memref<544xui8, #pto.address_space<vec>>, index -> !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>
+  pto.vmi.interleave_store %a, %b, %dst_aligned[%zero] : !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>, !pto.ptr<ui8, ub>, index
   return
  }
 
  func.func @loop_range(%src: memref<320xui8, #pto.address_space<vec>>, %dst: !pto.ptr<ui8, ub>) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<ui8, ub>
+   %src_aligned = pto.assume_divisible %src, 256 : memref<320xui8, #pto.address_space<vec>>
   %zero = arith.constant 0 : index
   %limit = arith.constant 96 : index
   %step = arith.constant 32 : index
   scf.for %offset = %zero to %limit step %step {
-   %x = pto.vmi.load %src[%offset] : memref<320xui8, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
-   pto.vmi.store %x, %dst[%offset] : !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>, !pto.ptr<ui8, ub>, index
+   %x = pto.vmi.load %src_aligned[%offset] : memref<320xui8, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
+   pto.vmi.store %x, %dst_aligned[%offset] : !pto.vmi.vreg<8xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>, !pto.ptr<ui8, ub>, index
   }
   return
  }

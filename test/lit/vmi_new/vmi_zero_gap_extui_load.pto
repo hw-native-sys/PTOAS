@@ -8,34 +8,39 @@
 // FOR A PARTICULAR PURPOSE. See LICENSE in the root of the software repository
 // for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -vpto-optimize-vcvt -canonicalize | FileCheck %s --check-prefix=LOWER
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -vpto-optimize-vcvt -canonicalize -pto-erase-assume-divisible | FileCheck %s --check-prefix=LOWER
 
 module {
   func.func @vmi_surface_load_extui_zero_gap(
       %src8: !pto.ptr<ui8, ub>, %src16: !pto.ptr<ui16, ub>,
       %dst16: !pto.ptr<ui16, ub>, %dst32a: !pto.ptr<ui32, ub>,
       %dst32b: !pto.ptr<ui32, ub>, %off: index) {
+    %src8_aligned = pto.assume_divisible %src8, 256 : !pto.ptr<ui8, ub>
+    %src16_aligned = pto.assume_divisible %src16, 256 : !pto.ptr<ui16, ub>
+    %dst16_aligned = pto.assume_divisible %dst16, 256 : !pto.ptr<ui16, ub>
+    %dst32a_aligned = pto.assume_divisible %dst32a, 256 : !pto.ptr<ui32, ub>
+    %dst32b_aligned = pto.assume_divisible %dst32b, 256 : !pto.ptr<ui32, ub>
     %c32 = arith.constant 32 : index
     %aligned_off = arith.muli %off, %c32 : index
-    %a = pto.vmi.load %src8[%aligned_off]
+    %a = pto.vmi.load %src8_aligned[%aligned_off]
         : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<128xui8>
     %aw = pto.vmi.extui %a
         : !pto.vmi.vreg<128xui8> -> !pto.vmi.vreg<128xui16>
-    pto.vmi.store %aw, %dst16[%aligned_off]
+    pto.vmi.store %aw, %dst16_aligned[%aligned_off]
         : !pto.vmi.vreg<128xui16>, !pto.ptr<ui16, ub>, index
 
-    %b = pto.vmi.load %src8[%aligned_off]
+    %b = pto.vmi.load %src8_aligned[%aligned_off]
         : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<64xui8>
     %bw = pto.vmi.extui %b
         : !pto.vmi.vreg<64xui8> -> !pto.vmi.vreg<64xui32>
-    pto.vmi.store %bw, %dst32a[%aligned_off]
+    pto.vmi.store %bw, %dst32a_aligned[%aligned_off]
         : !pto.vmi.vreg<64xui32>, !pto.ptr<ui32, ub>, index
 
-    %c = pto.vmi.load %src16[%aligned_off]
+    %c = pto.vmi.load %src16_aligned[%aligned_off]
         : !pto.ptr<ui16, ub>, index -> !pto.vmi.vreg<64xui16>
     %cw = pto.vmi.extui %c
         : !pto.vmi.vreg<64xui16> -> !pto.vmi.vreg<64xui32>
-    pto.vmi.store %cw, %dst32b[%aligned_off]
+    pto.vmi.store %cw, %dst32b_aligned[%aligned_off]
         : !pto.vmi.vreg<64xui32>, !pto.ptr<ui32, ub>, index
     return
   }

@@ -1,0 +1,30 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a5 --pto-backend=emitc %s -o - 2>&1 | FileCheck %s
+
+// The EmitC backend has no address-analysis consumer, so the value-only
+// pto.assume_divisible op is erased in the shared lowering tail on that path.
+// A module with live fact results must therefore emit C with no trace of the
+// op.  This is the EmitC erasure point (the VPTO path erases after vmi-to-vpto).
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @emitc_erase_live_fact(%dst: !pto.ptr<f32, gm>, %addr: i64)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %aligned = pto.assume_divisible %dst, 32 : !pto.ptr<f32, gm>
+    %from_int = pto.castptr %addr : i64 -> !pto.ptr<f32, gm>
+    %c0 = arith.constant 0 : index
+    %value = pto.load %aligned[%c0] : !pto.ptr<f32, gm>, index -> f32
+    pto.store %value, %from_int[%c0] : !pto.ptr<f32, gm>, index, f32
+    return
+  }
+}
+
+// CHECK-NOT: assume_divisible
+// CHECK: AICORE void emitc_erase_live_fact
+// CHECK-NOT: assume_divisible

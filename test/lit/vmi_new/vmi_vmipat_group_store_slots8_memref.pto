@@ -5,138 +5,162 @@
 // THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 
-// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each -pto-erase-assume-divisible  | FileCheck %s
 module {
  func.func @i32_static_True(%v: !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<128xi32, #pto.address_space<vec>>) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : memref<128xi32, #pto.address_space<vec>>
     %off = arith.constant 0 : index
     %stride = arith.constant 1 : index
-    pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<128xi32, #pto.address_space<vec>>, index
+    pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<128xi32, #pto.address_space<vec>>, index
     return
  }
  func.func @i32_static_False(%v: !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<128xi32, #pto.address_space<vec>>, %off: index) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : memref<128xi32, #pto.address_space<vec>>
     %stride = arith.constant 1 : index
-    pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<128xi32, #pto.address_space<vec>>, index
+    pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<128xi32, #pto.address_space<vec>>, index
     return
  }
  func.func @i32_dynamic_True(%v: !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<?xi32, #pto.address_space<vec>>) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : memref<?xi32, #pto.address_space<vec>>
     %off = arith.constant 0 : index
     %stride = arith.constant 1 : index
-    pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<?xi32, #pto.address_space<vec>>, index
+    pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<?xi32, #pto.address_space<vec>>, index
     return
  }
  func.func @i32_dynamic_False(%v: !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<?xi32, #pto.address_space<vec>>, %off: index) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : memref<?xi32, #pto.address_space<vec>>
     %stride = arith.constant 1 : index
-    pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<?xi32, #pto.address_space<vec>>, index
+    pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<?xi32, #pto.address_space<vec>>, index
     return
  }
  func.func @i32_rank2_True(%v: !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<4x128xi32, #pto.address_space<vec>>) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : memref<4x128xi32, #pto.address_space<vec>>
     %off = arith.constant 0 : index
     %stride = arith.constant 1 : index
-    pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<4x128xi32, #pto.address_space<vec>>, index
+    pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<4x128xi32, #pto.address_space<vec>>, index
     return
  }
  func.func @i32_rank2_False(%v: !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<4x128xi32, #pto.address_space<vec>>, %off: index) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : memref<4x128xi32, #pto.address_space<vec>>
     %stride = arith.constant 1 : index
-    pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<4x128xi32, #pto.address_space<vec>>, index
+    pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<4x128xi32, #pto.address_space<vec>>, index
     return
  }
  func.func @si32_static_True(%v: !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<128xsi32, #pto.address_space<vec>>) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : memref<128xsi32, #pto.address_space<vec>>
     %off = arith.constant 0 : index
     %stride = arith.constant 1 : index
-    pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<128xsi32, #pto.address_space<vec>>, index
+    pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<128xsi32, #pto.address_space<vec>>, index
     return
  }
  func.func @si32_static_False(%v: !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<128xsi32, #pto.address_space<vec>>, %off: index) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : memref<128xsi32, #pto.address_space<vec>>
     %stride = arith.constant 1 : index
-    pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<128xsi32, #pto.address_space<vec>>, index
+    pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<128xsi32, #pto.address_space<vec>>, index
     return
  }
  func.func @si32_dynamic_True(%v: !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<?xsi32, #pto.address_space<vec>>) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : memref<?xsi32, #pto.address_space<vec>>
     %off = arith.constant 0 : index
     %stride = arith.constant 1 : index
-    pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<?xsi32, #pto.address_space<vec>>, index
+    pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<?xsi32, #pto.address_space<vec>>, index
     return
  }
  func.func @si32_dynamic_False(%v: !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<?xsi32, #pto.address_space<vec>>, %off: index) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : memref<?xsi32, #pto.address_space<vec>>
     %stride = arith.constant 1 : index
-    pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<?xsi32, #pto.address_space<vec>>, index
+    pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<?xsi32, #pto.address_space<vec>>, index
     return
  }
  func.func @si32_rank2_True(%v: !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<4x128xsi32, #pto.address_space<vec>>) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : memref<4x128xsi32, #pto.address_space<vec>>
     %off = arith.constant 0 : index
     %stride = arith.constant 1 : index
-    pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<4x128xsi32, #pto.address_space<vec>>, index
+    pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<4x128xsi32, #pto.address_space<vec>>, index
     return
  }
  func.func @si32_rank2_False(%v: !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<4x128xsi32, #pto.address_space<vec>>, %off: index) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : memref<4x128xsi32, #pto.address_space<vec>>
     %stride = arith.constant 1 : index
-    pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<4x128xsi32, #pto.address_space<vec>>, index
+    pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<4x128xsi32, #pto.address_space<vec>>, index
     return
  }
  func.func @ui32_static_True(%v: !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<128xui32, #pto.address_space<vec>>) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : memref<128xui32, #pto.address_space<vec>>
     %off = arith.constant 0 : index
     %stride = arith.constant 1 : index
-    pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<128xui32, #pto.address_space<vec>>, index
+    pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<128xui32, #pto.address_space<vec>>, index
     return
  }
  func.func @ui32_static_False(%v: !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<128xui32, #pto.address_space<vec>>, %off: index) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : memref<128xui32, #pto.address_space<vec>>
     %stride = arith.constant 1 : index
-    pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<128xui32, #pto.address_space<vec>>, index
+    pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<128xui32, #pto.address_space<vec>>, index
     return
  }
  func.func @ui32_dynamic_True(%v: !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<?xui32, #pto.address_space<vec>>) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : memref<?xui32, #pto.address_space<vec>>
     %off = arith.constant 0 : index
     %stride = arith.constant 1 : index
-    pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<?xui32, #pto.address_space<vec>>, index
+    pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<?xui32, #pto.address_space<vec>>, index
     return
  }
  func.func @ui32_dynamic_False(%v: !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<?xui32, #pto.address_space<vec>>, %off: index) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : memref<?xui32, #pto.address_space<vec>>
     %stride = arith.constant 1 : index
-    pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<?xui32, #pto.address_space<vec>>, index
+    pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<?xui32, #pto.address_space<vec>>, index
     return
  }
  func.func @ui32_rank2_True(%v: !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<4x128xui32, #pto.address_space<vec>>) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : memref<4x128xui32, #pto.address_space<vec>>
     %off = arith.constant 0 : index
     %stride = arith.constant 1 : index
-    pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<4x128xui32, #pto.address_space<vec>>, index
+    pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<4x128xui32, #pto.address_space<vec>>, index
     return
  }
  func.func @ui32_rank2_False(%v: !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<4x128xui32, #pto.address_space<vec>>, %off: index) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : memref<4x128xui32, #pto.address_space<vec>>
     %stride = arith.constant 1 : index
-    pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<4x128xui32, #pto.address_space<vec>>, index
+    pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<4x128xui32, #pto.address_space<vec>>, index
     return
  }
  func.func @f32_static_True(%v: !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<128xf32, #pto.address_space<vec>>) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : memref<128xf32, #pto.address_space<vec>>
     %off = arith.constant 0 : index
     %stride = arith.constant 1 : index
-    pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<128xf32, #pto.address_space<vec>>, index
+    pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<128xf32, #pto.address_space<vec>>, index
     return
  }
  func.func @f32_static_False(%v: !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<128xf32, #pto.address_space<vec>>, %off: index) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : memref<128xf32, #pto.address_space<vec>>
     %stride = arith.constant 1 : index
-    pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<128xf32, #pto.address_space<vec>>, index
+    pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<128xf32, #pto.address_space<vec>>, index
     return
  }
  func.func @f32_dynamic_True(%v: !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<?xf32, #pto.address_space<vec>>) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : memref<?xf32, #pto.address_space<vec>>
     %off = arith.constant 0 : index
     %stride = arith.constant 1 : index
-    pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<?xf32, #pto.address_space<vec>>, index
+    pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<?xf32, #pto.address_space<vec>>, index
     return
  }
  func.func @f32_dynamic_False(%v: !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<?xf32, #pto.address_space<vec>>, %off: index) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : memref<?xf32, #pto.address_space<vec>>
     %stride = arith.constant 1 : index
-    pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<?xf32, #pto.address_space<vec>>, index
+    pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<?xf32, #pto.address_space<vec>>, index
     return
  }
  func.func @f32_rank2_True(%v: !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<4x128xf32, #pto.address_space<vec>>) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : memref<4x128xf32, #pto.address_space<vec>>
     %off = arith.constant 0 : index
     %stride = arith.constant 1 : index
-    pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<4x128xf32, #pto.address_space<vec>>, index
+    pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<4x128xf32, #pto.address_space<vec>>, index
     return
  }
  func.func @f32_rank2_False(%v: !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, %dst: memref<4x128xf32, #pto.address_space<vec>>, %off: index) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : memref<4x128xf32, #pto.address_space<vec>>
     %stride = arith.constant 1 : index
-    pto.vmi.group_store %v, %dst[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<4x128xf32, #pto.address_space<vec>>, index
+    pto.vmi.group_store %v, %dst_aligned[%off], %stride {num_groups = 8 : i64} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, memref<4x128xf32, #pto.address_space<vec>>, index
     return
  }
 }

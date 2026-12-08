@@ -7,10 +7,10 @@
 // See LICENSE in the root of the software repository for the full text of the License.
 
 // RUN: split-file %s %t
-// RUN: not pto-test-opt %t/d2_n1.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=REJECT
-// RUN: not pto-test-opt %t/d4_n2.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=REJECT
-// RUN: not pto-test-opt %t/d4_n8.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each 2>&1 | FileCheck %s --check-prefix=REJECT
-// RUN: pto-test-opt %t/accepted.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
+// RUN: not pto-test-opt %t/d2_n1.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=REJECT
+// RUN: not pto-test-opt %t/d4_n2.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=REJECT
+// RUN: not pto-test-opt %t/d4_n8.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=REJECT
+// RUN: pto-test-opt %t/accepted.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -pto-erase-assume-divisible  | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
 // REJECT: error: VMI-UNSUPPORTED{{:}}
 // D2/N8 direct lowering exists on mainline; its assignment cost-table gap
 // is tracked separately. Keep this accepted dataflow covered here.
@@ -33,14 +33,17 @@
 //--- accepted.pto
 module {
  func.func @d2_n8(%src: memref<256xf32, #pto.address_space<vec>>) -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 2>> {
+   %src_aligned = pto.assume_divisible %src, 256 : memref<256xf32, #pto.address_space<vec>>
   %zero = arith.constant 0 : index
-  %x = pto.vmi.load %src[%zero] : memref<256xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 2>>
+  %x = pto.vmi.load %src_aligned[%zero] : memref<256xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 2>>
   return %x : !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 2>>
  }
  func.func @d4_roundtrip(%src: memref<256xf32, #pto.address_space<vec>>, %dst: !pto.ptr<f32, ub>) {
+   %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+   %src_aligned = pto.assume_divisible %src, 256 : memref<256xf32, #pto.address_space<vec>>
   %zero = arith.constant 0 : index
-  %x = pto.vmi.load %src[%zero] : memref<256xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
-  pto.vmi.store %x, %dst[%zero] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index
+  %x = pto.vmi.load %src_aligned[%zero] : memref<256xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+  pto.vmi.store %x, %dst_aligned[%zero] : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>, !pto.ptr<f32, ub>, index
   return
  }
 }
@@ -48,8 +51,9 @@ module {
 //--- d2_n1.pto
 module {
  func.func @d2_n1(%src: memref<256xf32, #pto.address_space<vec>>) -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<deinterleaved = 2>> {
+   %src_aligned = pto.assume_divisible %src, 256 : memref<256xf32, #pto.address_space<vec>>
   %zero = arith.constant 1 : index
-  %x = pto.vmi.load %src[%zero] : memref<256xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<deinterleaved = 2>>
+  %x = pto.vmi.load %src_aligned[%zero] : memref<256xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<1xf32, #pto.vmi.layout<deinterleaved = 2>>
   return %x : !pto.vmi.vreg<1xf32, #pto.vmi.layout<deinterleaved = 2>>
  }
 }
@@ -57,8 +61,9 @@ module {
 //--- d4_n2.pto
 module {
  func.func @d4_n2(%src: memref<256xf32, #pto.address_space<vec>>) -> !pto.vmi.vreg<2xf32, #pto.vmi.layout<deinterleaved = 4>> {
+   %src_aligned = pto.assume_divisible %src, 256 : memref<256xf32, #pto.address_space<vec>>
   %zero = arith.constant 0 : index
-  %x = pto.vmi.load %src[%zero] : memref<256xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<2xf32, #pto.vmi.layout<deinterleaved = 4>>
+  %x = pto.vmi.load %src_aligned[%zero] : memref<256xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<2xf32, #pto.vmi.layout<deinterleaved = 4>>
   return %x : !pto.vmi.vreg<2xf32, #pto.vmi.layout<deinterleaved = 4>>
  }
 }
@@ -66,8 +71,9 @@ module {
 //--- d4_n8.pto
 module {
  func.func @d4_n8(%src: memref<256xf32, #pto.address_space<vec>>) -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 4>> {
+   %src_aligned = pto.assume_divisible %src, 256 : memref<256xf32, #pto.address_space<vec>>
   %zero = arith.constant 0 : index
-  %x = pto.vmi.load %src[%zero] : memref<256xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 4>>
+  %x = pto.vmi.load %src_aligned[%zero] : memref<256xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 4>>
   return %x : !pto.vmi.vreg<8xf32, #pto.vmi.layout<deinterleaved = 4>>
  }
 }

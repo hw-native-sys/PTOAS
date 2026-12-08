@@ -190,7 +190,11 @@ pointer operations define the actual partitioning policy.
 
 - **Operands:** `%input` is an integer, a memref, or `!pto.ptr<T, space>`.
 - **Result:** An integer or `!pto.ptr<T, space>` according to the selected form.
-- **Attributes:** None.
+- **Attributes:** None. A cast is address-preserving and states no alignment
+  fact: an integer address carries none, and a typed pointer inherits only what
+  its producer proves. There is no implicit alignment bound for a function
+  argument either. State a divisibility/alignment fact with
+  [`pto.assume_divisible`](#ptoassume_divisible).
 - **Legal forms:**
 
   | Input | Result | Meaning |
@@ -221,6 +225,37 @@ Examples:
   : !pto.ptr<i32, gm> -> !pto.ptr<i8, gm>
 %addr_again = pto.castptr %gm_i8 : !pto.ptr<i8, gm> -> i64
 ```
+
+### `pto.assume_divisible`
+
+- **Purpose:** State that a value is an exact multiple of a divisor. On a
+  pointer the fact is about its byte address, which is an N-byte alignment; on
+  an integer address value it is plain divisibility.
+- **Syntax:**
+
+  ```mlir
+  %result = pto.assume_divisible %value, N : <type>
+  ```
+
+- **Operands:** `%value` is a `!pto.ptr<T, space>`, a memref, a signless
+  integer, or `index`.
+- **Result:** The same type and value as `%value`; the op is a no-op.
+- **Attributes:** `divisor` (required `i64`, strictly positive).
+- **Semantics:** A promise about the run-time value, not a request. A false
+  assertion is undefined behaviour. The fact proves a boundary only when
+  `divisor` is a multiple of that boundary; a weaker but truthful assertion
+  proves nothing wider. The assertion never changes the value, so what the
+  operand proves stays valid.
+- **Constraints:** Zero, negative and non-integer divisors are rejected; the
+  result type must match the value type. The op is erased before the final IR
+  by `pto-erase-assume-divisible` and never appears in emitted code.
+- **Examples:**
+
+  ```mlir
+  %aligned = pto.assume_divisible %addr, 32 : i64
+  %dst = pto.castptr %aligned : i64 -> !pto.ptr<f32, gm>
+  %p = pto.assume_divisible %dst, 32 : !pto.ptr<f32, gm>
+  ```
 
 ### `pto.addptr`
 

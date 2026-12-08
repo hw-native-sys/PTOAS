@@ -125,8 +125,10 @@ width the A5 scalar unit computes in. `i64` and `index` cover the rest.
   `load-safety` policy above. Stores write only the logical live elements,
   and combined-layout masked stores require proven 32B alignment.
 
-  Address proofs use the existing address-space ABI alignment contract for
-  pointer block arguments; callers must satisfy that contract. An arbitrary
+  A pointer or scalar block argument carries no alignment fact of its own:
+  there is no implicit ABI bound for kernel arguments, so an address is proven
+  aligned only when the IR states the fact on the value with
+  `pto.assume_divisible %p, N : <type>` (same value, same type). An arbitrary
   integer cast to a pointer does not establish alignment.
 
   Limiting an access to one block does not remove its address alignment

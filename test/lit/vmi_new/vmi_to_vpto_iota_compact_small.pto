@@ -6,14 +6,15 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s
 
 module {
   func.func @compact_f16_vl8(%base: f16, %dst: !pto.ptr<f16, ub>) {
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f16, ub>
     %c0 = arith.constant 0 : index
     %idx = pto.vmi.vci %base
         : f16 -> !pto.vmi.vreg<8xf16>
-    pto.vmi.vstore %idx, %dst[%c0]
+    pto.vmi.vstore %idx, %dst_aligned[%c0]
         : !pto.vmi.vreg<8xf16>, !pto.ptr<f16, ub>, index
     return
   }

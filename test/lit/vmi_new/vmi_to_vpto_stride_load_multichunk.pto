@@ -6,7 +6,7 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-to-vpto | FileCheck %s
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s
 
 // A block-strided access spanning more than one 256B carrier is lowered one
 // carrier per `pto.vsldb`, pairing carrier i of the value with carrier i of the
@@ -22,6 +22,8 @@
 module {
   func.func @vmi_to_vpto_stride_load_multichunk(
       %src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>, %offset: index) {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
     %c0 = arith.constant 0 : index
     %c8 = arith.constant 8 : i16
     %c8i = arith.constant 8 : index
@@ -29,11 +31,11 @@ module {
     %c128 = arith.constant 128 : index
     %mask = pto.vmi.create_mask %c128 : index
         -> !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
-    %out = pto.vmi.stride_load %src[%aligned], %c8, %mask
+    %out = pto.vmi.stride_load %src_aligned[%aligned], %c8, %mask
         : !pto.ptr<f32, ub>, index, i16,
           !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
         -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
-    pto.vmi.store %out, %dst[%c0]
+    pto.vmi.store %out, %dst_aligned[%c0]
         : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
     return
   }
@@ -41,17 +43,19 @@ module {
   func.func @vmi_to_vpto_stride_load_multichunk_dynamic_stride(
       %src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>, %offset: index,
       %block_stride: i16) {
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<f32, ub>
+    %dst_aligned = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
     %c0 = arith.constant 0 : index
     %c8i = arith.constant 8 : index
     %aligned = arith.muli %offset, %c8i : index
     %c128 = arith.constant 128 : index
     %mask = pto.vmi.create_mask %c128 : index
         -> !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
-    %out = pto.vmi.stride_load %src[%aligned], %block_stride, %mask
+    %out = pto.vmi.stride_load %src_aligned[%aligned], %block_stride, %mask
         : !pto.ptr<f32, ub>, index, i16,
           !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
         -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
-    pto.vmi.store %out, %dst[%c0]
+    pto.vmi.store %out, %dst_aligned[%c0]
         : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
     return
   }

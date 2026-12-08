@@ -47,6 +47,9 @@ std::unique_ptr<Pass> createPTOWrapFunctionsInSectionsPass();
 std::unique_ptr<Pass> createPTONormalizeUncoveredTileSectionsPass();
 std::unique_ptr<Pass> createPTOValidatePhysicalSectionBoundariesPass();
 std::unique_ptr<Pass> createPTOMaterializeTileOpSectionsPass();
+/// Erase the value-only `pto.assume_divisible` fact op after its last analysis
+/// consumer. See PTOEraseAssumeDivisible.cpp for the pipeline placement.
+std::unique_ptr<Pass> createPTOEraseAssumeDivisiblePass();
 std::unique_ptr<Pass> createVPTOSplitCVModulePass();
 std::unique_ptr<Pass> createVPTONormalizeContainerPass();
 std::unique_ptr<Pass> createVPTOPack4StoreMaskNormalizePass();

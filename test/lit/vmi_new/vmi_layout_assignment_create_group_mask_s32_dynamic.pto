@@ -9,8 +9,8 @@
 // Dynamic group prefixes retain the mainline contiguous assignment.
 // Vector index arithmetic builds masks consumed by select and group reduction.
 //
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-lower-generic-ops -canonicalize | FileCheck %s --check-prefix=LOWER
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-erase-assume-divisible | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-lower-generic-ops -canonicalize -pto-erase-assume-divisible | FileCheck %s --check-prefix=LOWER
 
 module {
   func.func @vmi_layout_assignment_create_group_mask_s32_dynamic(
@@ -27,7 +27,8 @@ module {
         : index -> !pto.vmi.mask<256xpred>
     %zero = pto.vmi.vbrc %c0_f32
         : f32 -> !pto.vmi.vreg<256xf32>
-    %loaded = pto.vmi.vload %base[%aligned_off]
+    %base_aligned = pto.assume_divisible %base, 256 : !pto.ptr<f32, ub>
+    %loaded = pto.vmi.vload %base_aligned[%aligned_off]
         : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<256xf32>
     %x = pto.vmi.vsel %mask, %loaded, %zero
         : !pto.vmi.mask<256xpred>, !pto.vmi.vreg<256xf32>,
@@ -35,7 +36,8 @@ module {
     %sum = pto.vmi.vcadd %x, %mask {group = 8, reassoc}
         : !pto.vmi.vreg<256xf32>, !pto.vmi.mask<256xpred>
         -> !pto.vmi.vreg<8xf32>
-    pto.vmi.vstore %sum, %sum_out[%aligned_off], %c1 {group = 8}
+    %sum_out_aligned = pto.assume_divisible %sum_out, 256 : !pto.ptr<f32, ub>
+    pto.vmi.vstore %sum, %sum_out_aligned[%aligned_off], %c1 {group = 8}
         : !pto.vmi.vreg<8xf32>, !pto.ptr<f32, ub>, index
     return
   }

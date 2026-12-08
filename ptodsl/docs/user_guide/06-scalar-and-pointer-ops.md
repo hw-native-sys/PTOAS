@@ -46,7 +46,7 @@ validation.
 | Arithmetic and comparison | Python `+ - * / // %`, `& | ^`, and comparisons | Section 6.3 |
 | Generic scalar helpers | `pto.max`, `pto.min`, `pto.exp`, `pto.log`, `pto.sqrt`, `pto.abs`, `pto.select` | Section 6.3 |
 | Conversion | `pto.cast`, `pto.bitcast` | Section 6.3 |
-| Ordinary memory | `pto.load`, `pto.store`, `pto.addptr`, `pto.castptr` | Sections 6.2 and 6.4 |
+| Ordinary memory | `pto.load`, `pto.store`, `pto.addptr`, `pto.castptr`, `pto.assume_divisible` | Sections 6.2 and 6.4 |
 | Stack-local memory | `pto.alloc_buffer` plus `pto.load/store` | Section 6.2 |
 | Target-specific numeric semantics | `pto.ceil`, `pto.floor`, `pto.rint`, `pto.round`, `pto.fma`, packed-value math | Chapter 13 |
 | SIMT-dependent scalar operations | queries, vote, shuffle, redux, `ldg/stg`, atomics, permutation, synchronization, state | Chapter 13 |
@@ -705,10 +705,157 @@ floating-point values are rejected.
 
 This is an advanced operation. Prefer `as_ptr()` when the source already carries type information.
 
+A cast is address-preserving and states no alignment fact: an `i64` address
+carries none, so a pointer created from an integer is unknown to the compiler
+until an `assume_divisible` states a fact. That is also true for kernel
+arguments: there is no implicit alignment bound.
+
 <!-- ptodsl-doc-test: {"mode":"compile_fragment","fixture":"scalar_ops.pointer_manip","symbol":"scalar_ops_pointer_manip_probe","compile":{}} -->
 ```python
 ptr = pto.castptr(addr, pto.ptr(pto.i32, pto.MemorySpace.UB))
 ```
+
+#### `pto.assume_divisible(value, divisor: int) -> Value`
+
+**Description**: Asserts that a value is an exact multiple of `divisor` and returns the value unchanged.
+
+**Parameters**:
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `value` | pointer or integer value | Value the fact is attached to |
+| `divisor` | `int` | Strictly positive Python int; becomes a constant `i64` attribute |
+
+**Returns**:
+
+| Return Value | Type | Description |
+|--------------|------|-------------|
+| `value` | same as input | The input value; the op is a no-op |
+
+On a typed pointer (or memref) the fact is about its run-time **base address in
+bytes**, so `divisor` is the byte alignment. On an integer address value it is
+plain divisibility of the integer. The op is a promise, not a request: the program is
+undefined if it is false, and it proves a boundary only when `divisor` is a
+multiple of that boundary (a truthful `divisor=4` proves nothing for a 32-byte
+access). It is erased before the final IR and never reaches emitted code.
+
+Use it when the compiler cannot prove a fact that is true at run time — for
+example an `i64` address, or a kernel argument whose alignment the launcher
+guarantees:
+
+```python
+dst = pto.castptr(addr, pto.ptr(pto.f32, "ub"))
+dst = pto.assume_divisible(dst, 32)          # pointer: 32-byte aligned address
+
+aligned_addr = pto.assume_divisible(addr, 32)  # i64: address is a multiple of 32
+dst2 = pto.castptr(aligned_addr, pto.ptr(pto.f32, "ub"))
+```
+
+The IR form attaches the fact to the value:
+
+```mlir
+%aligned = pto.assume_divisible %addr, 32 : i64
+%dst = pto.castptr %aligned : i64 -> !pto.ptr<f32, ub>
+%p = pto.assume_divisible %dst, 32 : !pto.ptr<f32, ub>
+```
+
+`divisor` must be a positive `int`; `bool`, non-integers and non-positive
+values raise before any IR is emitted.
+
+### Launch-time alignment facts (automatic)
+
+You write nothing about alignment. Every launch through
+`kernel[grid, stream](*args)` observes the byte address of each device
+parameter -- `.data_ptr()`, a `ctypes.c_void_p`, or the integer itself for an
+`i64` address -- and checks it against one fixed modulus, **32 bytes** (the
+generated VMIPAT `aligned32` address predicate that selects the direct masked
+store `pto.vsts`). A parameter whose address is a multiple of 32 gets
+
+```mlir
+%0 = pto.assume_divisible %arg0, 32 : i64
+```
+
+on its entry argument; every other parameter gets nothing and keeps the
+conservative lowering. The fact is per parameter, so a launch with one aligned
+and one weak buffer still takes the fast path for the aligned one.
+
+**What "automatic" covers.** Discovery looks at direct uses only: a parameter
+gets a fact when the body feeds it to `pto.castptr` (operand 0) or uses it as
+the base of `pto.addptr` (operand 0). A pointer parameter the body never uses
+as an address does not enter the key at all, so its buffer's alignment cannot
+multiply the compiled variants. An address that reaches the memory operation
+through `arith.select`, arithmetic, or any other value merge gets no automatic
+fact even when every operand is aligned: write `pto.assume_divisible`
+yourself in that case. The same boundary applies to an `i64` address that only
+reaches an `addptr` element offset -- an offset is a length, not an address.
+
+The fact is read from the argument actually passed, never from a declaration, so
+it is true for the variant that runs:
+
+```python
+kernel[grid, stream](dst, src, length)          # observes these values, picks the variant
+kernel.compile(launch_args=(dst, src, length))  # optional warm-up of that variant
+kernel.warmup(launch_args=(dst, src, length))   # the same call
+```
+
+**Weak buffers are not an error by themselves.** A parameter whose address is
+not a multiple of 32 simply states no fact. If the kernel can compile without
+the proof, the launch runs the slower conservative variant and stays correct.
+If an access has no conservative form -- `pto.vmi.masked_store` needs an exact
+per-lane write form -- that variant cannot be compiled, and the compiler says
+so instead of emitting a store that would write outside the intended footprint:
+
+```text
+pto.vmi.masked_store requires a destination address with a proven store
+alignment: a masked store needs per-lane write predicates, ...
+```
+
+That diagnostic means "this kernel needs a 32-byte-aligned buffer for at least
+one of its accesses": pass an allocation whose base is 32-byte aligned, or state
+the fact yourself with `pto.assume_divisible` when your caller guarantees it.
+
+**Warm-up is optional.** `compile(launch_args=(...))` compiles and caches the
+variant a launch with those values would select, so the first real launch does
+not stall. It never takes part in the run-time decision: a launch always
+re-derives the combination from the values it is given, so a wrong or missing
+warm-up costs compilation time, never correctness.
+
+**Caching and bounded growth.** The cache key includes which parameters were
+satisfied. Repeating a combination reuses its artifact; a new combination
+compiles once. Only parameters the trace used as an address (`U`, not the
+`P` pointer parameters in the signature) can key a combination, so the worst
+case is `2**U`. A per-kernel cap on fact-carrying variants (default **32**,
+`PTODSL_MAX_ALIGNMENT_VARIANTS`) then bounds growth: on overflow the kernel
+warns once and runs the plain (no-fact) variant from then on, which is always
+correct. The plain artifact is pinned and never counts against the cap.
+
+The knobs are:
+
+| Variable | Effect |
+|----------|--------|
+| `PTODSL_MAX_ALIGNMENT_VARIANTS=N` | Per-kernel cap on fact-carrying variants (default 32). |
+| `PTODSL_SPEC_LIMIT_STRICT=1` | Turn the overflow warning into an error (CI). |
+| `PTODSL_DISABLE_ALIGNMENT_SPECIALIZATION=1` | Global kill switch: every launch uses the plain variant; warns once per kernel. |
+| `PTODSL_SPEC_LOG=1` | One log line per newly built variant: facts, trigger, counts, build time. |
+
+`kernel.specialization_stats()` returns this kernel's counters next to
+`cached_specializations()`: total `variants`, `fact_variants` (the capped
+ones), `hits`, `misses`, `cap_hits` and `evictions`. `evictions` stays 0 in
+this change: the optional process-wide artifact-store byte budget with LRU
+eviction is tracked as a follow-up, because the on-disk cache is off by
+default.
+
+A compiled handle (`compiled[grid, stream]`) is bound to its own combination
+and re-checks its arguments with one modulo, raising if they no longer satisfy
+the facts in its IR. A launch reads every argument exactly once and uses that
+one snapshot for variant selection, the fact re-check and the ABI call, so a
+`data_ptr()` wrapper that changes between reads cannot verify one address and
+pass another.
+
+**Opting out.** `@pto.jit(do_not_specialize_on_alignment=...)` accepts parameter
+names or positional indexes and keeps those parameters out of the combination
+and out of the IR facts, which caps the artifact count when a kernel has many
+always-aligned pointer parameters.
 
 ## 6.5 Compile-time queries
 

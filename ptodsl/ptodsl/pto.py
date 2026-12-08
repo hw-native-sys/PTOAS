@@ -94,7 +94,7 @@ from ._ops import (             # noqa: F401
     unspecified_value,
     session_init, sdma_gm_gm,
     get_op_attr,
-    castptr, addptr,
+    castptr, addptr, assume_divisible,
     vlds, vldas, vldus, vldsx2, vsts, vstsx2,
     init_align,
     plt_b8, plt_b16, plt_b32,

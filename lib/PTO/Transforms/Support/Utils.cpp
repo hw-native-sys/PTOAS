@@ -811,45 +811,96 @@ static bool guardsCompatible(ArrayRef<TileSourceEdge> lhs,
 
 // This diagnostic reports only proven overlap. Unknown ranges, including
 // recurrent loop offsets, are left to the conservative planner/sync models.
-static SmallVector<GuardedTileRange> getGuardedTileRanges(Value tile) {
-  struct Path {
-    Value value;
-    SmallVector<Value, mlir::pto::kValue4> views;
-    SmallVector<TileSourceEdge, mlir::pto::kValue2> guards;
-  };
-  SmallVector<Path> pending{{tile, {}, {}}};
-  SmallVector<GuardedTileRange> ranges;
-  constexpr unsigned maxPaths = 256;
-  for (unsigned count = 0; !pending.empty() && count < maxPaths; ++count) {
-    Path path = pending.pop_back_val();
-    TileSources sources = getTileSources(path.value);
-    if (sources.kind == TileSourceKind::View || sources.kind == TileSourceKind::Selection) {
-      for (const auto &edge : sources.edges) {
-        Path next{edge.source, path.views, path.guards};
-        if (sources.kind == TileSourceKind::View) {
-          next.views.push_back(path.value);
-        } else if (guardsCompatible(next.guards, ArrayRef<TileSourceEdge>(edge))) {
-          next.guards.push_back(edge);
-        } else {
-          continue;
+static SmallVector<GuardedTileRange> getGuardedTileRanges(Value tile, bool *incomplete = nullptr)
+{
+    struct Path {
+        Value value;
+        SmallVector<Value, mlir::pto::kValue4> views;
+        SmallVector<TileSourceEdge, mlir::pto::kValue2> guards;
+    };
+    SmallVector<Path> pending{{tile, {}, {}}};
+    SmallVector<GuardedTileRange> ranges;
+    constexpr unsigned maxPaths = 256;
+    for (unsigned count = 0; !pending.empty() && count < maxPaths; ++count) {
+        Path path = pending.pop_back_val();
+        TileSources sources = getTileSources(path.value);
+        if (sources.kind == TileSourceKind::View || sources.kind == TileSourceKind::Selection) {
+            for (const auto &edge : sources.edges) {
+                Path next{edge.source, path.views, path.guards};
+                if (sources.kind == TileSourceKind::View) {
+                    next.views.push_back(path.value);
+                } else if (guardsCompatible(next.guards, ArrayRef<TileSourceEdge>(edge))) {
+                    next.guards.push_back(edge);
+                } else {
+                    continue;
+                }
+                pending.push_back(std::move(next));
+            }
+            continue;
         }
-        pending.push_back(std::move(next));
-      }
-      continue;
+        auto range = resolveSemanticRange(path.value);
+        for (Value view : llvm::reverse(path.views)) {
+            if (auto subview = view.getDefiningOp<SubViewOp>()) {
+                range = refineSubviewRange(subview, range);
+            } else if (!view.getDefiningOp<CopyTileDescriptorOp>()) {
+                range = refineViewRange(view, range);
+            }
+        }
+        if (range) {
+            ranges.push_back({*range, std::move(path.guards)});
+        } else if (incomplete) {
+            *incomplete = true;
+        }
     }
-    auto range = resolveSemanticRange(path.value);
-    for (Value view : llvm::reverse(path.views)) {
-      if (auto subview = view.getDefiningOp<SubViewOp>()) {
-        range = refineSubviewRange(subview, range);
-      } else if (!view.getDefiningOp<CopyTileDescriptorOp>()) {
-        range = refineViewRange(view, range);
-      }
+    if (incomplete && !pending.empty()) {
+        *incomplete = true;
     }
-    if (range) {
-      ranges.push_back({*range, std::move(path.guards)});
+    return ranges;
+}
+
+static bool rangesMayOverlap(const SemanticRange &lhs, const SemanticRange &rhs)
+{
+    if (lhs.addressSpace && rhs.addressSpace &&
+        lhs.addressSpace != rhs.addressSpace) {
+        return false;
     }
-  }
-  return ranges;
+    if (lhs.root == rhs.root) {
+        return rangesOverlap(lhs, rhs);
+    }
+    if (lhs.absoluteBegin && rhs.absoluteBegin) {
+        // A missing space is not evidence that two equal numeric addresses
+        // refer to different memories.
+        if (!lhs.addressSpace || !rhs.addressSpace) {
+            return true;
+        }
+        return rangesOverlap(lhs, rhs);
+    }
+    // An unbound allocation is an independent tile-buffer instance. Explicit
+    // addresses, including nonconstant ones, can still alias another tile.
+    auto isUnboundAlloc = [](Value root) {
+        auto alloc = root.getDefiningOp<AllocTileOp>();
+        return alloc && !alloc.getAddr();
+    };
+    return !isUnboundAlloc(lhs.root) && !isUnboundAlloc(rhs.root);
+}
+
+static bool isEntryTileArgument(Value tile)
+{
+    auto arg = dyn_cast<BlockArgument>(tile);
+    if (!arg) {
+        return false;
+    }
+    auto func = dyn_cast_or_null<func::FuncOp>(arg.getOwner()->getParentOp());
+    return func && &func.getBody().front() == arg.getOwner();
+}
+
+static bool hasOnlyUnboundAllocRoots(ArrayRef<GuardedTileRange> ranges)
+{
+    return !ranges.empty() &&
+        llvm::all_of(ranges, [](const GuardedTileRange &guarded) {
+            auto alloc = guarded.range.root.getDefiningOp<AllocTileOp>();
+            return alloc && !alloc.getAddr();
+        });
 }
 
 static bool haveOverlappingTileRanges(Value lhs, Value rhs) {
@@ -866,6 +917,36 @@ static bool haveOverlappingTileRanges(Value lhs, Value rhs) {
 }
 
 } // namespace
+
+bool mayAliasTileRanges(Value lhs, Value rhs)
+{
+    if (lhs == rhs) {
+        return true;
+    }
+    bool lhsIncomplete = false;
+    bool rhsIncomplete = false;
+    auto lhsRanges = getGuardedTileRanges(lhs, &lhsIncomplete);
+    auto rhsRanges = getGuardedTileRanges(rhs, &rhsIncomplete);
+    // An implicit local allocation cannot be the function's incoming tile.
+    const bool lhsImplicitLocal = !lhsIncomplete && hasOnlyUnboundAllocRoots(lhsRanges);
+    const bool rhsImplicitLocal = !rhsIncomplete && hasOnlyUnboundAllocRoots(rhsRanges);
+    if ((lhsImplicitLocal && isEntryTileArgument(rhs)) ||
+        (rhsImplicitLocal && isEntryTileArgument(lhs))) {
+        return false;
+    }
+    if (lhsIncomplete || rhsIncomplete || lhsRanges.empty() || rhsRanges.empty()) {
+        return true;
+    }
+    for (const auto &a : lhsRanges) {
+        for (const auto &b : rhsRanges) {
+            if (guardsCompatible(a.guards, b.guards) &&
+                rangesMayOverlap(a.range, b.range)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
 
 LogicalResult verifySemanticNoAliasRanges(func::FuncOp func) {
   LogicalResult result = success();

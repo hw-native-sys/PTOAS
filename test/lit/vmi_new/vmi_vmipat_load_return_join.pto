@@ -6,21 +6,22 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-layout-assignment -verify-each | FileCheck %s --check-prefix=ASSIGN
-// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -vmi-layout-assignment -verify-each | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi. --implicit-check-not='!pto.vmi.'
+// RUN: pto-test-opt %s -vmi-layout-assignment -verify-each -pto-erase-assume-divisible  | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -vmi-layout-assignment -verify-each -pto-erase-assume-divisible  | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi. --implicit-check-not='!pto.vmi.'
 
 // The ordinary and masked load compete as generated relations. Different
 // producer layouts must be reconciled at returns, not rejected as seed conflicts.
 module {
   func.func @load_join(%p: memref<256xf32, #pto.address_space<vec>>, %cond: i1,
       %mask: !pto.vmi.mask<8xb32>, %passthru: !pto.vmi.vreg<8xf32>) -> !pto.vmi.vreg<8xf32> {
+    %p_aligned = pto.assume_divisible %p, 256 : memref<256xf32, #pto.address_space<vec>>
     %off = arith.constant 0 : index
     cf.cond_br %cond, ^plain, ^masked
   ^plain:
-    %a = pto.vmi.load %p[%off] : memref<256xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xf32>
+    %a = pto.vmi.load %p_aligned[%off] : memref<256xf32, #pto.address_space<vec>>, index -> !pto.vmi.vreg<8xf32>
     return %a : !pto.vmi.vreg<8xf32>
   ^masked:
-    %b = pto.vmi.masked_load %p[%off], %mask, %passthru : memref<256xf32, #pto.address_space<vec>>, index, !pto.vmi.mask<8xb32>, !pto.vmi.vreg<8xf32> -> !pto.vmi.vreg<8xf32>
+    %b = pto.vmi.masked_load %p_aligned[%off], %mask, %passthru : memref<256xf32, #pto.address_space<vec>>, index, !pto.vmi.mask<8xb32>, !pto.vmi.vreg<8xf32> -> !pto.vmi.vreg<8xf32>
     return %b : !pto.vmi.vreg<8xf32>
   }
 }

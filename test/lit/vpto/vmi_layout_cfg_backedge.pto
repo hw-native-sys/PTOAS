@@ -6,7 +6,7 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN --implicit-check-not=pto.vmi.ensure_layout
+// RUN: pto-test-opt %s -vmi-layout-assignment -pto-erase-assume-divisible  | FileCheck %s --check-prefix=ASSIGN --implicit-check-not=pto.vmi.ensure_layout
 
 // A carried layout is an equality across iterations, not an execution edge
 // from the second add to the first add in the same iteration.
@@ -20,12 +20,13 @@
 // ASSIGN-NEXT: cf.cond_br %{{.*}}, ^[[LOOP]](%[[B]] : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>),
 module {
   func.func @cfg_loop(%init: !pto.vmi.vreg<64xf32>, %cond: i1, %out: !pto.ptr<f32, ub>) {
+    %out_aligned = pto.assume_divisible %out, 256 : !pto.ptr<f32, ub>
     %c0 = arith.constant 0 : index
     cf.br ^loop(%init : !pto.vmi.vreg<64xf32>)
   ^loop(%x: !pto.vmi.vreg<64xf32>):
     %a = pto.vmi.vadd %x, %x : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32> -> !pto.vmi.vreg<64xf32>
     %b = pto.vmi.vadd %a, %a : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32> -> !pto.vmi.vreg<64xf32>
-    pto.vmi.store %b, %out[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
+    pto.vmi.store %b, %out_aligned[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
     cf.cond_br %cond, ^loop(%b : !pto.vmi.vreg<64xf32>), ^exit
   ^exit:
     return
@@ -44,6 +45,7 @@ module {
 // ASSIGN: pto.vmi.store{{.*}} : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
 module {
   func.func @cfg_multiblock_loop(%value: f32, %cond: i1, %out: !pto.ptr<f32, ub>) {
+    %out_aligned = pto.assume_divisible %out, 256 : !pto.ptr<f32, ub>
     %c0 = arith.constant 0 : index
     %init = pto.vmi.broadcast %value : f32 -> !pto.vmi.vreg<128xf32>
     cf.br ^loop(%init : !pto.vmi.vreg<128xf32>)
@@ -54,7 +56,7 @@ module {
     %b = pto.vmi.vadd %y, %y : !pto.vmi.vreg<128xf32>, !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf32>
     cf.cond_br %cond, ^loop(%b : !pto.vmi.vreg<128xf32>), ^exit(%b : !pto.vmi.vreg<128xf32>)
   ^exit(%result: !pto.vmi.vreg<128xf32>):
-    pto.vmi.store %result, %out[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
+    pto.vmi.store %result, %out_aligned[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
     return
   }
 }
