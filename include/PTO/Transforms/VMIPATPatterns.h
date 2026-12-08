@@ -161,8 +161,8 @@ bool matchesVMIPATType(Type actual, Type expected, bool matchLayouts = true);
 PTOReadEnvelopeProof getVMIPATReadSafety(Operation* op, NativeConditionSet conditions, VMILoadSafetyPolicy policy);
 
 // Prove a logical value fact, never a claim about physical predicate padding.
-// Only the two explicit logical producers and up to 32 invariant-preserving
-// ensure-mask conversions are understood. Unknown provenance stays unknown.
+// Recognizes PAT_ALL pset, full constant and prefix masks, and up to 32
+// invariant-preserving ensure-mask conversions.
 bool isVMIPATAllActiveMask(Value mask);
 
 // Validate the complete structured port signature before indexing.

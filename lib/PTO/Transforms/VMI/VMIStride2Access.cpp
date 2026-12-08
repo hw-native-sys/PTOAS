@@ -215,6 +215,12 @@ std::optional<ByteRange> getContiguousVMIByteRange(Operation* op, Value ptr, uns
     if (auto store = dyn_cast<VMIMaskedStoreOp>(op)) {
         return getAccessRange(store.getValue(), store.getOffset());
     }
+    if (auto store = dyn_cast<VMIvStoreOp>(op)) {
+        bool isContiguous = !store.getStride() && !store.getBlockStride();
+        if (isContiguous) {
+            return getAccessRange(store.getValue(), store.getOffset());
+        }
+    }
     constexpr unsigned interleavedParts = 2;
     if (auto load = dyn_cast<VMIDeinterleaveLoadOp>(op)) {
         return getAccessRange(load.getLow(), load.getOffset(), interleavedParts);

@@ -123,6 +123,7 @@ add_mlir_dialect_library(PTOTransforms
   Passes/PTOUnrollLoopsPass.cpp
   Passes/PTOValidateVMIIR.cpp
   VMI/VMIBroadcastGatherCombine.cpp
+  VMI/VMIPromoteByteGatherToVselr.cpp
   VMI/VMIPreAssignmentCombine.cpp
   VMI/VMIStride2Access.cpp
   VMI/VMIStride2LoadCombine.cpp

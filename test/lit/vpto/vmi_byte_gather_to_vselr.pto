@@ -1,0 +1,210 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-promote-byte-gather-to-vselr | FileCheck %s
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto %s -o - | FileCheck %s --check-prefix=VPTO
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @byte_lut() {
+    %table_address = arith.constant 0 : i64
+    %index_address = arith.constant 4096 : i64
+    %output_address = arith.constant 8192 : i64
+    %table = pto.castptr %table_address : i64 -> !pto.ptr<ui8, ub>
+    %indices = pto.castptr %index_address : i64 -> !pto.ptr<ui8, ub>
+    %output = pto.castptr %output_address : i64 -> !pto.ptr<ui8, ub>
+    %zero = arith.constant 0 : index
+    %lanes = arith.constant 256 : index
+    pto.vecscope {
+      %mask = pto.vmi.create_mask %lanes : index -> !pto.vmi.mask<256xpred>
+      %indices8 = pto.vmi.vload %indices[%zero]
+          : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<256xui8>
+      %indices16 = pto.vmi.vcvt %indices8
+          : !pto.vmi.vreg<256xui8> -> !pto.vmi.vreg<256xui16>
+      %gather = pto.vmi.vgather %table, %indices16, %mask {pmode = "zero"}
+          : !pto.ptr<ui8, ub>, !pto.vmi.vreg<256xui16>, !pto.vmi.mask<256xpred> -> !pto.vmi.vreg<256xui16>
+      %bytes = pto.vmi.vcvt %gather {saturate = "NOSAT"}
+          : !pto.vmi.vreg<256xui16> -> !pto.vmi.vreg<256xui8>
+      pto.vmi.vstore %bytes, %output[%zero], %mask
+          : !pto.vmi.vreg<256xui8>, !pto.ptr<ui8, ub>, index, !pto.vmi.mask<256xpred>
+    }
+    return
+  }
+
+  // CHECK-LABEL: func.func @byte_lut(
+  // CHECK: %[[IDX:.*]] = pto.vmi.vload
+  // CHECK: %[[TABLE:.*]] = pto.vmi.vload
+  // CHECK-NEXT: %[[VALUE:.*]] = pto.vmi.vselr %[[TABLE]], %[[IDX]]
+  // CHECK-NEXT: pto.vmi.vstore %[[VALUE]]
+  // VPTO-LABEL: func.func @byte_lut(
+  // VPTO-COUNT-2: pto.vlds
+  // VPTO-NOT: pto.vgather2
+  // VPTO: pto.vselr
+  // VPTO-NOT: pto.vgather2
+  // VPTO: pto.vsts
+
+  func.func @byte_lut_pset_all() {
+    %table_address = arith.constant 0 : i64
+    %index_address = arith.constant 4096 : i64
+    %output_address = arith.constant 8192 : i64
+    %table = pto.castptr %table_address : i64 -> !pto.ptr<ui8, ub>
+    %indices = pto.castptr %index_address : i64 -> !pto.ptr<ui8, ub>
+    %output = pto.castptr %output_address : i64 -> !pto.ptr<ui8, ub>
+    %zero = arith.constant 0 : index
+    pto.vecscope {
+      %mask = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<256xpred>
+      %indices8 = pto.vmi.vload %indices[%zero]
+          : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<256xui8>
+      %indices16 = pto.vmi.vcvt %indices8
+          : !pto.vmi.vreg<256xui8> -> !pto.vmi.vreg<256xui16>
+      %gather = pto.vmi.vgather %table, %indices16, %mask {pmode = "zero"}
+          : !pto.ptr<ui8, ub>, !pto.vmi.vreg<256xui16>, !pto.vmi.mask<256xpred> -> !pto.vmi.vreg<256xui16>
+      %bytes = pto.vmi.vcvt %gather {saturate = "NOSAT"}
+          : !pto.vmi.vreg<256xui16> -> !pto.vmi.vreg<256xui8>
+      pto.vmi.vstore %bytes, %output[%zero], %mask
+          : !pto.vmi.vreg<256xui8>, !pto.ptr<ui8, ub>, index, !pto.vmi.mask<256xpred>
+    }
+    return
+  }
+
+  // CHECK-LABEL: func.func @byte_lut_pset_all(
+  // CHECK: %[[IDX:.*]] = pto.vmi.vload
+  // CHECK-NOT: pto.vmi.vgather
+  // CHECK: %[[TABLE:.*]] = pto.vmi.vload
+  // CHECK-NEXT: %[[VALUE:.*]] = pto.vmi.vselr %[[TABLE]], %[[IDX]]
+  // CHECK-NEXT: pto.vmi.vstore %[[VALUE]]
+  // VPTO-LABEL: func.func @byte_lut_pset_all(
+  // VPTO: pto.vlds
+  // VPTO-NOT: pto.vgather2
+  // VPTO: pto.vlds
+  // VPTO-NOT: pto.vgather2
+  // VPTO: pto.vselr
+  // VPTO-NOT: pto.vgather2
+  // VPTO: pto.vsts
+  // VPTO: return
+
+  func.func @loop_invariant_table() {
+    %table_address = arith.constant 0 : i64
+    %table_offset = arith.constant 512 : index
+    %index_address = arith.constant 4096 : i64
+    %output_address = arith.constant 8192 : i64
+    %table_base = pto.castptr %table_address : i64 -> !pto.ptr<ui8, ub>
+    %indices = pto.castptr %index_address : i64 -> !pto.ptr<ui8, ub>
+    %output = pto.castptr %output_address : i64 -> !pto.ptr<ui8, ub>
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %two = arith.constant 2 : index
+    %lanes = arith.constant 256 : index
+    pto.vecscope {
+      %mask = pto.vmi.create_mask %lanes : index -> !pto.vmi.mask<256xpred>
+      scf.for %iteration = %zero to %two step %one {
+        %table = pto.addptr %table_base, %table_offset : !pto.ptr<ui8, ub>, index -> !pto.ptr<ui8, ub>
+        %indices8 = pto.vmi.vload %indices[%iteration]
+            : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<256xui8>
+        %indices16 = pto.vmi.vcvt %indices8
+            : !pto.vmi.vreg<256xui8> -> !pto.vmi.vreg<256xui16>
+        %gather = pto.vmi.vgather %table, %indices16, %mask {pmode = "zero"}
+            : !pto.ptr<ui8, ub>, !pto.vmi.vreg<256xui16>, !pto.vmi.mask<256xpred> -> !pto.vmi.vreg<256xui16>
+        %bytes = pto.vmi.vcvt %gather {saturate = "NOSAT"}
+            : !pto.vmi.vreg<256xui16> -> !pto.vmi.vreg<256xui8>
+        pto.vmi.vstore %bytes, %output[%zero], %mask
+            : !pto.vmi.vreg<256xui8>, !pto.ptr<ui8, ub>, index, !pto.vmi.mask<256xpred>
+      }
+    }
+    return
+  }
+
+  // CHECK-LABEL: func.func @loop_invariant_table(
+  // CHECK: %[[TABLE:.*]] = pto.addptr
+  // CHECK: %[[HOISTED:.*]] = pto.vmi.vload %[[TABLE]]
+  // CHECK: scf.for
+  // CHECK: pto.vmi.vselr %[[HOISTED]],
+  // CHECK-NOT: pto.vmi.vgather
+
+  func.func @loop_updates_table() {
+    %table_address = arith.constant 0 : i64
+    %index_address = arith.constant 4096 : i64
+    %table = pto.castptr %table_address : i64 -> !pto.ptr<ui8, ub>
+    %indices = pto.castptr %index_address : i64 -> !pto.ptr<ui8, ub>
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %two = arith.constant 2 : index
+    %lanes = arith.constant 256 : index
+    pto.vecscope {
+      %mask = pto.vmi.create_mask %lanes : index -> !pto.vmi.mask<256xpred>
+      scf.for %iteration = %zero to %two step %one {
+        %indices8 = pto.vmi.vload %indices[%iteration]
+            : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<256xui8>
+        %indices16 = pto.vmi.vcvt %indices8
+            : !pto.vmi.vreg<256xui8> -> !pto.vmi.vreg<256xui16>
+        %gather = pto.vmi.vgather %table, %indices16, %mask {pmode = "zero"}
+            : !pto.ptr<ui8, ub>, !pto.vmi.vreg<256xui16>, !pto.vmi.mask<256xpred> -> !pto.vmi.vreg<256xui16>
+        %bytes = pto.vmi.vcvt %gather {saturate = "NOSAT"}
+            : !pto.vmi.vreg<256xui16> -> !pto.vmi.vreg<256xui8>
+        pto.vmi.vstore %bytes, %table[%zero], %mask
+            : !pto.vmi.vreg<256xui8>, !pto.ptr<ui8, ub>, index, !pto.vmi.mask<256xpred>
+      }
+    }
+    return
+  }
+
+  // CHECK-LABEL: func.func @loop_updates_table(
+  // CHECK-NOT: pto.vmi.vload
+  // CHECK: scf.for
+  // CHECK: pto.vmi.vload
+  // CHECK: %[[RELOADED:.*]] = pto.vmi.vload
+  // CHECK-NEXT: %[[UPDATED:.*]] = pto.vmi.vselr %[[RELOADED]],
+  // CHECK-NEXT: pto.vmi.vstore %[[UPDATED]]
+
+  func.func @short_vector_keeps_gather() {
+    %table_address = arith.constant 0 : i64
+    %index_address = arith.constant 4096 : i64
+    %table = pto.castptr %table_address : i64 -> !pto.ptr<ui8, ub>
+    %indices = pto.castptr %index_address : i64 -> !pto.ptr<ui8, ub>
+    %zero = arith.constant 0 : index
+    %lanes = arith.constant 128 : index
+    pto.vecscope {
+      %mask = pto.vmi.create_mask %lanes : index -> !pto.vmi.mask<128xpred>
+      %indices8 = pto.vmi.vload %indices[%zero]
+          : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<128xui8>
+      %indices16 = pto.vmi.vcvt %indices8
+          : !pto.vmi.vreg<128xui8> -> !pto.vmi.vreg<128xui16>
+      %gather = pto.vmi.vgather %table, %indices16, %mask {pmode = "zero"}
+          : !pto.ptr<ui8, ub>, !pto.vmi.vreg<128xui16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xui16>
+      %bytes = pto.vmi.vcvt %gather {saturate = "NOSAT"}
+          : !pto.vmi.vreg<128xui16> -> !pto.vmi.vreg<128xui8>
+    }
+    return
+  }
+
+  // CHECK-LABEL: func.func @short_vector_keeps_gather(
+  // CHECK: pto.vmi.vgather
+
+  func.func @partial_mask_keeps_gather() {
+    %table_address = arith.constant 0 : i64
+    %index_address = arith.constant 4096 : i64
+    %table = pto.castptr %table_address : i64 -> !pto.ptr<ui8, ub>
+    %indices = pto.castptr %index_address : i64 -> !pto.ptr<ui8, ub>
+    %zero = arith.constant 0 : index
+    %active = arith.constant 128 : index
+    pto.vecscope {
+      %mask = pto.vmi.create_mask %active : index -> !pto.vmi.mask<256xpred>
+      %indices8 = pto.vmi.vload %indices[%zero]
+          : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<256xui8>
+      %indices16 = pto.vmi.vcvt %indices8
+          : !pto.vmi.vreg<256xui8> -> !pto.vmi.vreg<256xui16>
+      %gather = pto.vmi.vgather %table, %indices16, %mask {pmode = "zero"}
+          : !pto.ptr<ui8, ub>, !pto.vmi.vreg<256xui16>, !pto.vmi.mask<256xpred> -> !pto.vmi.vreg<256xui16>
+      %bytes = pto.vmi.vcvt %gather {saturate = "NOSAT"}
+          : !pto.vmi.vreg<256xui16> -> !pto.vmi.vreg<256xui8>
+    }
+    return
+  }
+
+  // CHECK-LABEL: func.func @partial_mask_keeps_gather(
+  // CHECK: pto.vmi.vgather
+}

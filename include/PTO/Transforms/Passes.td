@@ -1263,6 +1263,22 @@ def VMIPreAssignmentCombine
                            "mlir::pto::PTODialect"];
 }
 
+def VMIPromoteByteGatherToVselr
+    : Pass<"vmi-promote-byte-gather-to-vselr", "ModuleOp"> {
+  let summary = "Promote full-width ui8-index byte gathers to vload and vselr";
+  let description = [{
+    Rewrites an A5 256-lane `ui8` index widening, `vgather` from an 8-bit UB
+    table, and non-saturating result narrowing into one 256-element `vload`
+    and `vselr`. The rewrite requires an all-active mask and a table range
+    proven to fit in UB. A loop-invariant table load is hoisted out of loops
+    that do not modify the table. Other gathers retain their original form.
+  }];
+  let constructor = "mlir::pto::createVMIPromoteByteGatherToVselrPass()";
+  let dependentDialects = ["mlir::arith::ArithDialect",
+                           "mlir::pto::PTODialect",
+                           "mlir::scf::SCFDialect"];
+}
+
 def VMISetFastmathState : Pass<"vmi-set-fastmath", "ModuleOp"> {
   let summary = "Record the VMI fastmath pipeline state on the module";
   let description = [{

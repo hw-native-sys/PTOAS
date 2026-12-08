@@ -108,6 +108,9 @@ static PTOReadEnvelopeProof finishReadSafety(
 
 static bool isVMIPATAllActiveMaskProducer(Value mask, VMIMaskType type)
 {
+    if (auto pset = mask.getDefiningOp<VMIPsetOp>()) {
+        return pset.getPattern() == "PAT_ALL";
+    }
     const int64_t count = type.getElementCount();
     if (auto constant = mask.getDefiningOp<VMIConstantMaskOp>()) {
         auto bits = dyn_cast<DenseIntElementsAttr>(constant.getValue());

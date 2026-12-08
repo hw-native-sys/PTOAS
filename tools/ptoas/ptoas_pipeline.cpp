@@ -1179,6 +1179,7 @@ static void appendVMISemanticPipeline(OpPassManager& pm, pto::VMILoadSafetyPolic
     // Materialize unsigned carriers for sign-sensitive VMI ops before any
     // verifier, layout, or lowering pass sees signless integer element types.
     pm.addNestedPass<func::FuncOp>(pto::createVMINormalizeSignlessIntToUnsignedPass());
+    pm.addPass(pto::createVMIPromoteByteGatherToVselrPass());
     // Expand unified VMI ops before layout assignment so grouped vci becomes
     // the contiguous-only legacy group_iota producer. Layout assignment can
     // then materialize any consumer-requested non-contiguous use explicitly.
