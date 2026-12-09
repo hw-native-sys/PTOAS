@@ -27,6 +27,7 @@
 
 // Custom assembly for types, gather/scatter, and collective operations.
 #include "PTOCore/PTOTypeAssembly.cpp"
+#include "PTOCore/PTOVRegAssembly.cpp"
 #include "PTOCore/PTOGatherScatterAssemblyInput.cpp"
 #include "PTOCore/PTOGatherScatterAssemblyResult.cpp"
 #include "PTOCore/PTOCollectiveAssembly.cpp"

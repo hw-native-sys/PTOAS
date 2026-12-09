@@ -1,0 +1,168 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s | pto-test-opt | FileCheck %s
+
+!tile = !pto.tile_buf<vec, 16x16xf32>
+!reg = !pto.vmi.vreg<64xf32>
+!mask = !pto.vmi.mask<64xpred>
+!ireg = !pto.vmi.vreg<64xui32>
+!ptr = !pto.ptr<f32, ub>
+
+func.func @tile_and_vreg(%a: !tile, %b: !tile, %dst: !tile,
+                         %ptr: !ptr, %active: index) {
+  pto.tadd ins(%a, %b : !tile, !tile) outs(%dst : !tile)
+
+  %off = arith.constant 0 : index
+  %mask = pto.tcreate_mask %active : index -> !mask
+  %x = pto.tload %ptr[%off] : !ptr, index -> !reg
+  %y = pto.vmi.load %ptr[%off] : !ptr, index -> !reg
+  %sum = pto.tadd %x, %y, %mask {pmode = "zero"} : !reg, !reg, !mask -> !reg
+  pto.tstore %sum, %ptr[%off], %mask : !reg, !ptr, index, !mask
+  %total = pto.tadd vreg %sum, %y : !reg, !reg -> !reg
+  pto.tstore %total, %ptr[%off] : !reg, !ptr, index
+  pto.tstore vreg %total, %ptr[%off] : !reg, !ptr, index
+  return
+}
+
+// CHECK-LABEL: func.func @tile_and_vreg(
+// CHECK: pto.tadd ins({{.*}}) outs(
+// CHECK: %[[M:[^ ]+]] = pto.vmi.create_mask
+// CHECK: %[[X:[^ ]+]] = pto.vmi.load
+// CHECK: %[[Y:[^ ]+]] = pto.vmi.load
+// CHECK: %[[SUM:[^ ]+]] = pto.vmi.vadd %[[X]], %[[Y]], %[[M]] {pmode = "zero"}
+// CHECK: pto.vmi.vstore %[[SUM]], {{.*}}, %[[M]]
+// CHECK: %[[TOTAL:[^ ]+]] = pto.vmi.vadd %[[SUM]], %[[Y]]
+// CHECK: pto.vmi.store %[[TOTAL]],
+// CHECK: pto.vmi.vstore %[[TOTAL]],
+
+func.func @strided_loads(%ptr: !ptr, %off: i32, %stride: index, %block_stride: i16)
+    -> (!reg, !reg) {
+  %grouped = pto.tload %ptr[%off], %stride {group = 8} : !ptr, i32 -> !reg
+  %blocked = pto.tload %ptr[%off], %block_stride : !ptr, i32 -> !reg
+  %zero = pto.tload %ptr[%off] {pmode = "zero"} : !ptr, i32 -> !reg
+  %plain = pto.tload vreg %ptr[%off] : !ptr, i32 -> !reg
+  return %grouped, %blocked : !reg, !reg
+}
+
+// CHECK-LABEL: func.func @strided_loads(
+// CHECK: pto.vmi.vload %arg0[%arg1], %arg2 {group = 8 : i64} : !pto.ptr<f32, ub>, i32 ->
+// CHECK: pto.vmi.vload %arg0[%arg1], %arg3 : !pto.ptr<f32, ub>, i32 ->
+// CHECK: pto.vmi.vload %arg0[%arg1] {pmode = "zero"}
+// CHECK: pto.vmi.vload %arg0[%arg1] : !pto.ptr<f32, ub>, i32 ->
+
+func.func @non_ub_memory(%p: memref<64xf32>, %off: i64) {
+  %a = pto.tload %p[%off] : memref<64xf32>, i64 -> !reg
+  pto.tstore %a, %p[%off] : !reg, memref<64xf32>, i64
+  return
+}
+
+// CHECK-LABEL: func.func @non_ub_memory(
+// CHECK: pto.vmi.vload
+// CHECK: pto.vmi.vstore
+
+func.func @indexed_memory(%p: !ptr, %idx: !ireg, %mask: !mask, %passthru: !reg) {
+  %a = pto.tgather %p[%idx], %mask, %passthru : !ptr, !ireg, !mask, !reg -> !reg
+  %b = pto.tgather %p, %idx, %mask {pmode = "zero"} : !ptr, !ireg, !mask -> !reg
+  %c = pto.tgather %p, %idx, %mask, %passthru : !ptr, !ireg, !mask, !reg -> !reg
+  pto.tscatter %a, %p[%idx], %mask : !reg, !ptr, !ireg, !mask
+  pto.tscatter %b, %p, %idx, %mask : !reg, !ptr, !ireg, !mask
+  return
+}
+
+// CHECK-LABEL: func.func @indexed_memory(
+// CHECK: %[[A:[^ ]+]] = pto.vmi.gather %arg0[%arg1], %arg2, %arg3
+// CHECK: %[[B:[^ ]+]] = pto.vmi.vgather %arg0, %arg1, %arg2 {pmode = "zero"}
+// CHECK: = pto.vmi.gather %arg0[%arg1], %arg2, %arg3
+// CHECK: pto.vmi.scatter %[[A]], %arg0[%arg1], %arg2
+// CHECK: pto.vmi.vscatter %[[B]], %arg0, %arg1, %arg2
+
+func.func @generic_indexed_memory(%p: !ptr, %idx: !ireg, %mask: !mask, %passthru: !reg) {
+  %a = pto.tgather (%p, %idx, %mask) : (!ptr, !ireg, !mask) -> !reg
+  %b = pto.tgather (%p, %idx, %mask, %passthru) : (!ptr, !ireg, !mask, !reg) -> !reg
+  pto.tscatter (%a, %p, %idx, %mask) : (!reg, !ptr, !ireg, !mask) -> ()
+  "pto.vmi.scatter"(%b, %p, %idx, %mask) : (!reg, !ptr, !ireg, !mask) -> ()
+  return
+}
+
+// CHECK-LABEL: func.func @generic_indexed_memory(
+// CHECK: %[[GA:[^ ]+]] = pto.vmi.vgather %arg0, %arg1, %arg2
+// CHECK: %[[GB:[^ ]+]] = pto.vmi.gather %arg0[%arg1], %arg2, %arg3
+// CHECK: pto.vmi.vscatter %[[GA]], %arg0, %arg1, %arg2
+// CHECK: pto.vmi.scatter %[[GB]], %arg0[%arg1], %arg2
+
+func.func @generic_load_store(%p: !ptr, %off: index) {
+  %legacy = pto.tload (%p, %off) : (!ptr, index) -> !reg
+  %unified = pto.tload (%p, %off) <{operandSegmentSizes = array<i32: 1, 1, 0, 0>}>
+      : (!ptr, index) -> !reg
+  pto.tstore (%legacy, %p, %off) : (!reg, !ptr, index) -> ()
+  pto.tstore (%unified, %p, %off) <{operandSegmentSizes = array<i32: 1, 1, 1, 0, 0, 0>}>
+      : (!reg, !ptr, index) -> ()
+  return
+}
+
+// CHECK-LABEL: func.func @generic_load_store(
+// CHECK: %[[LD:[^ ]+]] = pto.vmi.load
+// CHECK: %[[VLD:[^ ]+]] = pto.vmi.vload
+// CHECK: pto.vmi.store %[[LD]],
+// CHECK: pto.vmi.vstore %[[VLD]],
+
+func.func @not_by_type(%a: !ireg, %m: !mask) {
+  %n = pto.tnot %a : !ireg -> !ireg
+  %unified = pto.tnot vreg %a : !ireg -> !ireg
+  %predicate = pto.tnot %m : !mask -> !mask
+  %generic = pto.tnot (%m) : (!mask) -> !mask
+  return
+}
+
+// CHECK-LABEL: func.func @not_by_type(
+// CHECK: pto.vmi.not %arg0
+// CHECK: pto.vmi.vnot %arg0
+// CHECK-COUNT-2: pto.vmi.vnot %arg1
+
+func.func @forward_mask(%input: !mask) -> !mask {
+  cf.br ^producer
+^consumer:
+  %result = pto.tnot %later : !mask -> !mask
+  return %result : !mask
+^producer:
+  %later = pto.vmi.mask_not %input : !mask -> !mask
+  cf.br ^consumer
+}
+
+// CHECK-LABEL: func.func @forward_mask(
+// CHECK: pto.vmi.vnot
+// CHECK: pto.vmi.mask_not
+
+func.func @two_results(%a: !ireg, %b: !ireg, %mask: !mask) -> (!ireg, !mask) {
+  %sum, %carry = pto.taddc vreg %a, %b, %mask : !ireg, !ireg, !mask -> !ireg, !mask
+  return %sum, %carry : !ireg, !mask
+}
+
+// CHECK-LABEL: func.func @two_results(
+// CHECK: = pto.vmi.vaddc
+// CHECK: return
+
+func.func @generic_format() -> !reg {
+  %one = pto.tconstant () {value = dense<1.0> : tensor<64xf32>} : () -> !reg
+  %sum = pto.vmi.vadd %one, %one : !reg, !reg -> !reg
+  return %sum : !reg
+}
+
+// CHECK-LABEL: func.func @generic_format(
+// CHECK: %[[ONE:[^ ]+]] = "pto.vmi.constant"()
+// CHECK-SAME: value = dense<1.000000e+00> : tensor<64xf32>
+// CHECK: pto.vmi.vadd %[[ONE]], %[[ONE]]
+
+func.func @deinterleave_extf(%source: !pto.vmi.vreg<128xbf16>) -> (!reg, !reg) {
+  %even, %odd = pto.tdeinterleave_extf %source : !pto.vmi.vreg<128xbf16> -> !reg, !reg
+  return %even, %odd : !reg, !reg
+}
+
+// CHECK-LABEL: func.func @deinterleave_extf(
+// CHECK: = pto.vmi.deinterleave_extf

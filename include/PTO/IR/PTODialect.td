@@ -33,6 +33,10 @@ def PTO_Dialect : Dialect {
 
   let useDefaultTypePrinterParser = 1;
   let useDefaultAttributePrinterParser = 1;
+  let extraClassDeclaration = [{
+    std::optional<ParseOpHook> getParseOperationHook(
+        ::llvm::StringRef opName) const override;
+  }];
 }
 
 #endif // MLIR_DIALECT_PTO_IR_PTODIALECT

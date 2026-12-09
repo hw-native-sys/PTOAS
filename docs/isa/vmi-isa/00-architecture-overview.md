@@ -31,6 +31,46 @@ pto.mi    vcvt EVEN/ODD + two-way vadd + vstsx2 INTLV_B32
 
 ---
 
+## Register instruction spelling
+
+Every `pto.vmi.*` operation also accepts a `pto.t…` spelling in textual IR.
+Replace a leading `v` in the mnemonic with `t`, or prepend `t` when the mnemonic
+has no leading `v`. These two instructions parse to the same operation.
+
+```mlir
+%a = pto.tadd %x, %y : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32> -> !pto.vmi.vreg<64xf32>
+%b = pto.vmi.vadd %x, %y : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32> -> !pto.vmi.vreg<64xf32>
+```
+
+Tile assembly keeps its `ins(...) outs(...)` syntax. Register assembly uses the
+canonical VMI body, which can start with an SSA operand, a string attribute or
+a parenthesized operand list.
+For example, `pto.tconstant () {value = dense<1.0> : tensor<64xf32>} : () -> !pto.vmi.vreg<64xf32>`
+creates a `pto.vmi.constant`. Register operations print with their canonical VMI names.
+
+Five short names select an operation by its signature. UB denotes unified buffer memory.
+
+| Short name | Form selecting the older operation | Form selecting the v-prefixed operation |
+| --- | --- | --- |
+| `pto.tload` | Plain UB `%ptr[%offset]` → `load` | Non-UB address, group stride, block stride or `pmode` → `vload` |
+| `pto.tstore` | Plain UB `%value, %ptr[%offset]` → `store` | Non-UB address, group stride, block stride or mask → `vstore` |
+| `pto.tnot` | Integer vreg input → `not` | Mask input → `vnot` |
+| `pto.tgather` | Four operands including passthrough → `gather` | Three operands → `vgather` |
+| `pto.tscatter` | `%val, %ptr[%indices], %mask` → `scatter` | `%val, %ptr, %offsets, %mask` → `vscatter` |
+
+The optional `vreg` keyword preserves existing spellings such as `pto.tload vreg`
+for a plain `vload` and `pto.tnot vreg` for integer `vnot`. In generic assembly,
+explicit `operandSegmentSizes` also selects `vload` or `vstore`.
+Use the canonical operation name to select a particular form directly. For
+example, `pto.vmi.load` selects the plain UB load and `pto.vmi.vload` selects
+the unified load. The same rule applies to store, not, gather and scatter.
+
+The [register instruction reference (中文)](register-ir-zh.md) lists the short
+and canonical names by family, with runnable examples and the memory operand
+segment rules.
+
+---
+
 ## Logical vs Physical
 
 A `pto.vmi` value is **logical** — a flat sequence of `L` lanes of type `T`.
