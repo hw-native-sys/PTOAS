@@ -265,74 +265,89 @@ BufidSyncAnalysis::tryBuildDepPair(CompoundInstanceElement *src,
   return dp;
 }
 
-void BufidSyncAnalysis::collectRawTiles() {
-  DenseSet<Value> seenBaseBuffers;
-  for (auto &dp : depPairs_) {
-    for (auto *memInfo : dp.depTiles) {
-      Value baseBuf = memInfo->baseBuffer;
-      if (!seenBaseBuffers.insert(baseBuf).second) {
-        continue;
-      }
-      TileInfo ti;
-      ti.memInfo = memInfo;
-      ti.scope = memInfo->scope;
-      ti.baseAddr =
-          memInfo->baseAddresses.empty() ? 0 : memInfo->baseAddresses[0];
-      ti.size = memInfo->allocateSize;
-      ti.tileValue = baseBuf;
-      Value rootBuf = memInfo->rootBuffer;
-      if (rootBuf && rootBuf.getDefiningOp() &&
-          rootBuf.getDefiningOp()->hasTrait<mlir::OpTrait::ConstantLike>()) {
-        rootBuf = baseBuf;
-      }
-      ti.rootBuffer = rootBuf;
-      allTiles_.push_back(ti);
+void BufidSyncAnalysis::collectRawTiles()
+{
+    DenseSet<Value> seenBaseBuffers;
+    DenseMap<Value, SmallVector<const BaseMemInfo*, kValue2>> scaleAccesses;
+    for (auto& dp : depPairs_) {
+        for (auto* memInfo : dp.depTiles) {
+            Value baseBuf = memInfo->baseBuffer;
+            if (memInfo->scope == AddressSpace::SCALING) {
+                // One descriptor can appear at several storage addresses.
+                auto& accesses = scaleAccesses[baseBuf];
+                if (llvm::any_of(accesses, [memInfo](const BaseMemInfo* access) { return *access == *memInfo; })) {
+                    continue;
+                }
+                accesses.push_back(memInfo);
+            } else if (!seenBaseBuffers.insert(baseBuf).second) {
+                continue;
+            }
+            TileInfo ti;
+            ti.memInfo = memInfo;
+            ti.scope = memInfo->scope;
+            ti.baseAddr = memInfo->baseAddresses.empty() ? 0 : memInfo->baseAddresses[0];
+            ti.size = memInfo->allocateSize;
+            ti.tileValue = baseBuf;
+            Value rootBuf = memInfo->rootBuffer;
+            auto* rootDef = rootBuf ? rootBuf.getDefiningOp() : nullptr;
+            if (rootDef && rootDef->hasTrait<mlir::OpTrait::ConstantLike>()) {
+                rootBuf = baseBuf;
+            }
+            ti.rootBuffer = rootBuf;
+            allTiles_.push_back(ti);
+        }
     }
-  }
 }
 
-DenseSet<unsigned> BufidSyncAnalysis::computeRemovedTileIndices() const {
-  std::map<std::tuple<int, uint64_t, uint64_t>, SmallVector<unsigned>> keyToIndices;
-  for (unsigned i = 0; i < allTiles_.size(); ++i) {
-    auto &t = allTiles_[i];
-    auto key = std::make_tuple(static_cast<int>(t.scope), t.baseAddr, t.size);
-    keyToIndices[key].push_back(i);
-  }
+DenseSet<unsigned> BufidSyncAnalysis::computeRemovedTileIndices() const
+{
+    std::map<std::tuple<int, uint64_t, uint64_t>, SmallVector<unsigned>> keyToIndices;
+    for (unsigned i = 0; i < allTiles_.size(); ++i) {
+        auto& t = allTiles_[i];
+        if (t.scope == AddressSpace::SCALING) {
+            // Scale accesses were deduplicated using the full range above.
+            continue;
+        }
+        auto key = std::make_tuple(static_cast<int>(t.scope), t.baseAddr, t.size);
+        keyToIndices[key].push_back(i);
+    }
 
-  DenseSet<unsigned> removed;
-  for (auto &[key, indices] : keyToIndices) {
-    if (indices.size() <= 1) {
-      continue;
+    DenseSet<unsigned> removed;
+    for (auto& [key, indices] : keyToIndices) {
+        const bool hasCandidates = indices.size() > 1;
+        if (!hasCandidates) {
+            continue;
+        }
+        DenseMap<Value, unsigned> rootToFirst;
+        for (unsigned idx : indices) {
+            Value root = allTiles_[idx].rootBuffer;
+            auto it = rootToFirst.find(root);
+            if (it != rootToFirst.end()) {
+                removed.insert(idx);
+            } else {
+                rootToFirst[root] = idx;
+            }
+        }
     }
-    DenseMap<Value, unsigned> rootToFirst;
-    for (unsigned idx : indices) {
-      Value root = allTiles_[idx].rootBuffer;
-      auto it = rootToFirst.find(root);
-      if (it != rootToFirst.end()) {
-        removed.insert(idx);
-      } else {
-        rootToFirst[root] = idx;
-      }
-    }
-  }
 
-  for (auto &[key, indices] : keyToIndices) {
-    if (indices.size() <= 1) {
-      continue;
+    for (auto& [key, indices] : keyToIndices) {
+        const bool hasCandidates = indices.size() > 1;
+        if (!hasCandidates) {
+            continue;
+        }
+        for (unsigned k = 1; k < indices.size(); ++k) {
+            if (removed.contains(indices[k])) {
+                continue;
+            }
+            auto& a = allTiles_[indices[0]];
+            auto& b = allTiles_[indices[k]];
+            if (a.scope == b.scope && a.baseAddr == b.baseAddr && a.size == b.size &&
+                memAnalyzer_.MemAlias(a.memInfo, b.memInfo)) {
+                removed.insert(indices[k]);
+            }
+        }
     }
-    for (unsigned k = 1; k < indices.size(); ++k) {
-      if (removed.contains(indices[k])) {
-        continue;
-      }
-      auto &a = allTiles_[indices[0]];
-      auto &b = allTiles_[indices[k]];
-      if (a.scope == b.scope && a.baseAddr == b.baseAddr && a.size == b.size &&
-          memAnalyzer_.MemAlias(a.memInfo, b.memInfo)) {
-        removed.insert(indices[k]);
-      }
-    }
-  }
-  return removed;
+    return removed;
 }
 
 void BufidSyncAnalysis::dedupTiles() {
@@ -521,24 +536,23 @@ void BufidSyncAnalysis::allocateVirtualBufIds() {
   }
 }
 
-bool BufidSyncAnalysis::virtualBufIdContainsTile(const VirtualBufId &vbid,
-                                                 const BaseMemInfo *tile) const {
-  if (!tile) {
-    return false;
-  }
-  if (vbid.scope != tile->scope) {
-    return false;
-  }
-  for (auto &t : vbid.tiles) {
-    bool ptrMatch = (t.memInfo == tile);
-    bool valMatch = (t.tileValue == tile->baseBuffer);
-    bool aliasMatch =
-        (!ptrMatch && !valMatch && memAnalyzer_.MemAlias(t.memInfo, tile));
-    if (ptrMatch || valMatch || aliasMatch) {
-      return true;
+bool BufidSyncAnalysis::virtualBufIdContainsTile(const VirtualBufId& vbid, const BaseMemInfo* tile) const
+{
+    if (!tile) {
+        return false;
     }
-  }
-  return false;
+    if (vbid.scope != tile->scope) {
+        return false;
+    }
+    for (auto& t : vbid.tiles) {
+        bool ptrMatch = (t.memInfo == tile);
+        bool valMatch = tile->scope != AddressSpace::SCALING && t.tileValue == tile->baseBuffer;
+        bool aliasMatch = (!ptrMatch && !valMatch && memAnalyzer_.MemAlias(t.memInfo, tile));
+        if (ptrMatch || valMatch || aliasMatch) {
+            return true;
+        }
+    }
+    return false;
 }
 
 int BufidSyncAnalysis::findBestVirtualBufId(const BaseMemInfo *tile) const {

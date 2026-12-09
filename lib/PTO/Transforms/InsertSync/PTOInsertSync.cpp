@@ -63,7 +63,7 @@ static bool hasGatherScatterLikeOps(func::FuncOp func) {
 
 struct PTOInsertSyncPass : public mlir::pto::impl::PTOInsertSyncBase<PTOInsertSyncPass> {
     PTOInsertSyncPass() = default;
-    explicit PTOInsertSyncPass(bool enableDedup)
+    PTOInsertSyncPass(bool enableDedup, bool inspectHelperBodies) : inspectHelperBodies(inspectHelperBodies)
     {
         deduplicateSlotEvents = enableDedup;
     }
@@ -89,6 +89,9 @@ struct PTOInsertSyncPass : public mlir::pto::impl::PTOInsertSyncBase<PTOInsertSy
         if (shouldSkip(func)) {
             return;
         }
+        if (insertConservativeBarriersForMxCFG(func, inspectHelperBodies)) {
+            return;
+        }
 
         // This pass now owns this function's automatic synchronization, so its
         // gathers may use the async overload whose completion it will emit.
@@ -104,7 +107,7 @@ struct PTOInsertSyncPass : public mlir::pto::impl::PTOInsertSyncBase<PTOInsertSy
         // 1. Translator: 构建 SyncIR
         PTOIRTranslator translator(
             syncIR, memAnalyzer, buffer2MemInfoMap, opAccessMemInfos, func, SyncAnalysisMode::NORMALSYNC);
-        translator.Build(PTOIRTranslator::FusionRegionModel::AtomicVector);
+        translator.Build(PTOIRTranslator::FusionRegionModel::AtomicVector, inspectHelperBodies);
 
         // 如果 IR 太简单，直接跳过
         if (translator.getUnaggregatedSyncIRSize() <= 1) {
@@ -157,11 +160,13 @@ struct PTOInsertSyncPass : public mlir::pto::impl::PTOInsertSyncBase<PTOInsertSy
         SyncCodegen codegen(syncIR, func, SyncAnalysisMode::NORMALSYNC);
         codegen.Run();
     }
+
+    bool inspectHelperBodies = false;
 };
 
 } // namespace
 
-std::unique_ptr<Pass> mlir::pto::createPTOInsertSyncPass(bool deduplicateSlotEvents)
+std::unique_ptr<Pass> mlir::pto::createPTOInsertSyncPass(bool deduplicateSlotEvents, bool inspectHelperBodies)
 {
-    return std::make_unique<PTOInsertSyncPass>(deduplicateSlotEvents);
+    return std::make_unique<PTOInsertSyncPass>(deduplicateSlotEvents, inspectHelperBodies);
 }

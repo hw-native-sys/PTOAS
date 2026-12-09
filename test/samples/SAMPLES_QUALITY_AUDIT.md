@@ -1,3 +1,13 @@
+<!--
+Copyright (c) 2026 Huawei Technologies Co., Ltd.
+This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+CANN Open Software License Agreement Version 2.0 (the "License").
+Please refer to the License for details. You may not use this file except in compliance with the License.
+THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+See LICENSE in the root of the software repository for the full text of the License.
+-->
+
 # test/samples tile op 覆盖与质量审计
 
 > 目的：为 **PyPTO 所用 tile op** 建立测试基线。PyPTO 直接发射 `pto.*` tile op 到 `.pto`（不经过 ptodsl），
@@ -8,13 +18,13 @@
 
 | 统计项 | 数量 |
 |---|---:|
-| op 总数（含 4 个卷积专属 op） | 146 |
-| 其中 TileOp（142）+ 卷积专属 op（4） | 146 |
+| op 总数（含 4 个卷积专属 op） | 145 |
+| 其中 TileOp（141）+ 卷积专属 op（4） | 145 |
 | 有同名样例目录 | 137 |
 | 有 golden（含 ⏳ 待确认 0 个） | **135** |
 | **其中板上数值验证通过 ✅** | **135** |
 | 仅 builder（只编译执行、无比对） | 2 |
-| 无样例目录 | 5 |
+| 无同名样例目录 | 8 |
 
 板上通过 ✅ 的 135 个的参数轴分布：单格式（0 轴）86、单轴 41、双轴 7、三轴及以上 0。
 参数轴口径：目录内出现**多于一个取值**才算遍历（dtype / 形状 / 布局 row+col / valid 域 / op 级参数多值）。
@@ -34,7 +44,7 @@ AIV/AIC 生命周期 8 op（talloc/tpush/tpop/tfree × aiv/aic）以 `Sync/` 下
 ③ cube 段内不可做 GM→ubuf DMA（copy_gm_to_ubuf_align_v2 不支持该 target feature），数据走 mat/cbuf 路径。
 全部 4 case 在 238 板（Ascend950DT/A5）independent-golden 通过。
 
-## 明细（按家族分组，共 142 项）
+## 明细（按家族分组，共 145 项）
 
 pr+ 列：✅ = 本 PR 在 test/samples/ 下新增的 golden 验证（50 个 op）。
 golden 列：✅ 有数值比对（板上通过）；⏳ golden 已写、正确性待板上确认；⚠️ 仅执行冒烟（有 builder 无 golden）；— 无样例目录。
@@ -165,7 +175,6 @@ golden 列：✅ 有数值比对（板上通过）；⏳ golden 已写、正确�
 | 120 | 类型转换 / 量化 | `pto.tquant` | `Quant` |  | ✅ | — | 0 | col+row | — | — | 2 | 1 | 单轴 |  |
 | 121 | 类型转换 / 量化 | `pto.tquant.mx` | `TquantMx` |  | ✅ | — | 0 | — | — | — | 0 | 0 | 单格式 |  |
 | 122 | 类型转换 / 量化 | `pto.tdequant` | `Dequant` |  | ✅ | — | 0 | row | — | — | 2 | 0 | 单格式 |  |
-| 123 | 类型转换 / 量化 | `pto.tget_scale_addr` | — |  | — | — | — | — | — | — | — | — | 无样例 | 内部 MX 地址绑定 op，无独立数值输出；由 Gemvmx 样例端到端覆盖，建议豁免 |
 | 124 | 填充 / 补齐 | `pto.tfillpad` | `Fillpad` |  | ✅ | — | 2 | row | — | — | 5 | 1 | 单轴 |  |
 | 125 | 卷积（ConvTile 路径） | `pto.timg2col` | `Img2col` |  | ✅ | — | 2 | col+row | — | — | 1 | 2 | 双轴 |  |
 | 126 | 卷积（ConvTile 路径） | `pto.set_fmatrix` | `ConvPipeline` |  | ✅ | — | 0 | — | — | — | 0 | 0 | 单格式 |  |

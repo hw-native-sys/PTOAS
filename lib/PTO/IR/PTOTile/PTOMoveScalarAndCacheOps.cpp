@@ -8,6 +8,23 @@
 
 // Included by PTO.cpp as part of the PTO IR implementation translation unit.
 
+mlir::pto::PIPE mlir::pto::TMovOp::getPipe()
+{
+    const auto src = getPTOMemorySpaceEnum(getSrc().getType());
+    const auto dst = getPTOMemorySpaceEnum(getDst().getType());
+    if (src == AddressSpace::MAT && dst == AddressSpace::SCALING) {
+        // MX scales load through MTE1, while FBUF loads use Fixpipe.
+        return getMxScaleBank(getDst()).has_value() ? PIPE::PIPE_MTE1 : PIPE::PIPE_FIX;
+    }
+    const bool movesFromMat = src == AddressSpace::MAT &&
+        (dst == AddressSpace::LEFT || dst == AddressSpace::RIGHT || dst == AddressSpace::BIAS);
+    if (movesFromMat) {
+        return PIPE::PIPE_MTE1;
+    }
+    const bool movesFromAcc = src == AddressSpace::ACC && (dst == AddressSpace::MAT || dst == AddressSpace::VEC);
+    return movesFromAcc ? PIPE::PIPE_FIX : PIPE::PIPE_V;
+}
+
 static LogicalResult verifyTMovGeneric(TMovOp op, bool isA5) {
   if (failed(verifyTMovGenericPreconditions(op, isA5)) ||
       failed(verifyTMovGenericPairing(op, isA5)) ||

@@ -62,66 +62,6 @@ LogicalResult THistogramOp::verify() {
   return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
 
-static LogicalResult verifyTGetScaleAddrShape(TGetScaleAddrOp op,
-                                              pto::AddressSpace srcSpace,
-                                              ArrayRef<int64_t> srcShape,
-                                              ArrayRef<int64_t> srcValid,
-                                              ArrayRef<int64_t> dstShape,
-                                              ArrayRef<int64_t> dstValid) {
-  if (srcSpace == pto::AddressSpace::LEFT) {
-    int64_t scaleK = ceilDivKnown(srcValid[1], 32);
-    if (!hasCompatibleKnownExtent(dstShape[0], srcShape[0]) ||
-        !hasCompatibleKnownExtent(dstShape[1], scaleK) ||
-        !hasCompatibleKnownExtent(dstValid[0], srcValid[0]) ||
-        !hasCompatibleKnownExtent(dstValid[1], scaleK))
-      return op.emitOpError(
-          "expects dst shape/valid_shape to be [M, ceil(K/32)]");
-    return success();
-  }
-  int64_t scaleK = ceilDivKnown(srcValid[0], 32);
-  if (!hasCompatibleKnownExtent(dstShape[0], scaleK) ||
-      !hasCompatibleKnownExtent(dstShape[1], srcShape[1]) ||
-      !hasCompatibleKnownExtent(dstValid[0], scaleK) ||
-      !hasCompatibleKnownExtent(dstValid[1], srcValid[1]))
-    return op.emitOpError(
-        "expects dst shape/valid_shape to be [ceil(K/32), N]");
-  return success();
-}
-
-static LogicalResult verifyTGetScaleAddrA5(TGetScaleAddrOp op) {
-  Type srcTy = op.getSrc().getType();
-  Type dstTy = op.getDst().getType();
-  if (failed(verifyTileBufCommon(op, srcTy, "src", true)) ||
-      failed(verifyTileBufCommon(op, dstTy, "dst", true)))
-    return failure();
-  auto srcSpace = getPTOMemorySpaceEnum(srcTy);
-  auto dstSpace = getPTOMemorySpaceEnum(dstTy);
-  if (!srcSpace || (*srcSpace != pto::AddressSpace::LEFT &&
-                    *srcSpace != pto::AddressSpace::RIGHT))
-    return op.emitOpError(
-        "expects src to be in the left or right address space");
-  if (!dstSpace || *dstSpace != pto::AddressSpace::SCALING)
-    return op.emitOpError("expects dst to be in the scaling address space");
-  auto srcShape = getShapeVec(srcTy);
-  auto dstShape = getShapeVec(dstTy);
-  auto srcValid = getValidShapeVec(srcTy);
-  auto dstValid = getValidShapeVec(dstTy);
-  if (srcShape.size() != kHistogramTileRank || dstShape.size() != kHistogramTileRank ||
-      srcValid.size() != kHistogramTileRank || dstValid.size() != kHistogramTileRank)
-    return op.emitOpError(
-        "expects src/dst to have rank-2 shape and valid_shape");
-  return verifyTGetScaleAddrShape(op, *srcSpace, srcShape, srcValid, dstShape,
-                                  dstValid);
-}
-
-LogicalResult TGetScaleAddrOp::verify() {
-  auto verifyA2A3 = [this]() {
-    return emitOpError("tget_scale_addr is only supported on A5");
-  };
-  auto verifyA5 = [this]() { return verifyTGetScaleAddrA5(*this); };
-  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
-}
-
 // ---- MScatterOp ----
 ParseResult mlir::pto::MScatterOp::parse(OpAsmParser &parser,
                                          OperationState &result) {

@@ -1,0 +1,185 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync --emit-pto-ir %s -o - | FileCheck %s --check-prefix=EVENT
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-unified-sync --emit-pto-ir %s -o - | FileCheck %s --check-prefix=EVENT
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-bufid_sync --emit-pto-ir %s -o - | FileCheck %s --check-prefix=BUF
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-unified-sync %s -o - | FileCheck %s --check-prefix=CPP
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync --check-sync-self-coverage --emit-pto-ir %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=COVERAGE
+// RUN: not ptoas --pto-arch=a5 --pto-level=level3 --check-sync-self-coverage --emit-pto-ir %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=UNCOVERED
+// RUN: pto-test-opt --pto-insert-sync %s -o - | FileCheck %s --check-prefix=STANDALONE
+
+!a = !pto.tile_buf<left, 1x512xf8E4M3FN, valid=1x128, blayout=col_major, slayout=row_major>
+!b = !pto.tile_buf<right, 128x32xf8E4M3FN, slayout=col_major>
+!acc = !pto.tile_buf<acc, 1x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!as = !pto.tile_buf<scaling, 1x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!bs = !pto.tile_buf<scaling, 4x32x!pto.f8E8M0, slayout=row_major, fractal=32>
+!right_table = !pto.tile_buf<mat, 4x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!right_scale = !pto.tile_buf<scaling, 4x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!left_table = !pto.tile_buf<mat, 32x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!left_scale = !pto.tile_buf<scaling, 32x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @mapped_rhs(%table: !right_table) {
+    %zero = arith.constant 0 : i64
+    %payload = arith.constant 4096 : i64
+    %write_addr = arith.constant 256 : i64
+    %dummy_addr = arith.constant 1024 : i64
+    %a = pto.alloc_tile addr = %zero : !a
+    %b = pto.alloc_tile addr = %payload : !b
+    %as = pto.alloc_tile addr = %zero : !as
+    %bs = pto.alloc_tile addr = %dummy_addr : !bs
+    %c = pto.alloc_tile addr = %zero : !acc
+    %dst = pto.alloc_tile addr = %write_addr : !right_scale
+    pto.tmov ins(%table : !right_table) outs(%dst : !right_scale)
+    func.call @gemv(%a, %b, %as, %bs, %c) : (!a, !b, !as, !bs, !acc) -> ()
+    return
+  }
+
+  // MX reads neither the left bank at the descriptor address nor the right
+  // bank beyond the physical footprint at the derived address.
+  func.func @disjoint_helper_writes(%left: !left_table, %right: !right_table) {
+    %zero = arith.constant 0 : i64
+    %payload = arith.constant 4096 : i64
+    %next_right = arith.constant 384 : i64
+    %dummy_addr = arith.constant 1024 : i64
+    %a = pto.alloc_tile addr = %zero : !a
+    %b = pto.alloc_tile addr = %payload : !b
+    %as = pto.alloc_tile addr = %zero : !as
+    %bs = pto.alloc_tile addr = %dummy_addr : !bs
+    %c = pto.alloc_tile addr = %zero : !acc
+    %left_dst = pto.alloc_tile addr = %dummy_addr : !left_scale
+    %right_dst = pto.alloc_tile addr = %next_right : !right_scale
+    pto.tmov ins(%left : !left_table) outs(%left_dst : !left_scale)
+    pto.tmov ins(%right : !right_table) outs(%right_dst : !right_scale)
+    func.call @gemv(%a, %b, %as, %bs, %c) : (!a, !b, !as, !bs, !acc) -> ()
+    return
+  }
+
+  func.func @explicit_helper_payload(%table: !right_table) {
+    %address = arith.constant 256 : i64
+    %dst = pto.alloc_tile addr = %address : !right_scale
+    pto.tmov ins(%table : !right_table) outs(%dst : !right_scale)
+    func.call @gemv_local() : () -> ()
+    return
+  }
+
+  func.func @dynamic_rhs(%table: !right_table, %payload: i64) {
+    %zero = arith.constant 0 : i64
+    %write_addr = arith.constant 256 : i64
+    %dummy_addr = arith.constant 1024 : i64
+    %a = pto.alloc_tile addr = %zero : !a
+    %b = pto.alloc_tile addr = %payload : !b
+    %as = pto.alloc_tile addr = %zero : !as
+    %bs = pto.alloc_tile addr = %dummy_addr : !bs
+    %c = pto.alloc_tile addr = %zero : !acc
+    %dst = pto.alloc_tile addr = %write_addr : !right_scale
+    pto.tmov ins(%table : !right_table) outs(%dst : !right_scale)
+    func.call @gemv(%a, %b, %as, %bs, %c) : (!a, !b, !as, !bs, !acc) -> ()
+    return
+  }
+
+  func.func @nested_helper_without_tile_args(%table: !right_table) {
+    %address = arith.constant 256 : i64
+    %dst = pto.alloc_tile addr = %address : !right_scale
+    pto.tmov ins(%table : !right_table) outs(%dst : !right_scale)
+    func.call @forward_local() : () -> ()
+    return
+  }
+
+  func.func private @gemv(%a: !a, %b: !b, %as: !as, %bs: !bs, %c: !acc)
+      attributes {pto.ptodsl.subkernel_helper = "cube", pto.tileop.effects = ["read", "read", "read", "read", "write"]} {
+    pto.tgemv.mx ins(%a, %as, %b, %bs : !a, !as, !b, !bs) outs(%c : !acc)
+    return
+  }
+
+  func.func private @gemv_local() attributes {pto.ptodsl.subkernel_helper = "cube"} {
+    %zero = arith.constant 0 : i64
+    %payload = arith.constant 4096 : i64
+    %dummy_addr = arith.constant 1024 : i64
+    %a = pto.alloc_tile addr = %zero : !a
+    %b = pto.alloc_tile addr = %payload : !b
+    %as = pto.alloc_tile addr = %zero : !as
+    %bs = pto.alloc_tile addr = %dummy_addr : !bs
+    %c = pto.alloc_tile addr = %zero : !acc
+    pto.tgemv.mx ins(%a, %as, %b, %bs : !a, !as, !b, !bs) outs(%c : !acc)
+    return
+  }
+
+  func.func private @forward_local() attributes {pto.ptodsl.subkernel_helper = "cube"} {
+    func.call @gemv_local() : () -> ()
+    return
+  }
+}
+
+// EVENT-LABEL: func.func @mapped_rhs(
+// EVENT: pto.tmov
+// EVENT-NEXT: pto.set_flag[<PIPE_MTE1>, <PIPE_M>, <[[MAPPED:EVENT_ID[0-9]+]]>]
+// EVENT-NEXT: pto.wait_flag[<PIPE_MTE1>, <PIPE_M>, <[[MAPPED]]>]
+// EVENT-NEXT: call @gemv(
+// BUF-LABEL: func.func @mapped_rhs(
+// BUF: pto.tmov
+// BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TMOV_M2L>, [[MAPPED:[0-9]+]], 0]
+// BUF-NEXT: pto.get_buf[#pto.pipe_event_type<TMATMUL>, [[MAPPED]], 0]
+// BUF-NEXT: call @gemv(
+// CPP-LABEL: void mapped_rhs(
+// CPP: set_flag(PIPE_MTE1, PIPE_M,
+// CPP: wait_flag(PIPE_MTE1, PIPE_M,
+// STANDALONE-LABEL: func.func @mapped_rhs(
+// STANDALONE: pto.tmov
+// STANDALONE-NEXT: pto.barrier <PIPE_ALL>
+// STANDALONE-NEXT: call @gemv(
+// STANDALONE-NEXT: pto.barrier <PIPE_ALL>
+
+// EVENT-LABEL: func.func @disjoint_helper_writes(
+// EVENT: pto.tmov
+// EVENT-NEXT: pto.tmov
+// EVENT-NEXT: call @gemv(
+// BUF-LABEL: func.func @disjoint_helper_writes(
+// BUF-NOT: pto.get_buf
+// BUF: pto.tmov
+// BUF-NEXT: pto.tmov
+// BUF-NEXT: call @gemv(
+
+// EVENT-LABEL: func.func @explicit_helper_payload(
+// EVENT: pto.tmov
+// EVENT-NEXT: pto.set_flag[<PIPE_MTE1>, <PIPE_M>, <[[LOCAL:EVENT_ID[0-9]+]]>]
+// EVENT-NEXT: pto.wait_flag[<PIPE_MTE1>, <PIPE_M>, <[[LOCAL]]>]
+// EVENT-NEXT: call @gemv_local(
+// BUF-LABEL: func.func @explicit_helper_payload(
+// BUF: pto.tmov
+// BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TMOV_M2L>, [[LOCAL:[0-9]+]], 0]
+// BUF-NEXT: pto.get_buf[#pto.pipe_event_type<TMATMUL>, [[LOCAL]], 0]
+// BUF-NEXT: call @gemv_local(
+
+// EVENT-LABEL: func.func @dynamic_rhs(
+// EVENT: pto.tmov
+// EVENT-NEXT: pto.set_flag[<PIPE_MTE1>, <PIPE_M>, <[[DYNAMIC:EVENT_ID[0-9]+]]>]
+// EVENT-NEXT: pto.wait_flag[<PIPE_MTE1>, <PIPE_M>, <[[DYNAMIC]]>]
+// EVENT-NEXT: call @gemv(
+// BUF-LABEL: func.func @dynamic_rhs(
+// BUF: pto.tmov
+// BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TMOV_M2L>, [[DYNAMIC:[0-9]+]], 0]
+// BUF-NEXT: pto.get_buf[#pto.pipe_event_type<TMATMUL>, [[DYNAMIC]], 0]
+// BUF-NEXT: call @gemv(
+
+// EVENT-LABEL: func.func @nested_helper_without_tile_args(
+// EVENT: pto.tmov
+// EVENT-NEXT: pto.barrier <PIPE_ALL>
+// EVENT-NEXT: call @forward_local(
+// EVENT-NEXT: pto.barrier <PIPE_ALL>
+// BUF-LABEL: func.func @nested_helper_without_tile_args(
+// BUF: pto.tmov
+// BUF-NEXT: pto.barrier <PIPE_ALL>
+// BUF-NEXT: call @forward_local(
+// BUF-NEXT: pto.barrier <PIPE_ALL>
+
+// COVERAGE: func=mapped_rhs compounds=2 deps=1 covered=1 uncovered=0 {{.*}}unmappable=0 OK
+// COVERAGE: func=disjoint_helper_writes compounds=3 deps=0 covered=0 uncovered=0 {{.*}}unmappable=0 OK
+// UNCOVERED: func=mapped_rhs compounds=2 deps=1 covered=0 uncovered=1
+// UNCOVERED: kind=uncovered-dependency raw {{.*}}PIPE_MTE1->PIPE_M

@@ -29,12 +29,6 @@ void THistogramOp::getEffects(
   PTO_ADD_WRITE(effects, getDstMutable());
 }
 
-void TGetScaleAddrOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {
-  PTO_ADD_READ(effects, getSrcMutable());
-  PTO_ADD_WRITE(effects, getDstMutable());
-}
-
 // TSETVAL: Write(dst) (single element update)
 void TSetValOp::getEffects(
     SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>> &effects) {

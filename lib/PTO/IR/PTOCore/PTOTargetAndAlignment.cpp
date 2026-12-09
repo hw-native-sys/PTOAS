@@ -124,51 +124,26 @@ static bool isA5DeviceSpec(StringRef spec) {
   return spec.starts_with("Ascend950") || spec.starts_with("Ascend910_95");
 }
 
-static bool isA5ModuleTarget(ModuleOp module) {
-  if (!module) {
-    return false;
-  }
-  if (auto arch = module->getAttrOfType<StringAttr>(kPTOTargetArchAttrName)) {
-    if (arch.getValue().equals_insensitive("a5")) {
-      return true;
+PTOArch mlir::pto::getTargetArch(ModuleOp module)
+{
+    return getTargetArch(module.getOperation());
+}
+
+PTOArch mlir::pto::getTargetArch(Operation* op)
+{
+    for (Operation* parent = op; parent; parent = parent->getParentOp()) {
+        if (!isa<ModuleOp>(parent)) {
+            continue;
+        }
+        if (auto arch = parent->getAttrOfType<StringAttr>(kPTOTargetArchAttrName)) {
+            return arch.getValue().equals_insensitive("a5") ? PTOArch::A5 : PTOArch::A3;
+        }
+        if (auto spec = parent->getAttrOfType<StringAttr>("pto.device-spec")) {
+            return isA5DeviceSpec(spec.getValue()) ? PTOArch::A5 : PTOArch::A3;
+        }
     }
-  }
-  if (auto spec = module->getAttrOfType<StringAttr>("pto.device-spec")) {
-    return isA5DeviceSpec(spec.getValue());
-  }
-  return false;
-}
-
-PTOArch mlir::pto::getTargetArch(ModuleOp module) {
-  if (isA5ModuleTarget(module)) {
-    return PTOArch::A5;
-  }
-
-  switch (getPTOParserTargetArch(module ? module.getContext() : nullptr)) {
-  case PTOParserTargetArch::A5:
-    return PTOArch::A5;
-  case PTOParserTargetArch::A3:
-  case PTOParserTargetArch::Unspecified:
-    break;
-  }
-  return PTOArch::A3;
-}
-
-PTOArch mlir::pto::getTargetArch(Operation *op) {
-  if (!op) {
-    return PTOArch::A3;
-  }
-  if (auto module = op->getParentOfType<ModuleOp>()) {
-    return getTargetArch(module);
-  }
-  switch (getPTOParserTargetArch(op->getContext())) {
-  case PTOParserTargetArch::A5:
-    return PTOArch::A5;
-  case PTOParserTargetArch::A3:
-  case PTOParserTargetArch::Unspecified:
-    break;
-  }
-  return PTOArch::A3;
+    auto parserArch = getPTOParserTargetArch(op ? op->getContext() : nullptr);
+    return parserArch == PTOParserTargetArch::A5 ? PTOArch::A5 : PTOArch::A3;
 }
 
 bool mlir::pto::isTargetArchA3(ModuleOp module) {

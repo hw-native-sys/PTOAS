@@ -189,6 +189,7 @@ inline constexpr OpInfo kOpTable[] = {
   {0x1075, "pto.tdequant", 0, 0x00, 0x00, 4, 0, 0, 0x00},
   {0x1076, "pto.taxpy", 0, 0x00, 0x00, 3, 0, 0, 0x00},
   {0x1077, "pto.thistogram", 0, 0x00, 0x00, 3, 0, 0, 0x00},
+  // Retired. Preserve the original v0 decode schema and reserve this opcode.
   {0x1078, "pto.tget_scale_addr", 0, 0x00, 0x00, 2, 0, 0, 0x00},
   {0x1079, "pto.trowargmax", 0, 0x00, 0x00, 3, 0, 0, 0x00},
   {0x107A, "pto.trowargmin", 0, 0x00, 0x00, 3, 0, 0, 0x00},
@@ -295,27 +296,23 @@ inline constexpr VariantName kVariantNameTable[] = {
 
 // For non-family ops, variant is 0. For family ops, variant is the assigned u8.
 // NOTE: `pto.section` is not a real op name; use `pto.section.cube`/`pto.section.vector`.
-inline std::optional<OpcodeAndVariant> lookupOpcodeAndVariantByFullName(llvm::StringRef fullName) {
-  // Neither name was resolvable in the original per-name switch and both must
-  // stay unresolvable: `pto.section` is not a registered op (only its
-  // .cube/.vector variants are), and `pto.tscatter.maskpattern` is a
-  // decode-only wire alias. Without these guards the kOpTable scan below
-  // would compact-encode an unregistered op with either name instead of
-  // falling through to the generic record.
-  if (fullName == "pto.section" || fullName == "pto.tscatter.maskpattern") {
+inline std::optional<OpcodeAndVariant> lookupOpcodeAndVariantByFullName(llvm::StringRef fullName)
+{
+    // Exclude unregistered placeholder and decode-only names from compact encoding.
+    if (fullName == "pto.section" || fullName == "pto.tscatter.maskpattern" || fullName == "pto.tget_scale_addr") {
+        return std::nullopt;
+    }
+    for (const OpInfo& entry : kOpTable) {
+        if (fullName == entry.name) {
+            return OpcodeAndVariant{entry.opcode, entry.has_variant_u8, 0};
+        }
+    }
+    for (const VariantName& entry : kVariantNameTable) {
+        if (fullName == entry.name) {
+            return OpcodeAndVariant{entry.opcode, kHasVariant, entry.variant};
+        }
+    }
     return std::nullopt;
-  }
-  for (const OpInfo &entry : kOpTable) {
-    if (fullName == entry.name) {
-      return OpcodeAndVariant{entry.opcode, entry.has_variant_u8, 0};
-    }
-  }
-  for (const VariantName &entry : kVariantNameTable) {
-    if (fullName == entry.name) {
-      return OpcodeAndVariant{entry.opcode, kHasVariant, entry.variant};
-    }
-  }
-  return std::nullopt;
 }
 
 inline const char *fullNameFromOpcodeVariant(uint16_t opcode, uint8_t variant) {

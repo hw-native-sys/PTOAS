@@ -1,0 +1,141 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync --emit-pto-ir %s -o - | FileCheck %s --check-prefix=EVENT
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-unified-sync --emit-pto-ir %s -o - | FileCheck %s --check-prefix=EVENT
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-bufid_sync --emit-pto-ir %s -o - | FileCheck %s --check-prefix=BUF
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --mlir-print-ir-after=pto-resolve-buffer-select %s -o %t.cpp 2>&1 | FileCheck %s --check-prefix=LOWER
+
+!raw_table = !pto.tile_buf<mat, 1x4xi8, slayout=row_major, fractal=32>
+!raw_scale = !pto.tile_buf<scaling, 1x4xi8, slayout=row_major, fractal=32>
+!raw_slots = !pto.multi_tile_buf<!raw_scale, count=3>
+!left_scale = !pto.tile_buf<scaling, 1x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!left_table = !pto.tile_buf<mat, 1x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!right_scale = !pto.tile_buf<scaling, 4x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!a = !pto.tile_buf<left, 1x512xf8E4M3FN, valid=1x128, blayout=col_major, slayout=row_major>
+!b = !pto.tile_buf<right, 128x32xf8E4M3FN, slayout=col_major>
+!c = !pto.tile_buf<acc, 1x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!compact_left_table = !pto.tile_buf<mat, 17x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!compact_right_table = !pto.tile_buf<mat, 4x18x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!compact_left = !pto.tile_buf<scaling, 17x4x!pto.f8E8M0, slayout=row_major, fractal=32, compact=1>
+!compact_right = !pto.tile_buf<scaling, 4x18x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32, compact=1>
+!compact_left_slots = !pto.multi_tile_buf<!compact_left, count=2>
+!compact_right_slots = !pto.multi_tile_buf<!compact_right, count=2>
+!compact_raw = !pto.tile_buf<scaling, 17x4xi8, slayout=row_major, fractal=32, compact=1>
+!compact_raw_slots = !pto.multi_tile_buf<!compact_raw, count=2>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  // The unclassified scale transfer can overlap the right bank at 64.
+  // EVENT-LABEL: func.func @constant_scale_slot(
+  // EVENT: pto.tmov
+  // EVENT-NEXT: pto.set_flag[<PIPE_FIX>, <PIPE_M>, <[[FIX:EVENT_ID[0-9]+]]>]
+  // EVENT-NEXT: pto.wait_flag[<PIPE_FIX>, <PIPE_M>, <[[FIX]]>]
+  // EVENT-NEXT: pto.tgemv.mx
+  // BUF-LABEL: func.func @constant_scale_slot(
+  // BUF: pto.tmov
+  // BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<{{[A-Z_0-9]+}}>, [[FIX:[0-9]+]], 0]
+  // BUF-NEXT: pto.get_buf[#pto.pipe_event_type<TMATMUL>, [[FIX]], 0]
+  // BUF-NEXT: pto.tgemv.mx
+  // LOWER-LABEL: func.func @constant_scale_slot(
+  // LOWER: %[[BASE:[^ ]+]] = arith.constant 0 : i64
+  // LOWER: %[[OFFSET:[^ ]+]] = arith.constant 64 : i64
+  // LOWER-NEXT: %[[SLOT:[^ ]+]] = arith.addi %[[BASE]], %[[OFFSET]]
+  // LOWER-NEXT: %{{[^ ]+}} = pto.alloc_tile addr = %[[SLOT]] : !pto.tile_buf<scaling, 1x4xi8
+  func.func @constant_scale_slot(%table: !raw_table) {
+    %zero = arith.constant 0 : i64
+    %two = arith.constant 2 : index
+    %a_addr = arith.constant 8192 : i64
+    %b_addr = arith.constant 1024 : i64
+    %a = pto.alloc_tile addr = %a_addr : !a
+    %b = pto.alloc_tile addr = %b_addr : !b
+    %c = pto.alloc_tile addr = %zero : !c
+    %left = pto.alloc_tile addr = %zero : !left_scale
+    %right = pto.alloc_tile addr = %zero : !right_scale
+    %ring = pto.alloc_multi_tile addr = %zero : !raw_slots
+    %slot = pto.multi_tile_get %ring[%two] : !raw_slots -> !raw_scale
+    pto.tmov ins(%table : !raw_table) outs(%slot : !raw_scale)
+    pto.tgemv.mx ins(%a, %left, %b, %right : !a, !left_scale, !b, !right_scale) outs(%c : !c)
+    return
+  }
+
+  // A dynamic slot may select the third 32-byte block in the left bank.
+  // EVENT-LABEL: func.func @dynamic_scale_slot(
+  // EVENT: pto.tmov
+  // EVENT-NEXT: pto.set_flag[<PIPE_MTE1>, <PIPE_M>, <[[MTE:EVENT_ID[0-9]+]]>]
+  // EVENT-NEXT: pto.wait_flag[<PIPE_MTE1>, <PIPE_M>, <[[MTE]]>]
+  // EVENT-NEXT: pto.tgemv.mx
+  // BUF-LABEL: func.func @dynamic_scale_slot(
+  // BUF: pto.tmov
+  // BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TMOV_M2L>, [[MTE:[0-9]+]], 0]
+  // BUF-NEXT: pto.get_buf[#pto.pipe_event_type<TMATMUL>, [[MTE]], 0]
+  // BUF-NEXT: pto.tgemv.mx
+  func.func @dynamic_scale_slot(%table: !left_table, %selected: index) {
+    %zero = arith.constant 0 : i64
+    %a_addr = arith.constant 1024 : i64
+    %b_addr = arith.constant 8192 : i64
+    %a = pto.alloc_tile addr = %a_addr : !a
+    %b = pto.alloc_tile addr = %b_addr : !b
+    %c = pto.alloc_tile addr = %zero : !c
+    %left = pto.alloc_tile addr = %zero : !left_scale
+    %right = pto.alloc_tile addr = %zero : !right_scale
+    %ring = pto.alloc_multi_tile addr = %zero : !raw_slots
+    %raw = pto.multi_tile_get %ring[%selected] : !raw_slots -> !raw_scale
+    %slot = pto.bitcast %raw : !raw_scale -> !left_scale
+    pto.tmov ins(%table : !left_table) outs(%slot : !left_scale)
+    pto.tgemv.mx ins(%a, %left, %b, %right : !a, !left_scale, !b, !right_scale) outs(%c : !c)
+    return
+  }
+
+  // Each first-slot transfer writes 128 bytes, including the rounded rows or columns.
+  // LOWER-LABEL: func.func @compact_scale_slot_stride(
+  // LOWER: %[[BASE:[^ ]+]] = arith.constant 0 : i64
+  // LOWER: pto.alloc_tile addr = %[[BASE]] : !pto.tile_buf<scaling, 17x4x!pto.f8E8M0
+  // LOWER: %[[LEFT_PADDED:[^ ]+]] = arith.constant 128 : i64
+  // LOWER-NEXT: %[[LEFT_NEXT:[^ ]+]] = arith.addi %[[BASE]], %[[LEFT_PADDED]]
+  // LOWER-NEXT: %{{[^ ]+}} = pto.alloc_tile addr = %[[LEFT_NEXT]] : !pto.tile_buf<scaling, 17x4x!pto.f8E8M0
+  // LOWER: pto.alloc_tile addr = %[[BASE]] : !pto.tile_buf<scaling, 4x18x!pto.f8E8M0
+  // LOWER: %[[RIGHT_PADDED:[^ ]+]] = arith.constant 128 : i64
+  // LOWER-NEXT: %[[RIGHT_NEXT:[^ ]+]] = arith.addi %[[BASE]], %[[RIGHT_PADDED]]
+  // LOWER-NEXT: %{{[^ ]+}} = pto.alloc_tile addr = %[[RIGHT_NEXT]] : !pto.tile_buf<scaling, 4x18x!pto.f8E8M0
+  func.func @compact_scale_slot_stride(%left: !compact_left_table, %right: !compact_right_table) {
+    %base = arith.constant 0 : i64
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %left_ring = pto.alloc_multi_tile addr = %base : !compact_left_slots
+    %right_ring = pto.alloc_multi_tile addr = %base : !compact_right_slots
+    %left0 = pto.multi_tile_get %left_ring[%zero] : !compact_left_slots -> !compact_left
+    %left1 = pto.multi_tile_get %left_ring[%one] : !compact_left_slots -> !compact_left
+    %right0 = pto.multi_tile_get %right_ring[%zero] : !compact_right_slots -> !compact_right
+    %right1 = pto.multi_tile_get %right_ring[%one] : !compact_right_slots -> !compact_right
+    pto.tmov ins(%left : !compact_left_table) outs(%left0 : !compact_left)
+    pto.tmov ins(%left : !compact_left_table) outs(%left1 : !compact_left)
+    pto.tmov ins(%right : !compact_right_table) outs(%right0 : !compact_right)
+    pto.tmov ins(%right : !compact_right_table) outs(%right1 : !compact_right)
+    return
+  }
+
+  // LOWER-LABEL: func.func @compact_byte_slot_stride(
+  // LOWER: %[[RAW_BASE:[^ ]+]] = arith.constant 0 : i64
+  // LOWER: pto.alloc_tile addr = %[[RAW_BASE]] : !pto.tile_buf<scaling, 17x4xi8
+  // LOWER: %[[RAW_PADDED:[^ ]+]] = arith.constant 128 : i64
+  // LOWER-NEXT: %[[RAW_NEXT:[^ ]+]] = arith.addi %[[RAW_BASE]], %[[RAW_PADDED]]
+  // LOWER-NEXT: %{{[^ ]+}} = pto.alloc_tile addr = %[[RAW_NEXT]] : !pto.tile_buf<scaling, 17x4xi8
+  func.func @compact_byte_slot_stride(%table: !compact_left_table) {
+    %base = arith.constant 0 : i64
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %ring = pto.alloc_multi_tile addr = %base : !compact_raw_slots
+    %raw0 = pto.multi_tile_get %ring[%zero] : !compact_raw_slots -> !compact_raw
+    %raw1 = pto.multi_tile_get %ring[%one] : !compact_raw_slots -> !compact_raw
+    %scale0 = pto.bitcast %raw0 : !compact_raw -> !compact_left
+    %scale1 = pto.bitcast %raw1 : !compact_raw -> !compact_left
+    pto.tmov ins(%table : !compact_left_table) outs(%scale0 : !compact_left)
+    pto.tmov ins(%table : !compact_left_table) outs(%scale1 : !compact_left)
+    return
+  }
+}

@@ -1,0 +1,116 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt --pto-resolve-buffer-select --canonicalize %s | FileCheck %s --implicit-check-not=pto.subview
+
+!pool = !pto.tile_buf<scaling, 32x8x!pto.f8E8M0, slayout=row_major, fractal=32>
+!window = !pto.tile_buf<scaling, 32x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!child = !pto.tile_buf<scaling, 16x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+
+module attributes {pto.target_arch = "a5"} {
+  // The window keeps the pool's 8-byte row stride. Its lower half therefore
+  // begins at base + 16 * 8 = 160 even though its defining block is printed last.
+  // CHECK-LABEL: func.func @nested_window_before_defining_block(
+  // CHECK: %[[ADDR:[^ ]+]] = arith.constant 160 : i64
+  // CHECK: %[[CHILD:[^ ]+]] = pto.alloc_tile addr = %[[ADDR]] {{.*}}!pto.tile_buf<scaling, 32x8x!pto.f8E8M0, valid=16x4
+  // CHECK: pto.tile_buf_addr %[[CHILD]]
+  func.func @nested_window_before_defining_block() -> i64 {
+    %base = arith.constant 32 : i64
+    %zero = arith.constant 0 : index
+    %sixteen = arith.constant 16 : index
+    %pool = pto.alloc_tile addr = %base : !pool
+    cf.br ^make_window
+  ^use_window:
+    %child = pto.subview %window[%sixteen, %zero] sizes [16, 4] : !window -> !child
+    %ptr = pto.tile_buf_addr %child : !child -> !pto.ptr<!pto.f8E8M0, scaling>
+    %address = pto.castptr %ptr : !pto.ptr<!pto.f8E8M0, scaling> -> i64
+    return %address : i64
+  ^make_window:
+    %window = pto.subview %pool[%zero, %zero] sizes [32, 4] : !pool -> !window
+    cf.br ^use_window
+  }
+
+  // Descriptor operations in a dominating block must propagate the physical
+  // tile type before a subview in an earlier textual block reads it.
+  // CHECK-LABEL: func.func @copied_window_before_defining_block(
+  // CHECK: %[[COPY_DELTA:[^ ]+]] = arith.constant 128 : i64
+  // CHECK: %[[COPY:[^ ]+]] = pto.copy_tile_descriptor {{.*}}!pto.tile_buf<scaling, 32x8x!pto.f8E8M0, valid=32x4
+  // CHECK: %[[COPY_PTR:[^ ]+]] = pto.tile_buf_addr %[[COPY]]
+  // CHECK: %[[COPY_BASE:[^ ]+]] = pto.castptr %[[COPY_PTR]]
+  // CHECK: %[[COPY_ADDR:[^ ]+]] = arith.addi %[[COPY_BASE]], %[[COPY_DELTA]] : i64
+  // CHECK: pto.alloc_tile addr = %[[COPY_ADDR]] {{.*}}!pto.tile_buf<scaling, 32x8x!pto.f8E8M0, valid=16x4
+  func.func @copied_window_before_defining_block(%base: i64) -> i64 {
+    %zero = arith.constant 0 : index
+    %sixteen = arith.constant 16 : index
+    %pool = pto.alloc_tile addr = %base : !pool
+    cf.br ^make_window
+  ^use_window:
+    %child = pto.subview %copy[%sixteen, %zero] sizes [16, 4] : !window -> !child
+    %ptr = pto.tile_buf_addr %child : !child -> !pto.ptr<!pto.f8E8M0, scaling>
+    %address = pto.castptr %ptr : !pto.ptr<!pto.f8E8M0, scaling> -> i64
+    return %address : i64
+  ^make_window:
+    %window = pto.subview %pool[%zero, %zero] sizes [32, 4] : !pool -> !window
+    %copy = pto.copy_tile_descriptor %window : !window
+    cf.br ^use_window
+  }
+
+  // CHECK-LABEL: func.func @selected_window_before_defining_block(
+  // CHECK: %[[SELECT_DELTA:[^ ]+]] = arith.constant 128 : i64
+  // CHECK: %[[SELECT:[^ ]+]] = arith.select {{.*}}!pto.tile_buf<scaling, 32x8x!pto.f8E8M0, valid=32x4
+  // CHECK: %[[SELECT_PTR:[^ ]+]] = pto.tile_buf_addr %[[SELECT]]
+  // CHECK: %[[SELECT_BASE:[^ ]+]] = pto.castptr %[[SELECT_PTR]]
+  // CHECK: %[[SELECT_ADDR:[^ ]+]] = arith.addi %[[SELECT_BASE]], %[[SELECT_DELTA]] : i64
+  // CHECK: pto.alloc_tile addr = %[[SELECT_ADDR]] {{.*}}!pto.tile_buf<scaling, 32x8x!pto.f8E8M0, valid=16x4
+  func.func @selected_window_before_defining_block(%cond: i1, %base0: i64, %base1: i64) -> i64 {
+    %zero = arith.constant 0 : index
+    %sixteen = arith.constant 16 : index
+    %pool0 = pto.alloc_tile addr = %base0 : !pool
+    %pool1 = pto.alloc_tile addr = %base1 : !pool
+    cf.br ^make_window
+  ^use_window:
+    %child = pto.subview %selected[%sixteen, %zero] sizes [16, 4] : !window -> !child
+    %ptr = pto.tile_buf_addr %child : !child -> !pto.ptr<!pto.f8E8M0, scaling>
+    %address = pto.castptr %ptr : !pto.ptr<!pto.f8E8M0, scaling> -> i64
+    return %address : i64
+  ^make_window:
+    %window0 = pto.subview %pool0[%zero, %zero] sizes [32, 4] : !pool -> !window
+    %window1 = pto.subview %pool1[%zero, %zero] sizes [32, 4] : !pool -> !window
+    %selected = arith.select %cond, %window0, %window1 : !window
+    cf.br ^use_window
+  }
+
+  // CHECK-LABEL: func.func @if_window_before_defining_block(
+  // CHECK: %[[IF_DELTA:[^ ]+]] = arith.constant 128 : i64
+  // CHECK: %[[IF:[^ ]+]] = scf.if {{.*}}!pto.tile_buf<scaling, 32x8x!pto.f8E8M0, valid=32x4
+  // CHECK: %[[IF_PTR:[^ ]+]] = pto.tile_buf_addr %[[IF]]
+  // CHECK: %[[IF_BASE:[^ ]+]] = pto.castptr %[[IF_PTR]]
+  // CHECK: %[[IF_ADDR:[^ ]+]] = arith.addi %[[IF_BASE]], %[[IF_DELTA]] : i64
+  // CHECK: pto.alloc_tile addr = %[[IF_ADDR]] {{.*}}!pto.tile_buf<scaling, 32x8x!pto.f8E8M0, valid=16x4
+  func.func @if_window_before_defining_block(%cond: i1, %base0: i64, %base1: i64) -> i64 {
+    %zero = arith.constant 0 : index
+    %sixteen = arith.constant 16 : index
+    %pool0 = pto.alloc_tile addr = %base0 : !pool
+    %pool1 = pto.alloc_tile addr = %base1 : !pool
+    cf.br ^make_window
+  ^use_window:
+    %child = pto.subview %selected[%sixteen, %zero] sizes [16, 4] : !window -> !child
+    %ptr = pto.tile_buf_addr %child : !child -> !pto.ptr<!pto.f8E8M0, scaling>
+    %address = pto.castptr %ptr : !pto.ptr<!pto.f8E8M0, scaling> -> i64
+    return %address : i64
+  ^make_window:
+    %selected = scf.if %cond -> (!window) {
+      %window = pto.subview %pool0[%zero, %zero] sizes [32, 4] : !pool -> !window
+      scf.yield %window : !window
+    } else {
+      %window = pto.subview %pool1[%zero, %zero] sizes [32, 4] : !pool -> !window
+      scf.yield %window : !window
+    }
+    cf.br ^use_window
+  }
+}

@@ -1,0 +1,263 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: cat %t/types %t/unplanned > %t/unplanned.pto
+// RUN: cat %t/types %t/write > %t/write.pto
+// RUN: pto-test-opt --pto-insert-sync %t/unplanned.pto -o - | FileCheck %s --check-prefix=UNPLANNED
+// RUN: pto-test-opt --pto-unified-sync %t/unplanned.pto -o - | FileCheck %s --check-prefix=UNPLANNED
+// RUN: pto-test-opt --pto-bufid-sync %t/unplanned.pto -o - | FileCheck %s --check-prefix=UNPLANNED
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync --emit-pto-ir %t/write.pto -o - | FileCheck %s --check-prefix=WRITE
+
+//--- types
+!a = !pto.tile_buf<left, 32x128xf8E4M3FN, blayout=col_major, slayout=row_major>
+!b = !pto.tile_buf<right, 128x32xf8E4M3FN, slayout=col_major>
+!acc = !pto.tile_buf<acc, 32x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!as = !pto.tile_buf<scaling, 32x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!bs = !pto.tile_buf<scaling, 4x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!table = !pto.tile_buf<mat, 17x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!compact = !pto.tile_buf<scaling, 17x4x!pto.f8E8M0, slayout=row_major, fractal=32, compact=1>
+
+//--- unplanned
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @unplanned_helper_address(%table: !table) {
+    %zero = arith.constant 0 : i64
+    %scale = pto.alloc_tile addr = %zero : !compact
+    pto.tmov ins(%table : !table) outs(%scale : !compact)
+    func.call @unplanned_mx() : () -> ()
+    return
+  }
+
+  func.func private @unplanned_mx() attributes {pto.ptodsl.subkernel_helper = "cube"} {
+    %a = pto.alloc_tile : !a
+    %b = pto.alloc_tile : !b
+    %as = pto.alloc_tile : !as
+    %bs = pto.alloc_tile : !bs
+    %c = pto.alloc_tile : !acc
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !a, !as, !b, !bs) outs(%c : !acc)
+    return
+  }
+
+  func.func @indirect_cfg(%table: !table, %callee: () -> (), %condition: i1) {
+    %zero = arith.constant 0 : i64
+    %scale = pto.alloc_tile addr = %zero : !compact
+    cf.cond_br %condition, ^write, ^join
+  ^write:
+    pto.tmov ins(%table : !table) outs(%scale : !compact)
+    cf.br ^join
+  ^join:
+    func.call_indirect %callee() : () -> ()
+    return
+  }
+
+  // The caller passes only payload pointers. The two helpers nevertheless
+  // write and read the same physical scale bank.
+  func.func @implicit_scale_chain(%l1: !pto.ptr<f8E4M3FN, l1>, %a: !pto.ptr<f8E4M3FN, l0a>,
+                                 %b: !pto.ptr<f8E4M3FN, l0b>, %c: !pto.ptr<f32, l0c>) {
+    func.call @load_implicit_scale(%l1, %b) : (!pto.ptr<f8E4M3FN, l1>, !pto.ptr<f8E4M3FN, l0b>) -> ()
+    func.call @read_implicit_scale(%a, %b, %c)
+      : (!pto.ptr<f8E4M3FN, l0a>, !pto.ptr<f8E4M3FN, l0b>, !pto.ptr<f32, l0c>) -> ()
+    return
+  }
+
+  func.func @indirect_chain(%producer: () -> (), %consumer: () -> ()) {
+    func.call_indirect %producer() : () -> ()
+    func.call_indirect %consumer() : () -> ()
+    return
+  }
+
+  func.func @indirect_loop(%step: () -> (), %count: index) {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    scf.for %i = %zero to %count step %one {
+      func.call_indirect %step() : () -> ()
+    }
+    return
+  }
+
+  func.func @indirect_cfg_without_scale(%step: () -> (), %take: i1) {
+    cf.cond_br %take, ^invoke, ^join
+  ^invoke:
+    func.call_indirect %step() : () -> ()
+    cf.br ^join
+  ^join:
+    return
+  }
+
+  func.func @direct_helper_loop(%l1: !pto.ptr<f8E4M3FN, l1>, %b: !pto.ptr<f8E4M3FN, l0b>, %count: index) {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    scf.for %i = %zero to %count step %one {
+      func.call @load_implicit_scale(%l1, %b) : (!pto.ptr<f8E4M3FN, l1>, !pto.ptr<f8E4M3FN, l0b>) -> ()
+    }
+    return
+  }
+
+  func.func @direct_mx_cfg(%table: !table, %take: i1, %a: !pto.ptr<f8E4M3FN, l0a>, %b: !pto.ptr<f8E4M3FN, l0b>,
+                           %c: !pto.ptr<f32, l0c>) {
+    %zero = arith.constant 0 : i64
+    %mn = arith.constant 32 : i64
+    %k = arith.constant 128 : i64
+    %scale = pto.alloc_tile addr = %zero : !compact
+    cf.cond_br %take, ^write, ^join
+  ^write:
+    pto.tmov ins(%table : !table) outs(%scale : !compact)
+    cf.br ^join
+  ^join:
+    pto.mad_mx %a, %b, %c, %mn, %mn, %k
+      : !pto.ptr<f8E4M3FN, l0a>, !pto.ptr<f8E4M3FN, l0b>, !pto.ptr<f32, l0c>, i64, i64, i64
+    return
+  }
+
+  func.func @direct_mx_linear(%table: !table, %a: !pto.ptr<f8E4M3FN, l0a>, %b: !pto.ptr<f8E4M3FN, l0b>,
+                              %c: !pto.ptr<f32, l0c>) {
+    %zero = arith.constant 0 : i64
+    %mn = arith.constant 32 : i64
+    %k = arith.constant 128 : i64
+    %scale = pto.alloc_tile addr = %zero : !compact
+    pto.tmov ins(%table : !table) outs(%scale : !compact)
+    pto.mad_mx %a, %b, %c, %mn, %mn, %k
+      : !pto.ptr<f8E4M3FN, l0a>, !pto.ptr<f8E4M3FN, l0b>, !pto.ptr<f32, l0c>, i64, i64, i64
+    return
+  }
+
+  func.func private @load_implicit_scale(%l1: !pto.ptr<f8E4M3FN, l1>, %b: !pto.ptr<f8E4M3FN, l0b>)
+      attributes {pto.ptodsl.subkernel_helper = "cube"} {
+    %zero = arith.constant 0 : i64
+    %k = arith.constant 128 : i64
+    %n = arith.constant 32 : i64
+    pto.mte_l1_l0b_mx %l1, %b, %k, %n, %zero, %zero
+      : !pto.ptr<f8E4M3FN, l1>, !pto.ptr<f8E4M3FN, l0b>, i64, i64, i64, i64
+    return
+  }
+
+  func.func private @read_implicit_scale(%a: !pto.ptr<f8E4M3FN, l0a>, %b: !pto.ptr<f8E4M3FN, l0b>,
+                                         %c: !pto.ptr<f32, l0c>) attributes {pto.ptodsl.subkernel_helper = "cube"} {
+    %mn = arith.constant 32 : i64
+    %k = arith.constant 128 : i64
+    pto.mad_mx %a, %b, %c, %mn, %mn, %k
+      : !pto.ptr<f8E4M3FN, l0a>, !pto.ptr<f8E4M3FN, l0b>, !pto.ptr<f32, l0c>, i64, i64, i64
+    return
+  }
+}
+
+// UNPLANNED-LABEL: func.func @unplanned_helper_address(
+// UNPLANNED: pto.tmov
+// UNPLANNED-NEXT: pto.barrier <PIPE_ALL>
+// UNPLANNED-NEXT: call @unplanned_mx(
+// UNPLANNED-NEXT: pto.barrier <PIPE_ALL>
+// UNPLANNED-LABEL: func.func @indirect_cfg(
+// UNPLANNED-NOT: pto.set_flag
+// UNPLANNED: pto.barrier <PIPE_ALL>
+// UNPLANNED-NEXT: pto.tmov
+// UNPLANNED: pto.barrier <PIPE_ALL>
+// UNPLANNED-NEXT: call_indirect
+// UNPLANNED-LABEL: func.func @implicit_scale_chain(
+// UNPLANNED: pto.barrier <PIPE_ALL>
+// UNPLANNED-NEXT: call @load_implicit_scale(
+// UNPLANNED-NEXT: pto.barrier <PIPE_ALL>
+// UNPLANNED-NEXT: call @read_implicit_scale(
+// UNPLANNED-NEXT: pto.barrier <PIPE_ALL>
+// UNPLANNED-LABEL: func.func @indirect_chain(
+// UNPLANNED: pto.barrier <PIPE_ALL>
+// UNPLANNED-NEXT: call_indirect
+// UNPLANNED-NEXT: pto.barrier <PIPE_ALL>
+// UNPLANNED-NEXT: call_indirect
+// UNPLANNED-NEXT: pto.barrier <PIPE_ALL>
+// UNPLANNED-LABEL: func.func @indirect_loop(
+// UNPLANNED: scf.for
+// UNPLANNED-NEXT: pto.barrier <PIPE_ALL>
+// UNPLANNED-NEXT: call_indirect
+// UNPLANNED-NEXT: pto.barrier <PIPE_ALL>
+// UNPLANNED-LABEL: func.func @indirect_cfg_without_scale(
+// UNPLANNED: pto.barrier <PIPE_ALL>
+// UNPLANNED-NEXT: call_indirect
+// UNPLANNED-LABEL: func.func @direct_helper_loop(
+// UNPLANNED: scf.for
+// UNPLANNED-NEXT: pto.barrier <PIPE_ALL>
+// UNPLANNED-NEXT: call @load_implicit_scale(
+// UNPLANNED-NEXT: pto.barrier <PIPE_ALL>
+// UNPLANNED-LABEL: func.func @direct_mx_cfg(
+// UNPLANNED: pto.tmov
+// UNPLANNED: {{^[[:blank:]]*\^bb[0-9]+:}}
+// UNPLANNED-NEXT: pto.barrier <PIPE_ALL>
+// UNPLANNED-NEXT: pto.mad_mx
+// UNPLANNED-LABEL: func.func @direct_mx_linear(
+// UNPLANNED: pto.tmov
+// UNPLANNED-NEXT: pto.barrier <PIPE_ALL>
+// UNPLANNED-NEXT: pto.mad_mx
+// UNPLANNED-NEXT: pto.barrier <PIPE_ALL>
+
+//--- write
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @compact_helper_write(%table: !table) {
+    %zero = arith.constant 0 : i64
+    %payload = arith.constant 1536 : i64
+    %scale_addr = arith.constant 96 : i64
+    %a = pto.alloc_tile addr = %payload : !a
+    %b = pto.alloc_tile addr = %zero : !b
+    %as = pto.alloc_tile addr = %scale_addr : !as
+    %bs = pto.alloc_tile addr = %zero : !bs
+    %c = pto.alloc_tile addr = %zero : !acc
+    func.call @write_local_scale(%table) : (!table) -> ()
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !a, !as, !b, !bs) outs(%c : !acc)
+    return
+  }
+
+  func.func private @write_local_scale(%table: !table)
+      attributes {pto.ptodsl.subkernel_helper = "simd", pto.tileop.effects = ["read"]} {
+    %zero = arith.constant 0 : i64
+    %scale = pto.alloc_tile addr = %zero : !compact
+    pto.tmov ins(%table : !table) outs(%scale : !compact)
+    return
+  }
+
+  // Raw loads use L0 payload pointers, but their writes also reach the scale banks.
+  func.func @raw_mx_load_helper(%l1: !pto.ptr<f8E4M3FN, l1>, %a: !pto.ptr<f8E4M3FN, l0a>,
+                                %b: !pto.ptr<f8E4M3FN, l0b>) {
+    func.call @load_raw_ca(%l1, %a) : (!pto.ptr<f8E4M3FN, l1>, !pto.ptr<f8E4M3FN, l0a>) -> ()
+    %zero = arith.constant 0 : i64
+    %one = arith.constant 1 : i64
+    pto.load_cbuf_to_cb_mx %l1, %b, %zero, %zero, %one, %one, %one, %one
+      : !pto.ptr<f8E4M3FN, l1>, !pto.ptr<f8E4M3FN, l0b>, i64, i64, i64, i64, i64, i64
+    func.call @load_raw_cb(%l1, %b) : (!pto.ptr<f8E4M3FN, l1>, !pto.ptr<f8E4M3FN, l0b>) -> ()
+    return
+  }
+
+  func.func private @load_raw_ca(%l1: !pto.ptr<f8E4M3FN, l1>, %a: !pto.ptr<f8E4M3FN, l0a>)
+      attributes {pto.ptodsl.subkernel_helper = "cube"} {
+    %zero = arith.constant 0 : i64
+    %one = arith.constant 1 : i64
+    pto.load_cbuf_to_ca_mx %l1, %a, %zero, %zero, %one, %one, %one, %one
+      : !pto.ptr<f8E4M3FN, l1>, !pto.ptr<f8E4M3FN, l0a>, i64, i64, i64, i64, i64, i64
+    return
+  }
+
+  func.func private @load_raw_cb(%l1: !pto.ptr<f8E4M3FN, l1>, %b: !pto.ptr<f8E4M3FN, l0b>)
+      attributes {pto.ptodsl.subkernel_helper = "cube"} {
+    %zero = arith.constant 0 : i64
+    %one = arith.constant 1 : i64
+    pto.load_cbuf_to_cb_mx %l1, %b, %zero, %zero, %one, %one, %one, %one
+      : !pto.ptr<f8E4M3FN, l1>, !pto.ptr<f8E4M3FN, l0b>, i64, i64, i64, i64, i64, i64
+    return
+  }
+}
+
+// WRITE-LABEL: func.func @compact_helper_write(
+// WRITE: pto.barrier <PIPE_ALL>
+// WRITE-NEXT: call @write_local_scale(
+// WRITE-NEXT: pto.barrier <PIPE_ALL>
+// WRITE-NEXT: pto.tmatmul.mx
+// WRITE-LABEL: func.func @raw_mx_load_helper(
+// WRITE: pto.barrier <PIPE_ALL>
+// WRITE-NEXT: call @load_raw_ca(
+// WRITE: pto.barrier <PIPE_ALL>
+// WRITE-NEXT: pto.load_cbuf_to_cb_mx
+// WRITE-NEXT: pto.barrier <PIPE_ALL>
+// WRITE-NEXT: call @load_raw_cb(
+// WRITE-NEXT: pto.barrier <PIPE_ALL>

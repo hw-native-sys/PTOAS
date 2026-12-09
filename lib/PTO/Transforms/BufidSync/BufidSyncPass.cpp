@@ -54,62 +54,70 @@ static LogicalResult allocatePhysicalBufIds(BufidSyncIdAlloc &idAlloc) {
 
 struct PTOBufidSyncPass
     : public impl::PTOBufidSyncBase<PTOBufidSyncPass> {
-  PTOBufidSyncPass() = default;
-  explicit PTOBufidSyncPass(const PTOBufidSyncOptions &options) {
-    enableBufidSyncDebug = options.enableBufidSyncDebug;
-  }
-  void runOnOperation() override;
+    PTOBufidSyncPass() = default;
+    PTOBufidSyncPass(const PTOBufidSyncOptions& options, bool inspectHelperBodies)
+        : inspectHelperBodies(inspectHelperBodies)
+    {
+        enableBufidSyncDebug = options.enableBufidSyncDebug;
+    }
+    void runOnOperation() override;
 
 private:
-  // Allocate physical buf ids for the collected syncs and emit the get_buf /
-  // rls_buf ops. Returns failure (with an emitted diagnostic) on id overflow,
-  // invalid nesting, or a codegen error; the caller signals pass failure.
-  LogicalResult allocateAndEmit(func::FuncOp func, BufidSyncAnalysis &analysis,
-                                SyncIRs &syncIR);
+    bool inspectHelperBodies = false;
+    // Allocate physical buf ids for the collected syncs and emit the get_buf /
+    // rls_buf ops. Returns failure (with an emitted diagnostic) on id overflow,
+    // invalid nesting, or a codegen error; the caller signals pass failure.
+    LogicalResult allocateAndEmit(func::FuncOp func, BufidSyncAnalysis& analysis, SyncIRs& syncIR);
 };
 } // namespace
 
-void PTOBufidSyncPass::runOnOperation() {
-  func::FuncOp func = getOperation();
-  if (hasExistingBufSyncOps(func)) {
-    LLVM_DEBUG(llvm::dbgs() << "bufid_sync: existing get_buf ops found, "
-                               "skipping pass.\n");
-    return;
-  }
-  if (enableBufidSyncDebug) {
-    llvm::outs() << "[bufid_sync] STEP 0: Build SyncIR...\n";
-  }
-  SyncIRs syncIR;
-  Buffer2MemInfoMap buffer2MemInfoMap;
-  OpAccessMemInfos opAccessMemInfos;
-  MemoryDependentAnalyzer memAnalyzer;
-  PTOIRTranslator translator(syncIR, memAnalyzer, buffer2MemInfoMap, opAccessMemInfos, func,
-                             SyncAnalysisMode::NORMALSYNC);
-  translator.Build();
-  if (enableBufidSyncDebug) {
-    llvm::outs() << "[bufid_sync] STEP 0 done: syncIR size=" << syncIR.size() << "\n";
-  }
-  if (syncIR.empty()) {
-    LLVM_DEBUG(llvm::dbgs() << "bufid_sync: SyncIR is empty, nothing to do.\n");
-    return;
-  }
-
-  BufidSyncAnalysis analysis(syncIR, memAnalyzer, func, enableBufidSyncDebug);
-  analysis.collectDependencies();
-  analysis.classifyTiles();
-  analysis.allocateVirtualBufIds();
-  analysis.insertSyncOperations();
-  analysis.optimizeSamePipeMerge();
-  if (analysis.getOp2BufSync().empty()) {
-    if (enableBufidSyncDebug) {
-      llvm::outs() << "[bufid_sync] No sync operations to insert, done.\n";
+void PTOBufidSyncPass::runOnOperation()
+{
+    func::FuncOp func = getOperation();
+    if (func.isDeclaration()) {
+        return;
     }
-    return;
-  }
+    if (hasExistingBufSyncOps(func)) {
+        LLVM_DEBUG(llvm::dbgs() << "bufid_sync: existing get_buf ops found, skipping pass.\n");
+        return;
+    }
+    if (insertConservativeBarriersForMxCFG(func, inspectHelperBodies)) {
+        return;
+    }
+    if (enableBufidSyncDebug) {
+        llvm::outs() << "[bufid_sync] STEP 0: Build SyncIR...\n";
+    }
+    SyncIRs syncIR;
+    Buffer2MemInfoMap buffer2MemInfoMap;
+    OpAccessMemInfos opAccessMemInfos;
+    MemoryDependentAnalyzer memAnalyzer;
+    PTOIRTranslator translator(
+        syncIR, memAnalyzer, buffer2MemInfoMap, opAccessMemInfos, func, SyncAnalysisMode::NORMALSYNC);
+    translator.Build(PTOIRTranslator::FusionRegionModel::PerOperation, inspectHelperBodies);
+    if (enableBufidSyncDebug) {
+        llvm::outs() << "[bufid_sync] STEP 0 done: syncIR size=" << syncIR.size() << "\n";
+    }
+    if (syncIR.empty()) {
+        LLVM_DEBUG(llvm::dbgs() << "bufid_sync: SyncIR is empty, nothing to do.\n");
+        return;
+    }
 
-  if (failed(allocateAndEmit(func, analysis, syncIR))) {
-    signalPassFailure();
-  }
+    BufidSyncAnalysis analysis(syncIR, memAnalyzer, func, enableBufidSyncDebug);
+    analysis.collectDependencies();
+    analysis.classifyTiles();
+    analysis.allocateVirtualBufIds();
+    analysis.insertSyncOperations();
+    analysis.optimizeSamePipeMerge();
+    if (analysis.getOp2BufSync().empty()) {
+        if (enableBufidSyncDebug) {
+            llvm::outs() << "[bufid_sync] No sync operations to insert, done.\n";
+        }
+        return;
+    }
+
+    if (failed(allocateAndEmit(func, analysis, syncIR))) {
+        signalPassFailure();
+    }
 }
 
 LogicalResult PTOBufidSyncPass::allocateAndEmit(func::FuncOp func,
@@ -135,9 +143,9 @@ LogicalResult PTOBufidSyncPass::allocateAndEmit(func::FuncOp func,
   return codegen.run();
 }
 
-std::unique_ptr<Pass>
-createPTOBufidSyncPass(const PTOBufidSyncOptions &options) {
-  return std::make_unique<PTOBufidSyncPass>(options);
+std::unique_ptr<Pass> createPTOBufidSyncPass(const PTOBufidSyncOptions& options, bool inspectHelperBodies)
+{
+    return std::make_unique<PTOBufidSyncPass>(options, inspectHelperBodies);
 }
 
 } // namespace pto

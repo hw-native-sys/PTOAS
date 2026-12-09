@@ -12,8 +12,32 @@
 #include "PTO/Support/CodeConstants.h"
 #include "mlir/IR/Value.h"
 #include "llvm/ADT/SmallVector.h"
+#include <cstdint>
+#include <optional>
 
 namespace mlir::pto {
+
+class TileBufConfigAttr;
+class TileBufType;
+
+bool isScalingTile(Value tile);
+
+enum class MxScaleBank { Left, Right };
+std::optional<MxScaleBank> getMxScaleBank(Type elementType, TileBufConfigAttr config);
+std::optional<MxScaleBank> getMxScaleBank(Value tile);
+/// Bank that this byte-addressed allocation could back through an E8M0 bitcast.
+std::optional<MxScaleBank> getPotentialMxScaleStorageBank(TileBufType type);
+
+// The A5 MX scale address is derived from the L0 payload byte address.
+inline constexpr unsigned kMxScaleAddressShift = 4;
+inline constexpr uint64_t kA5MxScaleBankBytes = 4096;
+inline constexpr uint64_t kA5MxPayloadAlignBytes = 512;
+inline constexpr uint64_t kA5MxScaleAlignBytes = 32;
+
+// Returns a conservative copy size for dynamic valid extents, or zero if
+// the physical write cannot be bounded. A supplied footprint is used for
+// noncompact tiles, which otherwise use their full physical extents.
+uint64_t getMxScaleTransferSizeBytes(TileBufType type, MxScaleBank bank, uint64_t footprint);
 
 // A source edge describes payload aliasing, never descriptor identity. View
 // offsets must still be interpreted by the consumer's layout/range model.

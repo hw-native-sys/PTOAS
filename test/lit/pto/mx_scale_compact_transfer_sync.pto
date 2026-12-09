@@ -1,0 +1,130 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync --emit-pto-ir %s -o - | FileCheck %s --check-prefix=EVENT
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-unified-sync --emit-pto-ir %s -o - | FileCheck %s --check-prefix=EVENT
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-bufid_sync --emit-pto-ir %s -o - | FileCheck %s --check-prefix=BUF
+
+!left = !pto.tile_buf<left, 32x128xf8E4M3FN, blayout=col_major, slayout=row_major>
+!right = !pto.tile_buf<right, 128x32xf8E4M3FN, slayout=col_major>
+!acc = !pto.tile_buf<acc, 32x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!left_scale = !pto.tile_buf<scaling, 32x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!right_scale = !pto.tile_buf<scaling, 4x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!left_table = !pto.tile_buf<mat, 17x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!left_compact = !pto.tile_buf<scaling, 17x4x!pto.f8E8M0, slayout=row_major, fractal=32, compact=1>
+!left_dynamic = !pto.tile_buf<scaling, 17x4x!pto.f8E8M0, valid=?x?, slayout=row_major, fractal=32, compact=1>
+!right_table = !pto.tile_buf<mat, 8x48x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!right_compact = !pto.tile_buf<scaling, 4x48x!pto.f8E8M0, valid=4x17, blayout=col_major, slayout=col_major, fractal=32, compact=1>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  // TMOV writes [0, 128) after rounding 17 rows to 32. MAD reads from 96.
+  // EVENT-LABEL: func.func @compact_left_tmov(
+  // EVENT: pto.tmov
+  // EVENT-NEXT: pto.set_flag[<PIPE_MTE1>, <PIPE_M>, <[[LEFT:EVENT_ID[0-9]+]]>]
+  // EVENT-NEXT: pto.wait_flag[<PIPE_MTE1>, <PIPE_M>, <[[LEFT]]>]
+  // EVENT-NEXT: pto.tmatmul.mx
+  // BUF-LABEL: func.func @compact_left_tmov(
+  // BUF: pto.tmov
+  // BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TMOV_M2L>, [[LEFT:[0-9]+]], 0]
+  // BUF-NEXT: pto.get_buf[#pto.pipe_event_type<TMATMUL>, [[LEFT]], 0]
+  // BUF-NEXT: pto.tmatmul.mx
+  func.func @compact_left_tmov(%table: !left_table) {
+    %zero = arith.constant 0 : i64
+    %payload = arith.constant 1536 : i64
+    %offset = arith.constant 96 : i64
+    %a = pto.alloc_tile addr = %payload : !left
+    %b = pto.alloc_tile addr = %zero : !right
+    %lhs = pto.alloc_tile addr = %offset : !left_scale
+    %rhs = pto.alloc_tile addr = %zero : !right_scale
+    %out = pto.alloc_tile addr = %zero : !acc
+    %write = pto.alloc_tile addr = %zero : !left_compact
+    pto.tmov ins(%table : !left_table) outs(%write : !left_compact)
+    pto.tmatmul.mx ins(%a, %lhs, %b, %rhs : !left, !left_scale, !right, !right_scale) outs(%out : !acc)
+    return
+  }
+
+  // The dynamic valid extents can reach 17x4, including the padded rows.
+  // EVENT-LABEL: func.func @compact_left_dynamic(
+  // EVENT: pto.tmov
+  // EVENT-NEXT: pto.set_flag[<PIPE_MTE1>, <PIPE_M>, <[[DYNAMIC:EVENT_ID[0-9]+]]>]
+  // EVENT-NEXT: pto.wait_flag[<PIPE_MTE1>, <PIPE_M>, <[[DYNAMIC]]>]
+  // EVENT-NEXT: pto.tmatmul.mx
+  // BUF-LABEL: func.func @compact_left_dynamic(
+  // BUF: pto.tmov
+  // BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TMOV_M2L>, [[DYNAMIC:[0-9]+]], 0]
+  // BUF-NEXT: pto.get_buf[#pto.pipe_event_type<TMATMUL>, [[DYNAMIC]], 0]
+  // BUF-NEXT: pto.tmatmul.mx
+  func.func @compact_left_dynamic(%table: !left_table, %rows: index, %groups: index) {
+    %zero = arith.constant 0 : i64
+    %payload = arith.constant 1536 : i64
+    %offset = arith.constant 96 : i64
+    %a = pto.alloc_tile addr = %payload : !left
+    %b = pto.alloc_tile addr = %zero : !right
+    %lhs = pto.alloc_tile addr = %offset : !left_scale
+    %rhs = pto.alloc_tile addr = %zero : !right_scale
+    %out = pto.alloc_tile addr = %zero : !acc
+    %write = pto.alloc_tile addr = %zero valid_row = %rows valid_col = %groups : !left_dynamic
+    pto.tmov ins(%table : !left_table) outs(%write : !left_dynamic)
+    pto.tmatmul.mx ins(%a, %lhs, %b, %rhs : !left, !left_scale, !right, !right_scale) outs(%out : !acc)
+    return
+  }
+
+  // TEXTRACT writes [256, 384) of the right bank. MAD reads from 352.
+  // EVENT-LABEL: func.func @compact_right_textract(
+  // EVENT: pto.textract
+  // EVENT-NEXT: pto.set_flag[<PIPE_MTE1>, <PIPE_M>, <[[RIGHT:EVENT_ID[0-9]+]]>]
+  // EVENT-NEXT: pto.wait_flag[<PIPE_MTE1>, <PIPE_M>, <[[RIGHT]]>]
+  // EVENT-NEXT: pto.tmatmul.mx
+  // BUF-LABEL: func.func @compact_right_textract(
+  // BUF: pto.textract
+  // BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TMOV_M2L>, [[RIGHT:[0-9]+]], 0]
+  // BUF-NEXT: pto.get_buf[#pto.pipe_event_type<TMATMUL>, [[RIGHT]], 0]
+  // BUF-NEXT: pto.tmatmul.mx
+  func.func @compact_right_textract(%table: !right_table) {
+    %zero = arith.constant 0 : i64
+    %index = arith.constant 0 : index
+    %fill = arith.constant 256 : i64
+    %payload = arith.constant 5632 : i64
+    %offset = arith.constant 352 : i64
+    %a = pto.alloc_tile addr = %zero : !left
+    %b = pto.alloc_tile addr = %payload : !right
+    %lhs = pto.alloc_tile addr = %zero : !left_scale
+    %rhs = pto.alloc_tile addr = %offset : !right_scale
+    %out = pto.alloc_tile addr = %zero : !acc
+    %write = pto.alloc_tile addr = %fill : !right_compact
+    pto.textract ins(%table, %index, %index : !right_table, index, index) outs(%write : !right_compact)
+    pto.tmatmul.mx ins(%a, %lhs, %b, %rhs : !left, !left_scale, !right, !right_scale) outs(%out : !acc)
+    return
+  }
+
+  // At the end of the rounded range, MAD can proceed without waiting on TEXTRACT.
+  // EVENT-LABEL: func.func @compact_right_boundary(
+  // EVENT-NOT: pto.set_flag
+  // EVENT: pto.textract
+  // EVENT-NEXT: pto.tmatmul.mx
+  // BUF-LABEL: func.func @compact_right_boundary(
+  // BUF-NOT: pto.get_buf
+  // BUF: pto.textract
+  // BUF-NEXT: pto.tmatmul.mx
+  func.func @compact_right_boundary(%table: !right_table) {
+    %zero = arith.constant 0 : i64
+    %index = arith.constant 0 : index
+    %payload = arith.constant 6144 : i64
+    %offset = arith.constant 384 : i64
+    %fill = arith.constant 256 : i64
+    %a = pto.alloc_tile addr = %zero : !left
+    %b = pto.alloc_tile addr = %payload : !right
+    %lhs = pto.alloc_tile addr = %zero : !left_scale
+    %rhs = pto.alloc_tile addr = %offset : !right_scale
+    %out = pto.alloc_tile addr = %zero : !acc
+    %write = pto.alloc_tile addr = %fill : !right_compact
+    pto.textract ins(%table, %index, %index : !right_table, index, index) outs(%write : !right_compact)
+    pto.tmatmul.mx ins(%a, %lhs, %b, %rhs : !left, !left_scale, !right, !right_scale) outs(%out : !acc)
+    return
+  }
+}

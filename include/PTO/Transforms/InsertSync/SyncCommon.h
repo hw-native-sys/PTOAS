@@ -35,6 +35,7 @@
 // 引入 PTO Dialect 定义 (获取 AddressSpace 等)
 #include "PTO/Support/CodeConstants.h"
 #include "PTO/IR/PTO.h"
+#include "PTO/IR/TileProvenance.h"
  
 namespace mlir {
 namespace pto {
@@ -184,6 +185,8 @@ struct BaseMemInfo {
     // (Reindented to the repo 4-space rule together with the neighboring
     // changed member above.)
     std::optional<GMWindow> gmWindow;
+    // Physical bank of this scale access. An absent bank may overlap either one.
+    std::optional<MxScaleBank> scaleBank;
 
     bool areVectorEqual(const SmallVector<uint64_t>& vec1, const SmallVector<uint64_t>& vec2) const
     {
@@ -223,7 +226,7 @@ struct BaseMemInfo {
         if (baseBuffer != other.baseBuffer) {
             return false;
         }
-        if (gmWindow != other.gmWindow) {
+        if (gmWindow != other.gmWindow || scaleBank != other.scaleBank) {
             return false;
         }
         return true;
@@ -237,6 +240,7 @@ struct BaseMemInfo {
             cloneBaseBuffer, rootBuffer, scope, baseAddresses, allocateSize, hasKnownPhysicalAddresses,
             aliasesUnknownRange);
         cloned->gmWindow = gmWindow;
+        cloned->scaleBank = scaleBank;
         cloned->impreciseBase = impreciseBase;
         return cloned;
     }
@@ -622,6 +626,10 @@ bool checkAllParentLoopsAreForLoops(Operation *op);
 /// automatic sync passes skip such functions: re-inserting on top of manual
 /// sync can duplicate or mismatch event dependencies and fail on NPU.
 bool hasExplicitSyncOps(func::FuncOp func);
+
+/// Fence opaque calls in A5 MX functions. Returns true when a multi-block CFG
+/// required whole-function barriers in place of event analysis.
+bool insertConservativeBarriersForMxCFG(func::FuncOp func, bool inspectHelperBodies = false);
 void checkSyncIRIndex(const SyncIRs &syncIR, int index);
 void checkCondition(bool condition, const std::string &message);
  

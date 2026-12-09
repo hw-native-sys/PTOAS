@@ -166,13 +166,15 @@ static OwningOpRef<ModuleOp> decodePTOBCModule(llvm::StringRef buffer, MLIRConte
 }
 
 static OwningOpRef<ModuleOp> parseTextualModule(
-    std::unique_ptr<llvm::MemoryBuffer> inputBuffer, MLIRContext& context, llvm::StringRef arch)
+    std::unique_ptr<llvm::MemoryBuffer> inputBuffer, MLIRContext& context, llvm::StringRef arch, bool cliArchSpecified)
 {
     llvm::SourceMgr sourceMgr;
     sourceMgr.AddNewSourceBuffer(std::move(inputBuffer), llvm::SMLoc());
     mlir::pto::ScopedPTOParserTargetArch scopedParserArch(
         &context, arch == "a5" ? mlir::pto::PTOParserTargetArch::A5 : mlir::pto::PTOParserTargetArch::A3);
-    ParserConfig parserConfig(&context);
+    // An explicit CLI architecture is attached before loadInputModule verifies the IR.
+    const bool verifyAfterParse = !cliArchSpecified;
+    ParserConfig parserConfig(&context, verifyAfterParse);
     Block parsedBlock;
     LocationAttr sourceFileLoc = UnknownLoc::get(&context);
     if (const auto* sourceBuf = sourceMgr.getMemoryBuffer(sourceMgr.getMainFileID())) {
@@ -221,7 +223,7 @@ static OwningOpRef<ModuleOp> loadInputModule(
         if (!resolveTextInputArch(buffer, cliArchSpecified, arch)) {
             return {};
         }
-        module = parseTextualModule(std::move(inputBuffer), context, arch);
+        module = parseTextualModule(std::move(inputBuffer), context, arch, cliArchSpecified);
     }
     if (!module) {
         return {};
@@ -241,7 +243,10 @@ static OwningOpRef<ModuleOp> loadInputModule(
             moduleOp->setAttr("pto.target_arch", mlir::StringAttr::get(moduleOp->getContext(), arch));
         }
     } else {
-        if (!isSupportedPTOASArch(arch)) {
+        // Preserve device-spec inference before adding a target_arch attribute.
+        if (mlir::pto::isTargetArchA5(*module)) {
+            arch = "a5";
+        } else if (!isSupportedPTOASArch(arch)) {
             arch = "a3";
         }
         moduleOp->setAttr("pto.target_arch", mlir::StringAttr::get(moduleOp->getContext(), arch));

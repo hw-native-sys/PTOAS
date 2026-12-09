@@ -1,0 +1,608 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: cat %t/types %t/valid > %t/valid.pto
+// RUN: cat %t/types %t/level2 > %t/level2.pto
+// RUN: cat %t/types %t/write-overflow > %t/write-overflow.pto
+// RUN: cat %t/types %t/dynamic-overflow > %t/dynamic-overflow.pto
+// RUN: cat %t/types %t/payload-overflow > %t/payload-overflow.pto
+// RUN: cat %t/types %t/incorrect-slot > %t/incorrect-slot.pto
+// RUN: cat %t/types %t/incorrect-bank > %t/incorrect-bank.pto
+// RUN: cat %t/types %t/incorrect-subview > %t/incorrect-subview.pto
+// RUN: cat %t/types %t/incorrect-alias > %t/incorrect-alias.pto
+// RUN: cat %t/types %t/non-dominating-write > %t/non-dominating-write.pto
+// RUN: cat %t/types %t/cfg-auto > %t/cfg-auto.pto
+// RUN: cat %t/types %t/reshape-payload > %t/reshape-payload.pto
+// RUN: cat %t/types %t/reshape-scale > %t/reshape-scale.pto
+// RUN: cat %t/types %t/empty-write > %t/empty-write.pto
+// RUN: cat %t/types %t/fbuf-write > %t/fbuf-write.pto
+// RUN: cat %t/types %t/dynamic-single-row > %t/dynamic-single-row.pto
+// RUN: cat %t/types %t/dynamic-ring > %t/dynamic-ring.pto
+// RUN: cat %t/types %t/overflow-slot > %t/overflow-slot.pto
+// RUN: cat %t/types %t/mutable-assign > %t/mutable-assign.pto
+
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync --emit-pto-ir %t/valid.pto -o - 2>&1 | FileCheck %s --check-prefix=VALID --implicit-check-not='A5 MX scale contract'
+// RUN: ptoas --pto-arch=a5 --pto-level=level1 --enable-insert-sync --emit-pto-ir %t/level2.pto -o - 2>&1 | FileCheck %s --check-prefix=PLAN --implicit-check-not='A5 MX scale contract' --implicit-check-not='error:' --implicit-check-not='{{(set|wait)_flag\[<PIPE_(M|MTE1)>, <PIPE_S>}}' --implicit-check-not='{{(set|wait)_flag\[<PIPE_S>, <PIPE_(M|MTE1)>}}'
+// RUN: ptoas --pto-arch=a5 --pto-level=level2 --enable-insert-sync --emit-pto-ir %t/level2.pto -o - 2>&1 | FileCheck %s --check-prefix=PLAN --implicit-check-not='A5 MX scale contract' --implicit-check-not='error:' --implicit-check-not='{{(set|wait)_flag\[<PIPE_(M|MTE1)>, <PIPE_S>}}' --implicit-check-not='{{(set|wait)_flag\[<PIPE_S>, <PIPE_(M|MTE1)>}}'
+// RUN: not ptoas --pto-arch=a5 --pto-level=level3 --emit-pto-ir %t/write-overflow.pto -o - 2>&1 | FileCheck %s --check-prefix=WRITE-CAPACITY
+// RUN: not ptoas --pto-arch=a5 --pto-level=level3 --emit-pto-ir %t/dynamic-overflow.pto -o - 2>&1 | FileCheck %s --check-prefix=DYNAMIC-CAPACITY
+// RUN: not ptoas --pto-arch=a5 --pto-level=level3 --emit-pto-ir %t/payload-overflow.pto -o - 2>&1 | FileCheck %s --check-prefix=PAYLOAD-CAPACITY
+// RUN: not ptoas --pto-arch=a5 --pto-level=level3 --emit-pto-ir %t/incorrect-slot.pto -o - 2>&1 | FileCheck %s --check-prefix=SLOT
+// RUN: not ptoas --pto-arch=a5 --pto-level=level3 --emit-pto-ir %t/incorrect-bank.pto -o - 2>&1 | FileCheck %s --check-prefix=BANK
+// RUN: not ptoas --pto-arch=a5 --pto-level=level3 --emit-pto-ir %t/incorrect-subview.pto -o - 2>&1 | FileCheck %s --check-prefix=SUBVIEW
+// RUN: not ptoas --pto-arch=a5 --pto-level=level3 --emit-pto-ir %t/incorrect-alias.pto -o - 2>&1 | FileCheck %s --check-prefix=ALIAS
+// RUN: not ptoas --pto-arch=a5 --pto-level=level3 --emit-pto-ir %t/non-dominating-write.pto -o - 2>&1 | FileCheck %s --check-prefix=DOMINANCE
+// RUN: not pto-test-opt %t/non-mx-multi-tile -o /dev/null 2>&1 | FileCheck %s --check-prefix=SLOT-TYPE
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync --emit-pto-ir %t/cfg-auto.pto -o - 2>&1 | FileCheck %s --check-prefix=CFG --implicit-check-not='A5 MX scale contract' --implicit-check-not='{{pto\.(set_flag|wait_flag|get_buf|rls_buf)}}'
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-unified-sync --emit-pto-ir %t/cfg-auto.pto -o - 2>&1 | FileCheck %s --check-prefix=CFG --implicit-check-not='A5 MX scale contract' --implicit-check-not='{{pto\.(set_flag|wait_flag|get_buf|rls_buf)}}'
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-bufid_sync --emit-pto-ir %t/cfg-auto.pto -o - 2>&1 | FileCheck %s --check-prefix=CFG --implicit-check-not='A5 MX scale contract' --implicit-check-not='{{pto\.(set_flag|wait_flag|get_buf|rls_buf)}}'
+// RUN: not ptoas --pto-arch=a5 --pto-level=level3 --emit-pto-ir %t/reshape-payload.pto -o - 2>&1 | FileCheck %s --check-prefix=RESHAPE-PAYLOAD
+// RUN: not ptoas --pto-arch=a5 --pto-level=level3 --emit-pto-ir %t/reshape-scale.pto -o - 2>&1 | FileCheck %s --check-prefix=RESHAPE-SCALE
+// RUN: not ptoas --pto-arch=a5 --pto-level=level3 --emit-pto-ir %t/empty-write.pto -o - 2>&1 | FileCheck %s --check-prefix=EMPTY
+// RUN: not ptoas --pto-arch=a5 --pto-level=level3 --emit-pto-ir %t/fbuf-write.pto -o - 2>&1 | FileCheck %s --check-prefix=FBUF
+// RUN: not ptoas --pto-arch=a5 --pto-level=level3 --emit-pto-ir %t/dynamic-single-row.pto -o - 2>&1 | FileCheck %s --check-prefix=ROW-CAPACITY
+// RUN: not ptoas --pto-arch=a5 --pto-level=level3 --emit-pto-ir %t/dynamic-ring.pto -o - 2>&1 | FileCheck %s --check-prefix=RING-CAPACITY
+// RUN: not ptoas --pto-arch=a5 --pto-level=level3 --emit-pto-ir %t/overflow-slot.pto -o - 2>&1 | FileCheck %s --check-prefix=SLOT-OVERFLOW
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --emit-pto-ir %t/mutable-assign.pto -o - 2>&1 | FileCheck %s --check-prefix=ASSIGN --implicit-check-not='A5 MX scale contract'
+
+// VALID-LABEL: func.func @split_interval(
+// VALID: pto.tmov
+// VALID: pto.tmov
+// VALID: pto.set_flag[<PIPE_MTE1>, <PIPE_M>,
+// VALID: pto.wait_flag[<PIPE_MTE1>, <PIPE_M>,
+// VALID: pto.tmatmul.mx
+// VALID-LABEL: func.func @compact_exact_bank_end(
+// VALID: pto.tmov
+// VALID-LABEL: func.func @compact_uses_updated_shape(
+// VALID: pto.set_validshape
+// VALID: pto.textract
+// VALID-LABEL: func.func @later_dominating_write_covers_read(
+// VALID-COUNT-2: pto.textract
+// VALID: pto.tmatmul.mx
+// VALID-LABEL: func.func @sibling_subview_covers_read(
+// VALID-COUNT-2: pto.textract
+// VALID: pto.tmatmul.mx
+// PLAN-LABEL: func.func @planned_scale_handoff(
+// PLAN: pto.tmov
+// PLAN-NEXT: pto.set_flag[<PIPE_MTE1>, <PIPE_M>,
+// PLAN-NEXT: pto.wait_flag[<PIPE_MTE1>, <PIPE_M>,
+// PLAN-NEXT: pto.tmatmul.mx
+// WRITE-CAPACITY: error: {{.*}}A5 MX scale contract V1:
+// DYNAMIC-CAPACITY: error: {{.*}}A5 MX scale contract V1: scale write must be 32-byte aligned and fit in its 4096-byte bank
+// PAYLOAD-CAPACITY: error: {{.*}}A5 MX scale contract V1:
+// SLOT: error: {{.*}}A5 MX scale contract V3:
+// BANK: error: {{.*}}A5 MX scale contract V3: scale writer uses the wrong bank
+// SUBVIEW: error: {{.*}}A5 MX scale contract V3: derived scale address 256 lies outside the static write interval
+// ALIAS: error: {{.*}}A5 MX scale contract V3: derived scale address 256 lies outside the static write interval
+// DOMINANCE: error: {{.*}}A5 MX scale contract V3: derived scale address 64 lies outside the static write interval
+// SLOT-TYPE: error: {{.*}}slot dtype 'f8E4M3FN' is not supported by pto.alloc_multi_tile
+// CFG-LABEL: func.func @conditional_explicit_fill(
+// CFG: cf.cond_br
+// CFG: pto.barrier <PIPE_ALL>
+// CFG-NEXT: pto.tmov
+// CFG: cf.br ^[[JOIN:bb[0-9]+]]
+// CFG-NEXT: ^[[JOIN]]:
+// CFG-NEXT: {{.*}}pto.fusion_region {
+// CFG-NEXT: pto.barrier <PIPE_ALL>
+// CFG-NEXT: pto.tmov
+// CFG-NEXT: pto.barrier <PIPE_ALL>
+// CFG-NEXT: pto.tmatmul.mx
+// CFG-NEXT: pto.yield
+// CFG-LABEL: func.func @conditional_vector_fusion(
+// CFG: cf.br
+// CFG: pto.section.vector {
+// CFG-NEXT: pto.barrier <PIPE_ALL>
+// CFG-NEXT: {{.*}}pto.fusion_region {
+// CFG-NEXT: pto.tadd
+// CFG-NEXT: pto.tmul
+// CFG-NEXT: pto.yield
+// CFG-NEXT: }
+// CFG-NEXT: pto.barrier <PIPE_ALL>
+// CFG-NEXT: pto.tadd
+// CFG-LABEL: func.func @conditional_mx_helper(
+// CFG: cf.cond_br
+// CFG: pto.barrier <PIPE_ALL>
+// CFG-NEXT: pto.tmov
+// CFG-NEXT: cf.br ^[[HELPER_JOIN:bb[0-9]+]]
+// CFG-NEXT: ^[[HELPER_JOIN]]:
+// CFG-NEXT: pto.barrier <PIPE_ALL>
+// CFG-NEXT: call @cfg_mx_helper()
+// CFG-NEXT: pto.barrier <PIPE_ALL>
+// CFG-NEXT: return
+
+// RESHAPE-PAYLOAD: error: {{.*}}A5 MX scale contract V1: payload address
+// RESHAPE-SCALE: error: 'pto.treshape' op does not support boxed tiles in scaling storage
+// EMPTY: error: {{.*}}A5 MX scale contract V3: derived scale address 0 lies outside the static write interval
+// FBUF: error: {{.*}}A5 MX scale contract V3: scale writer targets Fixpipe FBUF
+// ROW-CAPACITY: error: {{.*}}A5 MX scale contract V1: scale write
+// RING-CAPACITY: error: {{.*}}A5 MX scale contract V1: scale write
+// SLOT-OVERFLOW: error: {{.*}}A5 MX scale contract V1: payload address
+// ASSIGN-LABEL: func.func @later_sibling_assignment_rebinds_handle(
+// ASSIGN: pto.tassign
+// ASSIGN: pto.tassign
+// ASSIGN-COUNT-2: pto.tmatmul.mx
+
+//--- types
+!left = !pto.tile_buf<left, 32x128xf8E4M3FN, blayout=col_major, slayout=row_major>
+!right = !pto.tile_buf<right, 128x32xf8E4M3FN, slayout=col_major>
+!ls = !pto.tile_buf<scaling, 32x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!rs = !pto.tile_buf<scaling, 4x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!table = !pto.tile_buf<mat, 32x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!acc = !pto.tile_buf<acc, 32x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!raw_slot = !pto.tile_buf<scaling, 32x4xi8, slayout=row_major, fractal=32>
+!ring = !pto.multi_tile_buf<!raw_slot, count=2>
+!small_table = !pto.tile_buf<mat, 17x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!compact = !pto.tile_buf<scaling, 17x4x!pto.f8E8M0, slayout=row_major, fractal=32, compact=1>
+
+!dynamic_compact = !pto.tile_buf<scaling, 32x4x!pto.f8E8M0, valid=?x?, slayout=row_major, fractal=32, compact=1>
+
+!half_left = !pto.tile_buf<left, 16x128xf8E4M3FN, blayout=col_major, slayout=row_major>
+!half_scale = !pto.tile_buf<scaling, 16x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!half_acc = !pto.tile_buf<acc, 16x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+
+//--- valid
+!big_left = !pto.tile_buf<left, 128x128xf8E4M3FN, blayout=col_major, slayout=row_major>
+!big_ls = !pto.tile_buf<scaling, 128x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!big_table = !pto.tile_buf<mat, 128x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!big_acc = !pto.tile_buf<acc, 128x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  // MAD reads [256, 768), stitched from two writes.
+  func.func @split_interval(%table: !big_table) {
+    %zero = arith.constant 0 : i64
+    %tail = arith.constant 512 : i64
+    %payload = arith.constant 4096 : i64
+    %a = pto.alloc_tile addr = %payload : !big_left
+    %b = pto.alloc_tile addr = %zero : !right
+    %as = pto.alloc_tile addr = %zero : !big_ls
+    %second = pto.alloc_tile addr = %tail : !big_ls
+    %bs = pto.alloc_tile addr = %zero : !rs
+    %out = pto.alloc_tile addr = %zero : !big_acc
+    pto.tmov ins(%table : !big_table) outs(%as : !big_ls)
+    pto.tmov ins(%table : !big_table) outs(%second : !big_ls)
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !big_left, !big_ls, !right, !rs) outs(%out : !big_acc)
+    return
+  }
+
+  func.func @compact_exact_bank_end(%table: !small_table) {
+    %end = arith.constant 3968 : i64
+    %as = pto.alloc_tile addr = %end : !compact
+    pto.tmov ins(%table : !small_table) outs(%as : !compact)
+    return
+  }
+
+  // The original 17 rows would overflow, but the transfer uses 16 rows.
+  func.func @compact_uses_updated_shape(%table: !table) {
+    %base = arith.constant 4000 : i64
+    %rows = arith.constant 17 : index
+    %fewer_rows = arith.constant 16 : index
+    %cols = arith.constant 4 : index
+    %zero = arith.constant 0 : index
+    %as = pto.alloc_tile addr = %base valid_row = %rows valid_col = %cols : !dynamic_compact
+    pto.set_validshape %as, %fewer_rows, %cols : !dynamic_compact
+    pto.textract ins(%table, %zero, %zero : !table, index, index) outs(%as : !dynamic_compact)
+    return
+  }
+
+  // The shorter write ends at 64. The later full write covers the Cube read.
+  func.func @later_dominating_write_covers_read(%table: !table) {
+    %addr = arith.constant 0 : i64
+    %payload = arith.constant 1024 : i64
+    %zero = arith.constant 0 : index
+    %a = pto.alloc_tile addr = %payload : !half_left
+    %b = pto.alloc_tile addr = %addr : !right
+    %pool = pto.alloc_tile addr = %addr : !ls
+    %head = pto.subview %pool[%zero, %zero] sizes [16, 4] : !ls -> !half_scale
+    %bs = pto.alloc_tile addr = %addr : !rs
+    %out = pto.alloc_tile addr = %addr : !half_acc
+    pto.textract ins(%table, %zero, %zero : !table, index, index) outs(%head : !half_scale)
+    pto.textract ins(%table, %zero, %zero : !table, index, index) outs(%pool : !ls)
+    pto.tmatmul.mx ins(%a, %head, %b, %bs : !half_left, !half_scale, !right, !rs) outs(%out : !half_acc)
+    return
+  }
+
+  // A sibling window supplies the bytes, even though the Cube names the head.
+  func.func @sibling_subview_covers_read(%table: !table) {
+    %addr = arith.constant 0 : i64
+    %payload = arith.constant 1024 : i64
+    %zero = arith.constant 0 : index
+    %a = pto.alloc_tile addr = %payload : !half_left
+    %b = pto.alloc_tile addr = %addr : !right
+    %pool = pto.alloc_tile addr = %addr : !ls
+    %head = pto.subview %pool[%zero, %zero] sizes [16, 4] : !ls -> !half_scale
+    %bs = pto.alloc_tile addr = %addr : !rs
+    %out = pto.alloc_tile addr = %addr : !half_acc
+    pto.textract ins(%table, %zero, %zero : !table, index, index) outs(%head : !half_scale)
+    %sixteen = arith.constant 16 : index
+    %tail = pto.subview %pool[%sixteen, %zero] sizes [16, 4] : !ls -> !half_scale
+    pto.textract ins(%table, %sixteen, %zero : !table, index, index) outs(%tail : !half_scale)
+    pto.tmatmul.mx ins(%a, %head, %b, %bs : !half_left, !half_scale, !right, !rs) outs(%out : !half_acc)
+    return
+  }
+}
+
+//--- level2
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @planned_scale_handoff(%table: !table) {
+    %a = pto.alloc_tile : !left
+    %b = pto.alloc_tile : !right
+    %as = pto.alloc_tile : !ls
+    %bs = pto.alloc_tile : !rs
+    %out = pto.alloc_tile : !acc
+    pto.tmov ins(%table : !table) outs(%as : !ls)
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !left, !ls, !right, !rs) outs(%out : !acc)
+    return
+  }
+}
+
+//--- write-overflow
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @compact_overflows_bank(%table: !small_table) {
+    %base = arith.constant 4000 : i64
+    %as = pto.alloc_tile addr = %base : !compact
+    pto.tmov ins(%table : !small_table) outs(%as : !compact)
+    return
+  }
+}
+
+//--- dynamic-overflow
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @known_dynamic_extents_overflow_bank(%table: !table) {
+    %base = arith.constant 4000 : i64
+    %rows = arith.constant 17 : index
+    %cols = arith.constant 4 : index
+    %zero = arith.constant 0 : index
+    %as = pto.alloc_tile addr = %base valid_row = %rows valid_col = %cols : !dynamic_compact
+    pto.textract ins(%table, %zero, %zero : !table, index, index) outs(%as : !dynamic_compact)
+    return
+  }
+}
+
+//--- payload-overflow
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @payload_base_outside_shadow_mapping() {
+    %zero = arith.constant 0 : i64
+    %outside = arith.constant 65536 : i64
+    %a = pto.alloc_tile addr = %outside : !left
+    %b = pto.alloc_tile addr = %zero : !right
+    %as = pto.alloc_tile addr = %zero : !ls
+    %bs = pto.alloc_tile addr = %zero : !rs
+    %out = pto.alloc_tile addr = %zero : !acc
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !left, !ls, !right, !rs) outs(%out : !acc)
+    return
+  }
+}
+
+//--- incorrect-slot
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @payload_stride_larger_than_compact_scale_stride(%table: !table) {
+    %zero = arith.constant 0 : i64
+    %one = arith.constant 1 : index
+    %payload = arith.constant 4096 : i64
+    %a = pto.alloc_tile addr = %payload : !left
+    %b = pto.alloc_tile addr = %zero : !right
+    %slots = pto.alloc_multi_tile addr = %zero : !ring
+    %slot = pto.multi_tile_get %slots[%one] : !ring -> !raw_slot
+    %as = pto.bitcast %slot : !raw_slot -> !ls
+    %bs = pto.alloc_tile addr = %zero : !rs
+    %out = pto.alloc_tile addr = %zero : !acc
+    pto.tmov ins(%table : !table) outs(%as : !ls)
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !left, !ls, !right, !rs) outs(%out : !acc)
+    return
+  }
+}
+
+//--- incorrect-bank
+!a_vec = !pto.tile_buf<left, 1x512xf8E4M3FN, valid=1x128, blayout=col_major, slayout=row_major>
+!a_scale = !pto.tile_buf<scaling, 1x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!b_scale = !pto.tile_buf<scaling, 4x32x!pto.f8E8M0, slayout=row_major, fractal=32>
+!wrong_table = !pto.tile_buf<mat, 4x32x!pto.f8E8M0, slayout=row_major, fractal=32>
+!gemv_acc = !pto.tile_buf<acc, 1x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @right_operand_names_written_left_bank(%table: !wrong_table) {
+    %zero = arith.constant 0 : i64
+    %a = pto.alloc_tile addr = %zero : !a_vec
+    %b = pto.alloc_tile addr = %zero : !right
+    %as = pto.alloc_tile addr = %zero : !a_scale
+    %bs = pto.alloc_tile addr = %zero : !b_scale
+    %out = pto.alloc_tile addr = %zero : !gemv_acc
+    pto.tmov ins(%table : !wrong_table) outs(%bs : !b_scale)
+    pto.tgemv.mx ins(%a, %as, %b, %bs : !a_vec, !a_scale, !right, !b_scale) outs(%out : !gemv_acc)
+    return
+  }
+}
+
+//--- cfg-auto
+!vec = !pto.tile_buf<vec, 16x16xf16>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @conditional_explicit_fill(%table: !table, %cond: i1)
+      attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %zero = arith.constant 0 : i64
+    %payload = arith.constant 4096 : i64
+    %slot = arith.constant 256 : i64
+    %a = pto.alloc_tile addr = %payload : !left
+    %as = pto.alloc_tile addr = %slot : !ls
+    %b = pto.alloc_tile addr = %zero : !right
+    %bs = pto.alloc_tile addr = %zero : !rs
+    %out = pto.alloc_tile addr = %zero : !acc
+    pto.tmov ins(%table : !table) outs(%as : !ls)
+    cf.cond_br %cond, ^overwrite, ^join
+  ^overwrite:
+    pto.tmov ins(%table : !table) outs(%as : !ls)
+    cf.br ^join
+  ^join:
+    %group = pto.fusion_region {
+      pto.tmov ins(%table : !table) outs(%as : !ls)
+      pto.tmatmul.mx ins(%a, %as, %b, %bs : !left, !ls, !right, !rs) outs(%out : !acc)
+      pto.yield(%out) : (!acc) -> ()
+    } : !acc
+    return
+  }
+
+  func.func @conditional_vector_fusion(%a: !left, %as: !ls, %b: !right, %bs: !rs, %acc: !acc,
+                                       %x: !vec, %y: !vec, %tmp: !vec, %out: !vec, %cond: i1) {
+    pto.section.cube {
+      pto.tmatmul.mx ins(%a, %as, %b, %bs : !left, !ls, !right, !rs) outs(%acc : !acc)
+    }
+    cf.cond_br %cond, ^overwrite, ^join
+  ^overwrite:
+    pto.section.vector {
+      pto.tadd ins(%x, %y : !vec, !vec) outs(%tmp : !vec)
+    }
+    cf.br ^join
+  ^join:
+    pto.section.vector {
+      %group = pto.fusion_region {
+        pto.tadd ins(%tmp, %y : !vec, !vec) outs(%out : !vec)
+        pto.tmul ins(%out, %y : !vec, !vec) outs(%tmp : !vec)
+        pto.yield(%tmp) : (!vec) -> ()
+      } : !vec
+      pto.tadd ins(%x, %group : !vec, !vec) outs(%out : !vec)
+    }
+    return
+  }
+
+  func.func @conditional_mx_helper(%table: !table, %cond: i1)
+      attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %slot = arith.constant 256 : i64
+    %as = pto.alloc_tile addr = %slot : !ls
+    pto.tmov ins(%table : !table) outs(%as : !ls)
+    cf.cond_br %cond, ^overwrite, ^join
+  ^overwrite:
+    pto.tmov ins(%table : !table) outs(%as : !ls)
+    cf.br ^join
+  ^join:
+    func.call @cfg_mx_helper() : () -> ()
+    return
+  }
+
+  func.func private @cfg_mx_helper() attributes {pto.ptodsl.subkernel_helper = "cube"} {
+    %zero = arith.constant 0 : i64
+    %payload = arith.constant 4096 : i64
+    %slot = arith.constant 256 : i64
+    %a = pto.alloc_tile addr = %payload : !left
+    %as = pto.alloc_tile addr = %slot : !ls
+    %b = pto.alloc_tile addr = %zero : !right
+    %bs = pto.alloc_tile addr = %zero : !rs
+    %out = pto.alloc_tile addr = %zero : !acc
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !left, !ls, !right, !rs) outs(%out : !acc)
+    return
+  }
+}
+//--- incorrect-subview
+!left_pool = !pto.tile_buf<left, 32x256xf8E4M3FN, blayout=col_major, slayout=row_major>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @payload_view_is_at_another_scale_address(%table: !table) {
+    %zero = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c128 = arith.constant 128 : index
+    %pool = pto.alloc_tile addr = %zero : !left_pool
+    %a = pto.subview %pool[%c0, %c128] sizes [32, 128] : !left_pool -> !left
+    %b = pto.alloc_tile addr = %zero : !right
+    %as = pto.alloc_tile addr = %zero : !ls
+    %bs = pto.alloc_tile addr = %zero : !rs
+    %out = pto.alloc_tile addr = %zero : !acc
+    pto.tmov ins(%table : !table) outs(%as : !ls)
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !left, !ls, !right, !rs) outs(%out : !acc)
+    return
+  }
+}
+
+//--- incorrect-alias
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @read_through_an_address_preserving_view(%table: !table) {
+    %zero = arith.constant 0 : i64
+    %payload = arith.constant 4096 : i64
+    %a = pto.alloc_tile addr = %payload : !left
+    %b = pto.alloc_tile addr = %zero : !right
+    %as = pto.alloc_tile addr = %zero : !ls
+    %bs = pto.alloc_tile addr = %zero : !rs
+    %out = pto.alloc_tile addr = %zero : !acc
+    pto.tmov ins(%table : !table) outs(%as : !ls)
+    %copy = pto.copy_tile_descriptor %as : !ls
+    %raw = pto.bitcast %copy : !ls -> !raw_slot
+    %alias = pto.bitcast %raw : !raw_slot -> !ls
+    pto.tmatmul.mx ins(%a, %alias, %b, %bs : !left, !ls, !right, !rs) outs(%out : !acc)
+    return
+  }
+}
+
+//--- non-dominating-write
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @later_non_dominating_write_cannot_cover_read(%table: !table) {
+    %addr = arith.constant 0 : i64
+    %payload = arith.constant 1024 : i64
+    %zero = arith.constant 0 : index
+    %a = pto.alloc_tile addr = %payload : !half_left
+    %b = pto.alloc_tile addr = %addr : !right
+    %pool = pto.alloc_tile addr = %addr : !ls
+    %head = pto.subview %pool[%zero, %zero] sizes [16, 4] : !ls -> !half_scale
+    %bs = pto.alloc_tile addr = %addr : !rs
+    %out = pto.alloc_tile addr = %addr : !half_acc
+    pto.textract ins(%table, %zero, %zero : !table, index, index) outs(%head : !half_scale)
+    pto.tmatmul.mx ins(%a, %head, %b, %bs : !half_left, !half_scale, !right, !rs) outs(%out : !half_acc)
+    pto.textract ins(%table, %zero, %zero : !table, index, index) outs(%pool : !ls)
+    return
+  }
+}
+
+//--- non-mx-multi-tile
+!vec_fp8 = !pto.tile_buf<vec, 16x32xf8E4M3FN>
+!ring_fp8 = !pto.multi_tile_buf<!vec_fp8, count=2>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @unrelated_low_precision_slot_is_still_rejected() {
+    %ring = pto.alloc_multi_tile : !ring_fp8
+    return
+  }
+}
+
+//--- reshape-payload
+!payload_storage = !pto.tile_buf<left, 64x64xf8E4M3FN, blayout=col_major, slayout=row_major>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @payload_outside_bank_through_reshape() {
+    %zero = arith.constant 0 : i64
+    %outside = arith.constant 65536 : i64
+    %raw = pto.alloc_tile addr = %outside : !payload_storage
+    %a = pto.treshape %raw : !payload_storage -> !left
+    %b = pto.alloc_tile addr = %zero : !right
+    %as = pto.alloc_tile addr = %zero : !ls
+    %bs = pto.alloc_tile addr = %zero : !rs
+    %out = pto.alloc_tile addr = %zero : !acc
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !left, !ls, !right, !rs) outs(%out : !acc)
+    return
+  }
+}
+
+//--- reshape-scale
+!word_slot = !pto.tile_buf<scaling, 16x4xi16, slayout=row_major, fractal=32>
+!word_slots = !pto.multi_tile_buf<!word_slot, count=2>
+!byte_view = !pto.tile_buf<scaling, 4x32xi8, slayout=row_major, fractal=32, compact=1>
+!scale_view = !pto.tile_buf<scaling, 4x32x!pto.f8E8M0, slayout=row_major, fractal=32, compact=1>
+!scale_table = !pto.tile_buf<mat, 4x32x!pto.f8E8M0, slayout=row_major, fractal=32>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  // The i16 slot reserves 128 bytes. A compact ScaleLeft transfer through
+  // the reshaped view rounds 4 rows to 16 and would overwrite 512 bytes.
+  func.func @reshape_and_bitcast_cannot_widen_scale_slot(%table: !scale_table) {
+    %zero = arith.constant 0 : i64
+    %first = arith.constant 0 : index
+    %slots = pto.alloc_multi_tile addr = %zero : !word_slots
+    %raw = pto.multi_tile_get %slots[%first] : !word_slots -> !word_slot
+    %bytes = pto.treshape %raw : !word_slot -> !byte_view
+    %scale = pto.bitcast %bytes : !byte_view -> !scale_view
+    pto.tmov ins(%table : !scale_table) outs(%scale : !scale_view)
+    return
+  }
+}
+
+//--- empty-write
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @empty_compact_write_does_not_supply_cube(%table: !table, %cols: index) {
+    %zero = arith.constant 0 : i64
+    %empty = arith.constant 0 : index
+    %a = pto.alloc_tile addr = %zero : !left
+    %b = pto.alloc_tile addr = %zero : !right
+    %as = pto.alloc_tile addr = %zero valid_row = %empty valid_col = %cols : !dynamic_compact
+    %bs = pto.alloc_tile addr = %zero : !rs
+    %out = pto.alloc_tile addr = %zero : !acc
+    pto.tmov ins(%table : !table) outs(%as : !dynamic_compact)
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !left, !dynamic_compact, !right, !rs) outs(%out : !acc)
+    return
+  }
+}
+
+//--- fbuf-write
+!fbuf = !pto.tile_buf<scaling, 32x4xf16, slayout=row_major, fractal=32>
+!fbuf_source = !pto.tile_buf<mat, 32x4xf16, slayout=row_major, fractal=32>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @fixpipe_write_cannot_supply_mx(%table: !fbuf_source) {
+    %zero = arith.constant 0 : i64
+    %a = pto.alloc_tile addr = %zero : !left
+    %b = pto.alloc_tile addr = %zero : !right
+    %as = pto.alloc_tile addr = %zero : !fbuf
+    %bs = pto.alloc_tile addr = %zero : !rs
+    %out = pto.alloc_tile addr = %zero : !acc
+    pto.tmov ins(%table : !fbuf_source) outs(%as : !fbuf)
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !left, !fbuf, !right, !rs) outs(%out : !acc)
+    return
+  }
+}
+
+//--- dynamic-single-row
+!row_scale = !pto.tile_buf<scaling, 1x64x!pto.f8E8M0, valid=1x?, slayout=row_major, fractal=32>
+!row_source = !pto.tile_buf<mat, 1x64x!pto.f8E8M0, slayout=row_major, fractal=32>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @known_single_row_overflows_bank(%table: !row_source) {
+    %base = arith.constant 4064 : i64
+    %cols = arith.constant 33 : index
+    %as = pto.alloc_tile addr = %base valid_col = %cols : !row_scale
+    pto.tmov ins(%table : !row_source) outs(%as : !row_scale)
+    return
+  }
+}
+
+//--- dynamic-ring
+!compact_ring = !pto.multi_tile_buf<!dynamic_compact, count=2>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @known_ring_valid_shape_overflows_bank(%table: !table) {
+    %base = arith.constant 4000 : i64
+    %rows = arith.constant 17 : index
+    %cols = arith.constant 4 : index
+    %zero = arith.constant 0 : index
+    %ring = pto.alloc_multi_tile addr = %base valid_row = %rows valid_col = %cols : !compact_ring
+    %as = pto.multi_tile_get %ring[%zero] : !compact_ring -> !dynamic_compact
+    pto.tmov ins(%table : !table) outs(%as : !dynamic_compact)
+    return
+  }
+}
+
+//--- overflow-slot
+!payload_ring = !pto.multi_tile_buf<!left, count=2>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @constant_slot_address_exceeds_signed_range() {
+    %zero = arith.constant 0 : i64
+    %huge = arith.constant 9223372036854775296 : i64
+    %one = arith.constant 1 : index
+    %ring = pto.alloc_multi_tile addr = %huge : !payload_ring
+    %a = pto.multi_tile_get %ring[%one] : !payload_ring -> !left
+    %b = pto.alloc_tile addr = %zero : !right
+    %as = pto.alloc_tile addr = %zero : !ls
+    %bs = pto.alloc_tile addr = %zero : !rs
+    %out = pto.alloc_tile addr = %zero : !acc
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !left, !ls, !right, !rs) outs(%out : !acc)
+    return
+  }
+}
+
+//--- mutable-assign
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @later_sibling_assignment_rebinds_handle() {
+    %zero = arith.constant 0 : i64
+    %outside = arith.constant 65536 : i64
+    %a = pto.alloc_tile addr = %zero : !left
+    %b = pto.alloc_tile addr = %zero : !right
+    %as = pto.alloc_tile addr = %zero : !ls
+    %bs = pto.alloc_tile addr = %zero : !rs
+    %out = pto.alloc_tile addr = %zero : !acc
+    %first = pto.tassign %a, %outside : !left -> !left
+    %second = pto.tassign %a, %zero : !left -> !left
+    pto.tmatmul.mx ins(%first, %as, %b, %bs : !left, !ls, !right, !rs) outs(%out : !acc)
+    pto.tmatmul.mx ins(%second, %as, %b, %bs : !left, !ls, !right, !rs) outs(%out : !acc)
+    return
+  }
+}

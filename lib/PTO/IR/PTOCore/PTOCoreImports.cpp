@@ -274,7 +274,6 @@ using pto::TGemvMxOp;
 using pto::TGemvOp;
 using pto::TGetAsyncOp;
 using pto::TGetOp;
-using pto::TGetScaleAddrOp;
 using pto::TGetValOp;
 using pto::THistogramOp;
 using pto::ThreadfenceBlockOp;

@@ -1,0 +1,32 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s '-pto-bufid-sync=enable-bufid-sync-debug=true' | FileCheck %s
+
+!slot = !pto.tile_buf<vec, 1x4xi8>
+!ring = !pto.multi_tile_buf<!slot, count=3>
+!source = !pto.partition_tensor_view<1x4xi8>
+
+module attributes {pto.target_arch = "a5"} {
+  // The address is relative to the argument. Slot 2 starts at 64 bytes and
+  // the transfer covers the four bytes of the tile.
+  // CHECK: baseAddr=64 size=4{{.*}}rootDefBy=BlockArg
+  // CHECK-LABEL: func.func @kernel_argument_slot(
+  // CHECK: pto.get_buf
+  // CHECK: pto.tload
+  // CHECK: pto.rls_buf
+  // CHECK: pto.get_buf
+  // CHECK: pto.tadd
+  func.func @kernel_argument_slot(%ring: !ring, %src: !source, %other: !slot, %out: !slot) {
+    %two = arith.constant 2 : index
+    %selected = pto.multi_tile_get %ring[%two] : !ring -> !slot
+    pto.tload ins(%src : !source) outs(%selected : !slot) {layout = #pto.layout<nd>}
+    pto.tadd ins(%selected, %other : !slot, !slot) outs(%out : !slot)
+    return
+  }
+}

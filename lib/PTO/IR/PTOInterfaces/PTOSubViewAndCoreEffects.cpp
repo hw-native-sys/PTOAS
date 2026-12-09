@@ -8,50 +8,82 @@
 
 // Included by PTO.cpp as part of the PTO IR implementation translation unit.
 
-static LogicalResult verifySubViewBoxed(SubViewOp op, TileBufType srcTy,
-                                        const SubViewInfo &info) {
-  auto cfg = srcTy.getConfigAttr();
-  if (!cfg) {
-    cfg = TileBufConfigAttr::getDefault(op.getContext());
-  }
+bool hasPartialA5SubviewStride(SubViewOp subview, TileBufType parentType)
+{
+    const bool isA5Fractal32 = parentType && getTargetArch(subview) == PTOArch::A5 &&
+        parentType.getSFractalSizeI32() == kValue32;
+    if (!isA5Fractal32) {
+        return false;
+    }
+    const auto shape = parentType.getShape();
+    const auto offsets = subview.getOffsets();
+    const bool rank2 = shape.size() == kValue2 && offsets.size() == kValue2;
+    if (!rank2) {
+        return false;
+    }
 
-  int64_t innerRows = 1, innerCols = 1;
-  bool boxed = false;
-  int32_t bl = 0, sl = 0;
-  if (failed(computeInnerShape(cfg, srcTy.getElementType(), innerRows, innerCols,
-                               boxed, bl, sl))) {
-    return op.emitOpError("unsupported tile layout for subview");
-  }
+    const auto block = static_cast<BLayout>(parentType.getBLayoutValueI32());
+    const auto fractal = static_cast<SLayout>(parentType.getSLayoutValueI32());
+    const bool colMajor = block == BLayout::ColMajor && fractal == SLayout::ColMajor;
+    const bool rowMajor = block == BLayout::RowMajor && fractal == SLayout::RowMajor;
+    if (!colMajor && !rowMajor) {
+        return false;
+    }
+    const int64_t strideExtent = shape[colMajor ? 0 : 1];
+    int64_t offset = 0;
+    const bool knownZeroOffset = getConstIndex(offsets[colMajor ? 1 : 0], offset) && offset == 0;
+    return !knownZeroOffset && strideExtent % kValue2 != 0;
+}
 
-  if (!boxed) {
+static LogicalResult verifySubViewBoxed(SubViewOp op, TileBufType srcTy, const SubViewInfo &info)
+{
+    auto cfg = srcTy.getConfigAttr();
+    if (!cfg) {
+        cfg = TileBufConfigAttr::getDefault(op.getContext());
+    }
+
+    int64_t innerRows = 1;
+    int64_t innerCols = 1;
+    bool boxed = false;
+    int32_t bl = 0;
+    int32_t sl = 0;
+    if (failed(computeInnerShape(cfg, srcTy, innerRows, innerCols, boxed, bl, sl))) {
+        return op.emitOpError("unsupported tile layout for subview");
+    }
+
+    if (!boxed) {
+        return success();
+    }
+
+    // Boxed layout: require static 2D sizes with inner alignment. Offsets may be
+    // dynamic, but static offsets must be aligned.
+    if (info.sizeR % innerRows != 0 || info.sizeC % innerCols != 0) {
+        return op.emitOpError("boxed layout subview sizes must be multiples of inner shape");
+    }
+
+    if (info.offRConst) {
+        if (info.offR % innerRows != 0) {
+            return op.emitOpError("boxed layout subview offsets must be multiples of inner shape");
+        }
+    }
+    if (info.offCConst) {
+        if (info.offC % innerCols != 0) {
+            return op.emitOpError("boxed layout subview offsets must be multiples of inner shape");
+        }
+    }
+
+    (void)bl;
+    auto srcShape = srcTy.getShape();
+    const bool staticSource = srcShape.size() == mlir::pto::kValue2 &&
+                              srcShape[0] != ShapedType::kDynamic && srcShape[1] != ShapedType::kDynamic;
+    if (!staticSource) {
+        return op.emitOpError("boxed layout subview requires static source shape");
+    }
+    if (hasPartialA5SubviewStride(op, srcTy)) {
+        return op.emitOpError("A5 fractal=32 subview offsets require complete source row or column groups");
+    }
+
     return success();
-  }
-
-  // Boxed layout: require static 2D sizes with inner alignment. Offsets may be
-  // dynamic, but static offsets must be aligned.
-  if (info.sizeR % innerRows != 0 || info.sizeC % innerCols != 0) {
-    return op.emitOpError("boxed layout subview sizes must be multiples of inner shape");
-  }
-
-  if (info.offRConst) {
-    if (info.offR % innerRows != 0) {
-      return op.emitOpError("boxed layout subview offsets must be multiples of inner shape");
-    }
-  }
-  if (info.offCConst) {
-    if (info.offC % innerCols != 0) {
-      return op.emitOpError("boxed layout subview offsets must be multiples of inner shape");
-    }
-  }
-
-  (void)bl;
-  auto srcShape = srcTy.getShape();
-  if (srcShape.size() != mlir::pto::kValue2 || srcShape[0] == ShapedType::kDynamic ||
-      srcShape[1] == ShapedType::kDynamic) {
-      return op.emitOpError("boxed layout subview requires static source shape");
-  }
-
-  return success();
 }
 
 mlir::LogicalResult mlir::pto::SubViewOp::verify() {

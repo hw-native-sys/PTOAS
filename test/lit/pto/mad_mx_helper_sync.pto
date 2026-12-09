@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync --emit-pto-ir %s -o - | FileCheck %s
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-unified-sync --emit-pto-ir %s -o - | FileCheck %s
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-bufid_sync --emit-pto-ir %s -o - | FileCheck %s
+
+!left = !pto.tile_buf<left, 32x128xf8E4M3FN, blayout=col_major, slayout=row_major>
+!right = !pto.tile_buf<right, 128x32xf8E4M3FN, slayout=col_major>
+!acc = !pto.tile_buf<acc, 32x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!table = !pto.tile_buf<mat, 4x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!scale = !pto.tile_buf<scaling, 4x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @call_mad_mx(%table: !table) {
+    pto.section.cube {
+      %zero = arith.constant 0 : i64
+      %payload = arith.constant 4096 : i64
+      %scale_addr = arith.constant 256 : i64
+      %a = pto.alloc_tile addr = %zero : !left
+      %b = pto.alloc_tile addr = %payload : !right
+      %c = pto.alloc_tile addr = %zero : !acc
+      %scale = pto.alloc_tile addr = %scale_addr : !scale
+      pto.tmov ins(%table : !table) outs(%scale : !scale)
+      func.call @mad_mx_tileop(%a, %b, %c) : (!left, !right, !acc) -> ()
+      pto.tmov ins(%table : !table) outs(%scale : !scale)
+    }
+    return
+  }
+
+  func.func private @mad_mx_tileop(%a: !left, %b: !right, %c: !acc) attributes {pto.tileop.helper} {
+    %ap = pto.tile_buf_addr %a : !left -> !pto.ptr<f8E4M3FN, l0a>
+    %bp = pto.tile_buf_addr %b : !right -> !pto.ptr<f8E4M3FN, l0b>
+    %cp = pto.tile_buf_addr %c : !acc -> !pto.ptr<f32, l0c>
+    %mn = arith.constant 32 : i64
+    %k = arith.constant 128 : i64
+    pto.mad_mx %ap, %bp, %cp, %mn, %mn, %k
+      : !pto.ptr<f8E4M3FN, l0a>, !pto.ptr<f8E4M3FN, l0b>, !pto.ptr<f32, l0c>, i64, i64, i64
+    return
+  }
+}
+
+// The implicit bank read uses neither a scale argument nor an effect on one.
+// CHECK-LABEL: func.func @call_mad_mx(
+// CHECK: pto.tmov
+// CHECK-NEXT: pto.barrier <PIPE_ALL>
+// CHECK-NEXT: call @mad_mx_tileop(
+// CHECK-NEXT: pto.barrier <PIPE_ALL>
+// CHECK: pto.tmov
+// CHECK-LABEL: func.func private @mad_mx_tileop(
+// CHECK: pto.mad_mx

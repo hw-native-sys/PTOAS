@@ -180,7 +180,7 @@ public:
           bufAnalysis(syncIR, memAnalyzer, func, false),
           clusters(bufAnalysis.getVirtualBufIds())
     {}
-    LogicalResult run()
+    LogicalResult run(bool inspectHelperBodies)
     {
         // Macro ops are supported. A macro op is one for which `getSyncMacroModel`
         // returns a model; every model declares `hiddenEvents`, the fixed
@@ -193,7 +193,7 @@ public:
         // ids can be pushed into the spill path, and at K=0 no buffer-ID routing can
         // absorb that. The spill path is load-bearing for macro kernels.
 
-        if (failed(analyzeHazards())) {
+        if (failed(analyzeHazards(inspectHelperBodies))) {
             return failure();
         }
         if (sourceSyncNodeCount <= 1) {
@@ -261,13 +261,13 @@ private:
     size_t sourceSyncNodeCount = 0;
     llvm::DenseMap<int, llvm::SmallVector<const BaseMemInfo*>> clusterMemInfos;
     unsigned keptGet = 0, keptRls = 0, bracketedHazards = 0, unbracketedHazards = 0, suppressed = 0, leaked = 0;
-    LogicalResult analyzeHazards()
+    LogicalResult analyzeHazards(bool inspectHelperBodies)
     {
         // --- Reused front-end: build the hazard set H (no id assignment) --------
 
         PTOIRTranslator translator(
             syncIR, memAnalyzer, buffer2MemInfoMap, opAccessMemInfos, func, SyncAnalysisMode::NORMALSYNC);
-        translator.Build(PTOIRTranslator::FusionRegionModel::AtomicVector);
+        translator.Build(PTOIRTranslator::FusionRegionModel::AtomicVector, inspectHelperBodies);
         sourceSyncNodeCount = translator.getUnaggregatedSyncIRSize();
         if (sourceSyncNodeCount <= 1) {
             return success();
@@ -892,41 +892,50 @@ private:
 };
 
 struct PTOUnifiedSyncPass : public mlir::pto::impl::PTOUnifiedSyncBase<PTOUnifiedSyncPass> {
-  // Buffer-ID capacity K (0 = A3, 32 = A5). Zero disables buffer routing.
-  unsigned bufidCapacity = 0;
-  // TEST-ONLY: "" | "bufid" | "bufid-spill". See forceMechanismOnFirstHazard.
-  std::string forceMechanism;
-  /// List the hazards whose endpoints are two allocations sharing an address.
-  bool checkAddrReuse = false;
-  /// Print the allocator's model/routing/colouring reports. Off by default: the
-  /// reports are verbose enough to bury a caller's own output. Gate violations are
-  /// reported either way.
-  bool debugEnabled = false;
+    // Buffer-ID capacity K (0 = A3, 32 = A5). Zero disables buffer routing.
+    unsigned bufidCapacity = 0;
+    // TEST-ONLY: "" | "bufid" | "bufid-spill". See forceMechanismOnFirstHazard.
+    std::string forceMechanism;
+    /// List the hazards whose endpoints are two allocations sharing an address.
+    bool checkAddrReuse = false;
+    /// Print the allocator's model/routing/colouring reports. Off by default: the
+    /// reports are verbose enough to bury a caller's own output. Gate violations are
+    /// reported either way.
+    bool debugEnabled = false;
+    bool inspectHelperBodies = false;
 
-  void runOnOperation() override {
-    auto func = getOperation();
-    if (skipUnifiedSync(func)) {
-      return;
+    void runOnOperation() override
+    {
+        auto func = getOperation();
+        if (skipUnifiedSync(func)) {
+            return;
+        }
+        if (insertConservativeBarriersForMxCFG(func, inspectHelperBodies)) {
+            return;
+        }
+
+        // This pass now owns this function's automatic synchronization, so its
+        // gathers may use the async overload whose completion it will emit.
+        markAsyncA2A3RowMGathers(func);
+
+        UnifiedSyncExecutor executor(func, bufidCapacity, forceMechanism, checkAddrReuse, debugEnabled);
+        if (failed(executor.run(inspectHelperBodies))) {
+            signalPassFailure();
+        }
     }
-
-    // This pass now owns this function's automatic synchronization, so its
-    // gathers may use the async overload whose completion it will emit.
-    markAsyncA2A3RowMGathers(func);
-
-    if (failed(UnifiedSyncExecutor(func, bufidCapacity, forceMechanism, checkAddrReuse, debugEnabled).run())) {
-      signalPassFailure();
-    }
-  }
 };
 
 } // namespace
 
-std::unique_ptr<Pass> mlir::pto::createPTOUnifiedSyncPass(unsigned bufidCapacity, bool debugEnabled,
-                                                          llvm::StringRef forceMechanism, bool checkAddrReuse) {
-  auto pass = std::make_unique<PTOUnifiedSyncPass>();
-  pass->bufidCapacity = bufidCapacity;
-  pass->debugEnabled = debugEnabled;
-  pass->forceMechanism = forceMechanism.str();
-  pass->checkAddrReuse = checkAddrReuse;
-  return pass;
+std::unique_ptr<Pass> mlir::pto::createPTOUnifiedSyncPass(
+    unsigned bufidCapacity, bool debugEnabled, llvm::StringRef forceMechanism, bool checkAddrReuse,
+    bool inspectHelperBodies)
+{
+    auto pass = std::make_unique<PTOUnifiedSyncPass>();
+    pass->bufidCapacity = bufidCapacity;
+    pass->debugEnabled = debugEnabled;
+    pass->forceMechanism = forceMechanism.str();
+    pass->checkAddrReuse = checkAddrReuse;
+    pass->inspectHelperBodies = inspectHelperBodies;
+    return pass;
 }

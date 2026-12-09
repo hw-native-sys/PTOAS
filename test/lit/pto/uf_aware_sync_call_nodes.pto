@@ -6,7 +6,7 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt --pto-insert-sync --pto-insert-sync-debug=2 %s -o /dev/null 2>&1 | FileCheck %s
+// RUN: pto-test-opt --mlir-disable-threading --pto-insert-sync --pto-insert-sync-debug=2 %s -o /dev/null 2>&1 | FileCheck %s
 
 module attributes {pto.target_arch = "a5"} {
   func.func private @modeled(!pto.tile_buf<vec, 16x16xf32>)
@@ -14,20 +14,28 @@ module attributes {pto.target_arch = "a5"} {
   func.func private @empty() attributes {pto.tileop.helper, pto.tileop.kind = "vector"}
   func.func private @opaque()
 
-  func.func @call_nodes(%tile: !pto.tile_buf<vec, 16x16xf32>, %callee: () -> ()) {
+  func.func @call_nodes(%tile: !pto.tile_buf<vec, 16x16xf32>) {
     func.call @modeled(%tile) : (!pto.tile_buf<vec, 16x16xf32>) -> ()
+    func.call @opaque() : () -> ()
+    return
+  }
+
+  func.func @empty_call_nodes() {
     func.call @empty() : () -> ()
     func.call @opaque() : () -> ()
-    func.call_indirect %callee() : () -> ()
     return
   }
 }
 
-// A modeled helper is one compound; all unmodeled call kinds remain opaque.
+// With no possible scale dependence, a helper with summarized effects is one
+// compound. Ordinary calls and helpers with no modeled operands remain opaque.
 // CHECK: After Translator
 // CHECK: [   0] COMPOUND func.call [PIPE_V]
 // CHECK: [   1] PLACE_HOLDER
-// CHECK-NEXT: [   2] PLACE_HOLDER
-// CHECK-NEXT: [   3] PLACE_HOLDER
-// CHECK-NOT: [   4]
+// CHECK-NOT: [   2]
+// CHECK: After Analysis
+// CHECK: After Translator
+// CHECK: [   0] PLACE_HOLDER
+// CHECK-NEXT: [   1] PLACE_HOLDER
+// CHECK-NOT: [   2]
 // CHECK: After Analysis

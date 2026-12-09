@@ -63,12 +63,13 @@ std::unique_ptr<Pass> createVPTOBridgeWrapperGenPass();
 LogicalResult lowerPipeFamilyOps(mlir::func::FuncOp func,
                                  const BridgeRoutePolicy &policy);
 std::unique_ptr<Pass> createPTOVerifyTFreePass();
+std::unique_ptr<Pass> createPTOVerifyA5MxScaleContractPass();
 
 // Creates a pass for ...
-std::unique_ptr<Pass> createPTOInsertSyncPass(bool deduplicateSlotEvents = true);
+std::unique_ptr<Pass> createPTOInsertSyncPass(bool deduplicateSlotEvents = true, bool inspectHelperBodies = false);
 std::unique_ptr<Pass> createPTOInjectBarrierAllSyncPass();
 std::unique_ptr<Pass>
-createPTOBufidSyncPass(const PTOBufidSyncOptions &options = {});
+createPTOBufidSyncPass(const PTOBufidSyncOptions &options = {}, bool inspectHelperBodies = false);
 
 // Default arch is A3 unless overridden by callers.
 std::unique_ptr<Pass> createEmitPTOManualPass();
@@ -195,7 +196,7 @@ std::unique_ptr<Pass> createPTOCheckSyncInterferencePass(llvm::StringRef injectF
 
 /// G1-self: assert every dependence the front end reports is ordered by emitted
 /// sync. `maxViolations` caps the per-function detail lines; 0 prints all.
-std::unique_ptr<Pass> createPTOCheckSyncSelfCoveragePass(unsigned maxViolations = 8);
+std::unique_ptr<Pass> createPTOCheckSyncSelfCoveragePass(unsigned maxViolations = 8, bool inspectHelperBodies = false);
 
 /// G1: dump the happens-before edges this run's emitted sync induces, as the
 /// reference profile a later run is compared against.
@@ -218,7 +219,7 @@ std::unique_ptr<Pass> createPTODumpSyncExtractPass();
 /// only arch input.
 std::unique_ptr<Pass> createPTOUnifiedSyncPass(
     unsigned bufidCapacity = 0, bool debugEnabled = false, llvm::StringRef forceMechanism = "",
-    bool checkAddrReuse = false);
+    bool checkAddrReuse = false, bool inspectHelperBodies = false);
 
 #undef GEN_PASS_DECL
 #define GEN_PASS_REGISTRATION

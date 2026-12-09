@@ -10,6 +10,12 @@
 #include "PTO/IR/PTOTypeUtils.h"
 
 #include "PTO/IR/PTO.h"
+#include "PTO/IR/PTOTileStorage.h"
+#include "PTO/IR/TileProvenance.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/Support/MathExtras.h"
+#include <algorithm>
+#include <limits>
 
 using namespace mlir;
 using namespace mlir::pto;
@@ -20,6 +26,162 @@ constexpr unsigned kPackedLdgStgBitWidth16 = 16;
 constexpr unsigned kPackedLdgStgBitWidth32 = 32;
 constexpr unsigned kPackedLdgStgBitWidth64 = 64;
 } // namespace
+
+static uint64_t getTileAddressAlignmentBytes(TileBufType type)
+{
+    constexpr uint64_t cubeAlignment = 512;
+    constexpr uint64_t localAlignment = 32;
+    auto addrSpace = dyn_cast_or_null<AddressSpaceAttr>(type.getMemorySpace());
+    if (!addrSpace) {
+        return 1;
+    }
+    switch (addrSpace.getAddressSpace()) {
+        case AddressSpace::LEFT:
+        case AddressSpace::RIGHT:
+        case AddressSpace::ACC:
+            return cubeAlignment;
+        case AddressSpace::VEC:
+        case AddressSpace::MAT:
+        case AddressSpace::BIAS:
+        case AddressSpace::SCALING:
+            return localAlignment;
+        case AddressSpace::GM:
+        case AddressSpace::Zero:
+            return 1;
+    }
+    return 1;
+}
+
+unsigned mlir::pto::getPTOTilePhysicalElemBitWidth(TileBufType type)
+{
+    const Type element = type.getElementType();
+    auto space = dyn_cast_if_present<AddressSpaceAttr>(type.getMemorySpace());
+    const bool cubePayload = space && (space.getAddressSpace() == AddressSpace::LEFT ||
+                                       space.getAddressSpace() == AddressSpace::RIGHT);
+    return cubePayload && isPTOFloat4PackedType(element) ? kValue4 : getPTOStorageElemByteSize(element) * kBitsPerByte;
+}
+
+static FailureOr<uint64_t> getTileStorageElementCount(TileBufType type)
+{
+    const auto shape = type.getShape();
+    constexpr uint64_t max = std::numeric_limits<uint64_t>::max();
+    const bool rowPlusOne = type.getCompactModeI32() == static_cast<int32_t>(CompactMode::RowPlusOne);
+    if (rowPlusOne) {
+        const bool staticMatrix = shape.size() == kValue2 && shape[0] >= 0 && shape[1] >= 0;
+        if (!staticMatrix) {
+            return failure();
+        }
+        const bool rowMajor = type.getBLayoutValueI32() == static_cast<int32_t>(BLayout::RowMajor);
+        const auto major = static_cast<uint64_t>(shape[rowMajor ? 0 : 1]);
+        const auto minor = static_cast<uint64_t>(shape[rowMajor ? 1 : 0]);
+        if (major == 0 || minor == 0) {
+            return uint64_t{0};
+        }
+        const uint64_t stride = minor + 1;
+        const bool overflow = major - 1 > (max - minor) / stride;
+        if (overflow) {
+            return failure();
+        }
+        return (major - 1) * stride + minor;
+    }
+
+    uint64_t elements = 1;
+    for (int64_t dim : shape) {
+        const auto extent = static_cast<uint64_t>(dim);
+        const bool invalid = dim < 0 || (extent != 0 && elements > max / extent);
+        if (invalid) {
+            return failure();
+        }
+        elements *= extent;
+    }
+    return elements;
+}
+
+FailureOr<uint64_t> mlir::pto::getPTOTileStorageBytes(TileBufType type)
+{
+    auto elements = getTileStorageElementCount(type);
+    const unsigned elementBits = getPTOTilePhysicalElemBitWidth(type);
+    const bool invalid = failed(elements) || elementBits == 0;
+    if (invalid) {
+        return failure();
+    }
+    if (elementBits == kValue4) {
+        return llvm::divideCeil(*elements, uint64_t{kValue2});
+    }
+    const unsigned elementBytes = elementBits / kBitsPerByte;
+    constexpr uint64_t max = std::numeric_limits<uint64_t>::max();
+    if (*elements > max / elementBytes) {
+        return failure();
+    }
+    return *elements * elementBytes;
+}
+
+FailureOr<uint64_t> mlir::pto::getA5MxScaleSlotFootprint(TileBufType type, MxScaleBank bank)
+{
+    auto footprint = getPTOTileStorageBytes(type);
+    auto shape = llvm::to_vector<kValue2>(type.getShape());
+    const bool invalid = failed(footprint) || *footprint == 0 || shape.size() != kValue2;
+    if (invalid) {
+        return failure();
+    }
+    // Right GEMV reads whole pairs of K scale groups.
+    const bool roundGroups = bank == MxScaleBank::Right && shape[0] % kValue2 != 0;
+    if (roundGroups) {
+        if (shape[0] == std::numeric_limits<int64_t>::max()) {
+            return failure();
+        }
+        ++shape[0];
+    }
+
+    // A slot reserves room for a transfer across its full shape, even if
+    // its current valid extents describe a smaller copy.
+    auto fullSlot = TileBufType::get(
+        type.getContext(), shape, type.getElementType(), type.getMemorySpace(), shape, type.getConfigAttr());
+    const uint64_t transferBytes = getMxScaleTransferSizeBytes(fullSlot, bank, 0);
+    if (transferBytes == 0) {
+        return failure();
+    }
+    return std::max(*footprint, transferBytes);
+}
+
+FailureOr<uint64_t> mlir::pto::getPTOTileAllocationFootprint(TileBufType type, PTOArch arch)
+{
+    const auto bank = arch == PTOArch::A5 ? getPotentialMxScaleStorageBank(type) : std::nullopt;
+    if (bank) {
+        return getA5MxScaleSlotFootprint(type, *bank);
+    }
+    return getPTOTileStorageBytes(type);
+}
+
+FailureOr<SmallVector<int64_t>> mlir::pto::getExplicitMultiTileSlotOffsets(MultiTileBufType type, PTOArch arch)
+{
+    const TileBufType slotType = type.getSlotType();
+    auto footprint = getPTOTileAllocationFootprint(slotType, arch);
+    const bool invalid = failed(footprint) || *footprint == 0;
+    if (invalid) {
+        return failure();
+    }
+    const uint64_t alignment = getTileAddressAlignmentBytes(slotType);
+    const uint64_t maxBytes = static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) - (alignment - 1);
+    if (*footprint > maxBytes) {
+        return failure();
+    }
+    const auto stride = static_cast<int64_t>(llvm::alignTo(*footprint, alignment));
+    const int64_t count = type.getCount();
+    if (count == 0) {
+        return failure();
+    }
+    SmallVector<int64_t> offsets;
+    for (int64_t slot = 0; slot < count; ++slot) {
+        int64_t offset = 0;
+        const bool offsetOverflow = llvm::MulOverflow(stride, slot, offset);
+        if (offsetOverflow) {
+            return failure();
+        }
+        offsets.push_back(offset);
+    }
+    return offsets;
+}
 
 bool mlir::pto::isPTOFloat8Type(Type t) {
   return isPTOFloat8E4M3LikeType(t) || isPTOFloat8E5M2LikeType(t);

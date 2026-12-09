@@ -14,6 +14,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "PTO/Support/CodeConstants.h"
+#include "SyncHelperCall.h"
 #include "PTO/Transforms/InsertSync/SyncOracleGates.h"
 #include "PTO/IR/PTO.h"
 #include "PTO/IR/PTOSyncUtils.h"
@@ -912,8 +913,9 @@ namespace {
 /// of allocator decisions. All state belongs to one function walk.
 class CoverageBuilder {
 public:
-    CoverageBuilder(func::FuncOp func, llvm::DenseMap<Operation*, unsigned>* anchorIndex)
-        : func(func), anchorIndex(anchorIndex)
+    CoverageBuilder(func::FuncOp func, llvm::DenseMap<Operation*, unsigned>* anchorIndex,
+                    bool inspectHelperBodies = false)
+        : func(func), anchorIndex(anchorIndex), inspectHelperBodies(inspectHelperBodies)
     {}
     CoverageProfile build()
     {
@@ -979,6 +981,7 @@ private:
     using EventPairs = std::map<std::tuple<int, int, int64_t>, llvm::SmallVector<unsigned>>;
     func::FuncOp func;
     llvm::DenseMap<Operation*, unsigned>* anchorIndex;
+    bool inspectHelperBodies;
     CoverageProfile profile;
 
     llvm::SmallVector<pto::PIPE> anchorPipes;
@@ -1011,9 +1014,8 @@ private:
         return chain;
     }
 
-    void recordAnchor(Operation* op, llvm::ArrayRef<Operation*> chain)
+    void recordAnchor(Operation* op, pto::PIPE pipe, llvm::ArrayRef<Operation*> chain)
     {
-        pto::PIPE pipe = cast<pto::OpPipeInterface>(op).getPipe();
         unsigned index = anchorPipes.size();
         anchorPipes.push_back(pipe);
         anchorOps.push_back(op);
@@ -1109,7 +1111,13 @@ private:
         }
 
         if (isAnchor(op)) {
-            recordAnchor(op, chain);
+            recordAnchor(op, cast<pto::OpPipeInterface>(op).getPipe(), chain);
+            return;
+        }
+        const bool modeledMxCall = inspectHelperBodies && isa<func::CallOp>(op) &&
+            classifyA5MxScaleCall(op, inspectHelperBodies) == A5MxScaleCallKind::Modeled;
+        if (modeledMxCall) {
+            recordAnchor(op, pto::PIPE::PIPE_M, chain);
             return;
         }
         recordEvent(op, order, chain.empty() ? nullptr : chain.front());
@@ -1729,12 +1737,15 @@ void mlir::pto::oracle::printCoverageViolations(
 
 namespace {
 
-/// The anchor pipe of a compound's op. Taken from `OpPipeInterface` -- the same
-/// source `computeCoverage` keys its edge filtering on.
+/// Return the pipe for an already mapped dependency endpoint. The only
+/// calls in the coverage coordinates are modeled A5 Cube helpers.
 std::optional<pto::PIPE> anchorPipe(Operation* op)
 {
     if (auto pipeOp = dyn_cast<pto::OpPipeInterface>(op)) {
         return pipeOp.getPipe();
+    }
+    if (isa<func::CallOp>(op)) {
+        return pto::PIPE::PIPE_M;
     }
     return std::nullopt;
 }
@@ -1799,10 +1810,10 @@ namespace {
 class SelfCoverageChecker {
 public:
     explicit SelfCoverageChecker(func::FuncOp func) : func(func) {}
-    SelfCoverageReport check()
+    SelfCoverageReport check(bool inspectHelperBodies)
     {
         // --- The CANDIDATE side: what the emitted sync actually orders -------------
-        profile = computeCoverage(func, &anchorIndex);
+        profile = CoverageBuilder(func, &anchorIndex, inspectHelperBodies).build();
         n = profile.anchorCount;
 
         // Transitive closure with distances. reach[i][j] = 0 (same iteration), any
@@ -1837,7 +1848,7 @@ public:
 
         PTOIRTranslator translator(
             syncIR, memAnalyzer, buffer2MemInfoMap, opAccessMemInfos, func, SyncAnalysisMode::NORMALSYNC);
-        translator.Build();
+        translator.Build(PTOIRTranslator::FusionRegionModel::PerOperation, inspectHelperBodies);
 
         for (auto& element : syncIR) {
             if (auto* c = dyn_cast<pto::CompoundInstanceElement>(element.get())) {
@@ -2159,9 +2170,9 @@ private:
 
 } // namespace
 
-SelfCoverageReport mlir::pto::oracle::computeSelfCoverage(func::FuncOp func)
+SelfCoverageReport mlir::pto::oracle::computeSelfCoverage(func::FuncOp func, bool inspectHelperBodies)
 {
-    return SelfCoverageChecker(func).check();
+    return SelfCoverageChecker(func).check(inspectHelperBodies);
 }
 
 void mlir::pto::oracle::printSelfCoverage(
@@ -2458,6 +2469,7 @@ struct PTOCheckSyncSelfCoveragePass
     /// Violations printed per function; 0 = all. Threaded in from the driver rather
     /// than read from a global, so nothing that links this library inherits a flag.
     unsigned maxViolations = 8;
+    bool inspectHelperBodies = false;
 
     void runOnOperation() override
     {
@@ -2465,7 +2477,7 @@ struct PTOCheckSyncSelfCoveragePass
         if (func.isDeclaration()) {
             return;
         }
-        auto report = oracle::computeSelfCoverage(func);
+        auto report = oracle::computeSelfCoverage(func, inspectHelperBodies);
         oracle::emitReport(
             [&](llvm::raw_ostream& os) { oracle::printSelfCoverage(os, func.getSymName(), report, maxViolations); });
         if (!report.violations.empty()) {
@@ -2620,10 +2632,11 @@ std::unique_ptr<Pass> mlir::pto::createPTOCheckSyncInterferencePass(llvm::String
     return pass;
 }
 
-std::unique_ptr<Pass> mlir::pto::createPTOCheckSyncSelfCoveragePass(unsigned maxViolations)
+std::unique_ptr<Pass> mlir::pto::createPTOCheckSyncSelfCoveragePass(unsigned maxViolations, bool inspectHelperBodies)
 {
     auto pass = std::make_unique<PTOCheckSyncSelfCoveragePass>();
     pass->maxViolations = maxViolations;
+    pass->inspectHelperBodies = inspectHelperBodies;
     return pass;
 }
 

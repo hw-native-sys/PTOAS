@@ -10,6 +10,7 @@
 
 #include "PTO/Support/CodeConstants.h"
 #include "PTO/IR/PTOMultiBuffer.h"
+#include "PTO/IR/PTOTileStorage.h"
 
 //===----------------------------------------------------------------------===//
 // AllocMultiTileOp / MultiTileGetOp
@@ -20,27 +21,61 @@ constexpr unsigned kValidShapeRank = 2;
 // aggregate translation unit.
 constexpr unsigned kI64ElemBitWidth = 64;
 
-static LogicalResult verifyMultiTileSlot(AllocMultiTileOp op,
-                                         pto::MultiTileBufType mtbTy) {
-  TileBufType slotTy = mtbTy.getSlotType();
-  if (!slotTy)
-    return op.emitOpError("multi_tile_buf slot type must be non-null");
-  Type elemTy = slotTy.getElementType();
-  if (isPTOLowPrecisionType(elemTy))
-    return op.emitOpError() << "slot dtype " << elemTy
-                            << " is not supported by pto.alloc_multi_tile yet";
-  if (failed(verifyTileBufLayoutConstraints(op, slotTy, "slot")) ||
-      failed(verifyConstantLocalAddress(op, op.getAddr(),
-                                        slotTy.getMemorySpace())))
-    return failure();
-  if (slotTy.getCompactModeI32() ==
-      static_cast<int32_t>(mlir::pto::CompactMode::RowPlusOne))
-    return op.emitOpError()
-           << "multi_tile_buf slot uses row_plus_one compaction, whose padded "
-              "storage footprint exceeds product(shape) and would overlap "
-              "adjacent multi-buffer slots; use a compact (non-row_plus_one) "
-              "slot layout or a single pto.alloc_tile";
-  return success();
+static bool isA5MxFp8InputType(Type ty);
+
+static bool isA5MxMultiTileSlot(AllocMultiTileOp op, TileBufType slotTy)
+{
+    const bool isA5 = getVerifierTargetArch(op) == VerifierTargetArch::A5;
+    if (!isA5) {
+        return false;
+    }
+    auto space = getPTOMemorySpaceEnum(slotTy);
+    auto elemTy = slotTy.getElementType();
+    if (space == pto::AddressSpace::SCALING) {
+        return slotTy.getSFractalSizeI32() == pto::kValue32 &&
+               pto::getMxScaleBank(elemTy, slotTy.getConfigAttr()).has_value();
+    }
+    const bool mxPayload = isA5MxFp8InputType(elemTy) || isPTOFloat4PackedType(elemTy);
+    if (!mxPayload) {
+        return false;
+    }
+    const int32_t block = slotTy.getBLayoutValueI32();
+    const int32_t subBlock = slotTy.getSLayoutValueI32();
+    const bool left = space == pto::AddressSpace::LEFT &&
+                      block == static_cast<int32_t>(pto::BLayout::ColMajor) &&
+                      subBlock == static_cast<int32_t>(pto::SLayout::RowMajor);
+    const bool right = space == pto::AddressSpace::RIGHT &&
+                       block == static_cast<int32_t>(pto::BLayout::RowMajor) &&
+                       subBlock == static_cast<int32_t>(pto::SLayout::ColMajor);
+    return left || right;
+}
+
+static LogicalResult verifyMultiTileSlot(AllocMultiTileOp op, pto::MultiTileBufType mtbTy)
+{
+    TileBufType slotTy = mtbTy.getSlotType();
+    if (!slotTy) {
+        return op.emitOpError("multi_tile_buf slot type must be non-null");
+    }
+    Type elemTy = slotTy.getElementType();
+    const bool unsupported = isPTOLowPrecisionType(elemTy) && !isA5MxMultiTileSlot(op, slotTy);
+    if (unsupported) {
+        return op.emitOpError() << "slot dtype " << elemTy
+                                << " is not supported by pto.alloc_multi_tile in this address space or layout";
+    }
+    const bool invalidSlot = failed(verifyTileBufLayoutConstraints(op, slotTy, "slot")) ||
+                             failed(verifyConstantLocalAddress(op, op.getAddr(), slotTy.getMemorySpace()));
+    if (invalidSlot) {
+        return failure();
+    }
+    const bool rowPlusOne = slotTy.getCompactModeI32() == static_cast<int32_t>(mlir::pto::CompactMode::RowPlusOne);
+    if (rowPlusOne) {
+        return op.emitOpError()
+               << "multi_tile_buf slot uses row_plus_one compaction, whose padded "
+                  "storage footprint exceeds product(shape) and would overlap "
+                  "adjacent multi-buffer slots; use a compact (non-row_plus_one) "
+                  "slot layout or a single pto.alloc_tile";
+    }
+    return success();
 }
 
 static LogicalResult verifyMultiTileValidShape(AllocMultiTileOp op,
@@ -63,44 +98,47 @@ static LogicalResult verifyMultiTileValidShape(AllocMultiTileOp op,
   return success();
 }
 
-static LogicalResult verifyMultiTilePlannedAddresses(AllocMultiTileOp op,
-                                                     pto::MultiTileBufType mtbTy) {
-  Attribute rawAddrs = op->getAttr(pto::kPtoMultiBufferAddrsAttrName);
-  if (!rawAddrs)
-    return success();
-  uint32_t count = mtbTy.getCount();
-  auto addrs = dyn_cast<DenseI64ArrayAttr>(rawAddrs);
-  if (!addrs)
-    return op.emitOpError() << "expects internal '" << pto::kPtoMultiBufferAddrsAttrName
-                            << "' to be a dense i64 array";
-  if (op.getAddr())
-    return op.emitOpError() << "cannot carry both base 'addr' and internal '"
-                            << pto::kPtoMultiBufferAddrsAttrName << "'";
-  if (addrs.size() != count)
-    return op.emitOpError() << "expects " << count
-                            << " planned slot addresses, got " << addrs.size();
-  TileBufType slotTy = mtbTy.getSlotType();
-  uint64_t slotBytes = getPTOStorageElemByteSize(slotTy.getElementType());
-  for (int64_t dim : slotTy.getShape()) {
-    if (dim == ShapedType::kDynamic)
-      return op.emitOpError(
-          "planned multi-buffer addresses require a static slot shape");
-    slotBytes *= static_cast<uint64_t>(dim);
-  }
-  for (auto [lhsIdx, lhs] : llvm::enumerate(addrs.asArrayRef())) {
-    if (lhs < 0)
-      return op.emitOpError("planned slot addresses must be non-negative");
-    for (size_t rhsIdx = lhsIdx + 1;
-         rhsIdx < static_cast<size_t>(addrs.size()); ++rhsIdx) {
-      uint64_t lhsBegin = lhs;
-      uint64_t rhsBegin = addrs[rhsIdx];
-      if (std::max(lhsBegin, rhsBegin) <
-          std::min(lhsBegin + slotBytes, rhsBegin + slotBytes))
-        return op.emitOpError() << "planned slots " << lhsIdx << " and "
-                                << rhsIdx << " overlap";
+static LogicalResult verifyMultiTilePlannedAddresses(AllocMultiTileOp op, pto::MultiTileBufType mtbTy)
+{
+    Attribute rawAddrs = op->getAttr(pto::kPtoMultiBufferAddrsAttrName);
+    if (!rawAddrs) {
+        return success();
     }
-  }
-  return success();
+    uint32_t count = mtbTy.getCount();
+    auto addrs = dyn_cast<DenseI64ArrayAttr>(rawAddrs);
+    if (!addrs) {
+        return op.emitOpError() << "expects internal '" << pto::kPtoMultiBufferAddrsAttrName
+                                << "' to be a dense i64 array";
+    }
+    if (op.getAddr()) {
+        return op.emitOpError() << "cannot carry both base 'addr' and internal '"
+                                << pto::kPtoMultiBufferAddrsAttrName << "'";
+    }
+    const bool wrongCount = addrs.size() != count;
+    if (wrongCount) {
+        return op.emitOpError() << "expects " << count
+                                << " planned slot addresses, got " << addrs.size();
+    }
+    auto slotBytes = getPTOTileAllocationFootprint(mtbTy.getSlotType(), getTargetArch(op));
+    if (failed(slotBytes)) {
+        return op.emitOpError("planned multi-buffer addresses require a static slot shape with known byte size");
+    }
+    for (auto [lhsIdx, lhs] : llvm::enumerate(addrs.asArrayRef())) {
+        if (lhs < 0) {
+            return op.emitOpError("planned slot addresses must be non-negative");
+        }
+        for (size_t rhsIdx = lhsIdx + 1; rhsIdx < static_cast<size_t>(addrs.size()); ++rhsIdx) {
+            const int64_t rhs = addrs[rhsIdx];
+            if (rhs < 0) {
+                return op.emitOpError("planned slot addresses must be non-negative");
+            }
+            const auto distance = static_cast<uint64_t>(std::max(lhs, rhs) - std::min(lhs, rhs));
+            if (distance < *slotBytes) {
+                return op.emitOpError() << "planned slots " << lhsIdx << " and " << rhsIdx << " overlap";
+            }
+        }
+    }
+    return success();
 }
 
 LogicalResult AllocMultiTileOp::verify() {

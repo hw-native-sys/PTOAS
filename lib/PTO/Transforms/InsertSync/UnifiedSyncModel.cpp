@@ -251,60 +251,70 @@ static pto::AllocTileOp addrAllocOf(const BaseMemInfo *mi) {
   return alloc;
 }
 
-static std::optional<std::pair<pto::AddressSpace, uint64_t>> addrSlotOf(pto::AllocTileOp alloc) {
-  mlir::IntegerAttr c;
-  if (!mlir::matchPattern(alloc.getAddr(), mlir::m_Constant(&c))) {
-    return std::nullopt;
-  }
-  auto tileType = dyn_cast<pto::TileBufType>(alloc.getResult().getType());
-  if (!tileType) {
-    return std::nullopt;
-  }
-  auto asAttr = dyn_cast_or_null<pto::AddressSpaceAttr>(tileType.getMemorySpace());
-  if (!asAttr) {
-    return std::nullopt;
-  }
-  return std::make_pair(asAttr.getAddressSpace(), static_cast<uint64_t>(c.getInt()));
+static std::optional<std::pair<pto::AddressSpace, uint64_t>> addrSlotOf(
+    const BaseMemInfo& access, pto::AllocTileOp alloc)
+{
+    if (access.scope == AddressSpace::SCALING) {
+        const bool exact = access.hasKnownPhysicalAddresses && access.baseAddresses.size() == 1;
+        return exact ? std::make_optional(std::make_pair(access.scope, access.baseAddresses.front())) : std::nullopt;
+    }
+    mlir::IntegerAttr c;
+    if (!mlir::matchPattern(alloc.getAddr(), mlir::m_Constant(&c))) {
+        return std::nullopt;
+    }
+    auto tileType = dyn_cast<pto::TileBufType>(alloc.getResult().getType());
+    if (!tileType) {
+        return std::nullopt;
+    }
+    auto asAttr = dyn_cast_or_null<pto::AddressSpaceAttr>(tileType.getMemorySpace());
+    if (!asAttr) {
+        return std::nullopt;
+    }
+    return std::make_pair(asAttr.getAddressSpace(), static_cast<uint64_t>(c.getInt()));
 }
 
-static void markHazardAddressSharing(Hazard &h) {
-  for (const BaseMemInfo *a : h.setOp()->depMemInfos) {
-    pto::AllocTileOp allocA = addrAllocOf(a);
-    if (!allocA) {
-      continue;
-    }
-    auto slotA = addrSlotOf(allocA);
-    if (!slotA) {
-      continue;
-    }
-    for (const BaseMemInfo *b : h.waitOp()->depMemInfos) {
-      pto::AllocTileOp allocB = addrAllocOf(b);
-      if (!allocB || allocB == allocA) {
-        continue;
-      }
-      auto slotB = addrSlotOf(allocB);
-      if (!slotB || *slotA != *slotB) {
-        continue;
-      }
+static void markHazardAddressSharing(Hazard& h)
+{
+    for (const BaseMemInfo* a : h.setOp()->depMemInfos) {
+        pto::AllocTileOp allocA = addrAllocOf(a);
+        if (!allocA) {
+            continue;
+        }
+        auto slotA = addrSlotOf(*a, allocA);
+        if (!slotA) {
+            continue;
+        }
+        for (const BaseMemInfo* b : h.waitOp()->depMemInfos) {
+            pto::AllocTileOp allocB = addrAllocOf(b);
+            if (!allocB || allocB == allocA) {
+                continue;
+            }
+            auto slotB = addrSlotOf(*b, allocB);
+            const bool differentBank = slotA->first == AddressSpace::SCALING && a->scaleBank && b->scaleBank &&
+                a->scaleBank != b->scaleBank;
+            if (!slotB || *slotA != *slotB || differentBank) {
+                continue;
+            }
 
-      // `depMemInfos` is unordered, so which endpoint matched on which side
-      // means nothing. Order by program position where that is defined.
-      Operation *first = allocA.getOperation();
-      Operation *second = allocB.getOperation();
-      if (first->getBlock() == second->getBlock() && second->isBeforeInBlock(first)) {
-        std::swap(first, second);
-      }
+            // `depMemInfos` is unordered, so which endpoint matched on which side
+            // means nothing. Order by program position where that is defined.
+            Operation* first = allocA.getOperation();
+            Operation* second = allocB.getOperation();
+            const bool sharesBlock = first->getBlock() == second->getBlock();
+            if (sharesBlock && second->isBeforeInBlock(first)) {
+                std::swap(first, second);
+            }
 
-      h.addressSharing = allocA.getResult().getType() == allocB.getResult().getType()
-                             ? Hazard::AddressSharing::Reuse
-                             : Hazard::AddressSharing::AliasView;
-      h.sharedScope = slotA->first;
-      h.sharedAddress = slotA->second;
-      h.sharedAllocFirst = first;
-      h.sharedAllocSecond = second;
-      return;
+            h.addressSharing = allocA.getResult().getType() == allocB.getResult().getType() ?
+                                   Hazard::AddressSharing::Reuse :
+                                   Hazard::AddressSharing::AliasView;
+            h.sharedScope = slotA->first;
+            h.sharedAddress = slotA->second;
+            h.sharedAllocFirst = first;
+            h.sharedAllocSecond = second;
+            return;
+        }
     }
-  }
 }
 
 static void markAddressSharing(SyncModel &model) {

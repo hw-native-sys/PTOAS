@@ -17,6 +17,7 @@
 #include "PTO/IR/TileProvenance.h"
 #include "PTO/IR/PTOMultiBuffer.h"
 #include "PTO/IR/PTOTypeUtils.h"
+#include "PTO/IR/PTOTileStorage.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Bufferization/IR/Bufferization.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -362,74 +363,6 @@ struct StaticTileStrides {
   uint64_t elemBytes;
 };
 
-static std::optional<uint64_t>
-getRowPlusOneElementCount(ArrayRef<int64_t> shape, bool rowMajor) {
-  bool hasInvalidShape = shape.size() != kValue2 ||
-                         llvm::is_contained(shape, ShapedType::kDynamic);
-  if (hasInvalidShape) {
-    return std::nullopt;
-  }
-  uint64_t major = static_cast<uint64_t>(rowMajor ? shape[0] : shape[1]);
-  uint64_t minor = static_cast<uint64_t>(rowMajor ? shape[1] : shape[0]);
-  if (major == 0 || minor == 0) {
-    return uint64_t{0};
-  }
-  bool sizeOverflows =
-      minor == std::numeric_limits<uint64_t>::max() ||
-      major - 1 > std::numeric_limits<uint64_t>::max() / (minor + 1);
-  if (sizeOverflows) {
-    return std::nullopt;
-  }
-  uint64_t elements = (major - 1) * (minor + 1);
-  bool additionOverflows =
-      minor > std::numeric_limits<uint64_t>::max() - elements;
-  if (additionOverflows) {
-    return std::nullopt;
-  }
-  return elements + minor;
-}
-
-static std::optional<uint64_t>
-getDenseElementCount(ArrayRef<int64_t> shape) {
-  uint64_t elements = 1;
-  for (int64_t dim : shape) {
-    if (dim < 0) {
-      return std::nullopt;
-    }
-    if (dim == 0) {
-      return uint64_t{0};
-    }
-    bool productOverflows =
-        elements > std::numeric_limits<uint64_t>::max() /
-                       static_cast<uint64_t>(dim);
-    if (productOverflows) {
-      return std::nullopt;
-    }
-    elements *= static_cast<uint64_t>(dim);
-  }
-  return elements;
-}
-
-static std::optional<uint64_t> getStaticTileBytes(TileBufType type) {
-  unsigned elemBytes = getPTOStorageElemByteSize(type.getElementType());
-  if (elemBytes == 0) {
-    return std::nullopt;
-  }
-  ArrayRef<int64_t> shape = type.getShape();
-  bool rowPlusOne = type.getCompactModeI32() ==
-                    static_cast<int32_t>(CompactMode::RowPlusOne);
-  bool rowMajor = type.getBLayoutValueI32() ==
-                  static_cast<int32_t>(BLayout::RowMajor);
-  std::optional<uint64_t> elements =
-      rowPlusOne ? getRowPlusOneElementCount(shape, rowMajor)
-                 : getDenseElementCount(shape);
-  if (!elements ||
-      *elements > std::numeric_limits<uint64_t>::max() / elemBytes) {
-    return std::nullopt;
-  }
-  return *elements * elemBytes;
-}
-
 static std::optional<uint64_t> getStaticConvTileBytes(ConvTileBufType type) {
   unsigned elemBytes = getPTOStorageElemByteSize(type.getElementType());
   const bool invalidCapacity = elemBytes == 0 || type.getBufferSizeValue() <= 0;
@@ -455,54 +388,48 @@ static std::optional<uint64_t> getConstantAddress(Value value) {
   return static_cast<uint64_t>(attr.getInt());
 }
 
-static std::optional<StaticTileStrides>
-getStaticTileStrides(TileBufType type) {
-  ArrayRef<int64_t> shape = type.getShape();
-  unsigned elemBytes = getPTOStorageElemByteSize(type.getElementType());
-  bool hasInvalidShape =
-      shape.size() != kValue2 || elemBytes == 0 ||
-      llvm::is_contained(shape, ShapedType::kDynamic) || shape[0] < 0 ||
-      shape[1] < 0;
-  if (hasInvalidShape) {
-    return std::nullopt;
-  }
-
-  // Boxed layouts are not affine rank-2 row/column views. Callers preserve the
-  // complete parent range for them instead of guessing an offset envelope.
-  bool isBoxedLayout = type.getSLayoutValueI32() !=
-                       static_cast<int32_t>(SLayout::NoneBox);
-  if (isBoxedLayout) {
-    return std::nullopt;
-  }
-
-  bool rowMajor = type.getBLayoutValueI32() ==
-                  static_cast<int32_t>(BLayout::RowMajor);
-  uint64_t rows = static_cast<uint64_t>(shape[0]);
-  uint64_t cols = static_cast<uint64_t>(shape[1]);
-  uint64_t rowElems = rowMajor ? cols : 1;
-  uint64_t colElems = rowMajor ? 1 : rows;
-  if (type.getCompactModeI32() ==
-      static_cast<int32_t>(CompactMode::RowPlusOne)) {
-    if (rowMajor) {
-      if (cols == std::numeric_limits<uint64_t>::max()) {
+static std::optional<StaticTileStrides> getStaticTileStrides(TileBufType type)
+{
+    ArrayRef<int64_t> shape = type.getShape();
+    const unsigned elemBytes = getPTOTilePhysicalElemBitWidth(type) / kValue8;
+    bool hasInvalidShape = shape.size() != kValue2 || elemBytes == 0 ||
+                           llvm::is_contained(shape, ShapedType::kDynamic) || shape[0] < 0 || shape[1] < 0;
+    if (hasInvalidShape) {
         return std::nullopt;
-      }
-      rowElems = cols + 1;
-    } else {
-      if (rows == std::numeric_limits<uint64_t>::max()) {
-        return std::nullopt;
-      }
-      colElems = rows + 1;
     }
-  }
-  bool strideOverflows =
-      rowElems > std::numeric_limits<uint64_t>::max() / elemBytes ||
-      colElems > std::numeric_limits<uint64_t>::max() / elemBytes;
-  if (strideOverflows) {
-    return std::nullopt;
-  }
-  return StaticTileStrides{rowElems * elemBytes, colElems * elemBytes,
-                           elemBytes};
+
+    // Boxed layouts are not affine rank-2 row/column views. Callers preserve the
+    // complete parent range for them instead of guessing an offset envelope.
+    bool isBoxedLayout = type.getSLayoutValueI32() != static_cast<int32_t>(SLayout::NoneBox);
+    if (isBoxedLayout) {
+        return std::nullopt;
+    }
+
+    bool rowMajor = type.getBLayoutValueI32() == static_cast<int32_t>(BLayout::RowMajor);
+    uint64_t rows = static_cast<uint64_t>(shape[0]);
+    uint64_t cols = static_cast<uint64_t>(shape[1]);
+    uint64_t rowElems = rowMajor ? cols : 1;
+    uint64_t colElems = rowMajor ? 1 : rows;
+    const bool rowPlusOne = type.getCompactModeI32() == static_cast<int32_t>(CompactMode::RowPlusOne);
+    if (rowPlusOne) {
+        if (rowMajor) {
+            if (cols == std::numeric_limits<uint64_t>::max()) {
+                return std::nullopt;
+            }
+            rowElems = cols + 1;
+        } else {
+            if (rows == std::numeric_limits<uint64_t>::max()) {
+                return std::nullopt;
+            }
+            colElems = rows + 1;
+        }
+    }
+    bool strideOverflows = rowElems > std::numeric_limits<uint64_t>::max() / elemBytes ||
+                           colElems > std::numeric_limits<uint64_t>::max() / elemBytes;
+    if (strideOverflows) {
+        return std::nullopt;
+    }
+    return StaticTileStrides{rowElems * elemBytes, colElems * elemBytes, elemBytes};
 }
 
 static std::optional<AddressSpace> getTileAddressSpace(TileBufType type) {
@@ -618,79 +545,84 @@ static std::optional<SemanticRange> makeTileRange(Value root, TileBufType type,
       strides ? strides->elemBytes : uint64_t{0}};
 }
 
-static std::optional<SemanticRange> resolveAllocTileRange(AllocTileOp alloc) {
-  auto tileType = dyn_cast<TileBufType>(alloc.getResult().getType());
-  if (tileType) {
-    std::optional<uint64_t> bytes = getStaticTileBytes(tileType);
+static std::optional<SemanticRange> resolveAllocTileRange(AllocTileOp alloc)
+{
+    auto tileType = dyn_cast<TileBufType>(alloc.getResult().getType());
+    if (tileType) {
+        auto bytes = getPTOTileAllocationFootprint(tileType, getTargetArch(alloc));
+        if (failed(bytes)) {
+            return std::nullopt;
+        }
+        return makeTileRange(alloc.getResult(), tileType, *bytes, getConstantAddress(alloc.getAddr()));
+    }
+
+    auto convType = dyn_cast<ConvTileBufType>(alloc.getResult().getType());
+    if (!convType) {
+        return std::nullopt;
+    }
+
+    std::optional<uint64_t> bytes = getStaticConvTileBytes(convType);
     if (!bytes) {
-      return std::nullopt;
+        return std::nullopt;
     }
-    return makeTileRange(alloc.getResult(), tileType, *bytes,
-                         getConstantAddress(alloc.getAddr()));
-  }
-
-  auto convType = dyn_cast<ConvTileBufType>(alloc.getResult().getType());
-  if (!convType) {
-    return std::nullopt;
-  }
-
-  std::optional<uint64_t> bytes = getStaticConvTileBytes(convType);
-  if (!bytes) {
-    return std::nullopt;
-  }
-  return SemanticRange{
-      alloc.getResult(), 0, *bytes, getConstantAddress(alloc.getAddr()),
-      getConvTileAddressSpace(convType), std::nullopt, std::nullopt, 0};
+    return SemanticRange{alloc.getResult(),
+                         0,
+                         *bytes,
+                         getConstantAddress(alloc.getAddr()),
+                         getConvTileAddressSpace(convType),
+                         std::nullopt,
+                         std::nullopt,
+                         0};
 }
 
-static FailureOr<std::optional<uint64_t>> getMultiTileSlotBase(
-    AllocMultiTileOp alloc, IntegerAttr slotAttr, uint64_t slotBytes) {
-  std::optional<uint64_t> base = getConstantAddress(alloc.getAddr());
-  if (!base) {
-    auto addresses =
-        alloc->getAttrOfType<DenseI64ArrayAttr>(kPtoMultiBufferAddrsAttrName);
-    if (!addresses) {
-      return base;
+static FailureOr<std::optional<uint64_t>> getMultiTileSlotBase(AllocMultiTileOp alloc, IntegerAttr slotAttr)
+{
+    std::optional<uint64_t> base = getConstantAddress(alloc.getAddr());
+    if (!base) {
+        auto addresses = alloc->getAttrOfType<DenseI64ArrayAttr>(kPtoMultiBufferAddrsAttrName);
+        if (!addresses) {
+            return base;
+        }
+        bool hasInvalidAddress =
+            slotAttr.getInt() >= static_cast<int64_t>(addresses.size()) || addresses[slotAttr.getInt()] < 0;
+        if (hasInvalidAddress) {
+            return failure();
+        }
+        return std::optional<uint64_t>(static_cast<uint64_t>(addresses[slotAttr.getInt()]));
     }
-    bool hasInvalidAddress =
-        slotAttr.getInt() >= static_cast<int64_t>(addresses.size()) ||
-        addresses[slotAttr.getInt()] < 0;
-    if (hasInvalidAddress) {
-      return failure();
+    auto offsets = getExplicitMultiTileSlotOffsets(alloc.getResult().getType(), getTargetArch(alloc));
+    const auto slot = static_cast<size_t>(slotAttr.getInt());
+    const bool validOffset = succeeded(offsets) && slot < offsets->size();
+    if (!validOffset) {
+        return failure();
     }
-    return std::optional<uint64_t>(
-        static_cast<uint64_t>(addresses[slotAttr.getInt()]));
-  }
-  uint64_t slot = static_cast<uint64_t>(slotAttr.getInt());
-  bool addressOverflows =
-      slot > std::numeric_limits<uint64_t>::max() / slotBytes ||
-      *base > std::numeric_limits<uint64_t>::max() - slot * slotBytes;
-  if (addressOverflows) {
-    return failure();
-  }
-  return std::optional<uint64_t>(*base + slot * slotBytes);
+    const auto offset = static_cast<uint64_t>((*offsets)[slot]);
+    const bool addressOverflows = *base > std::numeric_limits<uint64_t>::max() - offset;
+    if (addressOverflows) {
+        return failure();
+    }
+    return std::optional<uint64_t>(*base + offset);
 }
 
-static std::optional<SemanticRange>
-resolveMultiTileRange(MultiTileGetOp multiGet) {
-  auto alloc = multiGet.getSource().getDefiningOp<AllocMultiTileOp>();
-  auto slotType = dyn_cast<TileBufType>(multiGet.getResult().getType());
-  IntegerAttr slotAttr;
-  if (!alloc || !slotType ||
-      !matchPattern(multiGet.getSlot(), m_Constant(&slotAttr)) ||
-      slotAttr.getInt() < 0) {
-    return std::nullopt;
-  }
-  std::optional<uint64_t> slotBytes = getStaticTileBytes(slotType);
-  if (!slotBytes) {
-    return std::nullopt;
-  }
-  FailureOr<std::optional<uint64_t>> base =
-      getMultiTileSlotBase(alloc, slotAttr, *slotBytes);
-  if (failed(base)) {
-    return std::nullopt;
-  }
-  return makeTileRange(alloc.getResult(), slotType, *slotBytes, *base);
+static std::optional<SemanticRange> resolveMultiTileRange(MultiTileGetOp multiGet)
+{
+    auto alloc = multiGet.getSource().getDefiningOp<AllocMultiTileOp>();
+    auto slotType = dyn_cast<TileBufType>(multiGet.getResult().getType());
+    IntegerAttr slotAttr;
+    const bool hasStaticSlot =
+        alloc && slotType && matchPattern(multiGet.getSlot(), m_Constant(&slotAttr)) && slotAttr.getInt() >= 0;
+    if (!hasStaticSlot) {
+        return std::nullopt;
+    }
+    auto slotBytes = getPTOTileAllocationFootprint(slotType, getTargetArch(alloc));
+    if (failed(slotBytes)) {
+        return std::nullopt;
+    }
+    FailureOr<std::optional<uint64_t>> base = getMultiTileSlotBase(alloc, slotAttr);
+    if (failed(base)) {
+        return std::nullopt;
+    }
+    return makeTileRange(alloc.getResult(), slotType, *slotBytes, *base);
 }
 
 static std::optional<SemanticRange> refineSubviewRange(

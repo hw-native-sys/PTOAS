@@ -8,6 +8,8 @@
 
 // Included by PTO.cpp as part of the PTO IR implementation translation unit.
 
+#include "PTO/IR/PTOTileStorage.h"
+
 LogicalResult SubViewOp::inferReturnTypes(
     MLIRContext *context, [[maybe_unused]] std::optional<Location> location, ValueRange operands,
     DictionaryAttr attributes, OpaqueProperties properties, [[maybe_unused]] RegionRange regions,
@@ -73,53 +75,57 @@ static bool getConstIndex(Value v, int64_t &out) {
   return false;
 }
 
-static LogicalResult computeInnerShape(TileBufConfigAttr cfg, Type elemTy,
+static LogicalResult computeInnerShape(TileBufConfigAttr cfg, TileBufType type,
                                        int64_t &innerRows, int64_t &innerCols,
-                                       bool &boxed, int32_t &bl, int32_t &sl) {
-  bl = 0;
-  sl = 0;
-  int32_t fr = 512;
-  (void)readBLayoutValue(cfg.getBLayout(), bl);
-  (void)readSLayoutValue(cfg.getSLayout(), sl);
-  if (auto attr = dyn_cast<IntegerAttr>(cfg.getSFractalSize())) {
-    fr = static_cast<int32_t>(attr.getInt());
-  }
+                                       bool &boxed, int32_t &bl, int32_t &sl)
+{
+    bl = 0;
+    sl = 0;
+    int32_t fr = 512;
+    (void)readBLayoutValue(cfg.getBLayout(), bl);
+    (void)readSLayoutValue(cfg.getSLayout(), sl);
+    if (auto attr = dyn_cast<IntegerAttr>(cfg.getSFractalSize())) {
+        fr = static_cast<int32_t>(attr.getInt());
+    }
 
-  boxed = (sl != 0);
-  if (!boxed) {
-    innerRows = 1;
-    innerCols = 1;
-    return success();
-  }
+    boxed = (sl != 0);
+    if (!boxed) {
+        innerRows = 1;
+        innerCols = 1;
+        return success();
+    }
 
-  int64_t elemBytes = static_cast<int64_t>(getElemByteSize(elemTy));
-  if (elemBytes <= 0) {
+    const unsigned elementBits = getPTOTilePhysicalElemBitWidth(type);
+    if (elementBits == 0) {
+        return failure();
+    }
+
+    if (fr == mlir::pto::kValue1024) {
+        innerRows = mlir::pto::kValue16;
+        innerCols = mlir::pto::kValue16;
+        return success();
+    }
+    if (fr == mlir::pto::kValue32) {
+        const bool colMajor = sl == static_cast<int32_t>(pto::SLayout::ColMajor);
+        innerRows = colMajor ? mlir::pto::kValue2 : mlir::pto::kValue16;
+        innerCols = colMajor ? mlir::pto::kValue16 : mlir::pto::kValue2;
+        return success();
+    }
+    constexpr unsigned fractalRowBits = mlir::pto::kValue32 * mlir::pto::kValue8;
+    if (fr == mlir::pto::kValue512 && elementBits <= fractalRowBits) {
+        const int64_t elementsPerBlock = fractalRowBits / elementBits;
+        if (sl == 1) {
+            innerRows = mlir::pto::kValue16;
+            innerCols = elementsPerBlock;
+            return success();
+        }
+        if (sl == mlir::pto::kValue2) {
+            innerRows = elementsPerBlock;
+            innerCols = mlir::pto::kValue16;
+            return success();
+        }
+    }
     return failure();
-  }
-
-  if (fr == mlir::pto::kValue1024) {
-      innerRows = mlir::pto::kValue16;
-      innerCols = mlir::pto::kValue16;
-      return success();
-  }
-  if (fr == mlir::pto::kValue32) {
-      innerRows = mlir::pto::kValue16;
-      innerCols = mlir::pto::kValue2;
-      return success();
-  }
-  if (fr == mlir::pto::kValue512) {
-      if (sl == 1) {
-          innerRows = mlir::pto::kValue16;
-          innerCols = mlir::pto::kValue32 / elemBytes;
-          return success();
-      }
-      if (sl == mlir::pto::kValue2) {
-          innerRows = mlir::pto::kValue32 / elemBytes;
-          innerCols = mlir::pto::kValue16;
-          return success();
-      }
-  }
-  return failure();
 }
 
 struct SubViewInfo {

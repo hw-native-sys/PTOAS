@@ -1,0 +1,197 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync --emit-pto-ir %s -o - | FileCheck %s --check-prefixes=CHECK,BANK --implicit-check-not='{{(set|wait)_flag(_dyn)?\[<PIPE_(M|MTE1)>, <PIPE_S>}}' --implicit-check-not='{{(set|wait)_flag(_dyn)?\[<PIPE_S>, <PIPE_(M|MTE1)>}}'
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-unified-sync --emit-pto-ir %s -o - | FileCheck %s --check-prefix=BANK
+// RUN: pto-test-opt --mlir-disable-threading %s '-pto-bufid-sync=enable-bufid-sync-debug=true' | FileCheck %s --check-prefix=BUFID --implicit-check-not='(scaling) baseAddr=0 size=4{{[[:space:]]|$}}'
+// RUN: pto-test-opt --mlir-disable-threading --pto-insert-sync --pto-insert-sync-debug=3 %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=CARRIED
+// RUN: sed -e '/pto\.set_flag/d' -e '/pto\.wait_flag/d' %S/../../samples/MatmulMxScaleExtract/matmul_mx_scale_extract-pto.pto > %t.pto
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync %t.pto -o - | FileCheck %s --check-prefix=SAMPLE --implicit-check-not='{{(set|wait)_flag\(PIPE_(M|MTE1), PIPE_S,}}' --implicit-check-not='{{(set|wait)_flag\(PIPE_S, PIPE_(M|MTE1),}}'
+
+!left = !pto.tile_buf<left, 32x128xf8E4M3FN, blayout=col_major, slayout=row_major>
+!left_pool = !pto.tile_buf<left, 32x256xf8E4M3FN, blayout=col_major, slayout=row_major>
+!a_data = !pto.tile_buf<mat, 32x128xf8E4M3FN, blayout=col_major, slayout=row_major>
+!right = !pto.tile_buf<right, 128x32xf8E4M3FN, slayout=col_major>
+!a_full = !pto.tile_buf<mat, 32x8x!pto.f8E8M0, slayout=row_major, fractal=32>
+!b_full = !pto.tile_buf<mat, 8x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!as = !pto.tile_buf<scaling, 32x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!bs = !pto.tile_buf<scaling, 4x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!acc = !pto.tile_buf<acc, 32x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!gemv_left = !pto.tile_buf<left, 1x512xf8E4M3FN, valid=1x128, blayout=col_major, slayout=row_major>
+!gemv_l1_scale = !pto.tile_buf<mat, 1x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!gemv_scale = !pto.tile_buf<scaling, 1x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!gemv_acc = !pto.tile_buf<acc, 1x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!fix_l1 = !pto.tile_buf<mat, 1x16xi64>
+!fix_scale = !pto.tile_buf<scaling, 1x16xi64>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  // The explicit scale writes target different banks at offset 256.
+  // BANK-LABEL: func.func @equal_scale_offsets(
+  // BANK: pto.textract
+  // BANK-NEXT: pto.textract
+  // BANK-NEXT: pto.set_flag[<PIPE_MTE1>, <PIPE_M>, <[[BANKS:EVENT_ID[0-9]+]]>]
+  // BANK-NEXT: pto.wait_flag[<PIPE_MTE1>, <PIPE_M>, <[[BANKS]]>]
+  // BANK-NEXT: pto.tmatmul.mx
+  func.func @equal_scale_offsets(%a_src: !a_full, %b_src: !b_full) {
+    %zero = arith.constant 0 : index
+    %addr0 = arith.constant 0 : i64
+    %addr256 = arith.constant 256 : i64
+    %addr4096 = arith.constant 4096 : i64
+    %a = pto.alloc_tile addr = %addr4096 : !left
+    %b = pto.alloc_tile addr = %addr4096 : !right
+    %a_scale = pto.alloc_tile addr = %addr256 : !as
+    %b_scale = pto.alloc_tile addr = %addr256 : !bs
+    %c = pto.alloc_tile addr = %addr0 : !acc
+    pto.textract ins(%a_src, %zero, %zero : !a_full, index, index) outs(%a_scale : !as)
+    pto.textract ins(%b_src, %zero, %zero : !b_full, index, index) outs(%b_scale : !bs)
+    pto.tmatmul.mx ins(%a, %a_scale, %b, %b_scale : !left, !as, !right, !bs) outs(%c : !acc)
+    return
+  }
+
+  // The single-row moves write two adjacent 32-byte blocks in the same bank.
+  // CHECK-LABEL: func.func @single_row_scale_block(
+  // CHECK: pto.tmov
+  // CHECK-NOT: pto.barrier <PIPE_MTE1>
+  // CHECK: pto.tmov
+  func.func @single_row_scale_block(%src: !gemv_l1_scale) {
+    %addr0 = arith.constant 0 : i64
+    %addr32 = arith.constant 32 : i64
+    %scale_a = pto.alloc_tile addr = %addr0 : !gemv_scale
+    %scale_b = pto.alloc_tile addr = %addr32 : !gemv_scale
+    pto.tmov ins(%src : !gemv_l1_scale) outs(%scale_a : !gemv_scale)
+    pto.tmov ins(%src : !gemv_l1_scale) outs(%scale_b : !gemv_scale)
+    return
+  }
+
+  // Two directly assigned descriptors can name the same 32-byte scale block.
+  // CHECK-LABEL: func.func @overlapping_single_row_scale_blocks(
+  // CHECK: pto.tmov
+  // CHECK: pto.barrier <PIPE_MTE1>
+  // CHECK-NEXT: pto.tmov
+  // CHECK: pto.set_flag[<PIPE_MTE1>, <PIPE_M>,
+  // CHECK: pto.wait_flag[<PIPE_MTE1>, <PIPE_M>,
+  // CHECK-NEXT: pto.tgemv.mx
+  func.func @overlapping_single_row_scale_blocks(%src: !gemv_l1_scale) {
+    %addr = arith.constant 0 : i64
+    %a = pto.alloc_tile addr = %addr : !gemv_left
+    %b = pto.alloc_tile addr = %addr : !right
+    %direct = pto.alloc_tile addr = %addr : !gemv_scale
+    %overlap = pto.alloc_tile addr = %addr : !gemv_scale
+    %b_scale = pto.alloc_tile addr = %addr : !bs
+    %c = pto.alloc_tile addr = %addr : !gemv_acc
+    pto.tmov ins(%src : !gemv_l1_scale) outs(%direct : !gemv_scale)
+    pto.tmov ins(%src : !gemv_l1_scale) outs(%overlap : !gemv_scale)
+    pto.tgemv.mx ins(%a, %overlap, %b, %b_scale : !gemv_left, !gemv_scale, !right, !bs) outs(%c : !gemv_acc)
+    return
+  }
+
+  // A scaling type without a proven MX bank cannot prove disjointness.
+  // CHECK-LABEL: func.func @unknown_scale_bank(
+  // CHECK: pto.tmov
+  // CHECK-NEXT: pto.set_flag[<PIPE_FIX>, <PIPE_MTE1>, <[[UNKNOWN:EVENT_ID[0-9]+]]>]
+  // CHECK-NEXT: pto.wait_flag[<PIPE_FIX>, <PIPE_MTE1>, <[[UNKNOWN]]>]
+  // CHECK-NEXT: pto.tmov
+  func.func @unknown_scale_bank(%fp: !fix_l1, %mx: !gemv_l1_scale) {
+    %addr = arith.constant 0 : i64
+    %unknown = pto.alloc_tile addr = %addr : !fix_scale
+    %known = pto.alloc_tile addr = %addr : !gemv_scale
+    pto.tmov ins(%fp : !fix_l1) outs(%unknown : !fix_scale)
+    pto.tmov ins(%mx : !gemv_l1_scale) outs(%known : !gemv_scale)
+    return
+  }
+
+  // The second iteration reads the half written inside the loop. Its memory record must use the
+  // loop argument as the root since the initial subview alone cannot bound later accesses.
+  // BANK-LABEL: func.func @loop_carried_left_subview(
+  // BANK: scf.for
+  // BANK: pto.tmov
+  // BANK: pto.set_flag[<PIPE_MTE1>, <PIPE_M>, <[[CARRY:EVENT_ID[0-9]+]]>]
+  // BANK: pto.wait_flag[<PIPE_MTE1>, <PIPE_M>, <[[CARRY]]>]
+  // BANK-NEXT: pto.tmatmul.mx
+  // CARRIED: LOOP LOOP_BEGIN
+  // CARRIED: COMPOUND pto.tmatmul.mx [PIPE_M]
+  // CARRIED-NEXT: def=
+  // CARRIED-NEXT: use=[%arg{{[0-9]+}}(LEFT),
+  func.func @loop_carried_left_subview(%src: !a_data) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c128 = arith.constant 128 : index
+    %addr0 = arith.constant 0 : i64
+    %pool = pto.alloc_tile addr = %addr0 : !left_pool
+    %first = pto.subview %pool[%c0, %c0] sizes [32, 128] : !left_pool -> !left
+    %second = pto.subview %pool[%c0, %c128] sizes [32, 128] : !left_pool -> !left
+    %b = pto.alloc_tile addr = %addr0 : !right
+    %a_scale = pto.alloc_tile addr = %addr0 : !as
+    %b_scale = pto.alloc_tile addr = %addr0 : !bs
+    %out = pto.alloc_tile addr = %addr0 : !acc
+    pto.tmov ins(%src : !a_data) outs(%first : !left)
+    %last = scf.for %i = %c0 to %c2 step %c1 iter_args(%a = %first) -> (!left) {
+      pto.tmov ins(%src : !a_data) outs(%second : !left)
+      pto.tmatmul.mx ins(%a, %a_scale, %b, %b_scale : !left, !as, !right, !bs) outs(%out : !acc)
+      scf.yield %second : !left
+    }
+    return
+  }
+
+  // CARRIED: LOOP LOOP_BEGIN
+  // CARRIED: COMPOUND pto.tmatmul.mx [PIPE_M]
+  // CARRIED-NEXT: def=
+  // CARRIED-NEXT: use={{.*}}(LEFT),
+  func.func @while_result_left_tile(%src: !a_data, %take_loop: i1) {
+    %false = arith.constant false
+    %addr0 = arith.constant 0 : i64
+    %addr4096 = arith.constant 4096 : i64
+    %a0 = pto.alloc_tile addr = %addr0 : !left
+    %a1 = pto.alloc_tile addr = %addr4096 : !left
+    %b = pto.alloc_tile addr = %addr0 : !right
+    %as = pto.alloc_tile addr = %addr0 : !as
+    %bs = pto.alloc_tile addr = %addr0 : !bs
+    %c = pto.alloc_tile addr = %addr0 : !acc
+    %result:2 = scf.while (%current = %a0, %keep = %take_loop) : (!left, i1) -> (!left, i1) {
+      scf.condition(%keep) %current, %keep : !left, i1
+    } do {
+    ^bb0(%current: !left, %keep: i1):
+      pto.tmov ins(%src : !a_data) outs(%a1 : !left)
+      scf.yield %a1, %false : !left, i1
+    }
+    pto.tmatmul.mx ins(%result#0, %as, %b, %bs : !left, !as, !right, !bs) outs(%c : !acc)
+    return
+  }
+
+}
+
+// Bufid keeps separate dependency groups for the two banks at offset 256.
+// BUFID: [bufid_sync] allTiles count: 2
+// BUFID-NEXT: (scaling) baseAddr=256 size=128
+// BUFID-NEXT: (scaling) baseAddr=256 size=128
+// BUFID-NOT: [bufid_sync] STEP 0:
+// BUFID: [bufid_sync] tileGroups count: 2
+// BUFID: (scaling) baseAddr=0 size=32
+// BUFID-LABEL: func.func @equal_scale_offsets(
+// BUFID: pto.textract
+// BUFID-NEXT: pto.textract
+// BUFID-NEXT: pto.rls_buf[#pto.pipe_event_type<TMOV_M2L>, [[BANK_BUF:[0-9]+]], 0]
+// BUFID-NEXT: pto.get_buf[#pto.pipe_event_type<TMATMUL>, [[BANK_BUF]], 0]
+// BUFID-NEXT: pto.tmatmul.mx
+// SAMPLE-LABEL: AICORE void matmul_mx_scale_extract(
+// SAMPLE: TEXTRACT(
+// SAMPLE: TEXTRACT(
+// SAMPLE: set_flag(PIPE_MTE1, PIPE_M, [[FILL:EVENT_ID[0-9]+]]);
+// SAMPLE: wait_flag(PIPE_MTE1, PIPE_M, [[FILL]]);
+// SAMPLE: TMATMUL_MX(
+// SAMPLE: set_flag(PIPE_M, PIPE_MTE1, [[DRAIN:EVENT_ID[0-9]+]]);
+// SAMPLE: wait_flag(PIPE_M, PIPE_MTE1, [[DRAIN]]);
+// SAMPLE: TEXTRACT(
+// SAMPLE: TEXTRACT(
+// SAMPLE: set_flag(PIPE_MTE1, PIPE_M, [[REFILL:EVENT_ID[0-9]+]]);
+// SAMPLE: wait_flag(PIPE_MTE1, PIPE_M, [[REFILL]]);
+// SAMPLE: TMATMUL_MX(
+// SAMPLE: set_flag(PIPE_M, PIPE_FIX, [[WRITEBACK:EVENT_ID[0-9]+]]);
+// SAMPLE: wait_flag(PIPE_M, PIPE_FIX, [[WRITEBACK]]);
+// SAMPLE: TSTORE(

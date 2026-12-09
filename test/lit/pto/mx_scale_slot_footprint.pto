@@ -1,0 +1,158 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --emit-pto-ir --mlir-print-ir-after=pto-resolve-buffer-select %t/explicit-scaling.pto -o /dev/null 2>&1 | FileCheck %s --check-prefixes=EXPLICIT,STRIDE-A3
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --emit-pto-ir --mlir-print-ir-after=pto-resolve-buffer-select %t/explicit-scaling.pto -o /dev/null 2>&1 | FileCheck %s --check-prefixes=EXPLICIT,STRIDE-A5
+// RUN: pto-test-opt --pto-resolve-buffer-select %t/nested-scaling.pto | FileCheck %s --check-prefix=NESTED
+// RUN: not ptoas %t/explicit-a3-planned.pto 2>&1 | FileCheck %s --check-prefix=EXPLICIT-A3
+// RUN: pto-test-opt %t/non-mx-scaling.pto | FileCheck %s --check-prefix=NON-MX
+// RUN: not pto-test-opt %t/compact-overlap.pto 2>&1 | FileCheck %s --check-prefix=OVERLAP
+// RUN: not pto-test-opt %t/wide-backing-overlap.pto 2>&1 | FileCheck %s --check-prefix=OVERLAP
+// RUN: sed 's/pto.target_arch = "a5"/pto.target_arch = "a3"/' %t/wide-backing-overlap.pto > %t/wide-backing-a3.pto
+// RUN: pto-test-opt %t/wide-backing-a3.pto | FileCheck %s --check-prefix=PLANNED-A3
+// RUN: not pto-test-opt %t/odd-groups-overlap.pto 2>&1 | FileCheck %s --check-prefix=OVERLAP
+// RUN: ptoas --pto-arch=a5 --pto-level=level2 --emit-pto-ir --mlir-print-ir-after=pto-plan-memory %t/odd-groups.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=PLAN
+
+// OVERLAP: planned slots 0 and 1 overlap
+// PLAN: pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 0, 1024>}
+
+// The same explicit ring uses ordinary i16 storage on A3 and reserves space
+// for a padded E8M0 transfer on A5.
+// EXPLICIT-LABEL: func.func @explicit_compact_scaling_slot(
+// STRIDE-A3: %[[STRIDE:[^ ]+]] = arith.constant 128 : i64
+// STRIDE-A5: %[[STRIDE:[^ ]+]] = arith.constant 256 : i64
+// EXPLICIT-NEXT: %[[ADDR:[^ ]+]] = arith.addi %{{[^,]+}}, %[[STRIDE]] : i64
+// EXPLICIT-NEXT: %{{[^ ]+}} = pto.alloc_tile addr = %[[ADDR]] : !pto.tile_buf<scaling, 4x16xi16
+// PLANNED-A3: pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 0, 128>}
+
+// NESTED-LABEL: func.func @inherit_a5(
+// NESTED: arith.constant 256 : i64
+// NESTED-LABEL: func.func @override_a3(
+// NESTED: arith.constant 128 : i64
+// NESTED-LABEL: func.func @device_spec_a3(
+// NESTED: arith.constant 128 : i64
+// EXPLICIT-A3: attribute 'pto.multi_buffer_addrs' is reserved for pto-plan-memory
+// NON-MX-LABEL: func.func @non_mx_scaling(
+// NON-MX: pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 0, 64>}
+
+//--- explicit-scaling.pto
+!scale = !pto.tile_buf<scaling, 4x16xi16, slayout=row_major, fractal=32, compact=1>
+!slots = !pto.multi_tile_buf<!scale, count=2>
+module {
+  func.func @explicit_compact_scaling_slot() -> i64 {
+    %base = arith.constant 0 : i64
+    %one = arith.constant 1 : index
+    %ring = pto.alloc_multi_tile addr = %base : !slots
+    %slot = pto.multi_tile_get %ring[%one] : !slots -> !scale
+    %ptr = pto.tile_buf_addr %slot : !scale -> !pto.ptr<i16, scaling>
+    %address = pto.castptr %ptr : !pto.ptr<i16, scaling> -> i64
+    return %address : i64
+  }
+}
+
+//--- nested-scaling.pto
+!scale = !pto.tile_buf<scaling, 4x16xi16, slayout=row_major, fractal=32, compact=1>
+!slots = !pto.multi_tile_buf<!scale, count=2>
+module attributes {pto.target_arch = "a5"} {
+  module @inherit {
+    func.func @inherit_a5() -> i64 {
+      %base = arith.constant 0 : i64
+      %one = arith.constant 1 : index
+      %ring = pto.alloc_multi_tile addr = %base : !slots
+      %slot = pto.multi_tile_get %ring[%one] : !slots -> !scale
+      %ptr = pto.tile_buf_addr %slot : !scale -> !pto.ptr<i16, scaling>
+      %address = pto.castptr %ptr : !pto.ptr<i16, scaling> -> i64
+      return %address : i64
+    }
+  }
+  module @override attributes {pto.target_arch = "a3"} {
+    func.func @override_a3() -> i64 {
+      %base = arith.constant 0 : i64
+      %one = arith.constant 1 : index
+      %ring = pto.alloc_multi_tile addr = %base : !slots
+      %slot = pto.multi_tile_get %ring[%one] : !slots -> !scale
+      %ptr = pto.tile_buf_addr %slot : !scale -> !pto.ptr<i16, scaling>
+      %address = pto.castptr %ptr : !pto.ptr<i16, scaling> -> i64
+      return %address : i64
+    }
+  }
+  module @device_spec_override attributes {"pto.device-spec" = "Ascend910B3"} {
+    func.func @device_spec_a3() -> i64 {
+      %base = arith.constant 0 : i64
+      %one = arith.constant 1 : index
+      %ring = pto.alloc_multi_tile addr = %base : !slots
+      %slot = pto.multi_tile_get %ring[%one] : !slots -> !scale
+      %ptr = pto.tile_buf_addr %slot : !scale -> !pto.ptr<i16, scaling>
+      %address = pto.castptr %ptr : !pto.ptr<i16, scaling> -> i64
+      return %address : i64
+    }
+  }
+}
+
+//--- explicit-a3-planned.pto
+// pto.target_arch = "a5"
+// The parser's A5 fallback must defer to the explicit A3 attribute. Verify the
+// A3 spacing first, then reject the planner-only attribute at the CLI boundary.
+!slots = !pto.multi_tile_buf<!pto.tile_buf<scaling, 4x16xi16, slayout=row_major, fractal=32, compact=1>, count=2>
+module attributes {pto.target_arch = "a3"} {
+  func.func @explicit_a3_planned() {
+    %ring = pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 0, 128>} : !slots
+    return
+  }
+}
+
+//--- non-mx-scaling.pto
+!slots = !pto.multi_tile_buf<!pto.tile_buf<scaling, 1x64xi8, blayout=col_major, slayout=col_major, fractal=512>, count=2>
+module attributes {pto.target_arch = "a5"} {
+  func.func @non_mx_scaling() {
+    %ring = pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 0, 64>} : !slots
+    return
+  }
+}
+
+//--- compact-overlap.pto
+!slots = !pto.multi_tile_buf<!pto.tile_buf<scaling, 17x4x!pto.f8E8M0, slayout=row_major, fractal=32, compact=1>, count=2>
+module attributes {pto.target_arch = "a5"} {
+  func.func @compact_overlap() {
+    %ring = pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 0, 96>} : !slots
+    return
+  }
+}
+
+//--- wide-backing-overlap.pto
+// On A5, a 128-byte i16 slot with this layout can back a 256-byte compact E8M0 write.
+!slots = !pto.multi_tile_buf<!pto.tile_buf<scaling, 4x16xi16, slayout=row_major, fractal=32, compact=1>, count=2>
+module attributes {pto.target_arch = "a5"} {
+  func.func @wide_backing_overlap() {
+    %ring = pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 0, 128>} : !slots
+    return
+  }
+}
+
+//--- odd-groups-overlap.pto
+!slots = !pto.multi_tile_buf<!pto.tile_buf<scaling, 3x256x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>, count=2>
+module attributes {pto.target_arch = "a5"} {
+  func.func @odd_groups_overlap() {
+    %ring = pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 0, 768>} : !slots
+    return
+  }
+}
+
+//--- odd-groups.pto
+!scale = !pto.tile_buf<scaling, 3x256x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!slots = !pto.multi_tile_buf<!scale, count=2>
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @odd_groups(%index: index) -> i64 {
+    %ring = pto.alloc_multi_tile : !slots
+    %slot = pto.multi_tile_get %ring[%index] : !slots -> !scale
+    %ptr = pto.tile_buf_addr %slot : !scale -> !pto.ptr<!pto.f8E8M0, scaling>
+    %address = pto.castptr %ptr : !pto.ptr<!pto.f8E8M0, scaling> -> i64
+    return %address : i64
+  }
+}

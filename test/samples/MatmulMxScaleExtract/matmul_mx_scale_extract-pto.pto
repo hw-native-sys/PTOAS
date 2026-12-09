@@ -6,7 +6,8 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// A5 level3 sample. Explicit pipe flags also support direct ptoas invocation.
+// A5 Level 3 sample with explicit addresses and data handoffs.
+// The scale addresses are the L0A and L0B payload addresses shifted right by four.
 !a_mat = !pto.tile_buf<mat, 32x128xf8E4M3FN, blayout=col_major, slayout=row_major>
 !b_mat = !pto.tile_buf<mat, 128x32xf8E4M3FN, blayout=col_major, slayout=row_major>
 !a_full = !pto.tile_buf<mat, 32x8x!pto.f8E8M0, slayout=row_major, fractal=32>
@@ -28,6 +29,8 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cu
     %c32 = arith.constant 32 : index
     %c128 = arith.constant 128 : index
     %addr0 = arith.constant 0 : i64
+    %addr256 = arith.constant 256 : i64
+    %addr512 = arith.constant 512 : i64
     %addr4096 = arith.constant 4096 : i64
     %addr8192 = arith.constant 8192 : i64
     %addr8448 = arith.constant 8448 : i64
@@ -48,8 +51,8 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cu
     %bf = pto.alloc_tile addr = %addr8448 : !b_full
     %lhs = pto.alloc_tile addr = %addr4096 : !a_data
     %rhs = pto.alloc_tile addr = %addr8192 : !b_data
-    %lhs_scale = pto.alloc_tile addr = %addr0 : !a_scale
-    %rhs_scale = pto.alloc_tile addr = %addr0 : !b_scale
+    %lhs_scale = pto.alloc_tile addr = %addr256 : !a_scale
+    %rhs_scale = pto.alloc_tile addr = %addr512 : !b_scale
     %c = pto.alloc_tile addr = %addr0 : !acc
 
     pto.tload ins(%ap : !pto.partition_tensor_view<32x128xf8E4M3FN>) outs(%am : !a_mat)
@@ -60,13 +63,6 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cu
     pto.wait_flag[<PIPE_MTE2>, <PIPE_MTE1>, <EVENT_ID0>]
     pto.tmov ins(%am : !a_mat) outs(%lhs : !a_data)
     pto.tmov ins(%bm : !b_mat) outs(%rhs : !b_data)
-    pto.set_flag[<PIPE_MTE1>, <PIPE_S>, <EVENT_ID0>]
-    pto.wait_flag[<PIPE_MTE1>, <PIPE_S>, <EVENT_ID0>]
-
-    pto.tget_scale_addr ins(%lhs : !a_data) outs(%lhs_scale : !a_scale)
-    pto.tget_scale_addr ins(%rhs : !b_data) outs(%rhs_scale : !b_scale)
-    pto.set_flag[<PIPE_S>, <PIPE_MTE1>, <EVENT_ID0>]
-    pto.wait_flag[<PIPE_S>, <PIPE_MTE1>, <EVENT_ID0>]
     pto.textract ins(%af, %c0, %c0 : !a_full, index, index) outs(%lhs_scale : !a_scale)
     pto.textract ins(%bf, %c0, %c0 : !b_full, index, index) outs(%rhs_scale : !b_scale)
     pto.set_flag[<PIPE_MTE1>, <PIPE_M>, <EVENT_ID0>]
@@ -75,10 +71,6 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cu
     pto.set_flag[<PIPE_M>, <PIPE_MTE1>, <EVENT_ID0>]
     pto.wait_flag[<PIPE_M>, <PIPE_MTE1>, <EVENT_ID0>]
 
-    pto.tget_scale_addr ins(%lhs : !a_data) outs(%lhs_scale : !a_scale)
-    pto.tget_scale_addr ins(%rhs : !b_data) outs(%rhs_scale : !b_scale)
-    pto.set_flag[<PIPE_S>, <PIPE_MTE1>, <EVENT_ID0>]
-    pto.wait_flag[<PIPE_S>, <PIPE_MTE1>, <EVENT_ID0>]
     pto.textract ins(%af, %c0, %c4 : !a_full, index, index) outs(%lhs_scale : !a_scale)
     pto.textract ins(%bf, %c4, %c0 : !b_full, index, index) outs(%rhs_scale : !b_scale)
     pto.set_flag[<PIPE_MTE1>, <PIPE_M>, <EVENT_ID0>]

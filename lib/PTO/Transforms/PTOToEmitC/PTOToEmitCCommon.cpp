@@ -9,6 +9,7 @@
 //===- PTOToEmitCCommon.cpp - shared helper definitions ---------===//
 //===----------------------------------------------------------------------===//
 
+#include "PTO/IR/TileProvenance.h"
 #include "PTO/Support/CodeConstants.h"
 #include "PTOToEmitCEmitters.h"
 
@@ -2068,17 +2069,16 @@ std::string sanitizeIdentifier(std::string s) {
   return s;
 }
 
-const char *scalingRoleToken(Type elemTy,
-                                    pto::TileBufConfigAttr configAttr) {
-  if (!isF8E8M0ElemType(elemTy))
+const char *scalingRoleToken(Type elemTy, pto::TileBufConfigAttr configAttr)
+{
+    const auto bank = getMxScaleBank(elemTy, configAttr);
+    if (bank == MxScaleBank::Left) {
+        return "TileType::ScaleLeft";
+    }
+    if (bank == MxScaleBank::Right) {
+        return "TileType::ScaleRight";
+    }
     return "TileType::Scaling";
-  pto::BLayout bl = getTileBufBLayoutValue(configAttr);
-  pto::SLayout sl = getTileBufSLayoutValue(configAttr);
-  if (bl == pto::BLayout::RowMajor && sl == pto::SLayout::RowMajor)
-    return "TileType::ScaleLeft";
-  if (bl == pto::BLayout::ColMajor && sl == pto::SLayout::ColMajor)
-    return "TileType::ScaleRight";
-  return "TileType::Scaling";
 }
 
 std::string tileBufBLayoutToken(pto::TileBufConfigAttr configAttr) {

@@ -21,12 +21,17 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <optional>
 
 namespace mlir {
 namespace pto {
+
+/// Whether this call may access the A5 MX scale banks. Body inspection is only
+/// valid for a caller that owns the whole module.
+bool mayReadA5MxScaleInCall(Operation* call, bool inspectHelperBodies = false);
 
 class PTOIRTranslator {
 public:
@@ -53,7 +58,7 @@ public:
     };
 
     // 核心入口：执行 IR 分析和转换
-    void Build(FusionRegionModel fusionRegionModel = FusionRegionModel::PerOperation);
+    void Build(FusionRegionModel fusionRegionModel = FusionRegionModel::PerOperation, bool inspectHelperBodies = false);
 
     // Preserve the emitters' simple-function policy across fusion aggregation.
     size_t getUnaggregatedSyncIRSize() const
@@ -90,6 +95,12 @@ private:
     SyncAnalysisMode mode_;
     FusionRegionModel fusionRegionModel_ = FusionRegionModel::PerOperation;
     size_t foldedFusionNodeCount_ = 0;
+    bool tracksMxScale_ = false;
+    bool inspectHelperBodies_ = false;
+
+    void appendOwnedAccess(std::unique_ptr<BaseMemInfo> info, SmallVectorImpl<const BaseMemInfo*>& accesses);
+    void appendScaleAccess(Value value, Operation* access, SmallVectorImpl<const BaseMemInfo*>& accesses);
+    bool appendMxScaleRead(Operation* op, OpOperand* operand, SmallVectorImpl<const BaseMemInfo*>& reads);
 
     // --- 递归遍历逻辑 ---
     void RecursionIR(Region* region);
@@ -117,8 +128,8 @@ private:
     void UpdateMakeTensorViewAliasBufferInfo(pto::MakeTensorViewOp op);
     void UpdatePartitionViewAliasBufferInfo(pto::PartitionViewOp op);
 
-    // 清除 value 上的 GMWindow：窗口只描述首次迭代，跨循环边界后不再成立。
-    void DropCarriedGMWindows(Value value);
+    // Loop-carried descriptors can select a different physical range each trip.
+    void DropCarriedAddressPrecision(Value value);
 
     void UpdateTileSubViewAliasBufferInfo(pto::SubViewOp op);
     LogicalResult UpdateIntegerToPtrCastMemInfo(pto::CastPtrOp op);
@@ -139,6 +150,10 @@ private:
         Operation* op, PipelineType pipe, ValueRange defValues, ValueRange useValues,
         ArrayRef<SyncMacroRange> defRanges, ArrayRef<SyncMacroRange> useRanges, int macroPhaseId);
     bool UpdateHelperCallInfo(func::CallOp callOp);
+    void appendHelperScaleReads(func::CallOp call, func::FuncOp callee, llvm::DenseSet<OpOperand*>& mxUses,
+                                SmallVectorImpl<const BaseMemInfo*>& reads);
+    void appendHelperOperandEffects(Value operand, Operation* call, StringRef effect, bool a5Cube,
+                                    SmallVector<const BaseMemInfo*>& defs, SmallVector<const BaseMemInfo*>& uses);
 
     // --- 辅助函数 ---
 

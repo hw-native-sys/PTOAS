@@ -14,23 +14,29 @@
 #include "PTO/Support/CodeConstants.h"
 #include "PTO/Transforms/InsertSync/PTOIRTranslator.h"
 #include "ColumnBroadcastSyncUtils.h"
+#include "MxScaleAccess.h"
+#include "SyncHelperCall.h"
 #include "PTO/IR/PTOMultiBuffer.h"
 #include "PTO/IR/TileProvenance.h"
 #include "PTO/IR/PTOTypeUtils.h"
+#include "PTO/IR/PTOTileStorage.h"
 #include "PTO/Transforms/InsertSync/SyncMacroModel.h"
+#include "TileSubviewAddress.h"
 #include "Utils.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/AsmState.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/Interfaces/LoopLikeInterface.h"
 #include "mlir/Interfaces/CallInterfaces.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
-#include "llvm/ADT/StringSwitch.h"
+#include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/FormatVariadic.h"
 // [P0 新增] 引入副作用接口和 PTO 接口
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 
+#include <algorithm>
 #include <limits>
 #include <optional>
 
@@ -77,29 +83,10 @@ static uint64_t getConvTileFootprintBytes(pto::ConvTileBufType type) {
   return static_cast<uint64_t>(bufferSize) * elemBytes;
 }
 
-static uint64_t getTileBufferFootprintBytes(pto::TileBufType type) {
-  ArrayRef<int64_t> shape = type.getShape();
-  uint64_t elemBytes = pto::getPTOStorageElemByteSize(type.getElementType());
-  if (elemBytes == 0) {
-    return 0;
-  }
-  if (type.getCompactModeI32() !=
-      static_cast<int32_t>(pto::CompactMode::RowPlusOne)) {
-    return getStaticBufferSizeInBytes(shape, type.getElementType());
-  }
-  if (shape.size() != kTileRank2D ||
-      llvm::is_contained(shape, ShapedType::kDynamic)) {
-    return 0;
-  }
-
-  bool rowMajor =
-      type.getBLayoutValueI32() == static_cast<int32_t>(pto::BLayout::RowMajor);
-  uint64_t major = static_cast<uint64_t>(rowMajor ? shape[0] : shape[1]);
-  uint64_t minor = static_cast<uint64_t>(rowMajor ? shape[1] : shape[0]);
-  if (major == 0 || minor == 0) {
-    return 0;
-  }
-  return ((major - 1) * (minor + 1) + minor) * elemBytes;
+static uint64_t getTileBufferFootprintBytes(pto::TileBufType type)
+{
+    auto bytes = pto::getPTOTileStorageBytes(type);
+    return succeeded(bytes) ? *bytes : 0;
 }
 
 static pto::AddressSpace getTileAddressSpace(pto::TileBufType type) {
@@ -108,6 +95,110 @@ static pto::AddressSpace getTileAddressSpace(pto::TileBufType type) {
     return attr.getAddressSpace();
   }
   return pto::AddressSpace::MAT;
+}
+
+static bool isCubeAddressTile(Value value)
+{
+    auto tile = dyn_cast<TileBufType>(value.getType());
+    if (!tile) {
+        return false;
+    }
+    const auto space = getTileAddressSpace(tile);
+    return space == AddressSpace::LEFT || space == AddressSpace::RIGHT || space == AddressSpace::SCALING;
+}
+
+static std::unique_ptr<BaseMemInfo> makeUnknownTileAddress(
+    Value tile, AddressSpace space, std::optional<MxScaleBank> bank = std::nullopt)
+{
+    constexpr uint64_t unknownSize = 0;
+    constexpr bool hasKnownPhysicalAddresses = false;
+    constexpr bool aliasesUnknownRange = true;
+    auto record = std::make_unique<BaseMemInfo>(
+        tile, tile, space, SmallVector<uint64_t>{}, unknownSize, hasKnownPhysicalAddresses, aliasesUnknownRange);
+    record->scaleBank = bank;
+    return record;
+}
+
+static SmallVector<uint64_t> getMxScaleAddresses(Value payload, const Buffer2MemInfoMap &bufferInfo)
+{
+    auto it = bufferInfo.find(payload);
+    if (it == bufferInfo.end()) {
+        return {};
+    }
+    SmallVector<uint64_t> addresses;
+    for (const auto &info : it->second) {
+        if (!info->hasKnownPhysicalAddresses || info->aliasesUnknownRange || info->impreciseBase ||
+            info->baseAddresses.empty()) {
+            return {};
+        }
+        for (uint64_t address : info->baseAddresses) {
+            addresses.push_back(address >> kMxScaleAddressShift);
+        }
+    }
+    llvm::sort(addresses);
+    addresses.erase(std::unique(addresses.begin(), addresses.end()), addresses.end());
+    return addresses;
+}
+
+static bool isScaleTransferDestination(Operation* op, Value scale)
+{
+    if (auto move = dyn_cast_or_null<TMovOp>(op)) {
+        return move.getDst() == scale;
+    }
+    auto extract = dyn_cast_or_null<TExtractOp>(op);
+    return extract && extract.getDst() == scale;
+}
+
+static uint64_t getScaleAccessSize(Value scale, Operation* op, std::optional<MxScaleBank> bank, uint64_t footprint)
+{
+    const bool isMxScaleWrite = bank && isScaleTransferDestination(op, scale);
+    return isMxScaleWrite ?
+        getMxScaleTransferSizeBytes(cast<TileBufType>(scale.getType()), *bank, footprint) : footprint;
+}
+
+static std::unique_ptr<BaseMemInfo> cloneScaleAccess(
+    const BaseMemInfo& info, Value scale, Operation* op, std::optional<MxScaleBank> bank)
+{
+    const uint64_t size = getScaleAccessSize(scale, op, bank, info.allocateSize);
+    const uint64_t maxAddress = std::numeric_limits<uint64_t>::max() - size;
+    const bool exceedsRange = llvm::any_of(info.baseAddresses, [maxAddress](uint64_t address) {
+        return address > maxAddress;
+    });
+    const bool hasAddresses = !info.baseAddresses.empty();
+    if (size == 0 || !hasAddresses || exceedsRange) {
+        return makeUnknownTileAddress(scale, AddressSpace::SCALING, bank);
+    }
+    auto copy = info.clone();
+    copy->allocateSize = size;
+    copy->scaleBank = bank;
+    return copy;
+}
+
+static std::unique_ptr<BaseMemInfo> makeScaleAddressRecord(
+    Value scale, SmallVector<uint64_t> addresses, uint64_t size, MxScaleBank bank)
+{
+    const bool hasRange = size != 0 && !addresses.empty() &&
+                          addresses.back() <= std::numeric_limits<uint64_t>::max() - size;
+    if (!hasRange) {
+        return makeUnknownTileAddress(scale, AddressSpace::SCALING, bank);
+    }
+    constexpr bool hasKnownPhysicalAddresses = true;
+    auto record = std::make_unique<BaseMemInfo>(
+        scale, scale, AddressSpace::SCALING, std::move(addresses), size, hasKnownPhysicalAddresses);
+    record->scaleBank = bank;
+    return record;
+}
+
+template <typename Callback>
+static void forEachMxScaleRead(Operation* op, Callback&& callback)
+{
+    const bool isGemv = isa<TGemvMxOp, TGemvMxAccOp, TGemvMxBiasOp>(op);
+    auto visit = [isGemv, &callback](auto mx) {
+        callback(mx.getAScaleMutable(), mx.getA(), mx.getB(), MxScaleBank::Left, isGemv);
+        callback(mx.getBScaleMutable(), mx.getA(), mx.getB(), MxScaleBank::Right, isGemv);
+    };
+    llvm::TypeSwitch<Operation*>(op)
+        .Case<TMatmulMxOp, TMatmulMxAccOp, TMatmulMxBiasOp, TGemvMxOp, TGemvMxAccOp, TGemvMxBiasOp>(visit);
 }
 
 static void appendUniqueMemInfo(
@@ -152,6 +243,9 @@ static llvm::APInt applyIntegerCast(Operation *castOp, const llvm::APInt &in) {
 // 例如 256 -> trunci i8 的 0 误认成 256，进而错判地址或窗口不重叠。
 static bool getConstIndexValue(Value value, int64_t& out)
 {
+    if (!value) {
+        return false;
+    }
     SmallVector<Operation*, mlir::pto::kValue4> casts;
     while (Operation* def = value.getDefiningOp()) {
         if (!isa<arith::IndexCastOp, arith::ExtSIOp, arith::ExtUIOp, arith::TruncIOp>(def)) {
@@ -697,43 +791,6 @@ composePartitionViewWindow(const GMWindow &parent, pto::PartitionViewOp op,
 
 namespace {
 
-static func::FuncOp lookupSyncHelper(func::CallOp callOp) {
-  auto module = callOp->getParentOfType<ModuleOp>();
-  if (!module || callOp.getCallee().empty()) {
-    return {};
-  }
-  auto callee = module.lookupSymbol<func::FuncOp>(callOp.getCallee());
-  if (!callee) {
-    return {};
-  }
-  if (!callee->hasAttr("pto.tileop.helper") &&
-      !callee->hasAttr("pto.ptodsl.subkernel_helper")) {
-    return {};
-  }
-  return callee;
-}
-
-static std::optional<pto::PipelineType> getSyncHelperPipe(func::FuncOp callee) {
-  if (auto roleAttr = callee->getAttrOfType<mlir::StringAttr>(
-          "pto.ptodsl.subkernel_helper")) {
-    return llvm::StringSwitch<std::optional<pto::PipelineType>>(
-               roleAttr.getValue())
-        .Case("cube", pto::PipelineType::PIPE_M)
-        .Case("simd", pto::PipelineType::PIPE_V)
-        .Default(std::nullopt);
-  }
-
-  auto kindAttr = callee->getAttrOfType<mlir::StringAttr>("pto.tileop.kind");
-  if (!kindAttr) {
-    return std::nullopt;
-  }
-  return llvm::StringSwitch<std::optional<pto::PipelineType>>(
-             kindAttr.getValue())
-      .Case("cube", pto::PipelineType::PIPE_M)
-      .Case("vector", pto::PipelineType::PIPE_V)
-      .Default(std::nullopt);
-}
-
 static bool isSyncHelperMemoryOperand(Type type) {
   return isa<pto::PtrType, pto::TileBufType, pto::ConvTileBufType,
              pto::TensorViewType, pto::PartitionTensorViewType>(type);
@@ -744,14 +801,50 @@ static pto::TCoreType getSyncHelperCoreType(pto::PipelineType pipe) {
                                            : pto::TCoreType::VECTOR;
 }
 
+static Value getCallerTile(func::CallOp call, func::FuncOp callee, Value tile)
+{
+    auto arg = dyn_cast<BlockArgument>(tile);
+    const Block* entry = &callee.getBody().front();
+    const bool isEntryArgument = arg && arg.getOwner() == entry;
+    if (!isEntryArgument) {
+        return {};
+    }
+    const unsigned argIndex = arg.getArgNumber();
+    return argIndex < call.getNumOperands() ? call.getOperand(argIndex) : Value();
+}
+
+static SmallVector<uint64_t> getHelperScaleAddresses(
+    Value payload, Value callerPayload, const Buffer2MemInfoMap& bufferInfo)
+{
+    auto mayRebind = [](Value tile) {
+        return tile && llvm::any_of(tile.getUsers(), [](Operation* user) { return isa<TAssignOp, TPopOp>(user); });
+    };
+    const bool canRebind = mayRebind(payload) || mayRebind(callerPayload);
+    if (canRebind) {
+        return {};
+    }
+    if (callerPayload) {
+        return getMxScaleAddresses(callerPayload, bufferInfo);
+    }
+    auto alloc = payload.getDefiningOp<AllocTileOp>();
+    auto address = alloc ? getKnownPhysicalAddress(alloc.getAddr()) : std::nullopt;
+    return address ? SmallVector<uint64_t>{*address >> kMxScaleAddressShift} : SmallVector<uint64_t>();
+}
+
 } // namespace
 
 // ============================================================================
 // 1. 构建入口
 // ============================================================================
-void PTOIRTranslator::Build(FusionRegionModel fusionRegionModel)
+void PTOIRTranslator::Build(FusionRegionModel fusionRegionModel, bool inspectHelperBodies)
 {
     fusionRegionModel_ = fusionRegionModel;
+    inspectHelperBodies_ = inspectHelperBodies;
+    func_.walk([this](Operation* op) {
+        const bool mxCall = isa<func::CallOp>(op) && mayReadA5MxScaleInCall(op, inspectHelperBodies_);
+        tracksMxScale_ |= isMxTileOp(op) || mxCall;
+        return tracksMxScale_ ? WalkResult::interrupt() : WalkResult::advance();
+    });
     Region& funcRegion = func_.getBody();
     UpdateKernelArgMemInfo();
     RecursionIR(&funcRegion);
@@ -760,53 +853,53 @@ void PTOIRTranslator::Build(FusionRegionModel fusionRegionModel)
 // ============================================================================
 // 2. 更新 Kernel 参数内存信息
 // ============================================================================
-void PTOIRTranslator::UpdateKernelArgMemInfo() {
-  for (Value funcArg : func_.getArguments()) {
-    Type argType = funcArg.getType();
-    pto::AddressSpace space = pto::AddressSpace::Zero;
-    uint64_t sizeInBytes = 0;
-    SmallVector<uint64_t> baseAddresses{0};
+void PTOIRTranslator::UpdateKernelArgMemInfo()
+{
+    for (Value funcArg : func_.getArguments()) {
+        Type argType = funcArg.getType();
+        auto space = pto::AddressSpace::Zero;
+        uint64_t sizeInBytes = 0;
+        SmallVector<uint64_t> baseAddresses{0};
+        bool aliasesUnknownRange = false;
 
-    if (auto ptrType = dyn_cast<pto::PtrType>(argType)) {
-      space = ptrType.getMemorySpace().getAddressSpace();
-    } else if (auto tileType = dyn_cast<pto::TileBufType>(argType)) {
-      space = getTileAddressSpace(tileType);
-      sizeInBytes = getTileBufferFootprintBytes(tileType);
-    } else if (auto convType = dyn_cast<pto::ConvTileBufType>(argType)) {
-      // A conv tile handed in as a kernel argument participates in the same
-      // dependency tracking as a locally allocated one: without registering
-      // it here, a TLOAD (MTE2) -> TIMG2COL (MTE1) pair through the argument
-      // gets no barrier at all.
-      space = pto::AddressSpace::MAT;
-      if (auto attr =
-              dyn_cast_or_null<pto::AddressSpaceAttr>(convType.getMemorySpace())) {
-        space = attr.getAddressSpace();
-      }
-      sizeInBytes = getConvTileFootprintBytes(convType);
-    } else if (auto multiType = dyn_cast<pto::MultiTileBufType>(argType)) {
-      pto::TileBufType slotType = multiType.getSlotType();
-      space = getTileAddressSpace(slotType);
-      sizeInBytes = getTileBufferFootprintBytes(slotType);
-      baseAddresses.clear();
-      for (uint32_t slot = 0; slot < multiType.getCount(); ++slot) {
-        baseAddresses.push_back(sizeInBytes == 0 ? 0 : slot * sizeInBytes);
-      }
-    } else if (auto viewType = dyn_cast<pto::TensorViewType>(argType)) {
-      space = pto::AddressSpace::GM;
-      sizeInBytes = getStaticBufferSizeInBytes(viewType.getShape(),
-                                               viewType.getElementType());
-    } else if (auto viewType =
-                   dyn_cast<pto::PartitionTensorViewType>(argType)) {
-      space = pto::AddressSpace::GM;
-      sizeInBytes = getStaticBufferSizeInBytes(viewType.getShape(),
-                                               viewType.getElementType());
-    } else {
-      continue;
+        if (auto ptrType = dyn_cast<pto::PtrType>(argType)) {
+            space = ptrType.getMemorySpace().getAddressSpace();
+        } else if (auto tileType = dyn_cast<pto::TileBufType>(argType)) {
+            space = getTileAddressSpace(tileType);
+            sizeInBytes = getTileBufferFootprintBytes(tileType);
+        } else if (auto convType = dyn_cast<pto::ConvTileBufType>(argType)) {
+            // A conv tile argument can carry TLOAD-to-TIMG2COL dependencies.
+            space = pto::AddressSpace::MAT;
+            if (auto attr = dyn_cast_or_null<pto::AddressSpaceAttr>(convType.getMemorySpace())) {
+                space = attr.getAddressSpace();
+            }
+            sizeInBytes = getConvTileFootprintBytes(convType);
+        } else if (auto multiType = dyn_cast<pto::MultiTileBufType>(argType)) {
+            const pto::TileBufType slotType = multiType.getSlotType();
+            space = getTileAddressSpace(slotType);
+            sizeInBytes = getTileBufferFootprintBytes(slotType);
+            // The slot starts are relative to the argument's unknown physical base.
+            auto offsets = getExplicitMultiTileSlotOffsets(multiType, getTargetArch(func_));
+            aliasesUnknownRange = failed(offsets);
+            if (!aliasesUnknownRange) {
+                baseAddresses.clear();
+                for (int64_t offset : *offsets) {
+                    baseAddresses.push_back(static_cast<uint64_t>(offset));
+                }
+            }
+        } else if (auto viewType = dyn_cast<pto::TensorViewType>(argType)) {
+            space = pto::AddressSpace::GM;
+            sizeInBytes = getStaticBufferSizeInBytes(viewType.getShape(), viewType.getElementType());
+        } else if (auto partitionType = dyn_cast<pto::PartitionTensorViewType>(argType)) {
+            space = pto::AddressSpace::GM;
+            sizeInBytes = getStaticBufferSizeInBytes(partitionType.getShape(), partitionType.getElementType());
+        } else {
+            continue;
+        }
+
+        buffer2MemInfoMap_[funcArg].emplace_back(std::make_unique<BaseMemInfo>(
+            funcArg, funcArg, space, std::move(baseAddresses), sizeInBytes, false, aliasesUnknownRange));
     }
-
-    buffer2MemInfoMap_[funcArg].emplace_back(std::make_unique<BaseMemInfo>(
-        funcArg, funcArg, space, std::move(baseAddresses), sizeInBytes));
-  }
 }
 
 // ============================================================================
@@ -883,39 +976,39 @@ PTOIRTranslator::dispatchAliasViewOp(Operation *op) {
 }
 
 // --- Case C/D: 控制流 (SCF)、同步宏指令、调用与计算指令 ---
-std::optional<WalkResult>
-PTOIRTranslator::dispatchControlAndComputeOp(Operation *op) {
-  if (auto forOp = dyn_cast<scf::ForOp>(op)) {
-    UpdateForOpInfo(forOp);
-    return WalkResult::skip();
-  }
-  if (auto whileOp = dyn_cast<scf::WhileOp>(op)) {
-    UpdateWhileOpInfo(whileOp);
-    return WalkResult::skip();
-  }
-  if (auto ifOp = dyn_cast<scf::IfOp>(op)) {
-    UpdateIfOpInfo(ifOp);
-    return WalkResult::skip();
-  }
-  if (auto yieldOp = dyn_cast<scf::YieldOp>(op)) {
-    UpdateYieldOpInfo(yieldOp);
-  } else if (getSyncMacroModel(op)) {
-    UpdateMacroOpInfo(op);
-  } else if (isa<CallOpInterface>(op)) {
-    // A modeled helper already carries the call in its compound node.
-    auto callOp = dyn_cast<func::CallOp>(op);
-    if (!callOp || !UpdateHelperCallInfo(callOp)) {
-      auto opaqueCall = std::make_unique<PlaceHolderInstanceElement>(index++, 0);
-      opaqueCall->elementOp = op;
-      syncIR_.emplace_back(std::move(opaqueCall));
+std::optional<WalkResult> PTOIRTranslator::dispatchControlAndComputeOp(Operation* op)
+{
+    if (auto forOp = dyn_cast<scf::ForOp>(op)) {
+        UpdateForOpInfo(forOp);
+        return WalkResult::skip();
     }
-  } else if (isa<pto::OpPipeInterface>(op)) {
-    // --- Case D: 带有 OpPipeInterface 的计算/搬运指令 ---
-    UpdatePTOOpInfo(op);
-  } else {
-    return std::nullopt;
-  }
-  return WalkResult::advance();
+    if (auto whileOp = dyn_cast<scf::WhileOp>(op)) {
+        UpdateWhileOpInfo(whileOp);
+        return WalkResult::skip();
+    }
+    if (auto ifOp = dyn_cast<scf::IfOp>(op)) {
+        UpdateIfOpInfo(ifOp);
+        return WalkResult::skip();
+    }
+    if (auto yieldOp = dyn_cast<scf::YieldOp>(op)) {
+        UpdateYieldOpInfo(yieldOp);
+    } else if (getSyncMacroModel(op)) {
+        UpdateMacroOpInfo(op);
+    } else if (isa<CallOpInterface>(op)) {
+        // A modeled helper already carries the call in its compound node.
+        auto callOp = dyn_cast<func::CallOp>(op);
+        if (!callOp || !UpdateHelperCallInfo(callOp)) {
+            auto opaqueCall = std::make_unique<PlaceHolderInstanceElement>(index++, 0);
+            opaqueCall->elementOp = op;
+            syncIR_.emplace_back(std::move(opaqueCall));
+        }
+    } else if (isa<pto::OpPipeInterface>(op)) {
+        // --- Case D: 带有 OpPipeInterface 的计算/搬运指令 ---
+        UpdatePTOOpInfo(op);
+    } else {
+        return std::nullopt;
+    }
+    return WalkResult::advance();
 }
 
 bool PTOIRTranslator::isAtomicVectorFusion(pto::FusionRegionOp region) const
@@ -1077,53 +1170,52 @@ LogicalResult PTOIRTranslator::UpdateAllocTileOpMemInfo(pto::AllocTileOp op) {
   return success();
 }
 
-LogicalResult
-PTOIRTranslator::UpdateAllocMultiTileOpMemInfo(pto::AllocMultiTileOp op) {
-  Value result = op.getResult();
-  auto multiType = op.getResult().getType();
-  pto::TileBufType slotType = multiType.getSlotType();
-
-  uint64_t slotBytes = getTileBufferFootprintBytes(slotType);
-  if (slotBytes == 0) {
-    return failure();
-  }
-
-  pto::AddressSpace space = pto::AddressSpace::MAT;
-  if (auto attr = dyn_cast_or_null<pto::AddressSpaceAttr>(
-          slotType.getMemorySpace())) {
-    space = attr.getAddressSpace();
-  }
-
-  SmallVector<uint64_t> addresses;
-  bool hasKnownAddresses = false;
-  if (auto planned = op->getAttrOfType<DenseI64ArrayAttr>(
-          pto::kPtoMultiBufferAddrsAttrName)) {
-    if (planned.size() != multiType.getCount()) {
-      return op.emitError("planned address count does not match slot count");
+LogicalResult PTOIRTranslator::UpdateAllocMultiTileOpMemInfo(AllocMultiTileOp op)
+{
+    Value result = op.getResult();
+    const auto multiType = op.getResult().getType();
+    const auto slotType = multiType.getSlotType();
+    const uint64_t slotBytes = getTileBufferFootprintBytes(slotType);
+    if (slotBytes == 0) {
+        return failure();
     }
-    for (int64_t address : planned.asArrayRef()) {
-      addresses.push_back(static_cast<uint64_t>(address));
-    }
-    hasKnownAddresses = true;
-  } else if (Value base = op.getAddr()) {
-    if (std::optional<uint64_t> knownBase = getKnownPhysicalAddress(base)) {
-      for (uint32_t slot = 0; slot < multiType.getCount(); ++slot) {
-        addresses.push_back(*knownBase + slot * slotBytes);
-      }
-      hasKnownAddresses = true;
-    }
-  }
 
-  if (addresses.empty()) {
-    return op.emitError(
-        "requires planner-assigned slot addresses or a constant level3 base");
-  }
+    const auto space = getTileAddressSpace(slotType);
+    SmallVector<uint64_t> addresses;
+    bool hasKnownAddresses = false;
+    if (auto planned = op->getAttrOfType<DenseI64ArrayAttr>(kPtoMultiBufferAddrsAttrName)) {
+        const bool hasAllSlots = planned.size() == multiType.getCount();
+        if (!hasAllSlots) {
+            return op.emitError("planned address count does not match slot count");
+        }
+        for (int64_t address : planned.asArrayRef()) {
+            addresses.push_back(static_cast<uint64_t>(address));
+        }
+        hasKnownAddresses = true;
+    } else if (Value base = op.getAddr()) {
+        auto offsets = getExplicitMultiTileSlotOffsets(multiType, getTargetArch(op));
+        if (failed(offsets)) {
+            return op.emitError("requires a static slot shape and representable slot offsets");
+        }
+        auto knownBase = getKnownPhysicalAddress(base);
+        const auto lastOffset = static_cast<uint64_t>(offsets->back());
+        const auto maxBase = static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) - lastOffset;
+        hasKnownAddresses = knownBase && *knownBase <= maxBase;
+        const uint64_t baseAddress = hasKnownAddresses ? *knownBase : 0;
+        for (int64_t offset : *offsets) {
+            addresses.push_back(baseAddress + static_cast<uint64_t>(offset));
+        }
+    }
 
-  auto info = std::make_unique<BaseMemInfo>(
-      result, result, space, std::move(addresses), slotBytes,
-      hasKnownAddresses && isLocalAddressSpace(space));
-  buffer2MemInfoMap_[result].emplace_back(info->clone());
-  return success();
+    if (addresses.empty()) {
+        return op.emitError("requires planner-assigned slot addresses or a level3 base");
+    }
+    const bool local = isLocalAddressSpace(space);
+    auto info = std::make_unique<BaseMemInfo>(
+        result, result, space, std::move(addresses), slotBytes, hasKnownAddresses && local,
+        !hasKnownAddresses && local);
+    buffer2MemInfoMap_[result].emplace_back(std::move(info));
+    return success();
 }
 
 LogicalResult
@@ -1200,64 +1292,89 @@ void PTOIRTranslator::UpdatePTOOpInfo(Operation *op) {
   UpdatePTOOpInfoWithPipeline(op, getOpPipeline(op));
 }
 
-void PTOIRTranslator::UpdatePTOOpInfoWithPipeline(Operation *op,
-                                                  pto::PipelineType pipe,
-                                                  bool skipIfNoMemInfo) {
-  // 如果 Op 不属于任何关心的流水线，直接跳过，不建立 Sync 节点
-  if (pipe == pto::PipelineType::PIPE_UNASSIGNED) {
-    return;
-  }
+bool PTOIRTranslator::appendMxScaleRead(
+    Operation* op, OpOperand* operand, SmallVectorImpl<const BaseMemInfo*>& reads)
+{
+    if (!tracksMxScale_ || !operand || !isScalingTile(operand->get())) {
+        return false;
+    }
+    bool modeled = false;
+    auto appendRead = [this, operand, &reads, &modeled](
+        OpOperand& scale, Value lhs, Value rhs, MxScaleBank bank, bool isGemv) {
+        // Operand identity keeps the two banks distinct when both uses name the same SSA value.
+        if (&scale == operand) {
+            Value payload = bank == MxScaleBank::Left ? lhs : rhs;
+            auto addresses = getMxScaleAddresses(payload, buffer2MemInfoMap_);
+            constexpr bool boundDynamicValid = false;
+            const uint64_t size = getA5MxScaleReadSize(lhs, rhs, bank, isGemv, boundDynamicValid);
+            appendOwnedAccess(makeScaleAddressRecord(scale.get(), std::move(addresses), size, bank), reads);
+            modeled = true;
+        }
+    };
+    forEachMxScaleRead(op, appendRead);
+    return modeled;
+}
 
-  SmallVector<const BaseMemInfo *> defVec;
-  SmallVector<const BaseMemInfo *> useVec;
-  // 2. [关键] 使用 MemoryEffects 接口自动获取读写依赖
-  if (auto memEffect = dyn_cast<MemoryEffectOpInterface>(op)) {
-    MemoryEffectVector effects;
-    memEffect.getEffects(effects);
-    for (auto &effect : effects) {
-      Value val = effect.getValue();
-      if (!val) {
-        continue;
-      }
+void PTOIRTranslator::UpdatePTOOpInfoWithPipeline(Operation* op, pto::PipelineType pipe, bool skipIfNoMemInfo)
+{
+    // 如果 Op 不属于任何关心的流水线，直接跳过，不建立 Sync 节点
+    if (pipe == pto::PipelineType::PIPE_UNASSIGNED) {
+        return;
+    }
 
-       // 只有当 Value 在我们的 BufferMap 中有记录时，才视为有效依赖
-       // (过滤掉比如 Loop Iterator 或其他标量)
-       if (isa<MemoryEffects::Read>(effect.getEffect())) {
-          if (!UpdateTExtractReadRegion(op, val, useVec)) {
-            UpdateDefUseVec({val}, useVec, op);
-          }
-       } else if (isa<MemoryEffects::Write>(effect.getEffect())) {
-          UpdateDefUseVec({val}, defVec, op);
-       }
-     }
-  } else {
-    // 如果算子有 Pipe 属性但没实现 MemoryEffects，这是一个定义错误
-    // 我们可以打印个 Warning 或者保持为空 (认为无副作用)
-    LLVM_DEBUG(llvm::dbgs() << "Warning: Op " << op->getName()
-                            << " has Pipe but no MemoryEffects interface.\n");
-  }
+    SmallVector<const BaseMemInfo*> defVec;
+    SmallVector<const BaseMemInfo*> useVec;
+    // 2. [关键] 使用 MemoryEffects 接口自动获取读写依赖
+    if (auto memEffect = dyn_cast<MemoryEffectOpInterface>(op)) {
+        MemoryEffectVector effects;
+        memEffect.getEffects(effects);
+        for (auto& effect : effects) {
+            Value val = effect.getValue();
+            if (!val) {
+                continue;
+            }
 
-  if (skipIfNoMemInfo && defVec.empty() && useVec.empty()) {
-    return;
-  }
+            // 只有当 Value 在我们的 BufferMap 中有记录时，才视为有效依赖
+            // (过滤掉比如 Loop Iterator 或其他标量)
+            if (isa<MemoryEffects::Read>(effect.getEffect())) {
+                auto* operand = effect.getEffectValue<OpOperand*>();
+                if (appendMxScaleRead(op, operand, useVec)) {
+                    continue;
+                }
+                if (!UpdateTExtractReadRegion(op, val, useVec)) {
+                    UpdateDefUseVec({val}, useVec, op);
+                }
+            } else if (isa<MemoryEffects::Write>(effect.getEffect())) {
+                UpdateDefUseVec({val}, defVec, op);
+            }
+        }
+    } else {
+        // 如果算子有 Pipe 属性但没实现 MemoryEffects，这是一个定义错误
+        // 我们可以打印个 Warning 或者保持为空 (认为无副作用)
+        LLVM_DEBUG(llvm::dbgs() << "Warning: Op " << op->getName() << " has Pipe but no MemoryEffects interface.\n");
+    }
 
-  // 3. 构建 Compound Node
-  auto compoundElement = std::make_unique<CompoundInstanceElement>(
-      index, defVec, useVec, pipe, op->getName());
-  compoundElement->elementOp = op;
-  populateUFInfo(op, *compoundElement);
+    const bool hasNoAccess = defVec.empty() && useVec.empty();
+    if (skipIfNoMemInfo && hasNoAccess) {
+        return;
+    }
 
-  // 4. 设置 Core Type (用于区分 Cube/Vector 资源)
-  // Matmul (M) 和 L1->L0 搬运 (MTE1) 通常涉及 Cube 资源
-  if (pipe == pto::PipelineType::PIPE_M || pipe == pto::PipelineType::PIPE_MTE1) {
-    compoundElement->compoundCoreType = pto::TCoreType::CUBE;
-  } else {
-    // MTE2, MTE3, Vector 归类为 Vector Core (或者对应 MTE 资源)
-    compoundElement->compoundCoreType = pto::TCoreType::VECTOR;
-  }
+    // 3. 构建 Compound Node
+    auto compoundElement = std::make_unique<CompoundInstanceElement>(index, defVec, useVec, pipe, op->getName());
+    compoundElement->elementOp = op;
+    populateUFInfo(op, *compoundElement);
 
-  syncIR_.emplace_back(std::move(compoundElement));
-  index++;
+    // 4. 设置 Core Type (用于区分 Cube/Vector 资源)
+    // Matmul (M) 和 L1->L0 搬运 (MTE1) 通常涉及 Cube 资源
+    if (pipe == pto::PipelineType::PIPE_M || pipe == pto::PipelineType::PIPE_MTE1) {
+        compoundElement->compoundCoreType = pto::TCoreType::CUBE;
+    } else {
+        // MTE2, MTE3, Vector 归类为 Vector Core (或者对应 MTE 资源)
+        compoundElement->compoundCoreType = pto::TCoreType::VECTOR;
+    }
+
+    syncIR_.emplace_back(std::move(compoundElement));
+    index++;
 }
 
 void PTOIRTranslator::AppendMacroRangeInfos(ArrayRef<SyncMacroRange> ranges, SmallVector<const BaseMemInfo*>& vec)
@@ -1337,51 +1454,112 @@ void PTOIRTranslator::UpdateMacroOpInfo(Operation *op) {
   }
 }
 
-bool PTOIRTranslator::UpdateHelperCallInfo(func::CallOp callOp) {
-  func::FuncOp callee = lookupSyncHelper(callOp);
-  if (!callee) {
-    return false;
-  }
-
-  std::optional<pto::PipelineType> pipe = getSyncHelperPipe(callee);
-  if (!pipe || *pipe == pto::PipelineType::PIPE_UNASSIGNED) {
-    return false;
-  }
-
-  SmallVector<const BaseMemInfo *> defVec;
-  SmallVector<const BaseMemInfo *> useVec;
-  auto effects = callee->getAttrOfType<ArrayAttr>(kTileOpEffectsAttr);
-  bool hasPreciseEffects = effects && effects.size() == callOp.getNumOperands();
-  for (auto [operandIndex, operand] : llvm::enumerate(callOp.getOperands())) {
-    if (!isSyncHelperMemoryOperand(operand.getType())) {
-      continue;
+void PTOIRTranslator::appendHelperScaleReads(
+    func::CallOp call, func::FuncOp callee, llvm::DenseSet<OpOperand*>& mxUses,
+    SmallVectorImpl<const BaseMemInfo*>& reads)
+{
+    constexpr bool inspectHelperBodies = true;
+    const auto kind = classifyA5MxScaleCall(call, inspectHelperBodies);
+    if (kind == A5MxScaleCallKind::Opaque) {
+        appendOwnedAccess(makeUnknownTileAddress({}, AddressSpace::SCALING), reads);
     }
-
-    StringRef effect = "readwrite";
-    if (hasPreciseEffects) {
-      if (auto effectAttr = dyn_cast<StringAttr>(effects[operandIndex])) {
-        effect = effectAttr.getValue();
-      }
+    if (kind != A5MxScaleCallKind::Modeled) {
+        return;
     }
+    auto recordRead = [this, call, callee, &mxUses, &reads](
+        OpOperand& scale, Value lhs, Value rhs, MxScaleBank bank, bool isGemv) {
+        mxUses.insert(&scale);
+        Value callerScale = getCallerTile(call, callee, scale.get());
+        Value payload = bank == MxScaleBank::Left ? lhs : rhs;
+        Value callerPayload = getCallerTile(call, callee, payload);
+        auto addresses = getHelperScaleAddresses(payload, callerPayload, buffer2MemInfoMap_);
+        constexpr bool boundDynamicValid = false;
+        const uint64_t size = getA5MxScaleReadSize(lhs, rhs, bank, isGemv, boundDynamicValid);
+        appendOwnedAccess(makeScaleAddressRecord(callerScale, std::move(addresses), size, bank), reads);
+    };
+    callee.walk([&recordRead](Operation* op) { forEachMxScaleRead(op, recordRead); });
+}
+
+static bool onlyUsesMxScale(func::FuncOp callee, unsigned index, const llvm::DenseSet<OpOperand*>& mxUses)
+{
+    if (mxUses.empty()) {
+        return false;
+    }
+    Value formal = callee.getArgument(index);
+    return !formal.use_empty() && llvm::all_of(formal.getUses(), [&mxUses](OpOperand& use) {
+        return mxUses.contains(&use);
+    });
+}
+
+static StringRef getHelperEffect(ArrayAttr effects, unsigned index)
+{
+    if (effects) {
+        if (auto effect = dyn_cast<StringAttr>(effects[index])) {
+            return effect.getValue();
+        }
+    }
+    return "readwrite";
+}
+
+void PTOIRTranslator::appendHelperOperandEffects(
+    Value operand, Operation* call, StringRef effect, bool a5Cube,
+    SmallVector<const BaseMemInfo*>& defs, SmallVector<const BaseMemInfo*>& uses)
+{
     if (effect == "read" || effect == "readwrite") {
-      UpdateDefUseVec({operand}, useVec, callOp);
+        UpdateDefUseVec({operand}, uses, call);
     }
     if (effect == "write" || effect == "readwrite") {
-      UpdateDefUseVec({operand}, defVec, callOp);
+        if (a5Cube && isScalingTile(operand)) {
+            appendOwnedAccess(makeUnknownTileAddress(operand, AddressSpace::SCALING), defs);
+        } else {
+            UpdateDefUseVec({operand}, defs, call);
+        }
     }
-  }
+}
 
-  if (defVec.empty() && useVec.empty()) {
-    return false;
-  }
+bool PTOIRTranslator::UpdateHelperCallInfo(func::CallOp callOp)
+{
+    if (hasHelperCallFences(callOp)) {
+        return false;
+    }
+    func::FuncOp callee = lookupSyncHelper(callOp);
+    auto pipe = callee ? getSyncHelperPipe(callee) : std::nullopt;
+    if (!pipe || *pipe == PipelineType::PIPE_UNASSIGNED) {
+        return false;
+    }
 
-  auto compoundElement = std::make_unique<CompoundInstanceElement>(
-      index, defVec, useVec, *pipe, callOp->getName());
-  compoundElement->elementOp = callOp;
-  compoundElement->compoundCoreType = getSyncHelperCoreType(*pipe);
-  syncIR_.emplace_back(std::move(compoundElement));
-  index++;
-  return true;
+    SmallVector<const BaseMemInfo*> defVec;
+    SmallVector<const BaseMemInfo*> useVec;
+    llvm::DenseSet<OpOperand*> mxUses;
+    const bool a5Cube = *pipe == PipelineType::PIPE_M && isTargetArchA5(callOp);
+    if (a5Cube && inspectHelperBodies_) {
+        appendHelperScaleReads(callOp, callee, mxUses, useVec);
+    } else if (a5Cube) {
+        appendOwnedAccess(makeUnknownTileAddress({}, AddressSpace::SCALING), useVec);
+    }
+    auto effects = callee->getAttrOfType<ArrayAttr>(kTileOpEffectsAttr);
+    const bool preciseEffects = effects && effects.size() == callOp.getNumOperands();
+    for (OpOperand& callOperand : callOp->getOpOperands()) {
+        Value operand = callOperand.get();
+        const unsigned operandIndex = callOperand.getOperandNumber();
+        const bool memoryOperand = isSyncHelperMemoryOperand(operand.getType());
+        if (!memoryOperand || onlyUsesMxScale(callee, operandIndex, mxUses)) {
+            continue;
+        }
+        const StringRef effect = getHelperEffect(preciseEffects ? effects : ArrayAttr(), operandIndex);
+        appendHelperOperandEffects(operand, callOp, effect, a5Cube, defVec, useVec);
+    }
+    const bool hasNoAccess = defVec.empty() && useVec.empty();
+    if (hasNoAccess) {
+        return false;
+    }
+
+    auto compoundElement = std::make_unique<CompoundInstanceElement>(index, defVec, useVec, *pipe, callOp->getName());
+    compoundElement->elementOp = callOp;
+    compoundElement->compoundCoreType = getSyncHelperCoreType(*pipe);
+    syncIR_.emplace_back(std::move(compoundElement));
+    index++;
+    return true;
 }
 
 // ============================================================================
@@ -1403,66 +1581,66 @@ pto::PipelineType PTOIRTranslator::getOpPipeline(Operation *op) const {
 // 7. 控制流处理 (SCF Support)
 // ============================================================================
 
-void PTOIRTranslator::UpdateForOpInfo(scf::ForOp forOp) {
-  auto forBeginElement = std::make_unique<LoopInstanceElement>(index, index, index);
-  forBeginElement->elementOp = forOp.getOperation();
-  syncIR_.emplace_back(std::move(forBeginElement));
+void PTOIRTranslator::UpdateForOpInfo(scf::ForOp forOp)
+{
+    auto forBeginElement = std::make_unique<LoopInstanceElement>(index, index, index);
+    forBeginElement->elementOp = forOp.getOperation();
+    auto* forBeginPtr = forBeginElement.get();
+    syncIR_.emplace_back(std::move(forBeginElement));
+    index++;
 
-  std::unique_ptr<InstanceElement> &forElement = syncIR_[index];
-  index++;
-
-  auto *forBeginPtr = dyn_cast<LoopInstanceElement>(forElement.get());
-  assert(forBeginPtr != nullptr && "Sync IR Construction failed.");
-
-  if (!forOp.getInitArgs().empty()) {
-    assert(forOp.getInitArgs().size() == forOp.getRegionIterArgs().size());
-    for (auto [i, arg] : llvm::enumerate(forOp.getInitArgs())) {
-      UpdateAliasBufferInfo(forOp.getRegionIterArgs()[i], arg);
-      // An iter arg is only ever the init value on the first trip; later trips
-      // carry whatever the yield produced. A window describing the init would
-      // then claim disjointness for slices the loop actually revisits, so no
-      // GMWindow is allowed to cross a loop boundary.
-      DropCarriedGMWindows(forOp.getRegionIterArgs()[i]);
+    for (auto [init, iter] : llvm::zip(forOp.getInitArgs(), forOp.getRegionIterArgs())) {
+        UpdateAliasBufferInfo(iter, init);
+        // The initial address describes only the first trip. Later trips can
+        // visit different slices, so no GMWindow is carried across the loop.
+        DropCarriedAddressPrecision(iter);
     }
-  }
 
-  RecursionIR(&forOp.getRegion());
+    RecursionIR(&forOp.getRegion());
 
-  forBeginPtr->endId = index;
-  auto forEnd = forBeginPtr->CloneFor(KindOfLoop::LOOP_END);
-  forEnd->elementOp = forOp.getOperation();
-  syncIR_.emplace_back(std::move(forEnd));
-  index++;
+    forBeginPtr->endId = index;
+    auto forEnd = forBeginPtr->CloneFor(KindOfLoop::LOOP_END);
+    forEnd->elementOp = forOp.getOperation();
+    syncIR_.emplace_back(std::move(forEnd));
+    index++;
 }
 
-void PTOIRTranslator::UpdateWhileOpInfo(scf::WhileOp whileOp) {
-  auto loopBeginElement = std::make_unique<LoopInstanceElement>(index, index, index);
-  loopBeginElement->elementOp = whileOp.getOperation();
-  syncIR_.emplace_back(std::move(loopBeginElement));
+void PTOIRTranslator::UpdateWhileOpInfo(scf::WhileOp whileOp)
+{
+    auto loopBeginElement = std::make_unique<LoopInstanceElement>(index, index, index);
+    loopBeginElement->elementOp = whileOp.getOperation();
+    syncIR_.emplace_back(std::move(loopBeginElement));
 
-  auto *loopBeginPtr = dyn_cast<LoopInstanceElement>(syncIR_.back().get());
-  index++;
+    auto* loopBeginPtr = dyn_cast<LoopInstanceElement>(syncIR_.back().get());
+    index++;
 
-  if (!whileOp.getInits().empty()) {
-    for (auto [initArg, blockArg] : llvm::zip(whileOp.getInits(), whileOp.getBeforeArguments())) {
-      UpdateAliasBufferInfo(blockArg, initArg);
-      DropCarriedGMWindows(blockArg);
+    if (!whileOp.getInits().empty()) {
+        for (auto [initArg, blockArg] : llvm::zip(whileOp.getInits(), whileOp.getBeforeArguments())) {
+            UpdateAliasBufferInfo(blockArg, initArg);
+            DropCarriedAddressPrecision(blockArg);
+        }
     }
-    auto conditionOp = whileOp.getConditionOp();
-    for (auto [yieldedArg, blockArg] : llvm::zip(conditionOp.getArgs(), whileOp.getAfterArguments())) {
-      UpdateAliasBufferInfo(blockArg, yieldedArg);
-      DropCarriedGMWindows(blockArg);
+
+    RecursionIR(&whileOp.getBefore());
+    const auto conditionArgs = whileOp.getConditionOp().getArgs();
+    for (auto [source, afterArg] : llvm::zip(conditionArgs, whileOp.getAfterArguments())) {
+        UpdateAliasBufferInfo(afterArg, source);
+        DropCarriedAddressPrecision(afterArg);
     }
-  }
+    RecursionIR(&whileOp.getAfter());
+    for (auto [source, result] : llvm::zip(conditionArgs, whileOp.getResults())) {
+        const bool carriedCubeAddress = tracksMxScale_ && isCubeAddressTile(result);
+        if (carriedCubeAddress) {
+            UpdateAliasBufferInfo(result, source);
+            DropCarriedAddressPrecision(result);
+        }
+    }
 
-  RecursionIR(&whileOp.getBefore());
-  RecursionIR(&whileOp.getAfter());
-
-  loopBeginPtr->endId = index;
-  auto forEnd = loopBeginPtr->CloneFor(KindOfLoop::LOOP_END);
-  forEnd->elementOp = whileOp.getOperation();
-  syncIR_.emplace_back(std::move(forEnd));
-  index++;
+    loopBeginPtr->endId = index;
+    auto forEnd = loopBeginPtr->CloneFor(KindOfLoop::LOOP_END);
+    forEnd->elementOp = whileOp.getOperation();
+    syncIR_.emplace_back(std::move(forEnd));
+    index++;
 }
 
 void PTOIRTranslator::UpdateIfOpInfo(scf::IfOp ifOp) {
@@ -1536,26 +1714,27 @@ void PTOIRTranslator::UpdateIfOpInfo(scf::IfOp ifOp) {
   }
 }
 
-void PTOIRTranslator::UpdateYieldOpInfo(scf::YieldOp yieldOp) {
-  auto *parentOp = yieldOp->getParentOp();
-  if (!parentOp || isa<scf::WhileOp>(parentOp)) {
-    return;
-  }
+void PTOIRTranslator::UpdateYieldOpInfo(scf::YieldOp yieldOp)
+{
+    auto* parentOp = yieldOp->getParentOp();
+    if (!parentOp || isa<scf::WhileOp>(parentOp)) {
+        return;
+    }
 
-  assert(parentOp->getResults().size() == yieldOp->getOpOperands().size());
-  // A loop result is whatever the last trip yielded, but the window modelled
-  // inside the body describes the first. An scf.if result needs no such care:
-  // both arms are recorded, and neither repeats.
-  bool parentIsLoop = isa<LoopLikeOpInterface>(parentOp);
-  for (auto [yieldVal, resultVal] : llvm::zip(yieldOp->getOpOperands(), parentOp->getResults())) {
-    if (isa<scf::IfOp>(parentOp) && isa<pto::TileBufType>(resultVal.getType())) {
-      continue; // Both alternatives are propagated together at the if join.
+    // A loop result is whatever the last trip yielded, but the window modelled
+    // inside the body describes the first. An scf.if result needs no such care:
+    // both arms are recorded, and neither repeats.
+    bool parentIsLoop = isa<LoopLikeOpInterface>(parentOp);
+    for (auto [yieldVal, resultVal] : llvm::zip(yieldOp->getOpOperands(), parentOp->getResults())) {
+        const bool isTileSelection = isa<scf::IfOp>(parentOp) && isa<pto::TileBufType>(resultVal.getType());
+        if (isTileSelection) {
+            continue; // Both alternatives are propagated together at the if join.
+        }
+        UpdateAliasBufferInfo(resultVal, yieldVal.get());
+        if (parentIsLoop) {
+            DropCarriedAddressPrecision(resultVal);
+        }
     }
-    UpdateAliasBufferInfo(resultVal, yieldVal.get());
-    if (parentIsLoop) {
-      DropCarriedGMWindows(resultVal);
-    }
-  }
 }
 
 // ============================================================================
@@ -1650,16 +1829,26 @@ void PTOIRTranslator::UpdatePartitionViewAliasBufferInfo(
   }
 }
 
-// A value that re-enters a loop body names a different slice on every trip,
-// while a window records the first trip only. Dropping it restores the
-// conservative answer; the rest of the alias record stays intact.
-void PTOIRTranslator::DropCarriedGMWindows(Value value) {
-  if (!value || !buffer2MemInfoMap_.contains(value)) {
-    return;
-  }
-  for (auto &info : buffer2MemInfoMap_[value]) {
-    info->gmWindow = std::nullopt;
-  }
+// A loop-carried value can refer to a new slice or Cube address on each trip.
+void PTOIRTranslator::DropCarriedAddressPrecision(Value value)
+{
+    auto infos = buffer2MemInfoMap_.find(value);
+    if (infos == buffer2MemInfoMap_.end()) {
+        return;
+    }
+    const bool carriedCubeAddress = tracksMxScale_ && isCubeAddressTile(value);
+    for (auto& info : infos->second) {
+        info->gmWindow = std::nullopt;
+        if (carriedCubeAddress) {
+            // A shared allocation root would allow alias analysis to compare the stale relative ranges.
+            info->rootBuffer = value;
+            info->baseAddresses.clear();
+            info->allocateSize = 0;
+            info->hasKnownPhysicalAddresses = false;
+            info->aliasesUnknownRange = true;
+            info->impreciseBase = true;
+        }
+    }
 }
 
 LogicalResult
@@ -1802,55 +1991,58 @@ static void appendOffsetAliasMemInfos(Buffer2MemInfoMap &buffer2MemInfoMap,
   }
 }
 
-void PTOIRTranslator::UpdateTileSubViewAliasBufferInfo(pto::SubViewOp op) {
-  Value result = op.getResult();
-  Value source = op.getSource();
-  if (!result || !source) {
-    return;
-  }
-  if (!buffer2MemInfoMap_.contains(source)) {
-    return;
-  }
-
-  auto sourceType = dyn_cast<pto::TileBufType>(source.getType());
-  if (!sourceType) {
-    UpdateConservativeAliasBufferInfo(result, source);
-    return;
-  }
-
-  if (auto range = getContiguousAccColumnRange(op)) {
-    if (!updateAccColumnAliasBufferInfo(op, *range, buffer2MemInfoMap_)) {
-      UpdateConservativeAliasBufferInfo(result, source);
+void PTOIRTranslator::UpdateTileSubViewAliasBufferInfo(pto::SubViewOp op)
+{
+    Value result = op.getResult();
+    Value source = op.getSource();
+    if (!result || !source) {
+        return;
     }
-    return;
-  }
+    if (!buffer2MemInfoMap_.contains(source)) {
+        return;
+    }
 
-  unsigned elemBytes = pto::getPTOStorageElemByteSize(sourceType.getElementType());
-  auto subViewAddresses =
-      elemBytes == 0 ? std::nullopt
-                     : getPtoSubViewBaseAddresses(
-                           op, sourceType, static_cast<int64_t>(elemBytes));
-  if (!subViewAddresses || subViewAddresses->empty()) {
-    UpdateConservativeAliasBufferInfo(result, source);
-    return;
-  }
+    auto sourceType = dyn_cast<pto::TileBufType>(source.getType());
+    if (!sourceType) {
+        UpdateConservativeAliasBufferInfo(result, source);
+        return;
+    }
+    const bool packedFp4 = getPTOTilePhysicalElemBitWidth(sourceType) == kValue4;
+    if (packedFp4) {
+        UpdateConservativeAliasBufferInfo(result, source);
+        return;
+    }
 
-  uint64_t segmentSize = getSubViewSegmentSize(op, sourceType, elemBytes);
+    if (auto range = getContiguousAccColumnRange(op)) {
+        if (!updateAccColumnAliasBufferInfo(op, *range, buffer2MemInfoMap_)) {
+            UpdateConservativeAliasBufferInfo(result, source);
+        }
+        return;
+    }
 
-  if (!hasSingleBaseAllocatedParents(buffer2MemInfoMap_[source])) {
-    UpdateConservativeAliasBufferInfo(result, source);
-    return;
-  }
-  // boxed 分段只在父 Tile 的物理范围已知、且分段不越界时使用。
-  if (getBoxedSubViewRegion(op, sourceType) &&
-      !fitsKnownParentRange(buffer2MemInfoMap_[source],
-                            subViewAddresses->back() + segmentSize)) {
-    UpdateConservativeAliasBufferInfo(result, source);
-    return;
-  }
+    unsigned elemBytes = pto::getPTOStorageElemByteSize(sourceType.getElementType());
+    auto subViewAddresses =
+        elemBytes == 0 ? std::nullopt : getPtoSubViewBaseAddresses(op, sourceType, static_cast<int64_t>(elemBytes));
+    if (!subViewAddresses || subViewAddresses->empty()) {
+        UpdateConservativeAliasBufferInfo(result, source);
+        return;
+    }
 
-  appendOffsetAliasMemInfos(buffer2MemInfoMap_, result, source,
-                            *subViewAddresses, segmentSize);
+    uint64_t segmentSize = getSubViewSegmentSize(op, sourceType, elemBytes);
+
+    if (!hasSingleBaseAllocatedParents(buffer2MemInfoMap_[source])) {
+        UpdateConservativeAliasBufferInfo(result, source);
+        return;
+    }
+    // boxed 分段只在父 Tile 的物理范围已知、且分段不越界时使用。
+    const bool outsideParentRange = getBoxedSubViewRegion(op, sourceType) &&
+        !fitsKnownParentRange(buffer2MemInfoMap_[source], subViewAddresses->back() + segmentSize);
+    if (outsideParentRange) {
+        UpdateConservativeAliasBufferInfo(result, source);
+        return;
+    }
+
+    appendOffsetAliasMemInfos(buffer2MemInfoMap_, result, source, *subViewAddresses, segmentSize);
 }
 
 namespace {
@@ -1909,30 +2101,57 @@ bool accessCoversViewBox(Operation *op) {
 }
 } // namespace
 
-void PTOIRTranslator::UpdateDefUseVec(
-    ValueRange values, SmallVector<const BaseMemInfo *> &vec,
-    Operation *accessOp) {
-  const bool keepWindows = accessOp && accessCoversViewBox(accessOp);
-  for (Value v : values) {
-    if (buffer2MemInfoMap_.contains(v)) {
-      auto &memInfos = buffer2MemInfoMap_[v];
-      if (keepWindows) {
-        for (auto &memInfo : memInfos) {
-          vec.push_back(memInfo.get());
-        }
-        continue;
-      }
-      // Clone the records and drop the windows on the clones, so the shared
-      // map entries keep their window for later box-covering consumers. The
-      // clones must outlive the SyncIR, hence opAccessMemInfos_.
-      for (auto &memInfo : memInfos) {
-        auto copy = memInfo->clone();
-        copy->gmWindow = std::nullopt;
-        vec.push_back(copy.get());
-        opAccessMemInfos_.push_back(std::move(copy));
-      }
+void PTOIRTranslator::appendOwnedAccess(
+    std::unique_ptr<BaseMemInfo> info, SmallVectorImpl<const BaseMemInfo*>& accesses)
+{
+    accesses.push_back(info.get());
+    opAccessMemInfos_.push_back(std::move(info));
+}
+
+void PTOIRTranslator::appendScaleAccess(Value value, Operation* access, SmallVectorImpl<const BaseMemInfo*>& accesses)
+{
+    // EmitC selects the transfer's destination bank from the same tile role.
+    const auto bank = getMxScaleBank(value);
+    auto infoIt = buffer2MemInfoMap_.find(value);
+    const bool hasInfo = infoIt != buffer2MemInfoMap_.end() && !infoIt->second.empty();
+    if (!hasInfo) {
+        appendOwnedAccess(makeUnknownTileAddress(value, AddressSpace::SCALING, bank), accesses);
+        return;
     }
-  }
+    for (const auto& info : infoIt->second) {
+        const bool known = info->hasKnownPhysicalAddresses && !info->aliasesUnknownRange && !info->impreciseBase;
+        if (known) {
+            appendOwnedAccess(cloneScaleAccess(*info, value, access, bank), accesses);
+        } else {
+            appendOwnedAccess(makeUnknownTileAddress(value, AddressSpace::SCALING, bank), accesses);
+        }
+    }
+}
+
+void PTOIRTranslator::UpdateDefUseVec(ValueRange values, SmallVector<const BaseMemInfo*>& vec, Operation* accessOp)
+{
+    const bool keepWindows = accessOp && accessCoversViewBox(accessOp);
+    for (Value value : values) {
+        if (isScalingTile(value)) {
+            appendScaleAccess(value, accessOp, vec);
+            continue;
+        }
+        auto infoIt = buffer2MemInfoMap_.find(value);
+        if (infoIt == buffer2MemInfoMap_.end()) {
+            continue;
+        }
+        for (const auto& info : infoIt->second) {
+            if (keepWindows) {
+                vec.push_back(info.get());
+            } else {
+                // Preserve shared windows for later box-covering consumers.
+                auto copy = info->clone();
+                copy->gmWindow = std::nullopt;
+                vec.push_back(copy.get());
+                opAccessMemInfos_.push_back(std::move(copy));
+            }
+        }
+    }
 }
 
 // TEXTRACT 源与目标为同 dtype/布局的 MAT->LEFT/RIGHT 搬运，目标为非 compact
@@ -2017,37 +2236,41 @@ std::string PTOIRTranslator::getPipelineName(pto::PipelineType pipe) const {
   }
 }
 
-void PTOIRTranslator::printMemInfoList(llvm::raw_ostream &os,
-                                       const SmallVector<const BaseMemInfo *> &list,
-                                       AsmState &state) const {
-  os << "[";
-  bool first = true;
-  for (const auto *info : list) {
-    if (!first) {
-      os << ", ";
+void PTOIRTranslator::printMemInfoList(
+    llvm::raw_ostream& os, const SmallVector<const BaseMemInfo*>& list, AsmState& state) const
+{
+    os << "[";
+    bool first = true;
+    for (const auto *info : list) {
+        if (!first) {
+            os << ", ";
+        }
+        if (info->rootBuffer) {
+            info->rootBuffer.printAsOperand(os, state);
+        } else {
+            os << "<unknown tile>";
+        }
+        // [Fix] 打印 MAT 或 VEC 或 GM
+        if (info->scope == pto::AddressSpace::GM) {
+            os << "(GM)";
+        } else if (info->scope == pto::AddressSpace::MAT) {
+            os << "(MAT)";
+        } else if (info->scope == pto::AddressSpace::VEC) {
+            os << "(VEC)";
+        } else {
+            os << "(Other)"; // 处理 LEFT/RIGHT/ACC 等其他情况
+        }
+        if (info->gmWindow) {
+            const GMWindow &window = *info->gmWindow;
+            os << "{off=" << window.byteOffset << ",contig=" << window.contigBytes;
+            for (auto [stride, count] : window.outerDims) {
+                os << ",[" << stride << "x" << count << "]";
+            }
+            os << "}";
+        }
+        first = false;
     }
-    info->rootBuffer.printAsOperand(os, state);
-    // [Fix] 打印 MAT 或 VEC 或 GM
-    if (info->scope == pto::AddressSpace::GM) {
-      os << "(GM)";
-    } else if (info->scope == pto::AddressSpace::MAT) {
-      os << "(MAT)";
-    } else if (info->scope == pto::AddressSpace::VEC) {
-      os << "(VEC)";
-    } else {
-      os << "(Other)"; // 处理 LEFT/RIGHT/ACC 等其他情况
-    }
-    if (info->gmWindow) {
-      const GMWindow &window = *info->gmWindow;
-      os << "{off=" << window.byteOffset << ",contig=" << window.contigBytes;
-      for (auto [stride, count] : window.outerDims) {
-        os << ",[" << stride << "x" << count << "]";
-      }
-      os << "}";
-    }
-    first = false;
-  }
-  os << "]";
+    os << "]";
 }
 
 void PTOIRTranslator::print() {

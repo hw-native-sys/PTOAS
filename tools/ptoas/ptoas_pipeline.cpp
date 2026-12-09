@@ -741,30 +741,14 @@ static SmallVector<func::FuncOp> collectSharedPipelineFunctions(ModuleOp module)
 struct SerialAutoSyncPass : public PassWrapper<SerialAutoSyncPass, OperationPass<ModuleOp>> {
     MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(SerialAutoSyncPass)
 
-    enum class Mode { InsertSync, Bufid, BarrierAll };
-
-    SerialAutoSyncPass(Mode mode, bool enableBufidDebug, bool deduplicateSlots = true)
-        : mode(mode), enableBufidDebug(enableBufidDebug), deduplicateSlots(deduplicateSlots)
-    {}
+    explicit SerialAutoSyncPass(std::unique_ptr<Pass> syncPass)
+        : functionPM(func::FuncOp::getOperationName())
+    {
+        functionPM.addPass(std::move(syncPass));
+    }
 
     void runOnOperation() override
     {
-        OpPassManager functionPM(func::FuncOp::getOperationName());
-        switch (mode) {
-            case Mode::InsertSync:
-                functionPM.addPass(pto::createPTOInsertSyncPass(deduplicateSlots));
-                break;
-            case Mode::Bufid: {
-                PTOBufidSyncOptions options;
-                options.enableBufidSyncDebug = enableBufidDebug;
-                functionPM.addPass(pto::createPTOBufidSyncPass(options));
-                break;
-            }
-            case Mode::BarrierAll:
-                functionPM.addPass(pto::createPTOInjectBarrierAllSyncPass());
-                break;
-        }
-
         for (func::FuncOp funcOp : collectSharedPipelineFunctions(getOperation())) {
             if (failed(runPipeline(functionPM, funcOp))) {
                 signalPassFailure();
@@ -774,10 +758,9 @@ struct SerialAutoSyncPass : public PassWrapper<SerialAutoSyncPass, OperationPass
     }
 
 private:
-    Mode mode;
-    bool enableBufidDebug;
-    bool deduplicateSlots;
+    OpPassManager functionPM;
 };
+
 } // namespace
 
 namespace {
@@ -1618,30 +1601,27 @@ static LogicalResult appendPlanMemoryPasses(PassManager& pm, PTOBuildLevel effec
 /// operations and keeps their slot identity for alias and event-id analysis.
 static void appendAutoSyncPasses(PassManager& pm, StringRef arch)
 {
+    const bool a5 = arch == "a5";
+    // Only a module-level serial driver may let a function pass inspect a
+    // helper body while other functions are eligible for sync insertion.
+    auto addSync = [&pm](std::unique_ptr<Pass> pass, bool serial) {
+        if (serial) {
+            pm.addPass(std::make_unique<SerialAutoSyncPass>(std::move(pass)));
+        } else {
+            pm.addNestedPass<func::FuncOp>(std::move(pass));
+        }
+    };
     if (enableUnifiedSync) {
-        pm.addNestedPass<func::FuncOp>(pto::createPTOUnifiedSyncPass(
-            arch == "a5" ? 32u : 0u, enableUnifiedSyncDebug, unifiedSyncForceMechanism, checkAddrReuseWar));
+        addSync(pto::createPTOUnifiedSyncPass(
+            a5 ? 32u : 0u, enableUnifiedSyncDebug, unifiedSyncForceMechanism, checkAddrReuseWar, a5), a5);
     } else if (enableInsertSync) {
-        if (emitMlirIR) {
-            pm.addPass(std::make_unique<SerialAutoSyncPass>(
-                SerialAutoSyncPass::Mode::InsertSync, false, deduplicateSlotEvents));
-        } else {
-            pm.addNestedPass<func::FuncOp>(pto::createPTOInsertSyncPass(deduplicateSlotEvents));
-        }
+        addSync(pto::createPTOInsertSyncPass(deduplicateSlotEvents, a5), a5 || emitMlirIR);
     } else if (enableBufidSync) {
-        if (emitMlirIR) {
-            pm.addPass(std::make_unique<SerialAutoSyncPass>(SerialAutoSyncPass::Mode::Bufid, enableBufidSyncDebug));
-        } else {
-            PTOBufidSyncOptions options;
-            options.enableBufidSyncDebug = enableBufidSyncDebug;
-            pm.addNestedPass<func::FuncOp>(pto::createPTOBufidSyncPass(options));
-        }
+        PTOBufidSyncOptions options;
+        options.enableBufidSyncDebug = enableBufidSyncDebug;
+        addSync(pto::createPTOBufidSyncPass(options, a5), a5 || emitMlirIR);
     } else if (enableInjectBarrierAllSync) {
-        if (emitMlirIR) {
-            pm.addPass(std::make_unique<SerialAutoSyncPass>(SerialAutoSyncPass::Mode::BarrierAll, false));
-        } else {
-            pm.addNestedPass<func::FuncOp>(pto::createPTOInjectBarrierAllSyncPass());
-        }
+        addSync(pto::createPTOInjectBarrierAllSyncPass(), emitMlirIR);
     }
 }
 
@@ -1656,7 +1636,13 @@ static void appendSyncOraclePasses(PassManager& pm, const CompilePipelineState& 
         pm.addNestedPass<mlir::func::FuncOp>(pto::createPTOCheckSyncInterferencePass(checkSyncInterferenceInjectFault));
     }
     if (checkSyncSelfCoverage) {
-        pm.addNestedPass<mlir::func::FuncOp>(pto::createPTOCheckSyncSelfCoveragePass());
+        const bool inspectHelperBodies = state.arch == "a5";
+        if (inspectHelperBodies) {
+            pm.addPass(std::make_unique<SerialAutoSyncPass>(
+                pto::createPTOCheckSyncSelfCoveragePass(mlir::pto::kValue8, inspectHelperBodies)));
+        } else {
+            pm.addNestedPass<mlir::func::FuncOp>(pto::createPTOCheckSyncSelfCoveragePass());
+        }
     }
     if (dumpSyncExtract) {
         pm.addNestedPass<mlir::func::FuncOp>(pto::createPTODumpSyncExtractPass());
@@ -1739,6 +1725,9 @@ static LogicalResult populateMainLoweringPasses(
     pm.addPass(pto::createPTOResolveReservedBuffersPass());
     pm.addNestedPass<mlir::func::FuncOp>(pto::createPTORemoveIdentityTMovPass());
 
+    if (state.arch == "a5") {
+        pm.addNestedPass<func::FuncOp>(pto::createPTOVerifyA5MxScaleContractPass());
+    }
     appendAutoSyncPasses(pm, state.arch);
 
     // Oracle gates. Read-only apart from diagnostics, and each fails the pipeline on

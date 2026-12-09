@@ -1,5 +1,10 @@
 // Copyright (c) 2026 Huawei Technologies Co., Ltd.
-// Licensed under the CANN Open Software License Agreement Version 2.0.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
 
 module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
   func.func @matmulmx_highlevel(%arg0: !pto.ptr<f8E4M3FN, gm>, %arg1: !pto.ptr<f8E5M2, gm>, %arg2: !pto.ptr<!pto.f8E8M0, gm>, %arg3: !pto.ptr<!pto.f8E8M0, gm>, %arg4: !pto.ptr<f32, gm>) attributes {pto.kernel} {
@@ -42,8 +47,6 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cu
     pto.tmov ins(%10 : !pto.tile_buf<mat, 128x64xf8E5M2, valid=110x63, blayout=col_major, slayout=row_major, pad=1>) outs(%14 : !pto.tile_buf<right, 128x64xf8E5M2, valid=110x63, slayout=col_major>)
     pto.tmov ins(%11 : !pto.tile_buf<mat, 128x4x!pto.f8E8M0, blayout=row_major, slayout=row_major, fractal=32>) outs(%15 : !pto.tile_buf<scaling, 128x4x!pto.f8E8M0, slayout=row_major, fractal=32>)
     pto.tmov ins(%12 : !pto.tile_buf<mat, 4x64x!pto.f8E8M0, valid=4x63, blayout=col_major, slayout=col_major, fractal=32>) outs(%16 : !pto.tile_buf<scaling, 4x64x!pto.f8E8M0, valid=4x63, blayout=col_major, slayout=col_major, fractal=32>)
-    pto.tget_scale_addr ins(%13 : !pto.tile_buf<left, 128x128xf8E4M3FN, valid=128x110, blayout=col_major, slayout=row_major>) outs(%15 : !pto.tile_buf<scaling, 128x4x!pto.f8E8M0, slayout=row_major, fractal=32>)
-    pto.tget_scale_addr ins(%14 : !pto.tile_buf<right, 128x64xf8E5M2, valid=110x63, slayout=col_major>) outs(%16 : !pto.tile_buf<scaling, 4x64x!pto.f8E8M0, valid=4x63, blayout=col_major, slayout=col_major, fractal=32>)
     pto.tmatmul.mx ins(%13, %15, %14, %16 : !pto.tile_buf<left, 128x128xf8E4M3FN, valid=128x110, blayout=col_major, slayout=row_major>, !pto.tile_buf<scaling, 128x4x!pto.f8E8M0, slayout=row_major, fractal=32>, !pto.tile_buf<right, 128x64xf8E5M2, valid=110x63, slayout=col_major>, !pto.tile_buf<scaling, 4x64x!pto.f8E8M0, valid=4x63, blayout=col_major, slayout=col_major, fractal=32>) outs(%17 : !pto.tile_buf<acc, 128x64xf32, valid=128x63, blayout=col_major, slayout=row_major, fractal=1024>)
     %18 = pto.partition_view %4, offsets = [%c0, %c0], sizes = [%c128, %c63] : !pto.tensor_view<?x?xf32>
     pto.tstore ins(%17 : !pto.tile_buf<acc, 128x64xf32, valid=128x63, blayout=col_major, slayout=row_major, fractal=1024>) outs(%18 : !pto.partition_tensor_view<128x63xf32>)

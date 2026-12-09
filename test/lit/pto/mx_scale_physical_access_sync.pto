@@ -1,0 +1,268 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync --emit-pto-ir %s -o - | FileCheck %s --check-prefix=EVENT
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-unified-sync --emit-pto-ir %s -o - | FileCheck %s --check-prefix=EVENT
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-bufid_sync --emit-pto-ir %s -o - | FileCheck %s --check-prefix=BUF
+
+!left = !pto.tile_buf<left, 32x128xf8E4M3FN, blayout=col_major, slayout=row_major>
+!right = !pto.tile_buf<right, 128x32xf8E4M3FN, slayout=col_major>
+!gemv_left = !pto.tile_buf<left, 1x512xf8E4M3FN, valid=1x128, blayout=col_major, slayout=row_major>
+!acc = !pto.tile_buf<acc, 32x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!gemv_acc = !pto.tile_buf<acc, 1x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!left_table = !pto.tile_buf<mat, 32x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!right_table = !pto.tile_buf<mat, 4x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!left_scale = !pto.tile_buf<scaling, 32x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!right_scale = !pto.tile_buf<scaling, 4x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!gemv_scale = !pto.tile_buf<scaling, 1x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!rhs_row = !pto.tile_buf<scaling, 4x32x!pto.f8E8M0, slayout=row_major, fractal=32>
+!lhs_f16 = !pto.tile_buf<scaling, 32x4xf16, slayout=row_major, fractal=32>
+!dynamic_gemv_left = !pto.tile_buf<left, 1x512xf8E4M3FN, valid=1x?, blayout=col_major, slayout=row_major>
+!wide_gemv_right = !pto.tile_buf<right, 512x32xf8E4M3FN, slayout=col_major>
+!shared_scale = !pto.tile_buf<scaling, 1x32x!pto.f8E8M0, slayout=row_major, fractal=32>
+!short_k_left = !pto.tile_buf<left, 32x128xf8E4M3FN, valid=32x64, blayout=col_major, slayout=row_major>
+!short_k_right = !pto.tile_buf<right, 128x32xf8E4M3FN, valid=64x32, slayout=col_major>
+!short_k_left_scale = !pto.tile_buf<scaling, 32x4x!pto.f8E8M0, valid=32x2, slayout=row_major, fractal=32>
+!short_k_right_scale = !pto.tile_buf<scaling, 4x32x!pto.f8E8M0, valid=2x32, blayout=col_major, slayout=col_major, fractal=32>
+!tail_table = !pto.tile_buf<mat, 16x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!tail_scale = !pto.tile_buf<scaling, 16x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!left_pool = !pto.tile_buf<left, 64x128xf8E4M3FN, blayout=col_major, slayout=row_major>
+!left_window = !pto.tile_buf<left, 32x64xf8E4M3FN, valid=1x64, blayout=col_major, slayout=row_major>
+!gemv_k_left_scale = !pto.tile_buf<scaling, 1x2x!pto.f8E8M0, slayout=row_major, fractal=32>
+!gemv_k_right_scale = !pto.tile_buf<scaling, 2x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!right_tail_table = !pto.tile_buf<mat, 4x16x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!right_tail_scale = !pto.tile_buf<scaling, 4x16x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  // The B payload selects the right bank regardless of the scale descriptor layout.
+  // EVENT-LABEL: func.func @gemv_reads_rhs_bank(
+  // EVENT: pto.tmov
+  // EVENT-NEXT: pto.set_flag[<PIPE_MTE1>, <PIPE_M>, <[[RHS:EVENT_ID[0-9]+]]>]
+  // EVENT-NEXT: pto.wait_flag[<PIPE_MTE1>, <PIPE_M>, <[[RHS]]>]
+  // EVENT-NEXT: pto.tgemv.mx
+  // BUF-LABEL: func.func @gemv_reads_rhs_bank(
+  // BUF: pto.tmov
+  // BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TMOV_M2L>, [[RHS:[0-9]+]], 0]
+  // BUF-NEXT: pto.get_buf[#pto.pipe_event_type<TMATMUL>, [[RHS]], 0]
+  // BUF-NEXT: pto.tgemv.mx
+  func.func @gemv_reads_rhs_bank(%table: !right_table) {
+    %zero = arith.constant 0 : i64
+    %payload_addr = arith.constant 4096 : i64
+    %write_addr = arith.constant 256 : i64
+    %descriptor_addr = arith.constant 1024 : i64
+    %a = pto.alloc_tile addr = %zero : !gemv_left
+    %b = pto.alloc_tile addr = %payload_addr : !right
+    %lhs = pto.alloc_tile addr = %zero : !gemv_scale
+    %rhs = pto.alloc_tile addr = %descriptor_addr : !rhs_row
+    %write = pto.alloc_tile addr = %write_addr : !right_scale
+    %c = pto.alloc_tile addr = %zero : !gemv_acc
+    pto.tmov ins(%table : !right_table) outs(%write : !right_scale)
+    pto.tgemv.mx ins(%a, %lhs, %b, %rhs : !gemv_left, !gemv_scale, !right, !rhs_row) outs(%c : !gemv_acc)
+    return
+  }
+
+  // The f16 descriptor is ignored by MAD_MX. Read [256, 384) of the left bank.
+  // EVENT-LABEL: func.func @matmul_reads_e8m0_range(
+  // EVENT: pto.textract
+  // EVENT-NEXT: pto.set_flag[<PIPE_MTE1>, <PIPE_M>, <[[F16:EVENT_ID[0-9]+]]>]
+  // EVENT-NEXT: pto.textract
+  // EVENT-NEXT: pto.wait_flag[<PIPE_MTE1>, <PIPE_M>, <[[F16]]>]
+  // EVENT-NEXT: pto.tmatmul.mx
+  // BUF-LABEL: func.func @matmul_reads_e8m0_range(
+  // BUF: pto.textract
+  // BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TMOV_M2L>, [[F16:[0-9]+]], 0]
+  // BUF-NEXT: pto.textract
+  // BUF-NEXT: pto.get_buf[#pto.pipe_event_type<TMATMUL>, [[F16]], 0]
+  // BUF-NEXT: pto.tmatmul.mx
+  func.func @matmul_reads_e8m0_range(%table: !left_table) {
+    %zero = arith.constant 0 : i64
+    %index = arith.constant 0 : index
+    %payload_addr = arith.constant 4096 : i64
+    %write_addr = arith.constant 256 : i64
+    %next_addr = arith.constant 384 : i64
+    %descriptor_addr = arith.constant 1024 : i64
+    %a = pto.alloc_tile addr = %payload_addr : !left
+    %b = pto.alloc_tile addr = %zero : !right
+    %lhs = pto.alloc_tile addr = %descriptor_addr : !lhs_f16
+    %rhs = pto.alloc_tile addr = %zero : !right_scale
+    %write = pto.alloc_tile addr = %write_addr : !left_scale
+    %disjoint = pto.alloc_tile addr = %next_addr : !left_scale
+    %c = pto.alloc_tile addr = %zero : !acc
+    pto.textract ins(%table, %index, %index : !left_table, index, index) outs(%write : !left_scale)
+    pto.textract ins(%table, %index, %index : !left_table, index, index) outs(%disjoint : !left_scale)
+    pto.tmatmul.mx ins(%a, %lhs, %b, %rhs : !left, !lhs_f16, !right, !right_scale) outs(%c : !acc)
+    return
+  }
+
+  // A left bank write at B's offset is independent of B even with a row/row descriptor.
+  // EVENT-LABEL: func.func @same_offset_different_bank(
+  // EVENT: pto.tmov
+  // EVENT-NEXT: pto.tgemv.mx
+  // BUF-LABEL: func.func @same_offset_different_bank(
+  // BUF-NOT: pto.get_buf
+  // BUF: pto.tmov
+  // BUF-NEXT: pto.tgemv.mx
+  func.func @same_offset_different_bank(%table: !left_table) {
+    %zero = arith.constant 0 : i64
+    %payload_addr = arith.constant 4096 : i64
+    %write_addr = arith.constant 256 : i64
+    %a = pto.alloc_tile addr = %zero : !gemv_left
+    %b = pto.alloc_tile addr = %payload_addr : !right
+    %lhs = pto.alloc_tile addr = %zero : !gemv_scale
+    %rhs = pto.alloc_tile addr = %write_addr : !rhs_row
+    %write = pto.alloc_tile addr = %write_addr : !left_scale
+    %c = pto.alloc_tile addr = %zero : !gemv_acc
+    pto.tmov ins(%table : !left_table) outs(%write : !left_scale)
+    pto.tgemv.mx ins(%a, %lhs, %b, %rhs : !gemv_left, !gemv_scale, !right, !rhs_row) outs(%c : !gemv_acc)
+    return
+  }
+
+  // Each operand still contributes a read when both refer to the same descriptor.
+  // EVENT-LABEL: func.func @shared_scale_descriptor(
+  // EVENT: pto.tmov
+  // EVENT-NEXT: pto.set_flag[<PIPE_MTE1>, <PIPE_M>, <[[SHARED:EVENT_ID[0-9]+]]>]
+  // EVENT-NEXT: pto.wait_flag[<PIPE_MTE1>, <PIPE_M>, <[[SHARED]]>]
+  // EVENT-NEXT: pto.tgemv.mx
+  // BUF-LABEL: func.func @shared_scale_descriptor(
+  // BUF: pto.tmov
+  // BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TMOV_M2L>, [[SHARED:[0-9]+]], 0]
+  // BUF-NEXT: pto.get_buf[#pto.pipe_event_type<TMATMUL>, [[SHARED]], 0]
+  // BUF-NEXT: pto.tgemv.mx
+  func.func @shared_scale_descriptor(%table: !right_table, %descriptor: !shared_scale, %k: index) {
+    %zero = arith.constant 0 : i64
+    %payload_addr = arith.constant 4096 : i64
+    %write_addr = arith.constant 256 : i64
+    %a = pto.alloc_tile addr = %zero valid_col = %k : !dynamic_gemv_left
+    %b = pto.alloc_tile addr = %payload_addr : !wide_gemv_right
+    %write = pto.alloc_tile addr = %write_addr : !right_scale
+    %c = pto.alloc_tile addr = %zero : !gemv_acc
+    pto.tmov ins(%table : !right_table) outs(%write : !right_scale)
+    pto.tgemv.mx ins(%a, %descriptor, %b, %descriptor : !dynamic_gemv_left, !shared_scale, !wide_gemv_right, !shared_scale)
+      outs(%c : !gemv_acc)
+    return
+  }
+
+  // A runtime K may exceed the declared tile extent. Keep the dependency on
+  // the right-bank write beyond the nominal [0, 512) read range.
+  // EVENT-LABEL: func.func @dynamic_gemv_scale_tail(
+  // EVENT: pto.tmov
+  // EVENT-NEXT: pto.set_flag[<PIPE_MTE1>, <PIPE_M>, <[[DYNAMIC_K:EVENT_ID[0-9]+]]>]
+  // EVENT-NEXT: pto.wait_flag[<PIPE_MTE1>, <PIPE_M>, <[[DYNAMIC_K]]>]
+  // EVENT-NEXT: pto.tgemv.mx
+  // BUF-LABEL: func.func @dynamic_gemv_scale_tail(
+  // BUF: pto.tmov
+  // BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TMOV_M2L>, [[DYNAMIC_K:[0-9]+]], 0]
+  // BUF-NEXT: pto.get_buf[#pto.pipe_event_type<TMATMUL>, [[DYNAMIC_K]], 0]
+  // BUF-NEXT: pto.tgemv.mx
+  func.func @dynamic_gemv_scale_tail(%table: !right_table, %descriptor: !shared_scale, %k: index) {
+    %zero = arith.constant 0 : i64
+    %tail = arith.constant 512 : i64
+    %a = pto.alloc_tile addr = %zero valid_col = %k : !dynamic_gemv_left
+    %b = pto.alloc_tile addr = %zero : !wide_gemv_right
+    %write = pto.alloc_tile addr = %tail : !right_scale
+    %c = pto.alloc_tile addr = %zero : !gemv_acc
+    pto.tmov ins(%table : !right_table) outs(%write : !right_scale)
+    pto.tgemv.mx ins(%a, %descriptor, %b, %descriptor : !dynamic_gemv_left, !shared_scale, !wide_gemv_right, !shared_scale)
+      outs(%c : !gemv_acc)
+    return
+  }
+
+  // EmitC uses physical K=128 for this multi-row left tile. The tail write
+  // starts at byte 64, immediately after the nominal K=64 read range.
+  // EVENT-LABEL: func.func @matmul_physical_k_tail(
+  // EVENT: pto.tmov
+  // EVENT-NEXT: pto.set_flag[<PIPE_MTE1>, <PIPE_M>, <[[KTAIL:EVENT_ID[0-9]+]]>]
+  // EVENT-NEXT: pto.wait_flag[<PIPE_MTE1>, <PIPE_M>, <[[KTAIL]]>]
+  // EVENT-NEXT: pto.tmatmul.mx
+  // BUF-LABEL: func.func @matmul_physical_k_tail(
+  // BUF: pto.tmov
+  // BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TMOV_M2L>, [[KTAIL:[0-9]+]], 0]
+  // BUF-NEXT: pto.get_buf[#pto.pipe_event_type<TMATMUL>, [[KTAIL]], 0]
+  // BUF-NEXT: pto.tmatmul.mx
+  func.func @matmul_physical_k_tail(%table: !tail_table) {
+    %zero = arith.constant 0 : i64
+    %tail = arith.constant 64 : i64
+    %a = pto.alloc_tile addr = %zero : !short_k_left
+    %b = pto.alloc_tile addr = %zero : !short_k_right
+    %as = pto.alloc_tile addr = %zero : !short_k_left_scale
+    %bs = pto.alloc_tile addr = %zero : !short_k_right_scale
+    %c = pto.alloc_tile addr = %zero : !acc
+    %write = pto.alloc_tile addr = %tail : !tail_scale
+    pto.tmov ins(%table : !tail_table) outs(%write : !tail_scale)
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !short_k_left, !short_k_left_scale, !short_k_right, !short_k_right_scale)
+      outs(%c : !acc)
+    return
+  }
+
+  // The LEFT view retains its parent's 64-row stride and physical K=128.
+  // The right-bank read at [0, 128) must wait for the transfer at byte 64.
+  // EVENT-LABEL: func.func @gemv_subview_physical_k(
+  // EVENT: pto.tmov
+  // EVENT-NEXT: pto.set_flag[<PIPE_MTE1>, <PIPE_M>, <[[VIEW_K:EVENT_ID[0-9]+]]>]
+  // EVENT-NEXT: pto.wait_flag[<PIPE_MTE1>, <PIPE_M>, <[[VIEW_K]]>]
+  // EVENT-NEXT: pto.tgemv.mx
+  // BUF-LABEL: func.func @gemv_subview_physical_k(
+  // BUF: pto.tmov
+  // BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TMOV_M2L>, [[VIEW_K:[0-9]+]], 0]
+  // BUF-NEXT: pto.get_buf[#pto.pipe_event_type<TMATMUL>, [[VIEW_K]], 0]
+  // BUF-NEXT: pto.tgemv.mx
+  func.func @gemv_subview_physical_k(%table: !right_tail_table) {
+    %zero = arith.constant 0 : i64
+    %index = arith.constant 0 : index
+    %tail = arith.constant 64 : i64
+    %pool = pto.alloc_tile addr = %zero : !left_pool
+    %a = pto.subview %pool[%index, %index] sizes [32, 64] : !left_pool -> !left_window
+    %b = pto.alloc_tile addr = %zero : !short_k_right
+    %as = pto.alloc_tile addr = %zero : !gemv_k_left_scale
+    %bs = pto.alloc_tile addr = %zero : !gemv_k_right_scale
+    %c = pto.alloc_tile addr = %zero : !gemv_acc
+    %write = pto.alloc_tile addr = %tail : !right_tail_scale
+    pto.tmov ins(%table : !right_tail_table) outs(%write : !right_tail_scale)
+    pto.tgemv.mx ins(%a, %as, %b, %bs : !left_window, !gemv_k_left_scale, !short_k_right, !gemv_k_right_scale)
+      outs(%c : !gemv_acc)
+    return
+  }
+
+  // Both selected descriptors preserve physical K=128. The transfer at 128
+  // is outside the right-bank read and must not acquire another dependency.
+  // EVENT-LABEL: func.func @gemv_selected_subview_physical_k(
+  // EVENT: pto.tmov
+  // EVENT-NEXT: pto.set_flag[<PIPE_MTE1>, <PIPE_M>, <[[SELECT_K:EVENT_ID[0-9]+]]>]
+  // EVENT-NEXT: pto.tmov
+  // EVENT-NEXT: pto.wait_flag[<PIPE_MTE1>, <PIPE_M>, <[[SELECT_K]]>]
+  // EVENT-NEXT: pto.tgemv.mx
+  // BUF-LABEL: func.func @gemv_selected_subview_physical_k(
+  // BUF: pto.tmov
+  // BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TMOV_M2L>, [[SELECT_K:[0-9]+]], 0]
+  // BUF-NEXT: pto.tmov
+  // BUF-NEXT: pto.get_buf[#pto.pipe_event_type<TMATMUL>, [[SELECT_K]], 0]
+  // BUF-NEXT: pto.tgemv.mx
+  func.func @gemv_selected_subview_physical_k(%table: !right_tail_table, %cond: i1) {
+    %zero = arith.constant 0 : i64
+    %index = arith.constant 0 : index
+    %second_base = arith.constant 8192 : i64
+    %tail = arith.constant 64 : i64
+    %outside = arith.constant 128 : i64
+    %pool = pto.alloc_tile addr = %zero : !left_pool
+    %first = pto.subview %pool[%index, %index] sizes [32, 64] : !left_pool -> !left_window
+    %other_pool = pto.alloc_tile addr = %second_base : !left_pool
+    %second = pto.subview %other_pool[%index, %index] sizes [32, 64] : !left_pool -> !left_window
+    %a = arith.select %cond, %first, %second : !left_window
+    %b = pto.alloc_tile addr = %zero : !short_k_right
+    %as = pto.alloc_tile addr = %zero : !gemv_k_left_scale
+    %bs = pto.alloc_tile addr = %zero : !gemv_k_right_scale
+    %c = pto.alloc_tile addr = %zero : !gemv_acc
+    %write = pto.alloc_tile addr = %tail : !right_tail_scale
+    %disjoint = pto.alloc_tile addr = %outside : !right_tail_scale
+    pto.tmov ins(%table : !right_tail_table) outs(%write : !right_tail_scale)
+    pto.tmov ins(%table : !right_tail_table) outs(%disjoint : !right_tail_scale)
+    pto.tgemv.mx ins(%a, %as, %b, %bs : !left_window, !gemv_k_left_scale, !short_k_right, !gemv_k_right_scale)
+      outs(%c : !gemv_acc)
+    return
+  }
+}

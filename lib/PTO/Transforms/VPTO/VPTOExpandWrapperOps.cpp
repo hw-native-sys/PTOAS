@@ -9,6 +9,7 @@
 #include "PTO/Support/CodeConstants.h"
 #include "PTO/IR/PTO.h"
 #include "PTO/IR/PTOTypeUtils.h"
+#include "PTO/IR/TileProvenance.h"
 #include "PTO/Transforms/Passes.h"
 #include "VPTOExpandL1L0a3d.h"
 #include "VPTOExpandMadOps.h"
@@ -40,7 +41,6 @@ namespace {
 
 using mlir::pto::expand_async::DmaArch;
 
-constexpr uint64_t kMxScaleAddressShift = 4;
 constexpr uint64_t kSubBlockShift = 18;
 constexpr uint64_t kQuantBlockBitShift = 29;
 constexpr uint64_t kClipReluShift = 30;

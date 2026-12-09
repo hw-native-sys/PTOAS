@@ -25,9 +25,14 @@
 #include "PTO/IR/PTO.h"
 #include "PTO/IR/PTOMultiBuffer.h"
 #include "PTO/IR/PTOTypeUtils.h"
+#include "PTO/IR/PTOTileStorage.h"
 #include "PTO/IR/TileProvenance.h"
 #include "PTO/Transforms/Passes.h"
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
+#include "llvm/ADT/SetVector.h"
+#include "llvm/Support/MathExtras.h"
 
+#include "mlir/Analysis/TopologicalSortUtils.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -52,7 +57,7 @@ constexpr int64_t kSFractal1024 = 1024;
 constexpr int64_t kSFractal512 = 512;
 constexpr int64_t kSFractal32 = 32;
 constexpr int64_t kFractalInnerDimension = 16;
-constexpr int64_t kSFractal32InnerColumnCount = 2;
+constexpr int64_t kSFractal32ShortDimension = 2;
 constexpr int32_t kBLayoutColMajor = static_cast<int32_t>(pto::BLayout::ColMajor);
 constexpr int32_t kBLayoutRowMajor =
     static_cast<int32_t>(pto::BLayout::RowMajor);
@@ -62,16 +67,7 @@ constexpr int32_t kSlayoutColMajor = static_cast<int32_t>(pto::SLayout::ColMajor
 // Tile shape / valid-shape dimension indices: dim0 = row, dim1 = col.
 constexpr unsigned kDim0 = 0;
 constexpr unsigned kDim1 = 1;
-constexpr uint64_t kCubeTileAddressAlignmentBytes = 512;
-constexpr uint64_t kVectorTileAddressAlignmentBytes = 32;
 constexpr unsigned kI64BitWidth = 64;
-
-static uint64_t alignUp(uint64_t value, uint64_t align) {
-  if (align == 0) {
-    return value;
-  }
-  return ((value + align - 1) / align) * align;
-}
 
 static Value ensureI64(Value value, OpBuilder &rewriter, Location loc) {
   if (!value) {
@@ -89,163 +85,144 @@ static Value ensureI64(Value value, OpBuilder &rewriter, Location loc) {
   return {};
 }
 
-// Strides for the non-boxed (plain row/col major) layout family: the unit
-// stride follows the storage order and the other stride spans the full
-// matrix, optionally extended by one row for compact RowPlusOne mode.
-static bool getNoneBoxPointerStrides(pto::TileBufType type,
-                                     ArrayRef<int64_t> shape, int32_t bl,
-                                     int64_t &rowStride, int64_t &colStride) {
-  bool rowPlusOne =
-      type.getCompactModeI32() ==
-      static_cast<int32_t>(pto::CompactMode::RowPlusOne);
-  rowStride = bl == kBLayoutColMajor ? 1 : shape[kDim1] + (rowPlusOne ? 1 : 0);
-  colStride =
-      bl == kBLayoutColMajor ? shape[kDim0] + (rowPlusOne ? 1 : 0) : 1;
-  return true;
+static bool getTileOuterStride(pto::TileBufType type, int64_t& outerStride)
+{
+    auto shape = type.getShape();
+    const bool rank2 = shape.size() == pto::kValue2;
+    if (!rank2) {
+        return false;
+    }
+    const bool colMajor = type.getBLayoutValueI32() == kBLayoutColMajor;
+    const bool rowPlusOne = type.getCompactModeI32() == static_cast<int32_t>(pto::CompactMode::RowPlusOne);
+    const int64_t padding = rowPlusOne ? 1 : 0;
+    return !llvm::AddOverflow(shape[colMajor ? kDim0 : kDim1], padding, outerStride);
 }
 
 // Fractal inner-matrix dimensions by fractal size and sub-layout. Returns
 // false for combinations the pointer arithmetic below does not model, or a
 // zero element size.
-static bool getFractalInnerDims(pto::TileBufConfigAttr config, int32_t sl,
-                                unsigned elemBytes, int64_t &innerRows,
-                                int64_t &innerCols) {
-  if (elemBytes == 0) {
-    return false;
-  }
-  int32_t fractal = config.getSFractalSize().getInt();
-  if (fractal == kSFractal1024) {
-    innerRows = kFractalInnerDimension;
-    innerCols = kFractalInnerDimension;
-  } else if (fractal == kSFractal32) {
-    innerRows = kFractalInnerDimension;
-    innerCols = kSFractal32InnerColumnCount;
-  } else if (fractal == kSFractal512 && sl == kSlayoutRowMajor) {
-    innerRows = kFractalInnerDimension;
-    innerCols = kSFractal32 / elemBytes;
-  } else if (fractal == kSFractal512 && sl == kSlayoutColMajor) {
-    innerRows = kSFractal32 / elemBytes;
-    innerCols = kFractalInnerDimension;
-  } else {
-    return false;
-  }
-  return true;
+static bool getFractalInnerDims(
+    pto::TileBufConfigAttr config, int32_t sl, unsigned elementBits, int64_t& innerRows, int64_t& innerCols)
+{
+    if (elementBits == 0) {
+        return false;
+    }
+    int32_t fractal = config.getSFractalSize().getInt();
+    if (fractal == kSFractal1024) {
+        innerRows = kFractalInnerDimension;
+        innerCols = kFractalInnerDimension;
+    } else if (fractal == kSFractal32) {
+        const bool colMajor = sl == kSlayoutColMajor;
+        innerRows = colMajor ? kSFractal32ShortDimension : kFractalInnerDimension;
+        innerCols = colMajor ? kFractalInnerDimension : kSFractal32ShortDimension;
+    } else if (fractal == kSFractal512 && sl == kSlayoutRowMajor) {
+        innerRows = kFractalInnerDimension;
+        innerCols = (kSFractal32 * pto::kValue8) / elementBits;
+    } else if (fractal == kSFractal512 && sl == kSlayoutColMajor) {
+        innerRows = (kSFractal32 * pto::kValue8) / elementBits;
+        innerCols = kFractalInnerDimension;
+    } else {
+        return false;
+    }
+    return innerRows > 0 && innerCols > 0;
 }
 
 // Strides for the boxed (fractal) layout family: the stride across fractal
 // blocks spans the full matrix row/column; the in-block stride follows the
 // fractal sub-layout.
-static bool getBoxedPointerStrides(pto::TileBufType type,
-                                   ArrayRef<int64_t> shape, int32_t bl,
-                                   int32_t sl, int64_t &rowStride,
-                                   int64_t &colStride) {
-  unsigned elemBytes = pto::getPTOStorageElemByteSize(type.getElementType());
-  if (elemBytes == 0) {
-    return false;
-  }
-  int64_t innerRows = 1;
-  int64_t innerCols = 1;
-  if (!getFractalInnerDims(type.getConfigAttr(), sl, elemBytes, innerRows,
-                           innerCols)) {
-    return false;
-  }
-
-  if (bl == kBLayoutColMajor) {
-    if (sl != kSlayoutRowMajor) {
-      return false;
+static bool getBoxedPointerStrides(
+    pto::TileBufType type, int64_t outerStride, int32_t bl, int32_t sl, int64_t& rowStride, int64_t& colStride)
+{
+    const unsigned elementBits = pto::getPTOTilePhysicalElemBitWidth(type);
+    int64_t innerRows = 1;
+    int64_t innerCols = 1;
+    if (!getFractalInnerDims(type.getConfigAttr(), sl, elementBits, innerRows, innerCols)) {
+        return false;
     }
-    rowStride = innerCols;
-    colStride =
-        shape[kDim0] +
-        (type.getCompactModeI32() ==
-                 static_cast<int32_t>(pto::CompactMode::RowPlusOne)
-             ? 1
-             : 0);
-  } else {
-    rowStride =
-        shape[kDim1] +
-        (type.getCompactModeI32() ==
-                 static_cast<int32_t>(pto::CompactMode::RowPlusOne)
-             ? 1
-             : 0);
-    colStride = innerRows;
-  }
-  return true;
+
+    if (bl == kBLayoutColMajor) {
+        const bool colMajorScaleFractal = sl == kSlayoutColMajor && type.getSFractalSizeI32() == kSFractal32;
+        if (sl != kSlayoutRowMajor && !colMajorScaleFractal) {
+            return false;
+        }
+        rowStride = innerCols;
+        colStride = outerStride;
+    } else {
+        rowStride = outerStride;
+        colStride = innerRows;
+    }
+    return true;
 }
 
-static bool getTilePointerStrides(pto::TileBufType type, int64_t &rowStride,
-                                  int64_t &colStride) {
-  auto shape = type.getShape();
-  if (shape.size() != mlir::pto::kValue2 ||
-      llvm::is_contained(shape, ShapedType::kDynamic)) {
-    return false;
-  }
+static bool getTilePointerStrides(pto::TileBufType type, int64_t& rowStride, int64_t& colStride)
+{
+    int64_t outerStride = 0;
+    const bool dynamicShape = llvm::is_contained(type.getShape(), ShapedType::kDynamic);
+    if (dynamicShape || !getTileOuterStride(type, outerStride)) {
+        return false;
+    }
 
-  auto config = type.getConfigAttr();
-  int32_t bl = static_cast<int32_t>(config.getBLayout().getValue());
-  int32_t sl = static_cast<int32_t>(config.getSLayout().getValue());
-  if (sl == kSlayoutNoneBox) {
-    return getNoneBoxPointerStrides(type, shape, bl, rowStride, colStride);
-  }
-  return getBoxedPointerStrides(type, shape, bl, sl, rowStride, colStride);
+    const int32_t bl = type.getBLayoutValueI32();
+    const int32_t sl = type.getSLayoutValueI32();
+    if (sl == kSlayoutNoneBox) {
+        const bool colMajor = bl == kBLayoutColMajor;
+        rowStride = colMajor ? 1 : outerStride;
+        colStride = colMajor ? outerStride : 1;
+        return true;
+    }
+    return getBoxedPointerStrides(type, outerStride, bl, sl, rowStride, colStride);
 }
 
-static uint64_t getTileAddressAlignmentBytes(pto::TileBufType type) {
-  auto addrSpace =
-      dyn_cast_or_null<pto::AddressSpaceAttr>(type.getMemorySpace());
-  if (!addrSpace) {
-    return 1;
-  }
+struct AddressedTile {
+    Value address;
+    pto::TileBufType physicalType;
+};
 
-  switch (addrSpace.getAddressSpace()) {
-  case pto::AddressSpace::LEFT:
-  case pto::AddressSpace::RIGHT:
-  case pto::AddressSpace::ACC:
-    return kCubeTileAddressAlignmentBytes;
-  case pto::AddressSpace::VEC:
-  case pto::AddressSpace::MAT:
-  case pto::AddressSpace::BIAS:
-  case pto::AddressSpace::SCALING:
-    return kVectorTileAddressAlignmentBytes;
-  case pto::AddressSpace::GM:
-  case pto::AddressSpace::Zero:
-    return 1;
-  }
-  return 1;
-}
+static FailureOr<AddressedTile> computeTileAddress(Value value, IRRewriter& rewriter, Location loc)
+{
+    if (auto subview = value.getDefiningOp<pto::SubViewOp>()) {
+        auto parent = computeTileAddress(subview.getSource(), rewriter, loc);
+        if (failed(parent)) {
+            return failure();
+        }
+        if (!parent->physicalType) {
+            return AddressedTile{};
+        }
+        int64_t outerStride = 0;
+        if (!getTileOuterStride(parent->physicalType, outerStride)) {
+            return subview.emitOpError("physical tile stride exceeds the signed 64-bit range");
+        }
+        if (pto::hasPartialA5SubviewStride(subview, parent->physicalType)) {
+            return subview.emitOpError("A5 fractal=32 subview offsets require complete source row or column groups");
+        }
+        auto physicalType = pto::getTileSubviewPhysicalType(subview, parent->physicalType);
+        if (!parent->address) {
+            // Even a symbolic parent can determine the strides of later views.
+            return AddressedTile{{}, physicalType};
+        }
+        // Carry the physical strides through any source subview that remains
+        // tile-native.
+        Value address = pto::buildTileSubviewAddress(subview, parent->address, parent->physicalType, rewriter, loc);
+        return AddressedTile{address, physicalType};
+    }
 
-static Value computeTileAddress(Value value, IRRewriter &rewriter,
-                                Location loc) {
-  if (auto alloc = value.getDefiningOp<pto::AllocTileOp>()) {
-    return ensureI64(alloc.getAddr(), rewriter, loc);
-  }
-  // A selected/view descriptor already carries the chosen runtime address.
-  // Reading that address preserves branch correlation; choosing one origin
-  // from the analysis would silently select the wrong allocation.
-  if (!value.getDefiningOp<pto::SubViewOp>() &&
-      pto::isLocallyBoundTile(value)) {
     auto tileType = dyn_cast<pto::TileBufType>(value.getType());
     if (!tileType) {
-      return {};
+        return AddressedTile{};
     }
-    auto memorySpace =
-        dyn_cast_or_null<pto::AddressSpaceAttr>(tileType.getMemorySpace());
-    if (!memorySpace) {
-      return {};
+    if (auto alloc = value.getDefiningOp<pto::AllocTileOp>()) {
+        return AddressedTile{ensureI64(alloc.getAddr(), rewriter, loc), tileType};
     }
-    auto ptrType = pto::PtrType::get(rewriter.getContext(),
-                                     tileType.getElementType(), memorySpace);
-    Value ptr =
-        rewriter.create<pto::TileBufAddrOp>(loc, ptrType, value).getDst();
-    return rewriter.create<pto::CastPtrOp>(loc, rewriter.getI64Type(), ptr)
-        .getResult();
-  }
-  if (auto subview = value.getDefiningOp<pto::SubViewOp>()) {
-    Value base = computeTileAddress(subview.getSource(), rewriter, loc);
-    return pto::buildTileSubviewAddress(subview, base, subview.getSource().getType(),
-                                        rewriter, loc);
-  }
-  return {};
+    // Read the selected descriptor's address to preserve branch correlation.
+    const bool locallyBound = pto::isLocallyBoundTile(value);
+    auto memorySpace = dyn_cast_or_null<pto::AddressSpaceAttr>(tileType.getMemorySpace());
+    if (!locallyBound || !memorySpace) {
+        return AddressedTile{{}, tileType};
+    }
+    auto ptrType = pto::PtrType::get(rewriter.getContext(), tileType.getElementType(), memorySpace);
+    Value ptr = rewriter.create<pto::TileBufAddrOp>(loc, ptrType, value).getDst();
+    Value address = rewriter.create<pto::CastPtrOp>(loc, rewriter.getI64Type(), ptr).getResult();
+    return AddressedTile{address, tileType};
 }
 
 // A stride difference along a dimension the child window does not span is
@@ -488,27 +465,32 @@ static void rewriteParentShapedTMovUsers(pto::SubViewOp op, MLIRContext *ctx) {
   }
 }
 
-static void resolveTileNativeSubview(pto::SubViewOp op, IRRewriter &rewriter) {
-  rewriter.setInsertionPoint(op);
-  Value addr = computeTileAddress(op.getResult(), rewriter, op.getLoc());
-  // Keep symbolic subviews tile-native when the parent has no local address.
-  if (!addr) {
-    return;
-  }
-  pto::TileBufType physicalType =
-      pto::getTileSubviewPhysicalType(op, op.getSource().getType());
-  if (physicalType.getShape() != op.getResult().getType().getShape()) {
-    // A mat-source move compares the physical parent shape with its compact
-    // destination. Express it as an extract before replacing the subview.
-    rewriteParentShapedTMovUsers(op, rewriter.getContext());
-  }
-  auto alloc = rewriter.create<pto::AllocTileOp>(
-      op.getLoc(), physicalType, addr,
-      getSubviewValidOperand(op, physicalType, kDim0, rewriter),
-      getSubviewValidOperand(op, physicalType, kDim1, rewriter),
-      pto::ConvTileConfigAttr());
-  alloc->setAttr("pto.view_semantics", rewriter.getStringAttr("subview"));
-  rewriter.replaceOp(op, alloc.getResult());
+static LogicalResult resolveTileNativeSubview(pto::SubViewOp op, IRRewriter& rewriter)
+{
+    rewriter.setInsertionPoint(op);
+    auto tile = computeTileAddress(op.getResult(), rewriter, op.getLoc());
+    if (failed(tile)) {
+        return failure();
+    }
+    auto [addr, physicalType] = *tile;
+    // Keep symbolic subviews tile-native when the parent has no local address.
+    if (!addr) {
+        return success();
+    }
+    const bool retainsParentShape = physicalType.getShape() != op.getResult().getType().getShape();
+    if (retainsParentShape) {
+        // A mat-source move compares the physical parent shape with its compact
+        // destination. Express it as an extract before replacing the subview.
+        rewriteParentShapedTMovUsers(op, rewriter.getContext());
+    }
+    auto alloc = rewriter.create<pto::AllocTileOp>(
+        op.getLoc(), physicalType, addr,
+        getSubviewValidOperand(op, physicalType, kDim0, rewriter),
+        getSubviewValidOperand(op, physicalType, kDim1, rewriter),
+        pto::ConvTileConfigAttr());
+    alloc->setAttr("pto.view_semantics", rewriter.getStringAttr("subview"));
+    rewriter.replaceOp(op, alloc.getResult());
+    return success();
 }
 
 static LogicalResult propagateSelectedTileType(OpResult result, Value lhs,
@@ -537,87 +519,81 @@ static LogicalResult propagateIfTileTypes(scf::IfOp selection) {
   return success();
 }
 
-static LogicalResult resolveTileNativeSubviews(ModuleOp module,
-                                               MLIRContext *ctx) {
-  IRRewriter rewriter(ctx);
-  // Resolve branches before their selection and propagate the physical type
-  // before any following subview uses it to compute an address.
-  WalkResult result = module.walk<WalkOrder::PostOrder>([&rewriter](Operation *op) {
-    if (auto subview = dyn_cast<pto::SubViewOp>(op)) {
-      resolveTileNativeSubview(subview, rewriter);
-    } else if (auto copy = dyn_cast<pto::CopyTileDescriptorOp>(op)) {
-      copy.getResult().setType(copy.getSource().getType());
-    } else if (auto selection = dyn_cast<scf::IfOp>(op)) {
-      if (failed(propagateIfTileTypes(selection))) {
-        return WalkResult::interrupt();
-      }
-    } else if (auto select = dyn_cast<arith::SelectOp>(op)) {
-      if (failed(propagateSelectedTileType(
-              select->getResult(0), select.getTrueValue(),
-              select.getFalseValue()))) {
-        return WalkResult::interrupt();
-      }
+static void collectSubviewRewrites(Operation* op, SmallVectorImpl<Operation*>& rewrites)
+{
+    // Process SSA definitions before uses across CFG blocks, and process yields
+    // before propagating their types to the enclosing scf.if results.
+    for (Region& region : op->getRegions()) {
+        for (Block* block : getBlocksSortedByDominance(region)) {
+            for (Operation& nested : *block) {
+                collectSubviewRewrites(&nested, rewrites);
+            }
+        }
     }
-    return WalkResult::advance();
-  });
-  return failure(result.wasInterrupted());
+    if (isa<pto::SubViewOp, pto::CopyTileDescriptorOp, scf::IfOp, arith::SelectOp>(op)) {
+        rewrites.push_back(op);
+    }
 }
 
-static FailureOr<uint64_t> getStaticSlotBytes(pto::TileBufType slotType) {
-  uint64_t elemBytes = pto::getPTOStorageElemByteSize(slotType.getElementType());
-  if (elemBytes == 0) {
-    return failure();
-  }
-  uint64_t bytes = elemBytes;
-  for (int64_t dim : slotType.getShape()) {
-    if (dim == ShapedType::kDynamic) {
-      return failure();
-    }
-    bytes *= static_cast<uint64_t>(dim);
-  }
-  return bytes;
-}
-
-static LogicalResult getMultiTileAddresses(pto::AllocMultiTileOp alloc,
-                                           IRRewriter &rewriter,
-                                           SmallVectorImpl<Value> &addrs) {
-  uint32_t count = alloc.getResult().getType().getCount();
-  if (auto planned = alloc->getAttrOfType<DenseI64ArrayAttr>(
-          pto::kPtoMultiBufferAddrsAttrName)) {
-    if (planned.size() != count) {
-      return alloc.emitError("planned address count does not match slot count");
-    }
-    for (int64_t address : planned.asArrayRef()) {
-      addrs.push_back(rewriter.create<arith::ConstantIntOp>(
-          alloc.getLoc(), address, kI64BitWidth));
+static LogicalResult resolveTileNativeSubviews(ModuleOp module, MLIRContext* ctx)
+{
+    IRRewriter rewriter(ctx);
+    SmallVector<Operation*> rewrites;
+    collectSubviewRewrites(module, rewrites);
+    // A subview rewrite can erase TMOV users in other blocks. Only the ops
+    // needing type or address updates were collected above.
+    for (Operation* op : rewrites) {
+        if (auto subview = dyn_cast<pto::SubViewOp>(op)) {
+            if (failed(resolveTileNativeSubview(subview, rewriter))) {
+                return failure();
+            }
+        } else if (auto copy = dyn_cast<pto::CopyTileDescriptorOp>(op)) {
+            copy.getResult().setType(copy.getSource().getType());
+        } else if (auto selection = dyn_cast<scf::IfOp>(op)) {
+            if (failed(propagateIfTileTypes(selection))) {
+                return failure();
+            }
+        } else if (auto select = dyn_cast<arith::SelectOp>(op)) {
+            const auto propagated = propagateSelectedTileType(
+                select->getResult(0), select.getTrueValue(), select.getFalseValue());
+            if (failed(propagated)) {
+                return failure();
+            }
+        }
     }
     return success();
-  }
+}
 
-  Value base = alloc.getAddr();
-  if (!base) {
-    return alloc.emitError(
-        "has neither a level3 base address nor planner-assigned slot addresses");
-  }
-  auto slotBytes = getStaticSlotBytes(alloc.getResult().getType().getSlotType());
-  if (failed(slotBytes)) {
-    return alloc.emitError(
-        "requires a static slot shape and known element byte size");
-  }
+static LogicalResult getMultiTileAddresses(
+    pto::AllocMultiTileOp alloc, IRRewriter& rewriter, SmallVectorImpl<Value>& addrs)
+{
+    const auto type = alloc.getResult().getType();
+    if (auto planned = alloc->getAttrOfType<DenseI64ArrayAttr>(pto::kPtoMultiBufferAddrsAttrName)) {
+        const bool hasAllSlots = planned.size() == type.getCount();
+        if (!hasAllSlots) {
+            return alloc.emitError("planned address count does not match slot count");
+        }
+        for (int64_t address : planned.asArrayRef()) {
+            addrs.push_back(rewriter.create<arith::ConstantIntOp>(alloc.getLoc(), address, kI64BitWidth));
+        }
+        return success();
+    }
 
-  uint64_t slotStride =
-      alignUp(*slotBytes,
-              getTileAddressAlignmentBytes(
-                  alloc.getResult().getType().getSlotType()));
+    Value base = alloc.getAddr();
+    if (!base) {
+        return alloc.emitError("has neither a level3 base address nor planner-assigned slot addresses");
+    }
+    auto offsets = getExplicitMultiTileSlotOffsets(type, getTargetArch(alloc));
+    if (failed(offsets)) {
+        return alloc.emitError("requires a static slot shape and representable slot offsets");
+    }
 
-  addrs.push_back(base);
-  for (uint32_t slot = 1; slot < count; ++slot) {
-    Value offset = rewriter.create<arith::ConstantIntOp>(
-        alloc.getLoc(), static_cast<int64_t>(slot * slotStride), 64);
-    addrs.push_back(
-        rewriter.create<arith::AddIOp>(alloc.getLoc(), base, offset));
-  }
-  return success();
+    addrs.push_back(base);
+    for (int64_t offset : llvm::drop_begin(*offsets)) {
+        Value offsetValue = rewriter.create<arith::ConstantIntOp>(alloc.getLoc(), offset, kI64BitWidth);
+        addrs.push_back(rewriter.create<arith::AddIOp>(alloc.getLoc(), base, offsetValue));
+    }
+    return success();
 }
 
 static LogicalResult resolveTileNativeMultiGets(ModuleOp module,
@@ -699,34 +675,71 @@ struct PTOResolveBufferSelectPass
 };
 } // namespace
 
-Value mlir::pto::buildTileSubviewAddress(SubViewOp subview, Value base,
-                                        TileBufType parentType,
-                                        OpBuilder &builder, Location loc) {
-  int64_t rowStride = 0;
-  int64_t colStride = 0;
-  if (!base || !parentType ||
-      !getTilePointerStrides(parentType, rowStride, colStride) ||
-      subview.getOffsets().size() != mlir::pto::kValue2) {
-    return {};
-  }
-  Value row = ensureI64(subview.getOffsets()[0], builder, loc);
-  Value col = ensureI64(subview.getOffsets()[1], builder, loc);
-  if (!row || !col) {
-    return {};
-  }
-  Value rowScale = builder.create<arith::ConstantIntOp>(loc, rowStride, kI64BitWidth);
-  Value colScale = builder.create<arith::ConstantIntOp>(loc, colStride, kI64BitWidth);
-  row = builder.create<arith::MulIOp>(loc, row, rowScale);
-  col = builder.create<arith::MulIOp>(loc, col, colScale);
-  Value elements = builder.create<arith::AddIOp>(loc, row, col);
-  int64_t elemBytes = static_cast<int64_t>(
-      pto::getPTOStorageElemByteSize(parentType.getElementType()));
-  if (elemBytes == 0) {
-    return {};
-  }
-  Value byteScale = builder.create<arith::ConstantIntOp>(loc, elemBytes, kI64BitWidth);
-  Value bytes = builder.create<arith::MulIOp>(loc, elements, byteScale);
-  return builder.create<arith::AddIOp>(loc, base, bytes);
+std::optional<uint64_t> mlir::pto::getStaticTileSubviewByteOffset(SubViewOp subview, TileBufType parentType)
+{
+    int64_t rowStride = 0;
+    int64_t colStride = 0;
+    const bool hasLayout = parentType && getTilePointerStrides(parentType, rowStride, colStride);
+    const bool hasOffsets = subview.getOffsets().size() == kValue2;
+    if (!hasLayout || !hasOffsets || hasPartialA5SubviewStride(subview, parentType)) {
+        return std::nullopt;
+    }
+    auto row = getConstantIntValue(subview.getOffsets()[0]);
+    auto col = getConstantIntValue(subview.getOffsets()[1]);
+    const unsigned elementBits = getPTOTilePhysicalElemBitWidth(parentType);
+    if (!row || !col || *row < 0 || *col < 0 || elementBits == 0) {
+        return std::nullopt;
+    }
+    int64_t rowElements = 0;
+    int64_t colElements = 0;
+    int64_t elements = 0;
+    int64_t bytes = 0;
+    const bool elementOverflow = llvm::MulOverflow(*row, rowStride, rowElements) ||
+        llvm::MulOverflow(*col, colStride, colElements) ||
+        llvm::AddOverflow(rowElements, colElements, elements);
+    if (elementOverflow) {
+        return std::nullopt;
+    }
+    if (elementBits == kValue4) {
+        return elements % kValue2 == 0 ? std::optional<uint64_t>(elements / kValue2) : std::nullopt;
+    }
+    const auto elementBytes = static_cast<int64_t>(elementBits / kValue8);
+    const bool byteOverflow = llvm::MulOverflow(elements, elementBytes, bytes);
+    return byteOverflow ? std::nullopt : std::optional<uint64_t>(bytes);
+}
+
+Value mlir::pto::buildTileSubviewAddress(
+    SubViewOp subview, Value base, TileBufType parentType, OpBuilder& builder, Location loc)
+{
+    int64_t rowStride = 0;
+    int64_t colStride = 0;
+    const bool hasLayout = base && parentType && getTilePointerStrides(parentType, rowStride, colStride) &&
+        subview.getOffsets().size() == mlir::pto::kValue2;
+    if (!hasLayout || hasPartialA5SubviewStride(subview, parentType)) {
+        return {};
+    }
+    const unsigned elementBits = pto::getPTOTilePhysicalElemBitWidth(parentType);
+    const bool packedFp4 = elementBits == pto::kValue4;
+    const bool oddStride = rowStride % pto::kValue2 != 0 || colStride % pto::kValue2 != 0;
+    const bool unprovenAlignment = packedFp4 && oddStride && !getStaticTileSubviewByteOffset(subview, parentType);
+    if (elementBits == 0 || unprovenAlignment) {
+        return {};
+    }
+    Value row = ensureI64(subview.getOffsets()[0], builder, loc);
+    Value col = ensureI64(subview.getOffsets()[1], builder, loc);
+    if (!row || !col) {
+        return {};
+    }
+    Value rowScale = builder.create<arith::ConstantIntOp>(loc, rowStride, kI64BitWidth);
+    Value colScale = builder.create<arith::ConstantIntOp>(loc, colStride, kI64BitWidth);
+    row = builder.create<arith::MulIOp>(loc, row, rowScale);
+    col = builder.create<arith::MulIOp>(loc, col, colScale);
+    Value elements = builder.create<arith::AddIOp>(loc, row, col);
+    Value byteScale =
+        builder.create<arith::ConstantIntOp>(loc, packedFp4 ? 1 : elementBits / pto::kValue8, kI64BitWidth);
+    Value bytes = packedFp4 ? builder.create<arith::ShRUIOp>(loc, elements, byteScale).getResult() :
+                              builder.create<arith::MulIOp>(loc, elements, byteScale).getResult();
+    return builder.create<arith::AddIOp>(loc, base, bytes);
 }
 
 std::unique_ptr<Pass> mlir::pto::createPTOResolveBufferSelectPass() {

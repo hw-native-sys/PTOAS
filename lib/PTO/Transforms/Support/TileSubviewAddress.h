@@ -10,6 +10,8 @@
 #define PTO_TRANSFORMS_SUPPORT_TILESUBVIEWADDRESS_H
 
 #include "mlir/IR/Builders.h"
+#include <cstdint>
+#include <optional>
 
 namespace mlir::pto {
 class SubViewOp;
@@ -21,6 +23,7 @@ Value buildTileSubviewAddress(SubViewOp subview, Value base,
                               TileBufType parentType, OpBuilder &builder,
                               Location loc);
 TileBufType getTileSubviewPhysicalType(SubViewOp subview, TileBufType parentType);
+std::optional<uint64_t> getStaticTileSubviewByteOffset(SubViewOp subview, TileBufType parentType);
 } // namespace mlir::pto
 
 #endif

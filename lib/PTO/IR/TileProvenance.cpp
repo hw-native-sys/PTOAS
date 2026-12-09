@@ -8,8 +8,12 @@
 
 #include "PTO/IR/TileProvenance.h"
 #include "PTO/IR/PTO.h"
+#include "PTO/IR/PTOTileStorage.h"
+#include "PTO/IR/PTOTypeUtils.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/Support/MathExtras.h"
+#include <limits>
 
 using namespace mlir;
 
@@ -171,6 +175,97 @@ void addDescriptorEffects(OpOperand &source, Value result, Effects &effects)
                          TileDescriptorResource::get());
 }
 } // namespace
+
+std::optional<pto::MxScaleBank> pto::getMxScaleBank(Type elementType, TileBufConfigAttr config)
+{
+    if (!config || !isPTOF8E8M0Type(elementType)) {
+        return std::nullopt;
+    }
+    auto fractal = config.getSFractalSize();
+    const bool hasMxFractal = fractal && fractal.getInt() == kValue32;
+    if (!hasMxFractal) {
+        return std::nullopt;
+    }
+    auto block = dyn_cast<BLayoutAttr>(config.getBLayout());
+    auto subBlock = dyn_cast<SLayoutAttr>(config.getSLayout());
+    if (!subBlock) {
+        return std::nullopt;
+    }
+    const auto blockLayout = block ? block.getValue() : BLayout::RowMajor;
+    const auto subBlockLayout = subBlock.getValue();
+    if (blockLayout == BLayout::RowMajor && subBlockLayout == SLayout::RowMajor) {
+        return MxScaleBank::Left;
+    }
+    if (blockLayout == BLayout::ColMajor && subBlockLayout == SLayout::ColMajor) {
+        return MxScaleBank::Right;
+    }
+    return std::nullopt;
+}
+
+bool pto::isScalingTile(Value tile)
+{
+    if (!tile) {
+        return false;
+    }
+    auto type = dyn_cast<TileBufType>(tile.getType());
+    auto space = type ? dyn_cast_or_null<AddressSpaceAttr>(type.getMemorySpace()) : AddressSpaceAttr{};
+    return space && space.getAddressSpace() == AddressSpace::SCALING;
+}
+
+std::optional<pto::MxScaleBank> pto::getMxScaleBank(Value tile)
+{
+    if (!isScalingTile(tile)) {
+        return std::nullopt;
+    }
+    auto type = cast<TileBufType>(tile.getType());
+    return getMxScaleBank(type.getElementType(), type.getConfigAttr());
+}
+
+std::optional<pto::MxScaleBank> pto::getPotentialMxScaleStorageBank(TileBufType type)
+{
+    auto space = dyn_cast_if_present<AddressSpaceAttr>(type.getMemorySpace());
+    const bool canBackMxScale = space && space.getAddressSpace() == AddressSpace::SCALING &&
+        getPTOTilePhysicalElemBitWidth(type) >= kValue8;
+    if (!canBackMxScale) {
+        return std::nullopt;
+    }
+    return getMxScaleBank(F8E8M0Type::get(type.getContext()), type.getConfigAttr());
+}
+
+static uint64_t getScaleExtent(pto::TileBufType type, unsigned axis, bool useValid)
+{
+    const auto valid = type.getValidShape();
+    // Dynamic valid extents are bounded by the corresponding physical extents.
+    const int64_t extent = useValid && valid.size() == pto::kValue2 && valid[axis] >= 0 ?
+        valid[axis] : type.getShape()[axis];
+    return extent > 0 ? static_cast<uint64_t>(extent) : 0;
+}
+
+uint64_t pto::getMxScaleTransferSizeBytes(TileBufType type, MxScaleBank bank, uint64_t footprint)
+{
+    const auto shape = type.getShape();
+    const size_t rank = shape.size();
+    if (rank != kValue2) {
+        return 0;
+    }
+    const bool left = bank == MxScaleBank::Left;
+    if (left && shape[0] == 1) {
+        return llvm::alignTo(getScaleExtent(type, 1, true), kA5MxScaleAlignBytes);
+    }
+    const bool compact = type.getCompactModeI32() == static_cast<int32_t>(CompactMode::Normal);
+    if (!compact && footprint != 0) {
+        return footprint;
+    }
+    const uint64_t extent = getScaleExtent(type, left ? 0 : 1, compact);
+    // The A5 compact copy rounds the M or N extent to a full 16-element fractal.
+    const uint64_t outer = compact ? llvm::alignTo(extent, kValue16) : extent;
+    const uint64_t groups = getScaleExtent(type, left ? 1 : 0, compact);
+    constexpr uint64_t maxSize = std::numeric_limits<uint64_t>::max();
+    if (groups == 0 || outer > maxSize / groups) {
+        return 0;
+    }
+    return outer * groups;
+}
 
 void pto::TReshapeOp::getEffects(Effects &effects)
 {

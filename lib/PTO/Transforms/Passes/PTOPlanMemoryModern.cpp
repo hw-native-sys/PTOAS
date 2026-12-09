@@ -10,9 +10,11 @@
 
 #include <limits>
 #include <tuple>
+#include "PTOPlanMxScale.h"
 #include "PTO/IR/PTOMultiBuffer.h"
 #include "PTO/IR/TileProvenance.h"
 #include "PTO/IR/PTOTypeUtils.h"
+#include "PTO/IR/PTOTileStorage.h"
 #include "PTO/Support/CodeConstants.h"
 #include "PTO/Transforms/Passes.h"
 #include "Utils.h"
@@ -37,24 +39,28 @@ struct MemSpec {
 };
 
 struct RootInfo {
-  Value root;
-  Operation *defOp = nullptr;
-  AddressSpace space = AddressSpace::Zero;
-  uint64_t slotBytes = 0;
-  uint64_t totalBytes = 0;
-  uint64_t alignmentBytes = 1;
-  uint64_t slotCount = 1;
-  unsigned allocIndex = 0;
-  unsigned freeIndex = 0;
-  unsigned stableOrder = 0;
-  bool hasWriter = false;
-  bool hasUseBeforeFirstWrite = false;
-  unsigned accessCount = 0;
-  unsigned writeAccessCount = 0;
-  unsigned loopAccessCount = 0;
-  unsigned pipeVAccessCount = 0;
-  unsigned mteAccessCount = 0;
-  SmallVector<uint64_t> offsets;
+    Value root;
+    Operation *defOp = nullptr;
+    AddressSpace space = AddressSpace::Zero;
+    std::optional<MxScaleBank> mxBank;
+    uint64_t rawSlotBytes = 0;
+    uint64_t slotBytes = 0;
+    uint64_t totalBytes = 0;
+    uint64_t alignmentBytes = 1;
+    uint64_t slotCount = 1;
+    unsigned allocIndex = 0;
+    unsigned freeIndex = 0;
+    unsigned stableOrder = 0;
+    bool hasWriter = false;
+    bool hasUseBeforeFirstWrite = false;
+    bool hasScaleLifetime = false;
+    bool hasFixpipeWrite = false;
+    unsigned accessCount = 0;
+    unsigned writeAccessCount = 0;
+    unsigned loopAccessCount = 0;
+    unsigned pipeVAccessCount = 0;
+    unsigned mteAccessCount = 0;
+    SmallVector<uint64_t> offsets;
 };
 
 using RootList = SmallVector<Value, mlir::pto::kValue4>;
@@ -198,59 +204,27 @@ static bool isA5IgnoredTmpAlloc(pto::AllocTileOp allocTile) {
   return true;
 }
 
-static MemSpec getMemSpec(PTOArch arch, AddressSpace space) {
-  switch (space) {
-  case AddressSpace::VEC:
-    return {arch == PTOArch::A5 ? 253952ULL : 196608ULL, 256};
-  case AddressSpace::MAT:
-    return {524288ULL, 256};
-  case AddressSpace::LEFT:
-  case AddressSpace::RIGHT:
-    return {65536ULL, 4096};
-  case AddressSpace::ACC:
-    return {arch == PTOArch::A5 ? 262144ULL : 131072ULL, 4096};
-  case AddressSpace::BIAS:
-    return {65536ULL, 256};
-  case AddressSpace::SCALING:
-    return {arch == PTOArch::A5 ? 253952ULL : 196608ULL, 256};
-  case AddressSpace::GM:
-  case AddressSpace::Zero:
-    break;
-  }
-  return {};
-}
-
-static FailureOr<uint64_t> computeTileBufBytes(TileBufType type) {
-  ArrayRef<int64_t> shape = type.getShape();
-  uint64_t elemBytes = getPTOStorageElemByteSize(type.getElementType());
-  if (elemBytes == 0) {
-    return failure();
-  }
-
-  if (type.getCompactModeI32() ==
-      static_cast<int32_t>(CompactMode::RowPlusOne)) {
-      if (shape.size() != mlir::pto::kValue2 || llvm::is_contained(shape, ShapedType::kDynamic)) {
-          return failure();
-      }
-
-    bool rowMajor = type.getBLayoutValueI32() ==
-                    static_cast<int32_t>(BLayout::RowMajor);
-    uint64_t major = static_cast<uint64_t>(rowMajor ? shape[0] : shape[1]);
-    uint64_t minor = static_cast<uint64_t>(rowMajor ? shape[1] : shape[0]);
-    if (major == 0 || minor == 0) {
-      return uint64_t{0};
+static MemSpec getMemSpec(PTOArch arch, AddressSpace space)
+{
+    switch (space) {
+        case AddressSpace::VEC:
+            return {arch == PTOArch::A5 ? 253952ULL : 196608ULL, 256};
+        case AddressSpace::MAT:
+            return {524288ULL, 256};
+        case AddressSpace::LEFT:
+        case AddressSpace::RIGHT:
+            return {65536ULL, 4096};
+        case AddressSpace::ACC:
+            return {arch == PTOArch::A5 ? 262144ULL : 131072ULL, 4096};
+        case AddressSpace::BIAS:
+            return {65536ULL, 256};
+        case AddressSpace::SCALING:
+            return {arch == PTOArch::A5 ? 4096ULL : 196608ULL, 256};
+        case AddressSpace::GM:
+        case AddressSpace::Zero:
+            break;
     }
-    return ((major - 1) * (minor + 1) + minor) * elemBytes;
-  }
-
-  uint64_t numel = 1;
-  for (int64_t dim : shape) {
-    if (dim == ShapedType::kDynamic) {
-      return failure();
-    }
-    numel *= static_cast<uint64_t>(dim);
-  }
-  return numel * elemBytes;
+    return {};
 }
 
 static FailureOr<uint64_t> computeConvTileBytes(ConvTileBufType type) {
@@ -269,17 +243,60 @@ static FailureOr<uint64_t> computeConvTileBytes(ConvTileBufType type) {
   return bufferSize * elemBytes;
 }
 
-static FailureOr<uint64_t> computeStaticBufferBytes(Value value) {
-  if (auto tileType = dyn_cast<TileBufType>(value.getType())) {
-    return computeTileBufBytes(tileType);
-  }
-  if (auto convType = dyn_cast<ConvTileBufType>(value.getType())) {
-    return computeConvTileBytes(convType);
-  }
-  if (auto multiType = dyn_cast<MultiTileBufType>(value.getType())) {
-    return computeTileBufBytes(multiType.getSlotType());
-  }
-  return failure();
+static FailureOr<uint64_t> computeStaticBufferBytes(Value value)
+{
+    if (auto tileType = dyn_cast<TileBufType>(value.getType())) {
+        return getPTOTileStorageBytes(tileType);
+    }
+    if (auto convType = dyn_cast<ConvTileBufType>(value.getType())) {
+        return computeConvTileBytes(convType);
+    }
+    if (auto multiType = dyn_cast<MultiTileBufType>(value.getType())) {
+        return getPTOTileStorageBytes(multiType.getSlotType());
+    }
+    return failure();
+}
+
+static LogicalResult setRootBufferExtent(RootInfo& info, uint64_t rawSlotBytes, PTOArch arch)
+{
+    uint64_t slotCount = 1;
+    if (auto multiType = dyn_cast<MultiTileBufType>(info.root.getType())) {
+        slotCount = multiType.getCount();
+    } else if (auto attr = info.defOp->getAttrOfType<IntegerAttr>(pto::kPtoMultiBufferAttrName)) {
+        slotCount = attr.getValue().getZExtValue();
+    }
+
+    MemSpec spec = getMemSpec(arch, info.space);
+    uint64_t footprint = rawSlotBytes;
+    if (arch == PTOArch::A5 && info.space == AddressSpace::SCALING) {
+        auto slotType = getMxScaleAllocationSlotType(info.root);
+        info.mxBank = slotType ? getMxScaleBank(slotType.getElementType(), slotType.getConfigAttr()) : std::nullopt;
+        if (slotType) {
+            const auto scaleBytes = getPTOTileAllocationFootprint(slotType, arch);
+            if (failed(scaleBytes)) {
+                return info.defOp->emitError("cannot bound an A5 scale slot for memory planning");
+            }
+            footprint = std::max(footprint, *scaleBytes);
+        }
+        if (info.mxBank) {
+            spec = {kA5MxScaleBankBytes, kA5MxScaleAlignBytes};
+        }
+    }
+
+    const uint64_t largest = std::numeric_limits<uint64_t>::max();
+    if (slotCount == 0 || footprint > largest - (spec.alignmentBytes - 1)) {
+        return info.defOp->emitError("local buffer extent is too large for memory planning");
+    }
+    const uint64_t slotBytes = alignUp(footprint, spec.alignmentBytes);
+    if (slotBytes > largest / slotCount) {
+        return info.defOp->emitError("multi-buffer extent is too large for memory planning");
+    }
+    info.rawSlotBytes = footprint;
+    info.slotBytes = slotBytes;
+    info.totalBytes = slotBytes * slotCount;
+    info.alignmentBytes = spec.alignmentBytes;
+    info.slotCount = slotCount;
+    return success();
 }
 
 static void appendUniqueRoot(RootList &roots, Value root) {
@@ -460,47 +477,38 @@ struct PlannerAnalysis {
     setRoots(value, unionRoots(getRoots(value), roots));
   }
 
-  void addRoot(Value value, Operation *defOp) {
-    if (rootIndexByValue.contains(value)) {
-      return;
-    }
+    void addRoot(Value value, Operation* defOp)
+    {
+        if (rootIndexByValue.contains(value)) {
+            return;
+        }
 
-    auto space = getBufferAddressSpace(value.getType());
-    if (!isPlannableLocalSpace(space)) {
-      return;
-    }
+        auto space = getBufferAddressSpace(value.getType());
+        if (!isPlannableLocalSpace(space)) {
+            return;
+        }
 
-    auto bytesOr = computeStaticBufferBytes(value);
-    if (mlir::failed(bytesOr)) {
-      defOp->emitError("requires a static local buffer shape and known element "
-                       "byte size for memory planning");
-      failed = true;
-      return;
-    }
+        auto bytesOr = computeStaticBufferBytes(value);
+        if (mlir::failed(bytesOr)) {
+            defOp->emitError("requires a static local buffer shape and known element "
+                             "byte size for memory planning");
+            failed = true;
+            return;
+        }
 
-    uint64_t slotCount = 1;
-    if (auto multiType = dyn_cast<MultiTileBufType>(value.getType())) {
-      slotCount = multiType.getCount();
-    } else if (auto attr =
-                   defOp->getAttrOfType<IntegerAttr>(pto::kPtoMultiBufferAttrName)) {
-      slotCount = attr.getValue().getZExtValue();
+        RootInfo info;
+        info.root = value;
+        info.defOp = defOp;
+        info.space = *space;
+        if (mlir::failed(setRootBufferExtent(info, *bytesOr, getTargetArch(func)))) {
+            failed = true;
+            return;
+        }
+        info.stableOrder = roots.size();
+        roots.push_back(info);
+        rootIndexByValue[value] = roots.size() - 1;
+        valueToRoots[value] = RootList{value};
     }
-    MemSpec spec = getMemSpec(getTargetArch(func), *space);
-    uint64_t slotBytes = alignUp(*bytesOr, spec.alignmentBytes);
-
-    RootInfo info;
-    info.root = value;
-    info.defOp = defOp;
-    info.space = *space;
-    info.slotBytes = slotBytes;
-    info.totalBytes = slotBytes * slotCount;
-    info.alignmentBytes = spec.alignmentBytes;
-    info.slotCount = slotCount;
-    info.stableOrder = roots.size();
-    roots.push_back(info);
-    rootIndexByValue[value] = roots.size() - 1;
-    valueToRoots[value] = RootList{value};
-  }
 
   void markUse(Value value, unsigned index) {
     for (Value root : getRoots(value)) {
@@ -729,16 +737,16 @@ struct PlannerAnalysis {
     }
   }
 
-  void recordDpsInplaceConflicts(Operation *op) {
-    auto dpsOp = dyn_cast<pto::PTO_DpsInitOpInterface>(op);
-    if (!dpsOp) {
-      return;
-    }
+    void recordDpsInplaceConflicts(Operation* op, ValueRange dpsInits)
+    {
+        const bool hasPayloadDpsInits = isa<pto::PTO_DpsInitOpInterface>(op) && !dpsInits.empty();
+        if (!hasPayloadDpsInits) {
+            return;
+        }
 
-    ValueRange dpsInits = dpsOp.getDpsInits();
-    recordDpsScratchConflicts(op, dpsInits);
-    recordInplacePolicyConflicts(op, dpsInits);
-  }
+        recordDpsScratchConflicts(op, dpsInits);
+        recordInplacePolicyConflicts(op, dpsInits);
+    }
 
   void recordSemanticNoAliasConflicts(Operation *op) {
     for (const auto &[lhs, rhs] : getSemanticNoAliasPairs(op))
@@ -777,16 +785,16 @@ struct PlannerAnalysis {
     }
   }
 
-  void recordDpsTargetHazardFacts(Operation *op, unsigned opIndex) {
-    auto dpsOp = dyn_cast<pto::PTO_DpsInitOpInterface>(op);
-    if (!dpsOp) {
-      return;
-    }
+    void recordDpsTargetHazardFacts(Operation* op, ValueRange dpsInits, unsigned opIndex)
+    {
+        const bool hasPayloadDpsInits = isa<pto::PTO_DpsInitOpInterface>(op) && !dpsInits.empty();
+        if (!hasPayloadDpsInits) {
+            return;
+        }
 
-    ValueRange dpsInits = dpsOp.getDpsInits();
-    recordLoadDerivedRoots(op, dpsInits);
-    recordTpopConsumerRoots(op, dpsInits, opIndex);
-  }
+        recordLoadDerivedRoots(op, dpsInits);
+        recordTpopConsumerRoots(op, dpsInits, opIndex);
+    }
 
   void appendAccessRoots(RootList &dst, Value value) const {
     for (Value root : getRoots(value)) {
@@ -1099,40 +1107,37 @@ struct PlannerAnalysis {
     }
   }
 
-  // Post-visit bookkeeping for structured control flow and fact recording.
-  void finalizeOperationFacts(Operation *op, unsigned index,
-                              ValueRange dpsInits) {
-    if (auto branchOp = dyn_cast<RegionBranchOpInterface>(op)) {
-      finalizeRegionBranchAliases(branchOp);
-    }
+    // Post-visit bookkeeping for structured control flow and fact recording.
+    void finalizeOperationFacts(Operation* op, unsigned index, ValueRange dpsInits)
+    {
+        if (auto branchOp = dyn_cast<RegionBranchOpInterface>(op)) {
+            finalizeRegionBranchAliases(branchOp);
+        }
 
-    if (auto ifOp = dyn_cast<scf::IfOp>(op)) {
-      if (ifOp.getNumResults() != 0) {
-        recordIfBranchExclusivity(ifOp);
-      }
-    } else if (auto forOp = dyn_cast<scf::ForOp>(op)) {
-      unsigned loopEndIndex =
-          linearOps.empty() ? index : linearOps.size() - 1;
-      finalizeForLoopLiveness(forOp, index, loopEndIndex);
-    } else if (auto whileOp = dyn_cast<scf::WhileOp>(op)) {
-      unsigned loopEndIndex =
-          linearOps.empty() ? index : linearOps.size() - 1;
-      finalizeWhileLoopLiveness(whileOp, index, loopEndIndex);
-    } else if (auto fusionRegion = dyn_cast<pto::FusionRegionOp>(op)) {
-      auto yieldOp = cast<pto::YieldOp>(
-          fusionRegion.getBody().front().getTerminator());
-      for (auto [result, yielded] :
-           llvm::zip(fusionRegion.getResults(), yieldOp.getOperands())) {
-        setRoots(result, getRoots(yielded));
-      }
-    }
+        if (auto ifOp = dyn_cast<scf::IfOp>(op)) {
+            const bool hasResults = ifOp.getNumResults() != 0;
+            if (hasResults) {
+                recordIfBranchExclusivity(ifOp);
+            }
+        } else if (auto forOp = dyn_cast<scf::ForOp>(op)) {
+            unsigned loopEndIndex = linearOps.empty() ? index : linearOps.size() - 1;
+            finalizeForLoopLiveness(forOp, index, loopEndIndex);
+        } else if (auto whileOp = dyn_cast<scf::WhileOp>(op)) {
+            unsigned loopEndIndex = linearOps.empty() ? index : linearOps.size() - 1;
+            finalizeWhileLoopLiveness(whileOp, index, loopEndIndex);
+        } else if (auto fusionRegion = dyn_cast<pto::FusionRegionOp>(op)) {
+            auto yieldOp = cast<pto::YieldOp>(fusionRegion.getBody().front().getTerminator());
+            for (auto [result, yielded] : llvm::zip(fusionRegion.getResults(), yieldOp.getOperands())) {
+                setRoots(result, getRoots(yielded));
+            }
+        }
 
-    recordSplitTpopDerivedValue(op);
-    recordDpsTargetHazardFacts(op, index);
-    recordDpsInplaceConflicts(op);
-    recordSemanticNoAliasConflicts(op);
-    recordOpAccess(op, dpsInits);
-  }
+        recordSplitTpopDerivedValue(op);
+        recordDpsTargetHazardFacts(op, dpsInits, index);
+        recordDpsInplaceConflicts(op, dpsInits);
+        recordSemanticNoAliasConflicts(op);
+        recordOpAccess(op, dpsInits);
+    }
 
   void walkRegion(Region &region) {
     for (Block &block : region) {
@@ -1188,16 +1193,16 @@ static bool areBranchExclusive(Value lhs, Value rhs, const ConflictFacts &facts)
   return llvm::is_contained(it->second, rhs);
 }
 
-static bool gateLifetimeAndPhi(const RootInfo &lhs, const RootInfo &rhs,
-                               const ConflictFacts &facts) {
-  if (!lifetimesStrictlyOverlap(lhs, rhs)) {
-    return true;
-  }
+static bool gateLifetimeAndPhi(const RootInfo& lhs, const RootInfo& rhs, const ConflictFacts& facts)
+{
+    if (!lifetimesStrictlyOverlap(lhs, rhs)) {
+        return true;
+    }
 
-  // Gate 5 is intentionally embedded in Gate 1: branch-local roots yielded from
-  // opposite scf.if branches are mutually exclusive at runtime, so their
-  // post-phi liveness extension does not by itself forbid reuse.
-  return areBranchExclusive(lhs.root, rhs.root, facts);
+    // Gate 5 is intentionally embedded in Gate 1: branch-local roots yielded from
+    // opposite scf.if branches are mutually exclusive at runtime, so their
+    // post-phi liveness extension does not by itself forbid reuse.
+    return !lhs.hasScaleLifetime && !rhs.hasScaleLifetime && areBranchExclusive(lhs.root, rhs.root, facts);
 }
 
 static bool hasTargetHazard(const RootInfo &input, const RootInfo &writer,
@@ -1408,106 +1413,128 @@ static uint64_t getHotClusterReuseCost(const RootInfo &info,
   return cost;
 }
 
-static uint64_t getProjectedPackedBytes(ArrayRef<ReuseGroup> groups,
-                                        const RootInfo &info,
-                                        std::optional<unsigned> joinGroup) {
-  uint64_t cursor = 0;
-  for (auto [index, group] : llvm::enumerate(groups)) {
-    uint64_t sizeBytes = group.sizeBytes;
-    uint64_t alignmentBytes = group.alignmentBytes;
-    if (joinGroup && *joinGroup == index) {
-      sizeBytes = std::max(sizeBytes, info.totalBytes);
-      alignmentBytes = std::max(alignmentBytes, info.alignmentBytes);
-    }
-    cursor = alignUp(cursor, alignmentBytes);
-    cursor += sizeBytes;
-  }
+using ByteRange = std::pair<uint64_t, uint64_t>;
 
-  if (!joinGroup) {
-    cursor = alignUp(cursor, info.alignmentBytes);
-    cursor += info.totalBytes;
-  }
-  return cursor;
+static FailureOr<uint64_t> placeInFreeRange(uint64_t size, const MemSpec& spec, SmallVectorImpl<ByteRange>& occupied)
+{
+    llvm::sort(occupied);
+    uint64_t cursor = 0;
+    for (const auto& [begin, end] : occupied) {
+        cursor = alignUp(cursor, spec.alignmentBytes);
+        if (cursor <= begin && size <= begin - cursor) {
+            break;
+        }
+        cursor = std::max(cursor, end);
+    }
+    cursor = alignUp(cursor, spec.alignmentBytes);
+    if (cursor > spec.capacityBytes || size > spec.capacityBytes - cursor) {
+        return failure();
+    }
+    occupied.emplace_back(cursor, cursor + size);
+    return cursor;
+}
+
+static uint64_t getProjectedPackedBytes(
+    ArrayRef<ReuseGroup> groups, const RootInfo& info, std::optional<unsigned> joinGroup, uint64_t capacity,
+    ArrayRef<ByteRange> reserved)
+{
+    SmallVector<ByteRange> occupied(reserved);
+    uint64_t required = 0;
+    auto placeGroup = [&](uint64_t size, uint64_t alignment) {
+        if (reserved.empty()) {
+            const uint64_t aligned = alignUp(required, alignment);
+            required = aligned + std::min(size, capacity + 1);
+        } else {
+            const auto base = placeInFreeRange(size, {capacity, alignment}, occupied);
+            required = succeeded(base) ? std::max(required, *base + size) : capacity + 1;
+        }
+    };
+    for (auto [index, group] : llvm::enumerate(groups)) {
+        const bool joins = joinGroup && *joinGroup == index;
+        const uint64_t size = joins ? std::max(group.sizeBytes, info.totalBytes) : group.sizeBytes;
+        const uint64_t alignment = joins ? std::max(group.alignmentBytes, info.alignmentBytes) : group.alignmentBytes;
+        placeGroup(size, alignment);
+        if (required > capacity) {
+            return required;
+        }
+    }
+    if (!joinGroup) {
+        placeGroup(info.totalBytes, info.alignmentBytes);
+    }
+    return required;
 }
 
 // Whether the best reuse group should be preferred over a fresh group.
-static bool preferReuseOverFresh(RootInfo &info, const MemSpec &spec,
-                                 SmallVectorImpl<ReuseGroup> &groups,
-                                 bool bestFits, uint64_t bestCost,
-                                 uint64_t bestProjectedBytes,
-                                 unsigned bestOrder) {
-  uint64_t freshProjectedBytes = getProjectedPackedBytes(groups, info,
-                                                         std::nullopt);
-  bool freshFits = freshProjectedBytes <= spec.capacityBytes;
-  uint64_t freshSlack =
-      freshFits ? spec.capacityBytes - freshProjectedBytes : 0;
-  uint64_t pressureReserve =
-      std::max(info.totalBytes, info.alignmentBytes);
-  // The cost model is a performance hint, not a correctness gate. When local
-  // memory is already tight, do not let a fresh address outrank a legal reuse
-  // group; future roots may still need the remaining tail bytes.
-  if (bestFits && freshFits && freshSlack < pressureReserve) {
-    return true;
-  }
-
-  // Fresh groups are not free: cost 1 lets true zero-cost reuse keep the old
-  // compact layout, while still avoiding positive-cost PIPE/MTE co-location
-  // when local capacity is available.
-  uint64_t freshCost = groups.empty() ? 0 : 1;
-  unsigned freshOrder = groups.size();
-
-  auto isBetter = [](bool lhsFits, uint64_t lhsCost, uint64_t lhsBytes,
-                     unsigned lhsOrder, bool rhsFits, uint64_t rhsCost,
-                     uint64_t rhsBytes, unsigned rhsOrder) {
-    if (lhsFits != rhsFits) {
-      return lhsFits;
+static bool preferReuseOverFresh(
+    RootInfo& info, const MemSpec& spec, SmallVectorImpl<ReuseGroup>& groups, bool bestFits, uint64_t bestCost,
+    uint64_t bestProjectedBytes, unsigned bestOrder, ArrayRef<ByteRange> reserved)
+{
+    uint64_t freshProjectedBytes = getProjectedPackedBytes(groups, info, std::nullopt, spec.capacityBytes, reserved);
+    bool freshFits = freshProjectedBytes <= spec.capacityBytes;
+    uint64_t freshSlack = freshFits ? spec.capacityBytes - freshProjectedBytes : 0;
+    uint64_t pressureReserve = std::max(info.totalBytes, info.alignmentBytes);
+    // The cost model is a performance hint, not a correctness gate. When local
+    // memory is already tight, do not let a fresh address outrank a legal reuse
+    // group; future roots may still need the remaining tail bytes.
+    if (bestFits && freshFits && freshSlack < pressureReserve) {
+        return true;
     }
-    return std::tie(lhsCost, lhsBytes, lhsOrder) <
-           std::tie(rhsCost, rhsBytes, rhsOrder);
-  };
-  return !isBetter(freshFits, freshCost, freshProjectedBytes, freshOrder,
-                   bestFits, bestCost, bestProjectedBytes, bestOrder);
+
+    // Fresh groups are not free: cost 1 lets true zero-cost reuse keep the old
+    // compact layout, while still avoiding positive-cost PIPE/MTE co-location
+    // when local capacity is available.
+    uint64_t freshCost = groups.empty() ? 0 : 1;
+    unsigned freshOrder = groups.size();
+
+    auto isBetter = [](bool lhsFits, uint64_t lhsCost, uint64_t lhsBytes, unsigned lhsOrder, bool rhsFits,
+                       uint64_t rhsCost, uint64_t rhsBytes, unsigned rhsOrder) {
+        if (lhsFits != rhsFits) {
+            return lhsFits;
+        }
+        return std::tie(lhsCost, lhsBytes, lhsOrder) < std::tie(rhsCost, rhsBytes, rhsOrder);
+    };
+    return !isBetter(
+        freshFits, freshCost, freshProjectedBytes, freshOrder, bestFits, bestCost, bestProjectedBytes, bestOrder);
 }
 
-static ReuseGroup *chooseReuseGroupByCost(
-    RootInfo &info, SmallVectorImpl<ReuseGroup> &groups,
-    const PlannerAnalysis &analysis, const MemSpec &spec) {
-  ReuseGroup *bestGroup = nullptr;
-  uint64_t bestCost = std::numeric_limits<uint64_t>::max();
-  uint64_t bestProjectedBytes = std::numeric_limits<uint64_t>::max();
-  unsigned bestOrder = std::numeric_limits<unsigned>::max();
-  bool bestFits = false;
+static ReuseGroup* chooseReuseGroupByCost(
+    RootInfo& info, SmallVectorImpl<ReuseGroup>& groups, const PlannerAnalysis& analysis, const MemSpec& spec,
+    ArrayRef<ByteRange> reserved)
+{
+    ReuseGroup* bestGroup = nullptr;
+    uint64_t bestCost = std::numeric_limits<uint64_t>::max();
+    uint64_t bestProjectedBytes = std::numeric_limits<uint64_t>::max();
+    unsigned bestOrder = std::numeric_limits<unsigned>::max();
+    bool bestFits = false;
 
-  for (auto [index, group] : llvm::enumerate(groups)) {
-    if (!canJoinReuseGroup(info, group, analysis)) {
-      continue;
+    for (auto [index, group] : llvm::enumerate(groups)) {
+        if (!canJoinReuseGroup(info, group, analysis)) {
+            continue;
+        }
+
+        uint64_t projectedBytes =
+            getProjectedPackedBytes(groups, info, static_cast<unsigned>(index), spec.capacityBytes, reserved);
+        bool fits = projectedBytes <= spec.capacityBytes;
+        uint64_t cost = getGroupReuseCost(info, group, analysis.facts) + getHotClusterReuseCost(info, group);
+        const bool preferred = (!bestGroup && !bestFits) || (fits != bestFits && fits) ||
+            (fits == bestFits &&
+             std::tie(cost, projectedBytes, index) < std::tie(bestCost, bestProjectedBytes, bestOrder));
+        if (preferred) {
+            bestGroup = &group;
+            bestCost = cost;
+            bestProjectedBytes = projectedBytes;
+            bestOrder = static_cast<unsigned>(index);
+            bestFits = fits;
+        }
     }
 
-    uint64_t projectedBytes =
-        getProjectedPackedBytes(groups, info, static_cast<unsigned>(index));
-    bool fits = projectedBytes <= spec.capacityBytes;
-    uint64_t cost = getGroupReuseCost(info, group, analysis.facts) +
-                    getHotClusterReuseCost(info, group);
-    if ((!bestGroup && !bestFits) || (fits != bestFits && fits) ||
-        (fits == bestFits &&
-         std::tie(cost, projectedBytes, index) <
-             std::tie(bestCost, bestProjectedBytes, bestOrder))) {
-      bestGroup = &group;
-      bestCost = cost;
-      bestProjectedBytes = projectedBytes;
-      bestOrder = static_cast<unsigned>(index);
-      bestFits = fits;
+    if (!bestGroup) {
+        return nullptr;
     }
-  }
-
-  if (!bestGroup) {
+    if (preferReuseOverFresh(info, spec, groups, bestFits, bestCost, bestProjectedBytes, bestOrder, reserved)) {
+        return bestGroup;
+    }
     return nullptr;
-  }
-  if (preferReuseOverFresh(info, spec, groups, bestFits, bestCost,
-                           bestProjectedBytes, bestOrder)) {
-    return bestGroup;
-  }
-  return nullptr;
 }
 
 static SmallVector<uint64_t> buildSlotOffsets(uint64_t base, uint64_t slotBytes,
@@ -1521,37 +1548,13 @@ static SmallVector<uint64_t> buildSlotOffsets(uint64_t base, uint64_t slotBytes,
 }
 
 static FailureOr<uint64_t> planReserveBufferBase(
-    pto::ReserveBufferOp reserveOp, const MemSpec &spec,
-    SmallVectorImpl<std::pair<uint64_t, uint64_t>> &occupied) {
-  uint64_t sizeBytes =
-      alignUp(static_cast<uint64_t>(reserveOp.getSize()), spec.alignmentBytes);
-  llvm::sort(occupied, [](const auto &lhs, const auto &rhs) {
-    return lhs.first < rhs.first;
-  });
-
-  SmallVector<std::pair<uint64_t, uint64_t>> merged;
-  for (const auto &interval : occupied) {
-    if (merged.empty() || interval.first > merged.back().second) {
-      merged.push_back(interval);
-      continue;
+    pto::ReserveBufferOp reserveOp, const MemSpec &spec, SmallVectorImpl<ByteRange> &occupied)
+{
+    const auto size = static_cast<uint64_t>(reserveOp.getSize());
+    if (size > spec.capacityBytes) {
+        return failure();
     }
-    merged.back().second = std::max(merged.back().second, interval.second);
-  }
-
-  uint64_t cursor = 0;
-  for (const auto &interval : merged) {
-    cursor = alignUp(cursor, spec.alignmentBytes);
-    if (cursor + sizeBytes <= interval.first) {
-      return cursor;
-    }
-    cursor = std::max(cursor, interval.second);
-  }
-  cursor = alignUp(cursor, spec.alignmentBytes);
-  if (cursor + sizeBytes > spec.capacityBytes) {
-    return failure();
-  }
-  occupied.push_back({cursor, cursor + sizeBytes});
-  return cursor;
+    return placeInFreeRange(alignUp(size, spec.alignmentBytes), spec, occupied);
 }
 
 static LogicalResult
@@ -1719,120 +1722,383 @@ static LogicalResult materializePlannedOffsets(
 // needed) and lay the groups out consecutively. Returns the total bytes
 // required for the space.
 static uint64_t assignReuseGroupsAndLayout(
-    SmallVectorImpl<RootInfo *> &roots, AddressSpace space,
-    const PlannerAnalysis &analysis, const MemSpec &spec,
-    SmallVectorImpl<ReuseGroup> &groups) {
-  for (RootInfo *info : roots) {
-    ReuseGroup *chosen = chooseReuseGroupByCost(*info, groups, analysis, spec);
-    if (!chosen) {
-      ReuseGroup group;
-      group.space = space;
-      group.alignmentBytes = info->alignmentBytes;
-      groups.push_back(std::move(group));
-      chosen = &groups.back();
+    SmallVectorImpl<RootInfo*>& roots, AddressSpace space, const PlannerAnalysis& analysis, const MemSpec& spec,
+    SmallVectorImpl<ReuseGroup>& groups, ArrayRef<ByteRange> reserved)
+{
+    for (RootInfo* info : roots) {
+        ReuseGroup* chosen = chooseReuseGroupByCost(*info, groups, analysis, spec, reserved);
+        if (!chosen) {
+            ReuseGroup group;
+            group.space = space;
+            group.alignmentBytes = info->alignmentBytes;
+            groups.push_back(std::move(group));
+            chosen = &groups.back();
+        }
+
+        chosen->members.push_back(info);
+        chosen->sizeBytes = std::max(chosen->sizeBytes, info->totalBytes);
+        chosen->alignmentBytes = std::max(chosen->alignmentBytes, info->alignmentBytes);
     }
 
-    chosen->members.push_back(info);
-    chosen->sizeBytes = std::max(chosen->sizeBytes, info->totalBytes);
-    chosen->alignmentBytes =
-        std::max(chosen->alignmentBytes, info->alignmentBytes);
-  }
+    uint64_t scopeRequiredBytes = 0;
+    uint64_t cursor = 0;
+    SmallVector<ByteRange> occupied(reserved);
+    for (ReuseGroup& group : groups) {
+        if (reserved.empty()) {
+            cursor = alignUp(cursor, group.alignmentBytes);
+        } else {
+            auto base = placeInFreeRange(group.sizeBytes, {spec.capacityBytes, group.alignmentBytes}, occupied);
+            if (failed(base)) {
+                return spec.capacityBytes + 1;
+            }
+            cursor = *base;
+        }
+        group.offsetBytes = cursor;
+        if (cursor > spec.capacityBytes || group.sizeBytes > spec.capacityBytes - cursor) {
+            const uint64_t maxBytes = std::numeric_limits<uint64_t>::max() / kValue8;
+            return cursor + std::min(group.sizeBytes, maxBytes - cursor);
+        }
 
-  uint64_t scopeRequiredBytes = 0;
-  uint64_t cursor = 0;
-  for (ReuseGroup &group : groups) {
-    cursor = alignUp(cursor, group.alignmentBytes);
-    group.offsetBytes = cursor;
-    if (group.offsetBytes + group.sizeBytes > spec.capacityBytes) {
-      scopeRequiredBytes = group.offsetBytes + group.sizeBytes;
-      break;
+        for (RootInfo* member : group.members) {
+            member->offsets = buildSlotOffsets(group.offsetBytes, member->slotBytes, member->slotCount);
+        }
+        scopeRequiredBytes = std::max(scopeRequiredBytes, group.offsetBytes + group.sizeBytes);
+        cursor = group.offsetBytes + group.sizeBytes;
     }
-
-    for (RootInfo *member : group.members) {
-      member->offsets = buildSlotOffsets(group.offsetBytes, member->slotBytes,
-                                         member->slotCount);
-    }
-    scopeRequiredBytes =
-        std::max(scopeRequiredBytes, group.offsetBytes + group.sizeBytes);
-    cursor = group.offsetBytes + group.sizeBytes;
-  }
-  return scopeRequiredBytes;
+    return scopeRequiredBytes;
 }
 
 // Plan all roots of one address space into `buffer2Offsets`. Fails (with a
 // diagnostic) when the space overflows its capacity.
 static LogicalResult planOneAddressSpace(
-    func::FuncOp func, AddressSpace space, SmallVectorImpl<RootInfo *> &roots,
-    const PlannerAnalysis &analysis, bool orderBySize,
-    DenseMap<Value, SmallVector<uint64_t>> &buffer2Offsets) {
-  MemSpec spec = getMemSpec(getTargetArch(func), space);
+    func::FuncOp func, AddressSpace space, SmallVectorImpl<RootInfo*>& roots, const PlannerAnalysis& analysis,
+    bool orderBySize, DenseMap<Value, SmallVector<uint64_t>>& buffer2Offsets, const MemSpec& spec, StringRef poolName,
+    ArrayRef<ByteRange> reserved = {})
+{
+    bool sizeFirstForSpace = orderBySize && !isCubeLocalSpace(space);
+    llvm::stable_sort(roots, [sizeFirstForSpace](const RootInfo* lhs, const RootInfo* rhs) {
+        if (sizeFirstForSpace && lhs->totalBytes != rhs->totalBytes) {
+            return lhs->totalBytes > rhs->totalBytes;
+        }
+        if (lhs->allocIndex != rhs->allocIndex) {
+            return lhs->allocIndex < rhs->allocIndex;
+        }
+        return lhs->stableOrder < rhs->stableOrder;
+    });
 
-  bool sizeFirstForSpace = orderBySize && !isCubeLocalSpace(space);
-  llvm::stable_sort(roots, [sizeFirstForSpace](const RootInfo *lhs, const RootInfo *rhs) {
-    if (sizeFirstForSpace && lhs->totalBytes != rhs->totalBytes) {
-      return lhs->totalBytes > rhs->totalBytes;
+    SmallVector<ReuseGroup> groups;
+    uint64_t scopeRequiredBytes = assignReuseGroupsAndLayout(roots, space, analysis, spec, groups, reserved);
+    if (scopeRequiredBytes > spec.capacityBytes) {
+        func.emitError() << poolName << " overflow, requires " << (scopeRequiredBytes * mlir::pto::kValue8)
+                         << " bits while " << (spec.capacityBytes * mlir::pto::kValue8) << " bits available";
+        return failure();
     }
-    if (lhs->allocIndex != rhs->allocIndex) {
-      return lhs->allocIndex < rhs->allocIndex;
+
+    for (RootInfo* info : roots) {
+        buffer2Offsets[info->root] = info->offsets;
     }
-    return lhs->stableOrder < rhs->stableOrder;
-  });
+    return success();
+}
 
-  SmallVector<ReuseGroup> groups;
-  uint64_t scopeRequiredBytes =
-      assignReuseGroupsAndLayout(roots, space, analysis, spec, groups);
-  if (scopeRequiredBytes > spec.capacityBytes) {
-    func.emitError() << stringifyEnum(space) << " overflow, requires "
-                     << (scopeRequiredBytes * mlir::pto::kValue8) << " bits while "
-                     << (spec.capacityBytes * mlir::pto::kValue8) << " bits available";
-    return failure();
-  }
+static RootInfo& getPlannedRoot(PlannerAnalysis& analysis, Value value)
+{
+    return analysis.roots[analysis.rootIndexByValue.find(value)->second];
+}
 
-  for (RootInfo *info : roots) {
-    buffer2Offsets[info->root] = info->offsets;
-  }
-  return success();
+static LogicalResult applyScaleWriteRequirements(
+    PlannerAnalysis& analysis, ArrayRef<ScaleWriteRequirement> requirements)
+{
+    for (const ScaleWriteRequirement& write : requirements) {
+        RootInfo& info = getPlannedRoot(analysis, write.root);
+        if (!write.bank) {
+            if (info.mxBank) {
+                return info.defOp->emitError("scale allocation cannot mix MX and Fixpipe storage");
+            }
+            info.hasFixpipeWrite = true;
+            continue;
+        }
+        if (info.hasFixpipeWrite) {
+            return info.defOp->emitError("scale allocation cannot mix MX and Fixpipe storage");
+        }
+        const bool differentBank = info.mxBank && info.mxBank != write.bank;
+        if (differentBank) {
+            return info.defOp->emitError("scale allocation is written in different physical banks");
+        }
+        const uint64_t existing = info.mxBank ? info.slotBytes : info.rawSlotBytes;
+        const uint64_t footprint = std::max(existing, write.end);
+        if (footprint > kA5MxScaleBankBytes) {
+            return info.defOp->emitError("MX scale write exceeds its 4096-byte bank");
+        }
+        info.mxBank = write.bank;
+        info.alignmentBytes = kA5MxScaleAlignBytes;
+        info.slotBytes = alignUp(footprint, info.alignmentBytes);
+        const uint64_t maxSlots = info.slotBytes ? kA5MxScaleBankBytes / info.slotBytes : 0;
+        if (info.slotCount > maxSlots) {
+            return info.defOp->emitError("MX scale ring exceeds its 4096-byte bank");
+        }
+        info.totalBytes = info.slotBytes * info.slotCount;
+    }
+    return success();
+}
+
+static LogicalResult reserveMxPayloadSlot(RootInfo& payload, uint64_t scaleEnd)
+{
+    const uint64_t requiredPayload = scaleEnd << kMxScaleAddressShift;
+    payload.slotBytes = std::max(payload.slotBytes, alignUp(requiredPayload, payload.alignmentBytes));
+    const auto largest = std::numeric_limits<uint64_t>::max();
+    if (payload.slotBytes > largest / payload.slotCount) {
+        return payload.defOp->emitError("multi-buffer extent is too large for memory planning");
+    }
+    payload.totalBytes = payload.slotBytes * payload.slotCount;
+    return success();
+}
+
+static LogicalResult foldScaleExtent(PlannerAnalysis& analysis, const MxScaleAllocationLink& link)
+{
+    RootInfo& payload = getPlannedRoot(analysis, link.payload);
+    RootInfo& scale = getPlannedRoot(analysis, link.scale);
+    if (scale.slotCount != payload.slotCount) {
+        return scale.defOp->emitError("MX scale and payload rings must select the same slot "
+                                      "and have the same slot count");
+    }
+    if (scale.hasFixpipeWrite) {
+        return scale.defOp->emitError("scale allocation cannot mix MX and Fixpipe storage");
+    }
+    if (scale.mxBank && scale.mxBank != link.bank) {
+        return scale.defOp->emitError("MX scale bank does not match the operand position");
+    }
+    const uint64_t rootBytes = scale.mxBank ? scale.slotBytes : scale.rawSlotBytes;
+    const uint64_t footprint = std::max(link.scaleEnd, rootBytes);
+    if (footprint > kA5MxScaleBankBytes) {
+        return scale.defOp->emitError("MX scale footprint exceeds its 4096-byte bank");
+    }
+    const uint64_t scaleBytes = alignUp(footprint, kA5MxScaleAlignBytes);
+    if (link.scaleDelta > kA5MxScaleBankBytes - scaleBytes) {
+        return scale.defOp->emitError("MX scale subview footprint exceeds its 4096-byte bank");
+    }
+    if (failed(reserveMxPayloadSlot(payload, link.scaleDelta + scaleBytes))) {
+        return failure();
+    }
+    payload.allocIndex = std::min(payload.allocIndex, scale.allocIndex);
+    payload.freeIndex = std::max(payload.freeIndex, scale.freeIndex);
+    payload.hasScaleLifetime = true;
+
+    scale.mxBank = link.bank;
+    scale.alignmentBytes = kA5MxScaleAlignBytes;
+    scale.slotBytes = scaleBytes;
+    scale.totalBytes = scale.slotBytes * scale.slotCount;
+    return success();
+}
+
+static void projectScaleAccesses(PlannerAnalysis& analysis, const DenseMap<Value, RootList>& shadows)
+{
+    auto project = [&shadows](const RootList& roots) {
+        RootList result = roots;
+        for (Value root : roots) {
+            auto found = shadows.find(root);
+            if (found != shadows.end()) {
+                result = unionRoots(result, found->second);
+            }
+        }
+        return result;
+    };
+    SmallVector<std::pair<RootList, RootList>> exclusions;
+    for (const auto& [root, neighbors] : analysis.facts.forbidAlias) {
+        const bool hasShadowConstraint = shadows.contains(root) ||
+            llvm::any_of(neighbors, [&](Value neighbor) { return shadows.contains(neighbor); });
+        if (hasShadowConstraint) {
+            exclusions.emplace_back(project(RootList{root}), project(neighbors));
+        }
+    }
+    for (const auto& [roots, neighbors] : exclusions) {
+        analysis.addForbidAliasBetweenRoots(roots, neighbors);
+    }
+    for (OpAccess& access : analysis.facts.opAccesses) {
+        access.reads = project(access.reads);
+        access.writes = project(access.writes);
+    }
+}
+
+static LogicalResult foldScaleConstraints(PlannerAnalysis& analysis, ArrayRef<MxScaleAllocationLink> links)
+{
+    DenseMap<Value, RootList> shadows;
+    for (const MxScaleAllocationLink& link : links) {
+        if (failed(foldScaleExtent(analysis, link))) {
+            return failure();
+        }
+        appendUniqueRoot(shadows[link.scale], link.payload);
+    }
+    if (!shadows.empty()) {
+        projectScaleAccesses(analysis, shadows);
+    }
+    return success();
+}
+
+static LogicalResult verifyExternalMxScaleBanks(const PlannerAnalysis& analysis, const MxScalePlan& plan)
+{
+    for (const RootInfo& info : analysis.roots) {
+        const bool conflicts = info.mxBank && plan.externalReadBanks.contains(*info.mxBank);
+        if (conflicts) {
+            return info.defOp->emitError("cannot plan local MX scale storage in a bank used by an external "
+                                         "MX payload and scale pair; use level3 with explicit addresses");
+        }
+    }
+    if (Operation* read = plan.unboundedExternalRead) {
+        return read->emitError("cannot bound an external MX scale read; use level3 with explicit addresses");
+    }
+    return success();
+}
+
+static LogicalResult reserveIndirectShadowPayloads(PlannerAnalysis& analysis, const MxScalePlan& plan)
+{
+    for (const auto& entry : plan.indirectReads) {
+        if (failed(reserveMxPayloadSlot(getPlannedRoot(analysis, entry.first), entry.second))) {
+            return failure();
+        }
+    }
+    for (const MxScaleAllocationLink& link : plan.links) {
+        if (plan.indirectReads.contains(link.payload)) {
+            return getPlannedRoot(analysis, link.payload).defOp->emitError(
+                "cannot plan an MX payload with both local and external scales; use level3 with explicit addresses");
+        }
+        const auto payloadSpace = getPlannedRoot(analysis, link.payload).space;
+        for (const auto& entry : plan.indirectReads) {
+            if (getPlannedRoot(analysis, entry.first).space == payloadSpace) {
+                analysis.addForbidAlias(link.payload, entry.first);
+            }
+        }
+    }
+    return success();
+}
+
+static FailureOr<MxScalePlan> prepareMxScalePlan(PlannerAnalysis& analysis, PTOArch arch)
+{
+    if (arch != PTOArch::A5) {
+        return MxScalePlan{};
+    }
+    auto getRoots = [&](Value value) { return analysis.getRoots(value); };
+    const auto requirements = collectScaleWriteRequirements(analysis.func, getRoots);
+    if (failed(requirements)) {
+        return failure();
+    }
+    if (failed(applyScaleWriteRequirements(analysis, *requirements))) {
+        return failure();
+    }
+    auto plan = collectMxScalePlan(analysis.func, getRoots);
+    if (failed(plan)) {
+        return failure();
+    }
+    if (failed(foldScaleConstraints(analysis, plan->links))) {
+        return failure();
+    }
+    const bool hasLocalScale = llvm::any_of(analysis.roots, [](const RootInfo& info) {
+        return info.mxBank.has_value();
+    });
+    if (failed(verifyNoImplicitMxScaleAccessForPlanning(analysis.func, hasLocalScale, getRoots))) {
+        return failure();
+    }
+    if (failed(verifyExternalMxScaleBanks(analysis, *plan))) {
+        return failure();
+    }
+    if (failed(reserveIndirectShadowPayloads(analysis, *plan))) {
+        return failure();
+    }
+    return plan;
+}
+
+static void deriveScaleAddresses(PlannerAnalysis& analysis, ArrayRef<MxScaleAllocationLink> links,
+                                 DenseMap<Value, SmallVector<uint64_t>>& buffer2Offsets)
+{
+    for (const MxScaleAllocationLink& link : links) {
+        RootInfo& scale = getPlannedRoot(analysis, link.scale);
+        for (uint64_t offset : getPlannedRoot(analysis, link.payload).offsets) {
+            scale.offsets.push_back((offset >> kMxScaleAddressShift) + link.scaleDelta);
+        }
+        buffer2Offsets[scale.root] = scale.offsets;
+    }
+}
+
+static void appendIndirectScaleReservations(
+    PlannerAnalysis& analysis, const DenseMap<Value, uint64_t>& indirectReads, AddressSpace payloadSpace,
+    SmallVectorImpl<ByteRange>& ranges)
+{
+    for (const auto& entry : indirectReads) {
+        const RootInfo& payload = getPlannedRoot(analysis, entry.first);
+        if (payload.space != payloadSpace) {
+            continue;
+        }
+        for (uint64_t offset : payload.offsets) {
+            ranges.emplace_back(offset >> kMxScaleAddressShift, (offset + payload.slotBytes) >> kMxScaleAddressShift);
+        }
+    }
+}
+
+static LogicalResult planMxScaleBanks(
+    PlannerAnalysis& analysis, const MxScalePlan& plan, bool orderBySize,
+    DenseMap<Value, SmallVector<uint64_t>>& buffer2Offsets)
+{
+    for (auto [bank, payloadSpace, name] : {std::tuple{MxScaleBank::Left, AddressSpace::LEFT, "L0A_MX"},
+                                          std::tuple{MxScaleBank::Right, AddressSpace::RIGHT, "L0B_MX"}}) {
+        SmallVector<ByteRange> shadows;
+        SmallVector<RootInfo*> unpaired;
+        appendIndirectScaleReservations(analysis, plan.indirectReads, payloadSpace, shadows);
+        for (RootInfo& info : analysis.roots) {
+            if (info.mxBank != bank) {
+                continue;
+            }
+            if (!info.offsets.empty()) {
+                for (uint64_t offset : info.offsets) {
+                    shadows.emplace_back(offset, offset + info.slotBytes);
+                }
+                continue;
+            }
+            unpaired.push_back(&info);
+        }
+        constexpr MemSpec spec{kA5MxScaleBankBytes, kA5MxScaleAlignBytes};
+        if (failed(planOneAddressSpace(
+            analysis.func, AddressSpace::SCALING, unpaired, analysis, orderBySize, buffer2Offsets, spec, name,
+            shadows))) {
+            return failure();
+        }
+    }
+    return success();
 }
 
 // Reserve base addresses for every reserve_buffer, placing them in free
 // holes left by the planned roots. Sets `failedFlag` when a reserve cannot
 // be satisfied.
-static void planReserveBuffers(func::FuncOp func,
-                               const SmallVectorImpl<RootInfo> &roots,
-                               bool &failedFlag) {
-  DenseMap<AddressSpace, SmallVector<std::pair<uint64_t, uint64_t>>>
-      occupiedBySpace;
-  for (const RootInfo &info : roots) {
-    if (info.offsets.empty()) {
-      continue;
-    }
-    occupiedBySpace[info.space].push_back(
-        {info.offsets.front(), info.offsets.front() + info.totalBytes});
-  }
-
-  MLIRContext *ctx = func.getContext();
-  PTOArch arch = getTargetArch(func);
-  func.walk([&failedFlag, &occupiedBySpace, ctx, arch](pto::ReserveBufferOp reserveOp) -> WalkResult {
-    if (mlir::failed(validateReserveBufferForPlanMemory(reserveOp, arch))) {
-      failedFlag = true;
-      return WalkResult::interrupt();
+static void planReserveBuffers(func::FuncOp func, const SmallVectorImpl<RootInfo>& roots, bool& failedFlag)
+{
+    DenseMap<AddressSpace, SmallVector<std::pair<uint64_t, uint64_t>>> occupiedBySpace;
+    for (const RootInfo& info : roots) {
+        if (info.mxBank || info.offsets.empty()) {
+            continue;
+        }
+        occupiedBySpace[info.space].push_back({info.offsets.front(), info.offsets.front() + info.totalBytes});
     }
 
-    AddressSpace space = reserveOp.getLocation().getAddressSpace();
-    MemSpec spec = getMemSpec(arch, space);
-    auto baseOr =
-        planReserveBufferBase(reserveOp, spec, occupiedBySpace[space]);
-    if (mlir::failed(baseOr)) {
-      reserveOp.emitError("failed to reserve a local memory hole for "
-                          "reserve_buffer");
-      failedFlag = true;
-      return WalkResult::interrupt();
-    }
+    MLIRContext* ctx = func.getContext();
+    PTOArch arch = getTargetArch(func);
+    func.walk([&failedFlag, &occupiedBySpace, ctx, arch](pto::ReserveBufferOp reserveOp) -> WalkResult {
+        if (mlir::failed(validateReserveBufferForPlanMemory(reserveOp, arch))) {
+            failedFlag = true;
+            return WalkResult::interrupt();
+        }
 
-    reserveOp->setAttr("base", IntegerAttr::get(IntegerType::get(ctx, mlir::pto::kValue32),
-                                                static_cast<int32_t>(*baseOr)));
-    return WalkResult::advance();
-  });
+        AddressSpace space = reserveOp.getLocation().getAddressSpace();
+        MemSpec spec = getMemSpec(arch, space);
+        auto baseOr = planReserveBufferBase(reserveOp, spec, occupiedBySpace[space]);
+        if (mlir::failed(baseOr)) {
+            reserveOp.emitError("failed to reserve a local memory hole for "
+                                "reserve_buffer");
+            failedFlag = true;
+            return WalkResult::interrupt();
+        }
+
+        reserveOp->setAttr(
+            "base", IntegerAttr::get(IntegerType::get(ctx, mlir::pto::kValue32), static_cast<int32_t>(*baseOr)));
+        return WalkResult::advance();
+    });
 }
 
 // Reject any live alloc_tile that still has no planned address.
@@ -1858,45 +2124,57 @@ static LogicalResult verifyNoUnplannedAllocTile(func::FuncOp func) {
   return success();
 }
 
-static LogicalResult runModernPlanMemory(func::FuncOp func,
-                                         llvm::StringRef memMode,
-                                         bool orderBySize) {
-  if (!memMode.equals_insensitive("local")) {
-    func.emitError("unsupported mem-mode '")
-        << memMode << "'; only 'local' is currently implemented";
-    return failure();
-  }
-
-  PlannerAnalysis analysis(func);
-  analysis.walkRegion(func.getBody());
-  if (analysis.failed) {
-    return failure();
-  }
-
-  DenseMap<Value, SmallVector<uint64_t>> buffer2Offsets;
-  llvm::MapVector<AddressSpace, SmallVector<RootInfo *>> rootsBySpace;
-  for (RootInfo &info : analysis.roots) {
-    rootsBySpace[info.space].push_back(&info);
-  }
-
-  for (auto &entry : rootsBySpace) {
-    if (failed(planOneAddressSpace(func, entry.first, entry.second, analysis,
-                                   orderBySize, buffer2Offsets))) {
-      return failure();
+static LogicalResult runModernPlanMemory(func::FuncOp func, llvm::StringRef memMode, bool orderBySize)
+{
+    if (!memMode.equals_insensitive("local")) {
+        func.emitError("unsupported mem-mode '") << memMode << "'; only 'local' is currently implemented";
+        return failure();
     }
-  }
 
-  planReserveBuffers(func, analysis.roots, analysis.failed);
+    PlannerAnalysis analysis(func);
+    analysis.walkRegion(func.getBody());
+    if (analysis.failed) {
+        return failure();
+    }
 
-  if (analysis.failed ||
-      mlir::failed(materializePlannedOffsets(func, buffer2Offsets))) {
-    return failure();
-  }
-  if (failed(verifySemanticNoAliasRanges(func))) {
-    return failure();
-  }
+    DenseMap<Value, SmallVector<uint64_t>> buffer2Offsets;
+    const auto arch = getTargetArch(func);
+    auto scalePlan = prepareMxScalePlan(analysis, arch);
+    if (failed(scalePlan)) {
+        return failure();
+    }
 
-  return verifyNoUnplannedAllocTile(func);
+    llvm::MapVector<AddressSpace, SmallVector<RootInfo*>> rootsBySpace;
+    for (RootInfo& info : analysis.roots) {
+        if (!info.mxBank) {
+            rootsBySpace[info.space].push_back(&info);
+        }
+    }
+
+    for (auto& entry : rootsBySpace) {
+        const auto spec = getMemSpec(arch, entry.first);
+        const auto name = entry.first == AddressSpace::SCALING ? StringRef("FBUF") : stringifyEnum(entry.first);
+        const auto planned =
+            planOneAddressSpace(func, entry.first, entry.second, analysis, orderBySize, buffer2Offsets, spec, name);
+        if (failed(planned)) {
+            return failure();
+        }
+    }
+
+    deriveScaleAddresses(analysis, scalePlan->links, buffer2Offsets);
+    if (arch == PTOArch::A5 && failed(planMxScaleBanks(analysis, *scalePlan, orderBySize, buffer2Offsets))) {
+        return failure();
+    }
+    planReserveBuffers(func, analysis.roots, analysis.failed);
+
+    if (analysis.failed || mlir::failed(materializePlannedOffsets(func, buffer2Offsets))) {
+        return failure();
+    }
+    if (failed(verifySemanticNoAliasRanges(func))) {
+        return failure();
+    }
+
+    return verifyNoUnplannedAllocTile(func);
 }
 
 namespace {

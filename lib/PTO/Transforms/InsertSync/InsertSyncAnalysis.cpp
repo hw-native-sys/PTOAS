@@ -862,34 +862,38 @@ static bool isOutsideLoops(Operation *op) {
   return op != nullptr;
 }
 
+static bool canUseDescriptorSlots(const BaseMemInfo *a, const BaseMemInfo *b)
+{
+    // An MX scale address follows the payload and may differ from its descriptor's slot.
+    return a && b && a->scope != AddressSpace::SCALING && b->scope != AddressSpace::SCALING;
+}
+
 // Returns true if a *same-iter* multi-buffer dep pair can be dropped
 // because the producer's and consumer's slot SSA expressions are provably
 // disjoint modulo N. Only applied to forward (non-back-edge) deps -- the
 // back-edge path still needs to sync per-slot via dyn event id (the
 // prefetch idiom). When the analysis is inconclusive (kUnknown / kEqual)
 // the dep is kept and the existing conservative path runs.
-static bool isForwardDepDroppableBySlotAffine(const BaseMemInfo *a,
-                                              const BaseMemInfo *b,
-                                              bool allowSubviewSlots) {
-  if (!a || !b) {
-    return false;
-  }
-  if (allowSubviewSlots && areDisjointSubviewSlots(a->baseBuffer, b->baseBuffer)) {
-    return true;
-  }
-  size_t aN = a->baseAddresses.size();
-  size_t bN = b->baseAddresses.size();
-  size_t n = std::max(aN, bN);
-  if (n < kPtoMultiBufferMinNum) {
-    return false;
-  }
-  Value slotA = findMultiTileSlotExpr(a->baseBuffer);
-  Value slotB = findMultiTileSlotExpr(b->baseBuffer);
-  if (!slotA || !slotB) {
-    return false;
-  }
-  return compareSlotSSA(slotA, slotB, static_cast<uint32_t>(n)) ==
-         SlotRelation::kDisjoint;
+static bool isForwardDepDroppableBySlotAffine(const BaseMemInfo* a, const BaseMemInfo* b, bool allowSubviewSlots)
+{
+    if (!canUseDescriptorSlots(a, b)) {
+        return false;
+    }
+    if (allowSubviewSlots && areDisjointSubviewSlots(a->baseBuffer, b->baseBuffer)) {
+        return true;
+    }
+    size_t aN = a->baseAddresses.size();
+    size_t bN = b->baseAddresses.size();
+    size_t n = std::max(aN, bN);
+    if (n < kPtoMultiBufferMinNum) {
+        return false;
+    }
+    Value slotA = findMultiTileSlotExpr(a->baseBuffer);
+    Value slotB = findMultiTileSlotExpr(b->baseBuffer);
+    if (!slotA || !slotB) {
+        return false;
+    }
+    return compareSlotSSA(slotA, slotB, static_cast<uint32_t>(n)) == SlotRelation::kDisjoint;
 }
 
 // Drops *same-iteration* (forward) dependency pairs that the affine analysis
@@ -917,33 +921,27 @@ static void dropForwardSlotDisjointDeps(
 // memory. This case only arrives on the back-edge pass, which the forward drop
 // deliberately does not look at.
 static void dropCarriedDisjointDeps(
-    const SyncIRs &syncIR, const CompoundInstanceElement *nowCompound,
-    const CompoundInstanceElement *frontCompound,
-    DepBaseMemInfoPairVec &depVec,
-    const std::optional<unsigned> &forEndIndex) {
-  scf::ForOp carryingFor = carryingForOf(syncIR, forEndIndex);
-  // InsertBackForSync first scans the copied slice with forEndIndex set, but
-  // those pairs are still in the same iteration. Only its second scan uses an
-  // original syncIR_ consumer to compare different iterations.
-  const bool isCarriedTraversal =
-      syncIR[nowCompound->GetIndex()].get() == nowCompound;
-  auto isDroppableCarried =
-      [&isCarriedTraversal, &carryingFor, &nowCompound,
-       &frontCompound](const std::pair<const BaseMemInfo *, const BaseMemInfo *> &pair) {
+    const SyncIRs& syncIR, const CompoundInstanceElement* nowCompound, const CompoundInstanceElement* frontCompound,
+    DepBaseMemInfoPairVec& depVec, const std::optional<unsigned>& forEndIndex)
+{
+    scf::ForOp carryingFor = carryingForOf(syncIR, forEndIndex);
+    // InsertBackForSync first scans the copied slice with forEndIndex set, but
+    // those pairs are still in the same iteration. Only its second scan uses an
+    // original syncIR_ consumer to compare different iterations.
+    const bool isCarriedTraversal = syncIR[nowCompound->GetIndex()].get() == nowCompound;
+    auto isDroppableCarried = [&isCarriedTraversal, &carryingFor, &nowCompound,
+                               &frontCompound](const std::pair<const BaseMemInfo*, const BaseMemInfo*>& pair) {
         // Unlike the self-only GM proof, disjoint UB rows may be accessed by
         // different operations, including mutually exclusive branch writers.
         // The row proof excludes reuse at every positive iteration distance.
-        if (isCarriedTraversal && pair.first && pair.second &&
-            areSubviewIterationsDisjoint(pair.first->baseBuffer,
-                                         pair.second->baseBuffer,
-                                         carryingFor)) {
-          return true;
+        const bool hasDescriptorSlots = canUseDescriptorSlots(pair.first, pair.second);
+        if (isCarriedTraversal && hasDescriptorSlots &&
+            areSubviewIterationsDisjoint(pair.first->baseBuffer, pair.second->baseBuffer, carryingFor)) {
+            return true;
         }
-        return isCarriedSelfDepAffineDisjoint(nowCompound, frontCompound, pair,
-                                              carryingFor);
-      };
-  depVec.erase(std::remove_if(depVec.begin(), depVec.end(), isDroppableCarried),
-               depVec.end());
+        return isCarriedSelfDepAffineDisjoint(nowCompound, frontCompound, pair, carryingFor);
+    };
+    depVec.erase(std::remove_if(depVec.begin(), depVec.end(), isDroppableCarried), depVec.end());
 }
 
 void InsertSyncAnalysis::DropUFOrderedSelfDeps(
@@ -1395,46 +1393,50 @@ void InsertSyncAnalysis::InsertPipeBarrierSync(
 // expression per side, slotSSAExpr/slotCount are filled and `eventIdNum` is
 // kept; otherwise a single static event id is used for the whole group.
 static int configureDynEventSlots(
-    SyncOperation *setOp, SyncOperation *waitOp,
-    const DepBaseMemInfoPairVec &depBaseMemInfosVec, int eventIdNum) {
-  if (eventIdNum <= 1) {
+    SyncOperation* setOp, SyncOperation* waitOp, const DepBaseMemInfoPairVec& depBaseMemInfosVec, int eventIdNum)
+{
+    if (eventIdNum <= 1) {
+        return eventIdNum;
+    }
+    Value producerSlot;
+    Value consumerSlot;
+    bool hasAmbiguousSlot = false;
+    for (auto& pair : depBaseMemInfosVec) {
+        if (!canUseDescriptorSlots(pair.first, pair.second)) {
+            return 1;
+        }
+        Value pairProducerSlot;
+        Value pairConsumerSlot;
+        if (pair.second && pair.second->baseBuffer) {
+            pairProducerSlot = findMultiTileSlotExpr(pair.second->baseBuffer);
+        }
+        if (pair.first && pair.first->baseBuffer) {
+            pairConsumerSlot = findMultiTileSlotExpr(pair.first->baseBuffer);
+        }
+        if (!pairProducerSlot || !pairConsumerSlot) {
+            hasAmbiguousSlot = true;
+            break;
+        }
+        const bool conflictingProducer = producerSlot && producerSlot != pairProducerSlot;
+        const bool conflictingConsumer = consumerSlot && consumerSlot != pairConsumerSlot;
+        if (conflictingProducer || conflictingConsumer) {
+            hasAmbiguousSlot = true;
+            break;
+        }
+        producerSlot = pairProducerSlot;
+        consumerSlot = pairConsumerSlot;
+    }
+    if (hasAmbiguousSlot || !producerSlot || !consumerSlot) {
+        // Missing or ambiguous slot SSA -- fall back to a single event id. This
+        // also keeps non-multi-buffer codepaths untouched if their baseAddresses
+        // have multiple entries for another reason.
+        return 1;
+    }
+    setOp->slotSSAExpr = producerSlot;
+    setOp->slotCount = static_cast<uint32_t>(eventIdNum);
+    waitOp->slotSSAExpr = consumerSlot;
+    waitOp->slotCount = static_cast<uint32_t>(eventIdNum);
     return eventIdNum;
-  }
-  Value producerSlot;
-  Value consumerSlot;
-  bool hasAmbiguousSlot = false;
-  for (auto &pair : depBaseMemInfosVec) {
-    Value pairProducerSlot;
-    Value pairConsumerSlot;
-    if (pair.second && pair.second->baseBuffer) {
-      pairProducerSlot = findMultiTileSlotExpr(pair.second->baseBuffer);
-    }
-    if (pair.first && pair.first->baseBuffer) {
-      pairConsumerSlot = findMultiTileSlotExpr(pair.first->baseBuffer);
-    }
-    if (!pairProducerSlot || !pairConsumerSlot) {
-      hasAmbiguousSlot = true;
-      break;
-    }
-    if ((producerSlot && producerSlot != pairProducerSlot) ||
-        (consumerSlot && consumerSlot != pairConsumerSlot)) {
-      hasAmbiguousSlot = true;
-      break;
-    }
-    producerSlot = pairProducerSlot;
-    consumerSlot = pairConsumerSlot;
-  }
-  if (hasAmbiguousSlot || !producerSlot || !consumerSlot) {
-    // Missing or ambiguous slot SSA -- fall back to a single event id. This
-    // also keeps non-multi-buffer codepaths untouched if their baseAddresses
-    // have multiple entries for another reason.
-    return 1;
-  }
-  setOp->slotSSAExpr = producerSlot;
-  setOp->slotCount = static_cast<uint32_t>(eventIdNum);
-  waitOp->slotSSAExpr = consumerSlot;
-  waitOp->slotCount = static_cast<uint32_t>(eventIdNum);
-  return eventIdNum;
 }
 
 void InsertSyncAnalysis::InsertCrossPipeEventSync(

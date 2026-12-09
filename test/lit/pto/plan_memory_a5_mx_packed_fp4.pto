@@ -1,0 +1,319 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: not pto-test-opt %t/bitcast-oversize -o /dev/null 2>&1 | FileCheck %s --check-prefix=BITCAST
+// RUN: not pto-test-opt %t/reshape-oversize -o /dev/null 2>&1 | FileCheck %s --check-prefix=RESHAPE
+// BITCAST: error: {{.*}}bitcast result requires more bytes than source storage
+// RESHAPE: error: {{.*}}expects src and dst to have the same total byte size
+// RUN: cat %t/types %t/planned > %t/planned.pto
+// RUN: cat %t/types %t/explicit > %t/explicit.pto
+// RUN: cat %t/types %t/unaligned > %t/unaligned.pto
+// RUN: ptoas --pto-arch=a5 --pto-level=level2 --emit-pto-ir --mlir-print-ir-after=pto-plan-memory %t/planned.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=PLAN
+// RUN: ptoas --pto-arch=a5 --pto-level=level2 --emit-pto-ir --mlir-print-ir-after=pto-resolve-buffer-select %t/planned.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=VIEW
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync --emit-pto-ir --mlir-print-ir-after=pto-resolve-buffer-select %t/explicit.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=EXPLICIT
+// RUN: not pto-test-opt %t/unaligned.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=ALIGN
+
+// PLAN-LABEL: func.func @planned_packed_rings(
+// PLAN: pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 0, 4096>} : !pto.multi_tile_buf<!pto.tile_buf<left,
+// PLAN: pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 0, 256>} : !pto.multi_tile_buf<!pto.tile_buf<scaling,
+// PLAN: pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 0, 4096>} : !pto.multi_tile_buf<!pto.tile_buf<right,
+// PLAN: pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 0, 256>} : !pto.multi_tile_buf<!pto.tile_buf<scaling,
+
+// PLAN-LABEL: func.func @full_packed_bank(
+// PLAN: pto.alloc_tile addr = %{{[^ ]+}} : !pto.tile_buf<left, 128x1024x!pto.f4E1M2x2,
+// PLAN: pto.alloc_tile addr = %{{[^ ]+}} : !pto.tile_buf<scaling, 128x32x!pto.f8E8M0,
+// PLAN: pto.tmatmul.mx
+
+// PLAN-LABEL: func.func @packed_payload_subviews(
+// PLAN-DAG: %[[SHIFTED:[^ ]+]] = arith.constant 256 : i64
+// PLAN: pto.subview
+// PLAN: pto.subview
+// PLAN: pto.alloc_tile addr = %[[SHIFTED]] : !pto.tile_buf<scaling, 16x16x!pto.f8E8M0, slayout=row_major
+// PLAN: pto.alloc_tile addr = %[[SHIFTED]] : !pto.tile_buf<scaling, 16x16x!pto.f8E8M0, blayout=col_major
+
+// PLAN-LABEL: func.func @odd_gemv_external_scale_shadow(
+// PLAN-DAG: %[[GEMV_BASE:[^ ]+]] = arith.constant 0 : i64
+// PLAN-DAG: %[[AFTER_PADDED:[^ ]+]] = arith.constant 1024 : i64
+// PLAN: pto.alloc_tile addr = %[[GEMV_BASE]] : !pto.tile_buf<right, 96x256x!pto.f4E2M1x2,
+// PLAN: pto.alloc_tile addr = %[[AFTER_PADDED]] : !pto.tile_buf<scaling, 4x32x!pto.f8E8M0,
+// PLAN: pto.tgemv.mx
+
+// PLAN-LABEL: func.func @dynamic_gemv_external_scale_shadow(
+// PLAN: %[[DYNAMIC_END:[^ ]+]] = arith.constant 1024 : i64
+// PLAN: pto.alloc_tile addr = %[[DYNAMIC_END]] : !pto.tile_buf<scaling, 4x32x!pto.f8E8M0,
+// PLAN: pto.tgemv.mx
+
+// PLAN-LABEL: func.func @matmul_physical_k_external_scale_shadow(
+// PLAN: %[[MATMUL_END:[^ ]+]] = arith.constant 2048 : i64
+// PLAN: pto.alloc_tile addr = %[[MATMUL_END]] : !pto.tile_buf<scaling, 4x32x!pto.f8E8M0,
+// PLAN: pto.tmatmul.mx
+
+// PLAN-LABEL: func.func @gemv_shared_pair_keeps_largest_read_end(
+// PLAN: pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 0, 20480>} : !pto.multi_tile_buf<!pto.tile_buf<right,
+// PLAN: pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 0, 1280>} : !pto.multi_tile_buf<!pto.tile_buf<scaling,
+// PLAN: pto.tgemv.mx
+// PLAN: pto.tgemv.mx
+
+// PLAN-LABEL: func.func @matmul_dynamic_k_full_physical_extent(
+// PLAN: pto.alloc_tile addr = %{{[^ ]+}} valid_col = %arg0 : !pto.tile_buf<left, 16x4096x!pto.f4E1M2x2,
+// PLAN: pto.alloc_tile addr = %{{[^ ]+}} valid_row = %arg0 : !pto.tile_buf<right, 4096x16x!pto.f4E2M1x2,
+// PLAN: pto.tmatmul.mx
+
+// PLAN-LABEL: func.func @external_right_scale_through_payload_bitcast(
+// PLAN: %[[RAW_B:[^ ]+]] = pto.alloc_tile addr = %{{[^ ]+}} : !pto.tile_buf<right
+// PLAN: %[[TYPED_B:[^ ]+]] = pto.bitcast %[[RAW_B]]
+// PLAN: pto.tmatmul.mx ins(%arg0, %arg1, %[[TYPED_B]], %arg2
+
+// VIEW-LABEL: func.func @packed_payload_subviews(
+// VIEW: %[[ADIV:[^ ]+]] = arith.constant 1 : i64
+// VIEW-NEXT: %[[ABYTES:[^ ]+]] = arith.shrui %{{[^ ]+}}, %[[ADIV]] : i64
+// VIEW-NEXT: %[[AADDR:[^ ]+]] = arith.addi %{{[^ ]+}}, %[[ABYTES]] : i64
+// VIEW-NEXT: pto.alloc_tile addr = %[[AADDR]]
+// VIEW: %[[BDIV:[^ ]+]] = arith.constant 1 : i64
+// VIEW-NEXT: %[[BBYTES:[^ ]+]] = arith.shrui %{{[^ ]+}}, %[[BDIV]] : i64
+// VIEW-NEXT: %[[BADDR:[^ ]+]] = arith.addi %{{[^ ]+}}, %[[BBYTES]] : i64
+// VIEW-NEXT: pto.alloc_tile addr = %[[BADDR]]
+
+// EXPLICIT-LABEL: func.func @explicit_packed_rings(
+// EXPLICIT: %[[LEFT_STEP:[^ ]+]] = arith.constant 4096 : i64
+// EXPLICIT-NEXT: %[[LEFT_ADDR:[^ ]+]] = arith.addi %{{[^ ]+}}, %[[LEFT_STEP]] : i64
+// EXPLICIT-NEXT: %[[LEFT:[^ ]+]] = pto.alloc_tile addr = %[[LEFT_ADDR]] : !pto.tile_buf<left,
+// EXPLICIT: %[[LS_STEP:[^ ]+]] = arith.constant 256 : i64
+// EXPLICIT-NEXT: %[[LS_ADDR:[^ ]+]] = arith.addi %{{[^ ]+}}, %[[LS_STEP]] : i64
+// EXPLICIT-NEXT: %[[LS:[^ ]+]] = pto.alloc_tile addr = %[[LS_ADDR]] : !pto.tile_buf<scaling,
+// EXPLICIT: %[[RIGHT_STEP:[^ ]+]] = arith.constant 4096 : i64
+// EXPLICIT-NEXT: %[[RIGHT_ADDR:[^ ]+]] = arith.addi %{{[^ ]+}}, %[[RIGHT_STEP]] : i64
+// EXPLICIT-NEXT: %[[RIGHT:[^ ]+]] = pto.alloc_tile addr = %[[RIGHT_ADDR]] : !pto.tile_buf<right,
+// EXPLICIT: %[[RS_STEP:[^ ]+]] = arith.constant 256 : i64
+// EXPLICIT-NEXT: %[[RS_ADDR:[^ ]+]] = arith.addi %{{[^ ]+}}, %[[RS_STEP]] : i64
+// EXPLICIT-NEXT: %[[RS:[^ ]+]] = pto.alloc_tile addr = %[[RS_ADDR]] : !pto.tile_buf<scaling,
+// EXPLICIT: pto.set_flag[<PIPE_MTE1>, <PIPE_M>,
+// EXPLICIT: pto.wait_flag[<PIPE_MTE1>, <PIPE_M>,
+// EXPLICIT-NEXT: pto.tmatmul.mx ins(%[[LEFT]], %[[LS]], %[[RIGHT]], %[[RS]] :
+// ALIGN: error: 'pto.subview' op boxed layout subview offsets must be multiples of inner shape
+
+//--- types
+!left = !pto.tile_buf<left, 16x512x!pto.f4E1M2x2, blayout=col_major, slayout=row_major>
+!right = !pto.tile_buf<right, 512x16x!pto.f4E2M1x2, slayout=col_major>
+!ls = !pto.tile_buf<scaling, 16x16x!pto.f8E8M0, slayout=row_major, fractal=32>
+!rs = !pto.tile_buf<scaling, 16x16x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!ltable = !pto.tile_buf<mat, 16x16x!pto.f8E8M0, slayout=row_major, fractal=32>
+!rtable = !pto.tile_buf<mat, 16x16x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!acc = !pto.tile_buf<acc, 16x16xf32, blayout=col_major, slayout=row_major, fractal=512>
+!left_ring = !pto.multi_tile_buf<!left, count=2>
+!right_ring = !pto.multi_tile_buf<!right, count=2>
+!ls_ring = !pto.multi_tile_buf<!ls, count=2>
+!rs_ring = !pto.multi_tile_buf<!rs, count=2>
+!left_pool = !pto.tile_buf<left, 16x1024x!pto.f4E1M2x2, blayout=col_major, slayout=row_major>
+!right_pool = !pto.tile_buf<right, 1024x16x!pto.f4E2M1x2, slayout=col_major>
+
+//--- planned
+!gemv_a = !pto.tile_buf<left, 1x512x!pto.f4E1M2x2, valid=1x96, blayout=col_major, slayout=row_major>
+!gemv_b = !pto.tile_buf<right, 96x256x!pto.f4E2M1x2, slayout=col_major>
+!gemv_as = !pto.tile_buf<scaling, 1x3x!pto.f8E8M0, slayout=row_major, fractal=32>
+!gemv_bs = !pto.tile_buf<scaling, 3x256x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!gemv_acc = !pto.tile_buf<acc, 1x256xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!dynamic_gemv_a = !pto.tile_buf<left, 1x96x!pto.f4E1M2x2, valid=1x?, blayout=col_major, slayout=row_major>
+!dynamic_gemv_as = !pto.tile_buf<scaling, 1x4x!pto.f8E8M0, valid=1x?, slayout=row_major, fractal=32>
+!even_gemv_bs = !pto.tile_buf<scaling, 4x256x!pto.f8E8M0, valid=?x256, blayout=col_major, slayout=col_major, fractal=32>
+!local_rs = !pto.tile_buf<scaling, 4x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!local_table = !pto.tile_buf<mat, 4x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!matmul_a = !pto.tile_buf<left, 16x1024x!pto.f4E1M2x2, valid=16x512, blayout=col_major, slayout=row_major>
+!matmul_b = !pto.tile_buf<right, 512x64x!pto.f4E2M1x2, slayout=col_major>
+!matmul_as = !pto.tile_buf<scaling, 16x32x!pto.f8E8M0, valid=16x16, slayout=row_major, fractal=32>
+!matmul_bs = !pto.tile_buf<scaling, 32x64x!pto.f8E8M0, valid=16x64, blayout=col_major, slayout=col_major, fractal=32>
+!matmul_acc = !pto.tile_buf<acc, 16x64xf32, blayout=col_major, slayout=row_major, fractal=512>
+!narrow_gemv_a = !pto.tile_buf<left, 1x512x!pto.f4E1M2x2, valid=1x64, blayout=col_major, slayout=row_major>
+!wide_gemv_a = !pto.tile_buf<left, 32x512x!pto.f4E1M2x2, valid=1x64, blayout=col_major, slayout=row_major>
+!wide_gemv_as = !pto.tile_buf<scaling, 1x2x!pto.f8E8M0, slayout=row_major, fractal=32>
+!gemv_b_pool = !pto.tile_buf<right, 128x64x!pto.f4E2M1x2, slayout=col_major>
+!gemv_b_view = !pto.tile_buf<right, 64x64x!pto.f4E2M1x2, slayout=col_major>
+!gemv_bs_pool = !pto.tile_buf<scaling, 2x128x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!gemv_bs_view = !pto.tile_buf<scaling, 2x64x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!gemv_b_ring = !pto.multi_tile_buf<!gemv_b_pool, count=2>
+!gemv_bs_ring = !pto.multi_tile_buf<!gemv_bs_pool, count=2>
+!gemv_view_acc = !pto.tile_buf<acc, 1x64xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!full_l = !pto.tile_buf<left, 128x1024x!pto.f4E1M2x2, blayout=col_major, slayout=row_major>
+!full_ls = !pto.tile_buf<scaling, 128x32x!pto.f8E8M0, slayout=row_major, fractal=32>
+!full_rs = !pto.tile_buf<scaling, 32x16x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!full_acc = !pto.tile_buf<acc, 128x16xf32, blayout=col_major, slayout=row_major, fractal=512>
+!full_k_lhs = !pto.tile_buf<left, 16x4096x!pto.f4E1M2x2, valid=16x?, blayout=col_major, slayout=row_major>
+!full_k_rhs = !pto.tile_buf<right, 4096x16x!pto.f4E2M1x2, valid=?x16, slayout=col_major>
+!full_k_ls = !pto.tile_buf<scaling, 16x128x!pto.f8E8M0, slayout=row_major, fractal=32>
+!full_k_rs = !pto.tile_buf<scaling, 128x16x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!raw_right = !pto.tile_buf<right, 512x16x!pto.f4E1M2x2, slayout=col_major>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @planned_packed_rings(%i: index) {
+    %ar = pto.alloc_multi_tile : !left_ring
+    %asr = pto.alloc_multi_tile : !ls_ring
+    %br = pto.alloc_multi_tile : !right_ring
+    %bsr = pto.alloc_multi_tile : !rs_ring
+    %a = pto.multi_tile_get %ar[%i] : !left_ring -> !left
+    %as = pto.multi_tile_get %asr[%i] : !ls_ring -> !ls
+    %b = pto.multi_tile_get %br[%i] : !right_ring -> !right
+    %bs = pto.multi_tile_get %bsr[%i] : !rs_ring -> !rs
+    %out = pto.alloc_tile : !acc
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !left, !ls, !right, !rs) outs(%out : !acc)
+    return
+  }
+
+  // 128 * 1024 logical FP4 elements exactly fill the 64 KiB left bank.
+  func.func @full_packed_bank() {
+    %a = pto.alloc_tile : !full_l
+    %as = pto.alloc_tile : !full_ls
+    %b = pto.alloc_tile : !right_pool
+    %bs = pto.alloc_tile : !full_rs
+    %out = pto.alloc_tile : !full_acc
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !full_l, !full_ls, !right_pool, !full_rs) outs(%out : !full_acc)
+    return
+  }
+
+  // Both views skip 16 * 512 logical elements, i.e. 4096 bytes.
+  func.func @packed_payload_subviews(%table_a: !ltable, %table_b: !rtable) {
+    %zero = arith.constant 0 : index
+    %k = arith.constant 512 : index
+    %ap = pto.alloc_tile : !left_pool
+    %bp = pto.alloc_tile : !right_pool
+    %a = pto.subview %ap[%zero, %k] sizes [16, 512] : !left_pool -> !left
+    %b = pto.subview %bp[%k, %zero] sizes [512, 16] : !right_pool -> !right
+    %as = pto.alloc_tile : !ls
+    %bs = pto.alloc_tile : !rs
+    %out = pto.alloc_tile : !acc
+    pto.tmov ins(%table_a : !ltable) outs(%as : !ls)
+    pto.tmov ins(%table_b : !rtable) outs(%bs : !rs)
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !left, !ls, !right, !rs) outs(%out : !acc)
+    return
+  }
+
+  // GEMV reads four right scale groups even though the FP4 payload has three.
+  func.func @odd_gemv_external_scale_shadow(%a: !gemv_a, %as: !gemv_as, %bs: !gemv_bs, %table: !local_table) {
+    %b = pto.alloc_tile : !gemv_b
+    %rs = pto.alloc_tile : !local_rs
+    %out = pto.alloc_tile : !gemv_acc
+    pto.tmov ins(%table : !local_table) outs(%rs : !local_rs)
+    pto.tgemv.mx ins(%a, %as, %b, %bs : !gemv_a, !gemv_as, !gemv_b, !gemv_bs) outs(%out : !gemv_acc)
+    return
+  }
+
+  func.func @dynamic_gemv_external_scale_shadow(
+      %a: !dynamic_gemv_a, %as: !dynamic_gemv_as, %bs: !even_gemv_bs, %table: !local_table) {
+    %b = pto.alloc_tile : !gemv_b
+    %rs = pto.alloc_tile : !local_rs
+    %out = pto.alloc_tile : !gemv_acc
+    pto.tmov ins(%table : !local_table) outs(%rs : !local_rs)
+    pto.tgemv.mx ins(%a, %as, %b, %bs : !dynamic_gemv_a, !dynamic_gemv_as, !gemv_b, !even_gemv_bs)
+      outs(%out : !gemv_acc)
+    return
+  }
+
+  func.func @matmul_physical_k_external_scale_shadow(
+      %a: !matmul_a, %as: !matmul_as, %bs: !matmul_bs, %table: !local_table) {
+    %b = pto.alloc_tile : !matmul_b
+    %rs = pto.alloc_tile : !local_rs
+    %out = pto.alloc_tile : !matmul_acc
+    pto.tmov ins(%table : !local_table) outs(%rs : !local_rs)
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !matmul_a, !matmul_as, !matmul_b, !matmul_bs) outs(%out : !matmul_acc)
+    return
+  }
+
+  // Both reads start 128 bytes into the scale slot. The second uses the
+  // multi-row LEFT tile's physical K and reads 1024 bytes from that offset.
+  // The payload ring's 4096-byte alignment rounds the scale slot stride to 1280.
+  func.func @gemv_shared_pair_keeps_largest_read_end(
+      %narrow: !narrow_gemv_a, %wide: !wide_gemv_a, %as: !wide_gemv_as, %i: index) {
+    %zero = arith.constant 0 : index
+    %sixtyfour = arith.constant 64 : index
+    %br = pto.alloc_multi_tile : !gemv_b_ring
+    %bsr = pto.alloc_multi_tile : !gemv_bs_ring
+    %b0 = pto.multi_tile_get %br[%i] : !gemv_b_ring -> !gemv_b_pool
+    %bs0 = pto.multi_tile_get %bsr[%i] : !gemv_bs_ring -> !gemv_bs_pool
+    %b = pto.subview %b0[%sixtyfour, %zero] sizes [64, 64] : !gemv_b_pool -> !gemv_b_view
+    %bs = pto.subview %bs0[%zero, %sixtyfour] sizes [2, 64] : !gemv_bs_pool -> !gemv_bs_view
+    %out = pto.alloc_tile : !gemv_view_acc
+    pto.tgemv.mx ins(%narrow, %as, %b, %bs : !narrow_gemv_a, !wide_gemv_as, !gemv_b_view, !gemv_bs_view)
+      outs(%out : !gemv_view_acc)
+    pto.tgemv.mx ins(%wide, %as, %b, %bs : !wide_gemv_a, !wide_gemv_as, !gemv_b_view, !gemv_bs_view)
+      outs(%out : !gemv_view_acc)
+    return
+  }
+
+  // The runtime K limit is 4095, even when the tile has 4096 columns.
+  func.func @matmul_dynamic_k_full_physical_extent(%k: index) {
+    %a = pto.alloc_tile valid_col = %k : !full_k_lhs
+    %b = pto.alloc_tile valid_row = %k : !full_k_rhs
+    %as = pto.alloc_tile : !full_k_ls
+    %bs = pto.alloc_tile : !full_k_rs
+    %out = pto.alloc_tile : !acc
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !full_k_lhs, !full_k_ls, !full_k_rhs, !full_k_rs) outs(%out : !acc)
+    return
+  }
+
+  func.func @external_right_scale_through_payload_bitcast(%a: !left, %as: !ls, %bs: !rs) {
+    %raw = pto.alloc_tile : !raw_right
+    %b = pto.bitcast %raw : !raw_right -> !right
+    %out = pto.alloc_tile : !acc
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !left, !ls, !right, !rs) outs(%out : !acc)
+    return
+  }
+}
+
+//--- explicit
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @explicit_packed_rings(%table_a: !ltable, %table_b: !rtable) {
+    %zero = arith.constant 0 : i64
+    %one = arith.constant 1 : index
+    %ar = pto.alloc_multi_tile addr = %zero : !left_ring
+    %asr = pto.alloc_multi_tile addr = %zero : !ls_ring
+    %br = pto.alloc_multi_tile addr = %zero : !right_ring
+    %bsr = pto.alloc_multi_tile addr = %zero : !rs_ring
+    %a = pto.multi_tile_get %ar[%one] : !left_ring -> !left
+    %as = pto.multi_tile_get %asr[%one] : !ls_ring -> !ls
+    %b = pto.multi_tile_get %br[%one] : !right_ring -> !right
+    %bs = pto.multi_tile_get %bsr[%one] : !rs_ring -> !rs
+    %out = pto.alloc_tile addr = %zero : !acc
+    pto.tmov ins(%table_a : !ltable) outs(%as : !ls)
+    pto.tmov ins(%table_b : !rtable) outs(%bs : !rs)
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !left, !ls, !right, !rs) outs(%out : !acc)
+    return
+  }
+}
+
+//--- unaligned
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @partial_packed_fractal() {
+    %zero = arith.constant 0 : index
+    %half = arith.constant 32 : index
+    %parent = pto.alloc_tile : !left_pool
+    %view = pto.subview %parent[%zero, %half] sizes [16, 512] : !left_pool -> !left
+    return
+  }
+}
+
+//--- bitcast-oversize
+!fp4 = !pto.tile_buf<left, 16x512x!pto.f4E1M2x2, blayout=col_major, slayout=row_major>
+!fp8 = !pto.tile_buf<left, 16x512xf8E4M3FN, blayout=col_major, slayout=row_major>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @bitcast_exceeds_packed_storage(%src: !fp4) {
+    %view = pto.bitcast %src : !fp4 -> !fp8
+    return
+  }
+}
+
+//--- reshape-oversize
+!fp4 = !pto.tile_buf<left, 16x512x!pto.f4E1M2x2, blayout=col_major, slayout=row_major>
+!fp8 = !pto.tile_buf<left, 16x512xf8E4M3FN, blayout=col_major, slayout=row_major>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @reshape_exceeds_packed_storage(%src: !fp4) {
+    %view = pto.treshape %src : !fp4 -> !fp8
+    return
+  }
+}

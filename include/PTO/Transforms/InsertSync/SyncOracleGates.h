@@ -655,7 +655,8 @@ struct SelfCoverageReport {
 };
 
 /// G1-self: every dependency `DepBetween` reports must be ordered by emitted sync.
-SelfCoverageReport computeSelfCoverage(func::FuncOp func);
+// Helper body inspection requires a serial driver that owns the module.
+SelfCoverageReport computeSelfCoverage(func::FuncOp func, bool inspectHelperBodies = false);
 
 /// `cap` bounds the violations printed per function; 0 prints all. A capped report
 /// HIDES CLASSES -- two cross-pipe carried outliers on `rope_kv_cache` sat past the

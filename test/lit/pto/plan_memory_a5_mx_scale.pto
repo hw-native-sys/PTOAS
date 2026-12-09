@@ -1,0 +1,537 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: cat %t/types %t/planned > %t/planned.pto
+// RUN: cat %t/types %t/one-to-many > %t/one-to-many.pto
+// RUN: cat %t/types %t/ring-mismatch > %t/ring-mismatch.pto
+// RUN: cat %t/types %t/wrong-bank > %t/wrong-bank.pto
+// RUN: cat %t/types %t/nonlocal > %t/nonlocal.pto
+// RUN: cat %t/types %t/external-bank-write > %t/external-bank-write.pto
+// RUN: cat %t/types %t/external-bank-pair > %t/external-bank-pair.pto
+// RUN: cat %t/types %t/external-bank-loop > %t/external-bank-loop.pto
+// RUN: cat %t/types %t/dynamic-subview > %t/dynamic-subview.pto
+// RUN: cat %t/types %t/dynamic-scale-write > %t/dynamic-scale-write.pto
+// RUN: cat %t/types %t/mixed-scale-pools > %t/mixed-scale-pools.pto
+// RUN: ptoas --pto-arch=a5 --pto-level=level2 --emit-pto-ir --mlir-print-ir-after=pto-plan-memory %t/planned.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=PLAN
+// RUN: pto-test-opt --pto-plan-memory %t/planned.pto -o - | FileCheck %s --check-prefix=SELECT
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --emit-pto-ir %t/one-to-many.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=PAIR
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --emit-pto-ir %t/ring-mismatch.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=RING
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --emit-pto-ir %t/wrong-bank.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=BANK
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --emit-pto-ir %t/nonlocal.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=NONLOCAL
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --emit-pto-ir %t/external-bank-write.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=EXTERNAL
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --emit-pto-ir %t/external-bank-pair.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=EXTERNAL
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --emit-pto-ir %t/external-bank-loop.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=EXTERNAL
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --emit-pto-ir %t/dynamic-subview.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=DYNAMIC
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --emit-pto-ir %t/dynamic-scale-write.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=DYNAMIC-WRITE
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --emit-pto-ir %t/mixed-scale-pools.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=MIXED-POOLS
+// RUN: ptoas --pto-arch=a5 --pto-level=level2 --enable-insert-sync %S/../../samples/MatmulMxLowPrecision/matmul_mx_low_precision-pto.pto -o - | FileCheck %s --check-prefix=MATMUL --implicit-check-not='{{(set|wait)_flag\(PIPE_(M|MTE1), PIPE_S,}}' --implicit-check-not='{{(set|wait)_flag\(PIPE_S, PIPE_(M|MTE1),}}'
+// RUN: ptoas --pto-arch=a5 --pto-level=level2 --enable-insert-sync %S/../../samples/Gemvmx/gemvmx-pto.pto -o - | FileCheck %s --check-prefix=GEMV --implicit-check-not='{{(set|wait)_flag\(PIPE_(M|MTE1), PIPE_S,}}' --implicit-check-not='{{(set|wait)_flag\(PIPE_S, PIPE_(M|MTE1),}}'
+
+// PLAN-LABEL: func.func @scale_prefetch_keeps_payload_slots_distinct(
+// PLAN-DAG: %[[ZERO:[^ ]+]] = arith.constant 0 : i64
+// PLAN-DAG: %[[PAYLOAD1:[^ ]+]] = arith.constant 32768 : i64
+// PLAN-DAG: %[[SCALE1:[^ ]+]] = arith.constant 2048 : i64
+// PLAN: %[[A0:[^ ]+]] = pto.alloc_tile addr = %[[ZERO]] : !pto.tile_buf<left,
+// PLAN: %[[A1:[^ ]+]] = pto.alloc_tile addr = %[[PAYLOAD1]] : !pto.tile_buf<left,
+// PLAN: pto.alloc_tile addr = %[[ZERO]] : !pto.tile_buf<right,
+// PLAN: %[[S0:[^ ]+]] = pto.alloc_tile addr = %[[ZERO]] : !pto.tile_buf<scaling,
+// PLAN: %[[S1:[^ ]+]] = pto.alloc_tile addr = %[[SCALE1]] : !pto.tile_buf<scaling,
+// PLAN: pto.alloc_tile addr = %[[ZERO]] : !pto.tile_buf<scaling, 32x32x!pto.f8E8M0, blayout=col_major
+// PLAN: pto.tmatmul.mx ins(%[[A0]], %[[S0]],
+// PLAN: pto.tmatmul.mx ins(%[[A1]], %[[S1]],
+
+// PLAN-LABEL: func.func @paired_rings(
+// PLAN: pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 0, 4096>} : !pto.multi_tile_buf<!pto.tile_buf<left,
+// PLAN: pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 0, 256>} : !pto.multi_tile_buf<!pto.tile_buf<scaling,
+// PLAN: pto.tmatmul.mx
+
+// PLAN-LABEL: func.func @compact_scale_and_fixpipe_pools(
+// PLAN: %[[FBUF0:[^ ]+]] = arith.constant 0 : i64
+// PLAN: pto.alloc_tile addr = %[[FBUF0]] : !pto.tile_buf<scaling, 1x512xi64
+// PLAN: pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 0, 128>} : !pto.multi_tile_buf<!pto.tile_buf<scaling,
+
+// PLAN-LABEL: func.func @static_payload_subview(
+// PLAN-DAG: %[[POOL0:[^ ]+]] = arith.constant 0 : i64
+// PLAN-DAG: %[[SUBSCALE:[^ ]+]] = arith.constant 256 : i64
+// PLAN: %[[POOL:[^ ]+]] = pto.alloc_tile addr = %[[POOL0]] : !pto.tile_buf<left, 32x256x
+// PLAN: %[[SUB:[^ ]+]] = pto.subview %[[POOL]]
+// PLAN: %[[SCALE:[^ ]+]] = pto.alloc_tile addr = %[[SUBSCALE]] : !pto.tile_buf<scaling,
+// PLAN: pto.alloc_tile addr = %[[POOL0]] : !pto.tile_buf<scaling, 17x4x!pto.f8E8M0
+// PLAN: pto.tmatmul.mx ins(%[[SUB]], %[[SCALE]],
+
+// PLAN-LABEL: func.func @unpaired_scale_write_through_bitcast(
+// PLAN-DAG: %[[BASE0:[^ ]+]] = arith.constant 0 : i64
+// PLAN-DAG: %[[SCALE128:[^ ]+]] = arith.constant 128 : i64
+// PLAN: pto.alloc_tile addr = %[[BASE0]] : !pto.tile_buf<left,
+// PLAN: %[[RAW:[^ ]+]] = pto.alloc_tile addr = %[[SCALE128]] : !pto.tile_buf<scaling, 32x4xi8
+// PLAN: %[[VIEW:[^ ]+]] = pto.bitcast %[[RAW]]
+// PLAN: pto.tmov {{.*}} outs(%[[VIEW]] : !pto.tile_buf<scaling, 32x4x!pto.f8E8M0
+
+// PLAN-LABEL: func.func @reuse_remaining_scale_bank_space(
+// PLAN-DAG: %[[PAYLOAD_ZERO:[^ ]+]] = arith.constant 0 : i64
+// PLAN-DAG: %[[BANK_TAIL:[^ ]+]] = arith.constant 3584 : i64
+// PLAN: pto.alloc_tile addr = %[[PAYLOAD_ZERO]] : !pto.tile_buf<left,
+// PLAN: pto.alloc_tile addr = %[[PAYLOAD_ZERO]] : !pto.tile_buf<scaling, 224x16x!pto.f8E8M0
+// PLAN: pto.alloc_tile addr = %[[BANK_TAIL]] : !pto.tile_buf<scaling,
+// PLAN: pto.alloc_tile addr = %[[BANK_TAIL]] : !pto.tile_buf<scaling,
+
+// PLAN-LABEL: func.func @ordinary_matmul_leaves_scale_bank_free(
+// PLAN: %[[ORDINARY_ZERO:[^ ]+]] = arith.constant 0 : i64
+// PLAN: pto.alloc_tile addr = %[[ORDINARY_ZERO]] : !pto.tile_buf<left, 128x256xf16
+// PLAN: pto.alloc_tile addr = %[[ORDINARY_ZERO]] : !pto.tile_buf<scaling, 32x16x!pto.f8E8M0
+// PLAN: pto.tmatmul ins(
+
+// PLAN-LABEL: func.func @scale_argument_reserves_payload_shadow(
+// PLAN-DAG: %[[PAYLOAD_BASE:[^ ]+]] = arith.constant 0 : i64
+// PLAN-DAG: %[[AFTER_SHADOW:[^ ]+]] = arith.constant 256 : i64
+// PLAN: %[[PAYLOAD:[^ ]+]] = pto.alloc_tile addr = %[[PAYLOAD_BASE]] : !pto.tile_buf<left,
+// PLAN: pto.alloc_tile addr = %[[AFTER_SHADOW]] : !pto.tile_buf<scaling, 32x4x!pto.f8E8M0
+// PLAN: pto.tmatmul.mx ins(%[[PAYLOAD]], %arg0,
+
+// PLAN-LABEL: func.func @external_left_leaves_right_and_fixpipe_available(
+// PLAN: %[[EXTERNAL_ZERO:[^ ]+]] = arith.constant 0 : i64
+// PLAN: %[[EXT_B:[^ ]+]] = pto.alloc_tile addr = %[[EXTERNAL_ZERO]] : !pto.tile_buf<right,
+// PLAN: %[[EXT_BS:[^ ]+]] = pto.alloc_tile addr = %[[EXTERNAL_ZERO]] : !pto.tile_buf<scaling, 4x32x!pto.f8E8M0
+// PLAN: pto.alloc_tile addr = %[[EXTERNAL_ZERO]] : !pto.tile_buf<scaling, 1x512xi64
+// PLAN: pto.tmatmul.mx ins(%arg0, %arg1, %[[EXT_B]], %[[EXT_BS]] :
+
+// PLAN-LABEL: func.func @scale_right_subview_reserves_physical_tail(
+// PLAN: pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 0, 352>} : !pto.multi_tile_buf<!pto.tile_buf<scaling,
+// PLAN: pto.subview {{.*}}sizes [2, 16]
+// PLAN: pto.textract
+
+// PLAN-LABEL: func.func @selected_scale_right_subviews_reserve_both_tails(
+// PLAN: pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 0, 416>} : !pto.multi_tile_buf<!pto.tile_buf<scaling,
+// PLAN: scf.if
+// PLAN: pto.textract
+
+// SELECT-LABEL: func.func @selected_scale_right_subviews_reserve_both_tails(
+// SELECT: pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 0, 416>}
+// SELECT: arith.select
+// SELECT: pto.textract
+
+// PLAN-LABEL: func.func @paired_payload_cannot_reuse_indirect_shadow(
+// PLAN-DAG: %[[INDIRECT_BASE:[^ ]+]] = arith.constant 0 : i64
+// PLAN-DAG: %[[PAIRED_BASE:[^ ]+]] = arith.constant 4096 : i64
+// PLAN-DAG: %[[PAIRED_SCALE:[^ ]+]] = arith.constant 256 : i64
+// PLAN: %[[INDIRECT:[^ ]+]] = pto.alloc_tile addr = %[[INDIRECT_BASE]] : !pto.tile_buf<left,
+// PLAN: pto.tmatmul.mx ins(%[[INDIRECT]], %arg0,
+// PLAN: %[[PAIRED:[^ ]+]] = pto.alloc_tile addr = %[[PAIRED_BASE]] : !pto.tile_buf<left,
+// PLAN: %[[LOCAL_SCALE:[^ ]+]] = pto.alloc_tile addr = %[[PAIRED_SCALE]] : !pto.tile_buf<scaling,
+// PLAN: pto.tmatmul.mx ins(%[[PAIRED]], %[[LOCAL_SCALE]],
+
+// PLAN-LABEL: func.func @external_right_scale_in_loop(
+// PLAN: pto.alloc_tile addr = %{{[^ ]+}} : !pto.tile_buf<right
+// PLAN: scf.for
+// PLAN: pto.tmatmul.mx
+// PLAN: pto.copy_tile_descriptor
+
+// PAIR: error: {{.*}}MX scale and payload allocations must pair one-to-one
+// RING: error: {{.*}}MX scale and payload rings must select the same slot and have the same slot count
+// BANK: error: {{.*}}MX scale bank does not match the operand position
+// NONLOCAL: error: {{.*}}local MX scale requires a local payload allocation
+// EXTERNAL: error: {{.*}}cannot plan local MX scale storage in a bank used by an external MX payload and scale pair; use level3 with explicit addresses
+// DYNAMIC: error: {{.*}}MX scale pairing requires a static, 512-byte-aligned payload subview offset
+// DYNAMIC-WRITE: error: {{.*}}cannot bound a local MX scale write offset
+// MIXED-POOLS: error: {{.*}}scale allocation cannot mix MX and Fixpipe storage
+// MATMUL: TMATMUL_MX(
+// GEMV: TGEMV_MX(
+
+//--- types
+!left = !pto.tile_buf<left, 32x128xf8E4M3FN, blayout=col_major, slayout=row_major>
+!left_pool = !pto.tile_buf<left, 32x256xf8E4M3FN, blayout=col_major, slayout=row_major>
+!right = !pto.tile_buf<right, 128x32xf8E4M3FN, slayout=col_major>
+!as = !pto.tile_buf<scaling, 32x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!bs = !pto.tile_buf<scaling, 4x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!acc = !pto.tile_buf<acc, 32x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!payload_ring = !pto.multi_tile_buf<!left, count=2>
+!scale_ring = !pto.multi_tile_buf<!as, count=2>
+!right_scale_pool = !pto.tile_buf<scaling, 4x64x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!right_scale_window = !pto.tile_buf<scaling, 2x16x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!right_table = !pto.tile_buf<mat, 4x64x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!right_scale_ring = !pto.multi_tile_buf<!right_scale_pool, count=2>
+
+//--- planned
+!data = !pto.tile_buf<mat, 32x128xf8E4M3FN, blayout=col_major, slayout=row_major>
+!table = !pto.tile_buf<mat, 32x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!raw_scale = !pto.tile_buf<scaling, 32x4xi8, slayout=row_major, fractal=32>
+!small_table = !pto.tile_buf<mat, 17x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!compact = !pto.tile_buf<scaling, 17x4x!pto.f8E8M0, slayout=row_major, fractal=32, compact=1>
+!fix_table = !pto.tile_buf<mat, 1x512xi64>
+!fbuf = !pto.tile_buf<scaling, 1x512xi64>
+!prefetch_data = !pto.tile_buf<mat, 32x1024xf8E4M3FN, blayout=col_major, slayout=row_major>
+!prefetch_left = !pto.tile_buf<left, 32x1024xf8E4M3FN, blayout=col_major, slayout=row_major>
+!prefetch_right = !pto.tile_buf<right, 1024x32xf8E4M3FN, slayout=col_major>
+!prefetch_table = !pto.tile_buf<mat, 32x32x!pto.f8E8M0, slayout=row_major, fractal=32>
+!prefetch_as = !pto.tile_buf<scaling, 32x32x!pto.f8E8M0, slayout=row_major, fractal=32>
+!prefetch_bs = !pto.tile_buf<scaling, 32x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!compact_ring = !pto.multi_tile_buf<!compact, count=2>
+!bank_payload = !pto.tile_buf<left, 112x512xf8E4M3FN, blayout=col_major, slayout=row_major>
+!bank_data = !pto.tile_buf<mat, 112x512xf8E4M3FN, blayout=col_major, slayout=row_major>
+!bank_scale_root = !pto.tile_buf<scaling, 224x16x!pto.f8E8M0, slayout=row_major, fractal=32>
+!bank_scale_use = !pto.tile_buf<scaling, 112x16x!pto.f8E8M0, slayout=row_major, fractal=32>
+!bank_right = !pto.tile_buf<right, 512x32xf8E4M3FN, slayout=col_major>
+!bank_right_scale = !pto.tile_buf<scaling, 16x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!bank_acc = !pto.tile_buf<acc, 112x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!ordinary_left = !pto.tile_buf<left, 128x256xf16, blayout=col_major, slayout=row_major>
+!ordinary_right = !pto.tile_buf<right, 256x32xf16, slayout=col_major>
+!ordinary_acc = !pto.tile_buf<acc, 128x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!bank_scale = !pto.tile_buf<scaling, 32x16x!pto.f8E8M0, slayout=row_major, fractal=32>
+!bank_table = !pto.tile_buf<mat, 32x16x!pto.f8E8M0, slayout=row_major, fractal=32>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  // The second scale is written while the first pair is still live, even
+  // though the left payload writes and reads alone could reuse one 32 KiB slot.
+  func.func @scale_prefetch_keeps_payload_slots_distinct(%data: !prefetch_data, %table: !prefetch_table) {
+    %a0 = pto.alloc_tile : !prefetch_left
+    %a1 = pto.alloc_tile : !prefetch_left
+    %b = pto.alloc_tile : !prefetch_right
+    %s0 = pto.alloc_tile : !prefetch_as
+    %s1 = pto.alloc_tile : !prefetch_as
+    %bs = pto.alloc_tile : !prefetch_bs
+    %out = pto.alloc_tile : !acc
+    pto.tmov ins(%table : !prefetch_table) outs(%s0 : !prefetch_as)
+    pto.tmov ins(%data : !prefetch_data) outs(%a0 : !prefetch_left)
+    pto.tmov ins(%table : !prefetch_table) outs(%s1 : !prefetch_as)
+    pto.tmatmul.mx ins(%a0, %s0, %b, %bs : !prefetch_left, !prefetch_as, !prefetch_right, !prefetch_bs) outs(%out : !acc)
+    pto.tmov ins(%data : !prefetch_data) outs(%a1 : !prefetch_left)
+    pto.tmatmul.mx ins(%a1, %s1, %b, %bs : !prefetch_left, !prefetch_as, !prefetch_right, !prefetch_bs) outs(%out : !acc)
+    return
+  }
+
+  func.func @paired_rings(%data: !data, %table: !table, %slot: index) {
+    %ar = pto.alloc_multi_tile : !payload_ring
+    %sr = pto.alloc_multi_tile : !scale_ring
+    %a = pto.multi_tile_get %ar[%slot] : !payload_ring -> !left
+    %as = pto.multi_tile_get %sr[%slot] : !scale_ring -> !as
+    %b = pto.alloc_tile : !right
+    %bs = pto.alloc_tile : !bs
+    %out = pto.alloc_tile : !acc
+    pto.tmov ins(%data : !data) outs(%a : !left)
+    pto.tmov ins(%table : !table) outs(%as : !as)
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !left, !as, !right, !bs) outs(%out : !acc)
+    return
+  }
+
+  func.func @compact_scale_and_fixpipe_pools(%small: !small_table, %fix: !fix_table) {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %fp = pto.alloc_tile : !fbuf
+    %sr = pto.alloc_multi_tile : !compact_ring
+    %s0 = pto.multi_tile_get %sr[%zero] : !compact_ring -> !compact
+    %s1 = pto.multi_tile_get %sr[%one] : !compact_ring -> !compact
+    pto.tmov ins(%fix : !fix_table) outs(%fp : !fbuf)
+    pto.tmov ins(%small : !small_table) outs(%s0 : !compact)
+    pto.tmov ins(%small : !small_table) outs(%s1 : !compact)
+    return
+  }
+
+  func.func @static_payload_subview(%data: !data, %table: !table, %small: !small_table) {
+    %zero = arith.constant 0 : index
+    %col = arith.constant 128 : index
+    %pool = pto.alloc_tile : !left_pool
+    %a = pto.subview %pool[%zero, %col] sizes [32, 128] : !left_pool -> !left
+    %as = pto.alloc_tile : !as
+    %b = pto.alloc_tile : !right
+    %bs = pto.alloc_tile : !bs
+    %out = pto.alloc_tile : !acc
+    %unpaired = pto.alloc_tile : !compact
+    pto.tmov ins(%data : !data) outs(%a : !left)
+    pto.tmov ins(%table : !table) outs(%as : !as)
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !left, !as, !right, !bs) outs(%out : !acc)
+    pto.tmov ins(%small : !small_table) outs(%unpaired : !compact)
+    return
+  }
+
+  // The E8M0 write selects the left bank for the i8 storage. The paired
+  // 128-byte scale tile reserves the first 128 bytes of that bank.
+  func.func @unpaired_scale_write_through_bitcast(%data: !data, %table: !table) {
+    %payload = pto.alloc_tile : !left
+    %paired = pto.alloc_tile : !as
+    %b = pto.alloc_tile : !right
+    %bs = pto.alloc_tile : !bs
+    %out = pto.alloc_tile : !acc
+    %raw = pto.alloc_tile : !raw_scale
+    %scale = pto.bitcast %raw : !raw_scale -> !as
+    pto.tmov ins(%data : !data) outs(%payload : !left)
+    pto.tmov ins(%table : !table) outs(%paired : !as)
+    pto.tmov ins(%table : !table) outs(%scale : !as)
+    pto.tmatmul.mx ins(%payload, %paired, %b, %bs : !left, !as, !right, !bs) outs(%out : !acc)
+    return
+  }
+
+  // The 3584-byte paired scale leaves room for one 512-byte scale tile. Both
+  // disjoint allocations must reuse that slot even though each has two MTE1 accesses.
+  func.func @reuse_remaining_scale_bank_space(%data: !bank_data, %table: !bank_table) {
+    %zero = arith.constant 0 : index
+    %payload = pto.alloc_tile : !bank_payload
+    %paired = pto.alloc_tile : !bank_scale_root
+    %prefix = pto.subview %paired[%zero, %zero] sizes [112, 16] : !bank_scale_root -> !bank_scale_use
+    %b = pto.alloc_tile : !bank_right
+    %bs = pto.alloc_tile : !bank_right_scale
+    %out = pto.alloc_tile : !bank_acc
+    pto.tmov ins(%data : !bank_data) outs(%payload : !bank_payload)
+    pto.tmatmul.mx ins(%payload, %prefix, %b, %bs : !bank_payload, !bank_scale_use, !bank_right, !bank_right_scale)
+      outs(%out : !bank_acc)
+    %first = pto.alloc_tile : !bank_scale
+    pto.tmov ins(%table : !bank_table) outs(%first : !bank_scale)
+    pto.tmov ins(%table : !bank_table) outs(%first : !bank_scale)
+    %second = pto.alloc_tile : !bank_scale
+    pto.tmov ins(%table : !bank_table) outs(%second : !bank_scale)
+    pto.tmov ins(%table : !bank_table) outs(%second : !bank_scale)
+    return
+  }
+
+  func.func @ordinary_matmul_leaves_scale_bank_free(%table: !bank_table) {
+    %a = pto.alloc_tile : !ordinary_left
+    %b = pto.alloc_tile : !ordinary_right
+    %out = pto.alloc_tile : !ordinary_acc
+    %scale = pto.alloc_tile : !bank_scale
+    pto.tmov ins(%table : !bank_table) outs(%scale : !bank_scale)
+    pto.tmatmul ins(%a, %b : !ordinary_left, !ordinary_right) outs(%out : !ordinary_acc)
+    return
+  }
+
+  func.func @scale_argument_reserves_payload_shadow(%as: !as, %table: !table) {
+    %a = pto.alloc_tile : !left
+    %b = pto.alloc_tile : !right
+    %bs = pto.alloc_tile : !bs
+    %unpaired = pto.alloc_tile : !as
+    %out = pto.alloc_tile : !acc
+    pto.tmov ins(%table : !table) outs(%unpaired : !as)
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !left, !as, !right, !bs) outs(%out : !acc)
+    return
+  }
+
+  func.func @external_left_leaves_right_and_fixpipe_available(%a: !left, %as: !as, %fix: !fix_table) {
+    %b = pto.alloc_tile : !right
+    %bs = pto.alloc_tile : !bs
+    %fbuf = pto.alloc_tile : !fbuf
+    %out = pto.alloc_tile : !acc
+    pto.tmov ins(%fix : !fix_table) outs(%fbuf : !fbuf)
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !left, !as, !right, !bs) outs(%out : !acc)
+    return
+  }
+
+  // The window starts at byte 96 and retains the parent's 256-byte physical
+  // shape for the noncompact transfer. Slot 1 must start after byte 352.
+  func.func @scale_right_subview_reserves_physical_tail(%table: !right_table) {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %two = arith.constant 2 : index
+    %sixteen = arith.constant 16 : index
+    %ring = pto.alloc_multi_tile : !right_scale_ring
+    %slot0 = pto.multi_tile_get %ring[%zero] : !right_scale_ring -> !right_scale_pool
+    %window = pto.subview %slot0[%two, %sixteen] sizes [2, 16] : !right_scale_pool -> !right_scale_window
+    %slot1 = pto.multi_tile_get %ring[%one] : !right_scale_ring -> !right_scale_pool
+    pto.textract ins(%table, %zero, %zero : !right_table, index, index) outs(%window : !right_scale_window)
+    pto.textract ins(%table, %zero, %zero : !right_table, index, index) outs(%slot1 : !right_scale_pool)
+    return
+  }
+
+  // Both views retain a 256-byte physical transfer. The furthest view
+  // starts at byte 160, so a selected write requires 416 bytes per slot.
+  func.func @selected_scale_right_subviews_reserve_both_tails(%table: !right_table, %choose: i1) {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %two = arith.constant 2 : index
+    %sixteen = arith.constant 16 : index
+    %thirty_two = arith.constant 32 : index
+    %ring = pto.alloc_multi_tile : !right_scale_ring
+    %slot0 = pto.multi_tile_get %ring[%zero] : !right_scale_ring -> !right_scale_pool
+    %first = pto.subview %slot0[%two, %sixteen] sizes [2, 16] : !right_scale_pool -> !right_scale_window
+    %second = pto.subview %slot0[%two, %thirty_two] sizes [2, 16] : !right_scale_pool -> !right_scale_window
+    %chosen = arith.select %choose, %first, %second : !right_scale_window
+    %slot1 = pto.multi_tile_get %ring[%one] : !right_scale_ring -> !right_scale_pool
+    pto.textract ins(%table, %zero, %zero : !right_table, index, index) outs(%chosen : !right_scale_window)
+    pto.textract ins(%table, %zero, %zero : !right_table, index, index) outs(%slot1 : !right_scale_pool)
+    return
+  }
+
+  // Payload lifetimes are disjoint, but the supplied scale address stays live
+  // outside the planner's control and must not become the local scale slot.
+  func.func @paired_payload_cannot_reuse_indirect_shadow(%as: !as, %b: !right, %bs: !bs, %table: !table) {
+    %indirect = pto.alloc_tile : !left
+    %out = pto.alloc_tile : !acc
+    pto.tmatmul.mx ins(%indirect, %as, %b, %bs : !left, !as, !right, !bs) outs(%out : !acc)
+    %paired = pto.alloc_tile : !left
+    %local_scale = pto.alloc_tile : !as
+    pto.tmov ins(%table : !table) outs(%local_scale : !as)
+    pto.tmatmul.mx ins(%paired, %local_scale, %b, %bs : !left, !as, !right, !bs) outs(%out : !acc)
+    return
+  }
+
+  func.func @external_right_scale_in_loop(%a: !left, %as: !as, %bs: !bs, %n: index) {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %b = pto.alloc_tile : !right
+    %out = pto.alloc_tile : !acc
+    %result = scf.for %i = %zero to %n step %one iter_args(%current = %b) -> (!right) {
+      pto.tmatmul.mx ins(%a, %as, %current, %bs : !left, !as, !right, !bs) outs(%out : !acc)
+      %next = pto.copy_tile_descriptor %current : !right
+      scf.yield %next : !right
+    }
+    return
+  }
+}
+
+//--- one-to-many
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @shared_scale() {
+    %a0 = pto.alloc_tile : !left
+    %a1 = pto.alloc_tile : !left
+    %b = pto.alloc_tile : !right
+    %as = pto.alloc_tile : !as
+    %bs = pto.alloc_tile : !bs
+    %out = pto.alloc_tile : !acc
+    pto.tmatmul.mx ins(%a0, %as, %b, %bs : !left, !as, !right, !bs) outs(%out : !acc)
+    pto.tmatmul.mx ins(%a1, %as, %b, %bs : !left, !as, !right, !bs) outs(%out : !acc)
+    return
+  }
+}
+
+//--- ring-mismatch
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @different_ring_slots() {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %ar = pto.alloc_multi_tile : !payload_ring
+    %sr = pto.alloc_multi_tile : !scale_ring
+    %a = pto.multi_tile_get %ar[%zero] : !payload_ring -> !left
+    %as = pto.multi_tile_get %sr[%one] : !scale_ring -> !as
+    %b = pto.alloc_tile : !right
+    %bs = pto.alloc_tile : !bs
+    %out = pto.alloc_tile : !acc
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !left, !as, !right, !bs) outs(%out : !acc)
+    return
+  }
+}
+
+//--- wrong-bank
+!a_vec = !pto.tile_buf<left, 1x512xf8E4M3FN, valid=1x128, blayout=col_major, slayout=row_major>
+!a_scale = !pto.tile_buf<scaling, 1x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!wrong_b_scale = !pto.tile_buf<scaling, 4x32x!pto.f8E8M0, slayout=row_major, fractal=32>
+!gemv_acc = !pto.tile_buf<acc, 1x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @wrong_bank() {
+    %a = pto.alloc_tile : !a_vec
+    %b = pto.alloc_tile : !right
+    %as = pto.alloc_tile : !a_scale
+    %bs = pto.alloc_tile : !wrong_b_scale
+    %out = pto.alloc_tile : !gemv_acc
+    pto.tgemv.mx ins(%a, %as, %b, %bs : !a_vec, !a_scale, !right, !wrong_b_scale) outs(%out : !gemv_acc)
+    return
+  }
+}
+
+//--- nonlocal
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @nonlocal_payload(%a: !left, %b: !right, %bs: !bs) {
+    %as = pto.alloc_tile : !as
+    %out = pto.alloc_tile : !acc
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !left, !as, !right, !bs) outs(%out : !acc)
+    return
+  }
+}
+
+//--- dynamic-subview
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @dynamic_payload_subview(%col: index) {
+    %zero = arith.constant 0 : index
+    %pool = pto.alloc_tile : !left_pool
+    %a = pto.subview %pool[%zero, %col] sizes [32, 128] : !left_pool -> !left
+    %as = pto.alloc_tile : !as
+    %b = pto.alloc_tile : !right
+    %bs = pto.alloc_tile : !bs
+    %out = pto.alloc_tile : !acc
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !left, !as, !right, !bs) outs(%out : !acc)
+    return
+  }
+}
+
+//--- external-bank-write
+!external_table = !pto.tile_buf<mat, 32x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!external_raw = !pto.tile_buf<scaling, 32x4xi8, slayout=row_major, fractal=32>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @external_bank_blocks_local_write_through_view(
+      %a: !left, %as: !as, %b: !right, %bs: !bs, %table: !external_table) {
+    %raw = pto.alloc_tile : !external_raw
+    %scale = pto.bitcast %raw : !external_raw -> !as
+    %out = pto.alloc_tile : !acc
+    pto.tmov ins(%table : !external_table) outs(%scale : !as)
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !left, !as, !right, !bs) outs(%out : !acc)
+    return
+  }
+}
+
+//--- external-bank-pair
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @external_bank_blocks_local_paired_allocation(%a: !left, %as: !as, %b: !right, %bs: !bs) {
+    %local_a = pto.alloc_tile : !left
+    %local_as = pto.alloc_tile : !as
+    %out = pto.alloc_tile : !acc
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !left, !as, !right, !bs) outs(%out : !acc)
+    pto.tmatmul.mx ins(%local_a, %local_as, %b, %bs : !left, !as, !right, !bs) outs(%out : !acc)
+    return
+  }
+}
+
+//--- external-bank-loop
+!loop_table = !pto.tile_buf<mat, 32x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @external_bank_follows_payload_backedge(
+      %choose: i1, %a: !left, %as: !as, %b: !right, %bs: !bs, %table: !loop_table) {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %two = arith.constant 2 : index
+    %local_a = pto.alloc_tile : !left
+    %local_scale = pto.alloc_tile : !as
+    %out = pto.alloc_tile : !acc
+    pto.tmov ins(%table : !loop_table) outs(%local_scale : !as)
+    %result = scf.for %i = %zero to %two step %one iter_args(%current = %local_a) -> (!left) {
+      pto.tmatmul.mx ins(%current, %as, %b, %bs : !left, !as, !right, !bs) outs(%out : !acc)
+      %next = arith.select %choose, %current, %a : !left
+      scf.yield %next : !left
+    }
+    return
+  }
+}
+
+//--- dynamic-scale-write
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @dynamic_scale_write_requires_explicit_addresses(%table: !right_table, %column: index) {
+    %zero = arith.constant 0 : index
+    %two = arith.constant 2 : index
+    %pool = pto.alloc_tile : !right_scale_pool
+    %view = pto.subview %pool[%two, %column] sizes [2, 16] : !right_scale_pool -> !right_scale_window
+    pto.textract ins(%table, %zero, %zero : !right_table, index, index) outs(%view : !right_scale_window)
+    return
+  }
+}
+
+//--- mixed-scale-pools
+!fixpipe_raw = !pto.tile_buf<scaling, 32x4xi8, slayout=row_major, fractal=32>
+!fixpipe_data = !pto.tile_buf<mat, 32x4xi8, slayout=row_major, fractal=32>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @fixpipe_write_cannot_be_reclassified_by_mx_pair(%data: !fixpipe_data) {
+    %a = pto.alloc_tile : !left
+    %b = pto.alloc_tile : !right
+    %raw = pto.alloc_tile : !fixpipe_raw
+    %bs = pto.alloc_tile : !bs
+    %out = pto.alloc_tile : !acc
+    pto.tmov ins(%data : !fixpipe_data) outs(%raw : !fixpipe_raw)
+    %as = pto.bitcast %raw : !fixpipe_raw -> !as
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !left, !as, !right, !bs) outs(%out : !acc)
+    return
+  }
+}

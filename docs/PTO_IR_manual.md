@@ -1,3 +1,13 @@
+<!--
+Copyright (c) 2026 Huawei Technologies Co., Ltd.
+This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+CANN Open Software License Agreement Version 2.0 (the "License").
+Please refer to the License for details. You may not use this file except in compliance with the License.
+THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+See LICENSE in the root of the software repository for the full text of the License.
+-->
+
 # PTO IR Reference
 
 - **Version:** `v 0.1`
@@ -976,7 +986,7 @@ result = alloc_multi_tile(addr, valid_row, valid_col)   // operands are optional
 
 | Name | Type | Description |
 |------|------|-------------|
-| `addr` | `Optional<I64>` | Base physical byte address of the contiguous N-slot region. Required under `--pto-level=level3`, rejected otherwise. Slot `k` lives at `addr + k * slotBytes` where `slotBytes = product(shape) * element_size`; the caller must reserve `N * slotBytes` bytes at `addr`. |
+| `addr` | `Optional<I64>` | Base physical byte address of the contiguous N-slot region. Required under `--pto-level=level3`, rejected otherwise. Slot `k` starts at `addr + k * slotStride`. The caller must reserve all N slot footprints at these addresses. |
 | `valid_row` | `Optional<Index>` | Dynamic valid row count (required when slot `v_row` is `?`) |
 | `valid_col` | `Optional<Index>` | Dynamic valid column count (required when slot `v_col` is `?`) |
 
@@ -986,8 +996,27 @@ result = alloc_multi_tile(addr, valid_row, valid_col)   // operands are optional
 
 - The result type must have `count` in `[2, 16]`.
 - The slot tile type (rank, valid shape, dtype, memory space, config) is verified the same way as `pto.alloc_tile` for a single slot.
-- `addr` is gated by build level: required under `--pto-level=level3`, rejected under level1/level2 (the same rule `pto.alloc_tile` follows). With an explicit `addr` the slot shape and element size must be static so `slotBytes` is known.
-- **Storage-compact slot layout required.** The N physical slots are placed at `product(shape) * element_size` byte intervals (both the level3 lowering and PlanMemory size them this way). A `row_plus_one` compact mode inflates the major stride by one element per row, so the slot's physical strided footprint exceeds `product(shape)` and adjacent slots would silently overlap. `pto.alloc_multi_tile` therefore rejects `compact = row_plus_one` slot layouts. Non-`row_plus_one` compact layouts and boxed fractal `slayout`s pack densely (footprint equals `product(shape)`) and are supported. (This limit can be lifted once the slot stride is derived from the true strided footprint instead of `product(shape)`.)
+- At level1 and level2, pair an A5 MX payload ring with a scale ring of the same slot count. Select the same slot in both rings. PTOAS places each scale slot at the corresponding payload byte address shifted right by four.
+- With an explicit `addr`, the slot shape and element size must be static.
+  Compute `slotStride` by rounding the physical slot size in bytes up to the
+  address-space alignment. The slot size is `product(shape) * element_size_in_bytes`
+  for byte-sized or wider elements. For packed FP4 payloads in `left` and
+  `right`, the shape counts logical FP4 elements, with two elements stored in
+  one byte. Their slot size is `ceil(product(shape) / 2)` bytes.
+  A5 MX scale slots reserve the larger of the storage size and the padded
+  transfer size for the full slot shape. This also applies to storage with
+  the same layout that can be bitcast to an MX scale tile. A
+  `17x4` compact ScaleLeft tile reserves 128 bytes per slot because the
+  transfer rounds 17 rows up to 32. ScaleRight slots reserve whole pairs
+  of K scale groups for GEMV reads. A2/A3 scaling slots use their storage size.
+  A `4x16xi16` compact scaling slot with row-major block and fractal layouts
+  and `fractal=32` has a 128-byte stride on A3 and a 256-byte stride on A5.
+  The alignment is 512 bytes for `left`, `right`, and `acc`, 32 bytes for
+  `vec`, `mat`, `bias`, and `scaling`, and 1 byte for `gm` and `zero`.
+  A `16x512` packed FP4 slot in `left` has a 4096-byte stride. Slot 2 of a
+  `1x4xi8` tile in `scaling` starts 64 bytes after `addr`.
+- At level3, check each A5 MX scale slot against the corresponding payload address. Use separate explicitly addressed scale tiles if the scale ring's byte stride differs from the payload ring's byte stride shifted right by four.
+- **Storage-compact slot layout required.** A `row_plus_one` compact mode inflates the major stride by one element per row, so the slot's physical strided footprint exceeds `product(shape) * element_size_in_bytes`. `pto.alloc_multi_tile` rejects this layout. Non-`row_plus_one` compact layouts and boxed fractal `slayout`s pack densely and are supported.
 
 **Hardware Mapping:**
 
@@ -1089,6 +1118,7 @@ result.valid = clip(explicit_valid_or_sizes, sizes)
   - `offsets` must have length 2.
   - If an offset is compile-time constant, it must be non-negative and must be a multiple of the inferred inner boxed shape in that dimension.
   - The source tile shape must be statically known.
+  - On A5, a `fractal=32` row/row tile with a potentially nonzero row offset requires an even physical source column count. A col/col tile with a potentially nonzero column offset requires an even physical source row count. For nested views, use the dimensions that determine the inherited stride.
   - For boxed row-major tiles, the subview must keep the full source column extent, and the column offset must be the constant `0`.
   - For boxed col-major tiles, the subview must keep the full source row extent, and the row offset must be the constant `0`.
 - `valid_row` and `valid_col` must be both present or both absent.
@@ -1870,7 +1900,8 @@ ND X-to-ZZ may zero source row padding in place and therefore has
 **Hardware Mapping:**
 
 - `vec -> vec` executes on **PIPE_V**
-- `mat -> left/right/bias/scaling` executes on **PIPE_MTE1**
+- `mat -> left/right/bias` and `mat -> A5 MX scale` execute on **PIPE_MTE1**
+- `mat -> Fixpipe scaling` executes on **PIPE_FIX**
 - `acc -> mat/vec` executes on **PIPE_FIX**
 - X-to-ZZ executes on **PIPE_V**
 
@@ -8401,6 +8432,8 @@ dst = reinterpret(src)
 
 - **Tile location must match**: `src.loc == dst.loc`.
 - **Total byte size must match**: `sizeof(srcElem) * drcNumel == sizeof(dstElem) * dstNumel`.
+- In `scaling` storage, both tiles must use `none_box`. If either tile uses
+  E8M0, the source and result must have the same element type.
 - **No boxed/non-boxed conversion**:
   - cannot reshape between `SLayout::NoneBox` and boxed layouts, except for
     the A5 Vec E8M0 scale views below.
@@ -8527,7 +8560,9 @@ dst[i, j] = src[i + indexRow, j + indexCol]
     For a dynamic valid dimension, static bounds checks use the destination's physical capacity.
     Dynamic indices and valid extents must satisfy the hardware bounds and alignment at runtime.
     For single-row ScaleLeft, use a single-row source and constant zero offsets with storage padded for 32-element transfers.
-  - Use `pto.tget_scale_addr` to bind the L0 scale tile to its corresponding payload tile before extracting a fragment for MX matmul.
+  - At level1 or level2, allocate the L0 scale tile without an address. PTOAS
+    pairs it with the payload tile supplied to `pto.tmatmul.mx` or `pto.tgemv.mx`.
+    At level3, set its address to `P >> 4`, where `P` is the payload byte address.
   - Payload destinations include `Mat -> Left/Right` and `Vec -> Mat` for supported layouts.
 
 **Hardware Mapping:**
@@ -8966,57 +9001,74 @@ pto.tsetval ins(%off, %val : index, f16) outs(%dst : !pto.tile_buf<loc=vec, dtyp
 
 ### 4.15 MX Quantized Operations
 
-##### `pto.tget_scale_addr` - Bind Scaling Tile View
+##### A5 MX scale addresses
 
-**Summary:** Binds a scaling tile to the scale-address associated with a source tile. No elementwise computation or data movement is performed.
+An MX Cube operand at payload byte address `P` reads its scales starting at
+byte offset `P >> 4`. Left and right operands use separate 4 KiB scale banks.
+Fixpipe scaling uses a separate memory pool.
 
-**Semantics:**
+Payload addresses must be 512-byte aligned and below 65536. A scale write
+must start on a 32-byte boundary and fit within its bank. Reserve the actual
+transfer footprint, including padding. Compact ScaleLeft copies round the
+valid row count up to a multiple of 16. Compact ScaleRight copies round
+the valid column count up to a multiple of 16. Single-row ScaleLeft
+copies round the valid byte count up to a multiple of 32.
 
-```
-dst = scale_view_of(src)
-```
+**Level1 and level2**
 
-`dst` becomes a scaling-tile view compatible with `src`, so it can be consumed by later MX / scaling-aware ops.
+Allocate payload and scale tiles without addresses and pass each pair to an
+MX Cube instruction. PTOAS plans the two addresses together and reserves the
+full storage range read by the Cube instruction. Use one scale allocation per
+payload tile, or use paired rings with equal slot counts.
+When a function receives the payload as an argument, pass its scale as an
+argument too. A bank used by an MX pair supplied through function arguments
+is unavailable for compiler-planned local MX scale allocations in that
+function. This also applies if a payload can come from an argument or a
+local allocation, depending on the control path. Use level3 when the caller
+needs to place both in the same bank. Use level3 explicit addresses when
+a function with local scale allocations calls a helper with implicit MX
+scale reads.
 
-**Arguments:**
-
-| Name | Type | Description |
-|------|------|-------------|
-| `src` | `pto.tile_buf` | Source tile that owns or references scale storage |
-| `dst` | `pto.tile_buf` | Destination scaling tile view |
-
-**Results:** None. Initializes or rebinds `dst` via DPS pattern.
-
-**Assembly Format:**
-
-```
-pto.tget_scale_addr ins(<src> : <src_type>)
-                    outs(<dst> : <dst_type>)
-```
-
-**Constraints & Verification:**
-
-- **Implementation checks (A2A3)**
-  - Not supported.
-- **Implementation checks (A5)**
-  - `src` must be a valid `pto.tile_buf`.
-  - `dst` must be a valid `pto.tile_buf` in `loc=scaling`.
-  - `dst` must have the same rank, shape, and valid shape as `src`.
-  - `dst` must satisfy the target-specific scaling-tile compatibility rules for `src`.
-
-**Hardware Mapping:**
-
-- Executes on the **Scalar pipeline** (`PIPE_S`)
-
-**Basic Example:**
+For writes through a local subview, PTOAS must be able to bound the physical
+transfer at every possible destination. A noncompact view can retain the
+parent tile’s storage shape and write past its logical window. A nonzero offset
+between A5 MX scale groups requires complete groups in the physical source tile.
+Keep MX and Fixpipe writes in separate allocations. Ordinary Cube operations
+leave the MX scale banks available for separate scale allocations.
 
 ```mlir
-pto.tget_scale_addr ins(%src : !pto.tile_buf<loc=left, dtype=f8E4M3FN, rows=1, cols=128,
-                        v_row=1, v_col=128, blayout=col_major, slayout=row_major,
-                        fractal=512, pad=0>)
-                    outs(%scale : !pto.tile_buf<loc=scaling, dtype=f16, rows=1, cols=128,
-                        v_row=1, v_col=128, blayout=row_major, slayout=row_major,
-                        fractal=512, pad=0>)
+!left = !pto.tile_buf<left, 32x128xf8E4M3FN, blayout=col_major, slayout=row_major>
+!right = !pto.tile_buf<right, 128x32xf8E4M3FN, slayout=col_major>
+!left_scale = !pto.tile_buf<scaling, 32x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!right_scale = !pto.tile_buf<scaling, 4x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!acc = !pto.tile_buf<acc, 32x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+
+%a = pto.alloc_tile : !left
+%b = pto.alloc_tile : !right
+%as = pto.alloc_tile : !left_scale
+%bs = pto.alloc_tile : !right_scale
+%out = pto.alloc_tile : !acc
+// Fill the payload and scale tiles before the MX operation.
+pto.tmatmul.mx ins(%a, %as, %b, %bs : !left, !left_scale, !right, !right_scale)
+               outs(%out : !acc)
+```
+
+**Level3**
+
+Supply all on-chip addresses. Set each scale tile's address to `P >> 4`.
+A larger scale write may cover the starting offsets of several payload
+tiles. For a runtime payload address, compute the scale address with
+`arith.shrui` by four.
+
+```mlir
+%a_addr = arith.constant 4096 : i64
+%b_addr = arith.constant 8192 : i64
+%as_addr = arith.constant 256 : i64
+%bs_addr = arith.constant 512 : i64
+%a = pto.alloc_tile addr = %a_addr : !left
+%b = pto.alloc_tile addr = %b_addr : !right
+%as = pto.alloc_tile addr = %as_addr : !left_scale
+%bs = pto.alloc_tile addr = %bs_addr : !right_scale
 ```
 
 ---

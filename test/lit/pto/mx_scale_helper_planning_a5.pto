@@ -1,0 +1,62 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: cat %t/types %t/caller_view > %t.caller.pto
+// RUN: cat %t/types %t/helper_view > %t.helper.pto
+// RUN: not ptoas --pto-arch=a5 --pto-level=level1 %t.caller.pto -o /dev/null 2>&1 | FileCheck %s
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 %t.caller.pto -o /dev/null 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t.caller.pto --pto-plan-memory 2>&1 | FileCheck %s
+// RUN: sed 's/1x4xi8/1x4xi16/' %t.caller.pto > %t.wide.pto
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 %t.wide.pto -o /dev/null 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t.wide.pto --pto-plan-memory 2>&1 | FileCheck %s
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 %t.helper.pto -o /dev/null 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %t.helper.pto --pto-plan-memory 2>&1 | FileCheck %s
+// CHECK: cannot plan local MX scale storage across an implicit MX access; use level3 with explicit addresses
+
+//--- types
+!a = !pto.tile_buf<left, 1x512xf8E4M3FN, valid=1x128, blayout=col_major, slayout=row_major>
+!b = !pto.tile_buf<right, 128x32xf8E4M3FN, slayout=col_major>
+!acc = !pto.tile_buf<acc, 1x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!as = !pto.tile_buf<scaling, 1x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!bs = !pto.tile_buf<scaling, 4x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!raw = !pto.tile_buf<scaling, 1x4xi8, slayout=row_major, fractal=32>
+
+//--- caller_view
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @local_scale_for_helper(%a: !a, %b: !b, %bs: !bs) {
+    %storage = pto.alloc_tile : !raw
+    %as = pto.bitcast %storage : !raw -> !as
+    %c = pto.alloc_tile : !acc
+    func.call @gemv(%a, %b, %as, %bs, %c) : (!a, !b, !as, !bs, !acc) -> ()
+    return
+  }
+
+  func.func private @gemv(%a: !a, %b: !b, %as: !as, %bs: !bs, %c: !acc)
+      attributes {pto.ptodsl.subkernel_helper = "cube"} {
+    pto.tgemv.mx ins(%a, %as, %b, %bs : !a, !as, !b, !bs) outs(%c : !acc)
+    return
+  }
+}
+
+//--- helper_view
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @local_raw_scale_for_helper(%a: !a, %b: !b, %bs: !bs) {
+    %storage = pto.alloc_tile : !raw
+    %c = pto.alloc_tile : !acc
+    func.call @gemv(%a, %b, %storage, %bs, %c) : (!a, !b, !raw, !bs, !acc) -> ()
+    return
+  }
+
+  func.func private @gemv(%a: !a, %b: !b, %storage: !raw, %bs: !bs, %c: !acc)
+      attributes {pto.ptodsl.subkernel_helper = "cube"} {
+    %as = pto.bitcast %storage : !raw -> !as
+    pto.tgemv.mx ins(%a, %as, %b, %bs : !a, !as, !b, !bs) outs(%c : !acc)
+    return
+  }
+}

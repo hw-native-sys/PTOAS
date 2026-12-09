@@ -12,11 +12,15 @@
 #include "mlir/IR/BuiltinTypes.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/Support/LLVM.h"
+#include "mlir/Support/LogicalResult.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <optional>
 
 namespace mlir::pto {
+
+class MultiTileBufType;
+enum class PTOArch;
 
 namespace detail {
 template <typename MemRefT>
@@ -64,6 +68,9 @@ bool isSupportedPTOPointerElementType(Type t);
 unsigned getPTOStorageElemBitWidth(Type t);
 unsigned getPTOStorageElemByteSize(Type t);
 unsigned getPTOPackedLdgStgTotalBits(Type t);
+
+/// Target-specific byte offsets from the explicit base of a level3 multi-tile allocation.
+FailureOr<SmallVector<int64_t>> getExplicitMultiTileSlotOffsets(MultiTileBufType type, PTOArch arch);
 
 // The conv tile minor-dim size c0 = 32 / elemBytes, by lookup rather than
 // division: G.EXP.22-CPP flags any division whose divisor comes from a

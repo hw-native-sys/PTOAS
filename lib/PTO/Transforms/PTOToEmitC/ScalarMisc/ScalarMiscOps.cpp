@@ -174,69 +174,6 @@ struct PTOHistogramToEmitC : public OpConversionPattern<pto::THistogramOp> {
   }
 };
 
-struct PTOGetScaleAddrToEmitC
-    : public OpConversionPattern<pto::TGetScaleAddrOp> {
-  using OpConversionPattern<pto::TGetScaleAddrOp>::OpConversionPattern;
-
-  LogicalResult matchAndRewrite(pto::TGetScaleAddrOp op, OpAdaptor adaptor,
-                                ConversionPatternRewriter &rewriter) const override {
-    auto loc = op.getLoc();
-    Value src = adaptor.getSrc();
-    Value dst = adaptor.getDst();
-
-    std::optional<pto::AddressSpace> srcSpace;
-    Type srcElemTy;
-    if (auto srcTy = dyn_cast<MemRefType>(op.getSrc().getType())) {
-      if (auto asAttr =
-              dyn_cast_or_null<pto::AddressSpaceAttr>(srcTy.getMemorySpace()))
-        srcSpace = asAttr.getAddressSpace();
-      srcElemTy = srcTy.getElementType();
-    } else if (auto srcTy = dyn_cast<pto::TileBufType>(op.getSrc().getType())) {
-      if (auto asAttr =
-              dyn_cast_or_null<pto::AddressSpaceAttr>(srcTy.getMemorySpace()))
-        srcSpace = asAttr.getAddressSpace();
-      srcElemTy = srcTy.getElementType();
-    }
-    if (!srcSpace || !srcElemTy)
-      return rewriter.notifyMatchFailure(
-          op, "failed to resolve src address space or element type");
-
-    std::string srcElemTok = getEmitCScalarTypeToken(srcElemTy);
-    auto isEmitCTileLike = [](Type ty) {
-      auto opaqueTy = dyn_cast<emitc::OpaqueType>(ty);
-      return opaqueTy &&
-             (opaqueTy.getValue().contains("Tile<") ||
-              opaqueTy.getValue().contains("ConvTile<"));
-    };
-    Type convertedSrcTy = getTypeConverter()->convertType(op.getSrc().getType());
-    if (!convertedSrcTy || !isEmitCTileLike(convertedSrcTy))
-      return rewriter.notifyMatchFailure(op,
-                                         "expected src to lower to a tile-like value");
-    Value rawPtr = src;
-    rawPtr = materializeTileDataValue(rewriter, loc, src, *srcSpace, srcElemTok);
-    if (tileDataReturnsIntegralAddress(*srcSpace))
-      rawPtr = materializeAddressAsPointer(rewriter, loc, rawPtr, *srcSpace,
-                                           srcElemTok);
-
-    auto u64Ty = emitc::OpaqueType::get(rewriter.getContext(), "uint64_t");
-    auto scaleAddr = rewriter
-                         .create<emitc::CallOpaqueOp>(
-                             loc, TypeRange{u64Ty}, "GetScaleAddr",
-                             /*args=*/ArrayAttr{},
-                             /*templateArgs=*/ArrayAttr{},
-                             /*operands=*/ValueRange{rawPtr})
-                         .getResult(0);
-
-    rewriter.create<emitc::CallOpaqueOp>(
-        loc, TypeRange{}, "TASSIGN",
-        /*args=*/ArrayAttr{}, /*templateArgs=*/ArrayAttr{},
-        /*operands=*/ValueRange{dst, scaleAddr});
-
-    rewriter.eraseOp(op);
-    return success();
-  }
-};
-
 struct PTOSetValidShapeToEmitC : public OpConversionPattern<pto::SetValidShapeOp> {
   using OpConversionPattern<pto::SetValidShapeOp>::OpConversionPattern;
 
@@ -351,7 +288,6 @@ void populateScalarMiscScalarMiscOpsPatterns(RewritePatternSet &patterns,
   patterns.add<PTOGetValidShapeToEmitC>(typeConverter, ctx);
   patterns.add<PTOTAssignToEmitC>(typeConverter, ctx);
   patterns.add<PTOHistogramToEmitC>(typeConverter, ctx);
-  patterns.add<PTOGetScaleAddrToEmitC>(typeConverter, ctx);
   patterns.add<PTOMScatterToMSCATTER>(typeConverter, ctx);
 }
 

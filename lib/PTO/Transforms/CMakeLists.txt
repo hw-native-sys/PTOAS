@@ -258,10 +258,12 @@ add_mlir_dialect_library(PTOTransforms
   PTOToEmitC/Memref/MemrefSupport.cpp
   PTOToEmitC/Memref/MemrefPatterns.cpp
   Lowering/CppPostprocess.cpp
+  Support/MxScaleAccess.cpp
   Support/Utils.cpp
   Passes/OptMemPlanForPipeline.cpp
   Passes/InferPTOMemScope.cpp
   Passes/PTOPlanMemoryModern.cpp
+  Passes/PTOPlanMxScale.cpp
   Passes/PTORemoveRedundantBarrier.cpp
   Passes/InferPTOLayout.cpp
   Lowering/PTOA5NormalizeTMovPass.cpp
@@ -275,6 +277,7 @@ add_mlir_dialect_library(PTOTransforms
   Passes/PTOInferValidatePipeInitPass.cpp
   Passes/PTOMaterializeTileIfResults.cpp
   Passes/PTOResolveBufferSelect.cpp
+  Passes/PTOVerifyA5MxScaleContractPass.cpp
   Passes/PTOResolveReservedBuffersPass.cpp
   Passes/SlotAffineAnalysis.cpp
   Passes/SubviewSlotAnalysis.cpp
@@ -289,6 +292,7 @@ add_mlir_dialect_library(PTOTransforms
   InsertSync/PTOIRTranslator.cpp
   InsertSync/SyncMacroModel.cpp
   InsertSync/SyncCommon.cpp
+  InsertSync/SyncHelperCall.cpp
   InsertSync/InsertSyncAnalysis.cpp
   InsertSync/UFTokenModel.cpp
   InsertSync/MemoryDependentAnalyzer.cpp
@@ -333,6 +337,7 @@ add_mlir_dialect_library(PTOTransforms
   MLIRMathDialect
   MLIRArithDialect
   MLIRAffineDialect
+  MLIRControlFlowDialect
   MLIREmitCDialect
   MLIRTargetCpp
   MLIRTransformUtils

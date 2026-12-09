@@ -8,6 +8,7 @@
 
 // Included by PTO.cpp as part of the PTO IR implementation translation unit.
 
+#include "PTO/IR/PTOTileStorage.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "llvm/ADT/DenseSet.h"
 
@@ -278,6 +279,26 @@ static LogicalResult verifyPackedE8M0ScaleViewTReshape(TReshapeOp op,
     return dispatchVerifierByArch(op.getOperation(), verifyA2A3, verifyA5);
 }
 
+static bool usesPackedFp4Payload(TileBufType source, TileBufType result)
+{
+    const bool packedSource = getPTOTilePhysicalElemBitWidth(source) == mlir::pto::kValue4;
+    return packedSource || getPTOTilePhysicalElemBitWidth(result) == mlir::pto::kValue4;
+}
+
+static LogicalResult verifyPackedFp4ReshapeStorage(TReshapeOp op, TileBufType srcTb, TileBufType dstTb)
+{
+    const auto srcBytes = getPTOTileStorageBytes(srcTb);
+    const auto dstBytes = getPTOTileStorageBytes(dstTb);
+    const bool knownSizes = succeeded(srcBytes) && succeeded(dstBytes);
+    if (!knownSizes) {
+        return op.emitOpError("expects static shapes with known byte sizes for treshape");
+    }
+    if (*srcBytes != *dstBytes) {
+        return op.emitOpError("expects src and dst to have the same total byte size");
+    }
+    return success();
+}
+
 // Shared treshape prechecks: common tile verification (byte-preserving
 // low-precision views are accepted; the element-width query covers every
 // low-precision storage width), matching storage, resolvable element byte
@@ -303,6 +324,9 @@ static LogicalResult verifyTReshapeBasics(TReshapeOp op, TileBufType srcTb,
         return op.emitOpError("expects src and dst to use the same loc");
     }
 
+    if (usesPackedFp4Payload(srcTb, dstTb)) {
+        return verifyPackedFp4ReshapeStorage(op, srcTb, dstTb);
+    }
     auto srcElemBytes = getElemBytes(srcElem);
     auto dstElemBytes = getElemBytes(dstElem);
     bool elemBytesKnown = srcElem && dstElem &&
@@ -327,6 +351,19 @@ static LogicalResult verifyTReshapeBasics(TReshapeOp op, TileBufType srcTb,
     return success();
 }
 
+static LogicalResult verifyScalingTReshape(TReshapeOp op, bool hasBoxedLayout, Type srcElem, Type dstElem)
+{
+    // A boxed reshape can increase the padded footprint of the same slot.
+    if (hasBoxedLayout) {
+        return op.emitOpError("does not support boxed tiles in scaling storage");
+    }
+    const bool hasE8M0 = isPTOF8E8M0Type(srcElem) || isPTOF8E8M0Type(dstElem);
+    if (hasE8M0 && srcElem != dstElem) {
+        return op.emitOpError("cannot change the element type to or from E8M0 in scaling storage");
+    }
+    return success();
+}
+
 mlir::LogicalResult mlir::pto::TReshapeOp::verify()
 {
     Type ts = getSrc().getType();
@@ -343,14 +380,19 @@ mlir::LogicalResult mlir::pto::TReshapeOp::verify()
 
     Type srcElem = srcTb.getElementType();
     Type dstElem = dstTb.getElementType();
+    auto srcLoc = getPTOMemorySpaceEnum(srcTb);
     bool srcBoxed = srcTb.getSLayoutValueI32() !=
         static_cast<int32_t>(pto::SLayout::NoneBox);
     bool dstBoxed = dstTb.getSLayoutValueI32() !=
         static_cast<int32_t>(pto::SLayout::NoneBox);
+    if (srcLoc == pto::AddressSpace::SCALING &&
+        failed(verifyScalingTReshape(*this, srcBoxed || dstBoxed, srcElem, dstElem))) {
+        return failure();
+    }
     // MX E8M0 scales are byte payloads: flat Vec views over packed scale tiles
     // cross the boxed/non-boxed boundary while preserving bytes, so this
     // specific crossing is allowed to alias the bytes.
-    const bool isMxScale = isPTOF8E8M0Type(srcElem) && srcElem == dstElem;
+    const bool isMxScale = srcElem == dstElem && isPTOF8E8M0Type(srcElem);
     const bool isPackedE8M0ScaleView = isMxScale && srcBoxed != dstBoxed;
     if (srcBoxed != dstBoxed && !isPackedE8M0ScaleView) {
         return emitOpError(
@@ -360,7 +402,6 @@ mlir::LogicalResult mlir::pto::TReshapeOp::verify()
     // E8M0 scale codes are plain bytes in vec storage, so a vec view of them
     // only aliases the bytes whether or not it crosses the boxed boundary.
     // The mat transpose view keeps its dedicated constraints.
-    auto srcLoc = getPTOMemorySpaceEnum(srcTb);
     const bool isVecMxScaleView =
         isMxScale && srcLoc && *srcLoc == pto::AddressSpace::VEC;
     if (isMxScale && !isPackedE8M0ScaleView && !isVecMxScaleView) {
@@ -412,43 +453,65 @@ static LogicalResult verifyNumericBitcastOperands(Operation *op, Type srcType,
   return success();
 }
 
-static LogicalResult verifyTileBitcastOperands(Operation *op, TileBufType srcTy,
-                                               TileBufType dstTy) {
-  if (srcTy.getMemorySpace() != dstTy.getMemorySpace()) {
-    return op->emitOpError("expects src/result to have the same memorySpace");
-  }
-  if (srcTy.getElementType() == dstTy.getElementType()) {
-    return op->emitOpError(
-        "expects src/result to have different element types; use "
-        "pto.treshape for shape/config changes");
-  }
-  if (srcTy.getShape() != dstTy.getShape()) {
-    return op->emitOpError(
-        "expects src/result to have the same shape; use pto.treshape for shape changes");
-  }
-  if (srcTy.getValidShape() != dstTy.getValidShape()) {
-    return op->emitOpError("expects src/result to have the same validShape");
-  }
-  const bool sameConfig = srcTy.getConfigAttr() == dstTy.getConfigAttr();
-  if (!sameConfig) {
-    return op->emitOpError("expects src/result to have the same tile config");
-  }
+static LogicalResult verifyTileBitcastStorage(Operation *op, TileBufType srcTy, TileBufType dstTy)
+{
+    if (usesPackedFp4Payload(srcTy, dstTy)) {
+        const auto srcBytes = getPTOTileStorageBytes(srcTy);
+        const auto dstBytes = getPTOTileStorageBytes(dstTy);
+        const bool knownSizes = succeeded(srcBytes) && succeeded(dstBytes);
+        if (!knownSizes) {
+            return op->emitOpError("expects static shapes with known byte sizes for bitcast");
+        }
+        if (*dstBytes > *srcBytes) {
+            return op->emitOpError("bitcast result requires more bytes than source storage");
+        }
+        return success();
+    }
+    auto numel = getStaticNumElements(srcTy.getShape());
+    if (!numel.has_value()) {
+        return op->emitOpError("expects static shapes for bitcast");
+    }
+    auto srcBytes = getElemBytes(srcTy.getElementType());
+    auto dstBytes = getElemBytes(dstTy.getElementType());
+    const bool knownElementSizes = srcBytes.has_value() && dstBytes.has_value();
+    if (!knownElementSizes) {
+        return op->emitOpError("unsupported element type for bitcast");
+    }
+    int64_t srcTotalBytes = numel.value() * srcBytes.value();
+    int64_t dstTotalBytes = numel.value() * dstBytes.value();
+    if (dstTotalBytes > srcTotalBytes) {
+        return op->emitOpError("bitcast result requires more bytes than source storage");
+    }
+    return success();
+}
 
-  auto numel = getStaticNumElements(srcTy.getShape());
-  if (!numel.has_value()) {
-    return op->emitOpError("expects static shapes for bitcast");
-  }
-  auto srcBytes = getElemBytes(srcTy.getElementType());
-  auto dstBytes = getElemBytes(dstTy.getElementType());
-  if (!srcBytes.has_value() || !dstBytes.has_value()) {
-    return op->emitOpError("unsupported element type for bitcast");
-  }
-  int64_t srcTotalBytes = numel.value() * srcBytes.value();
-  int64_t dstTotalBytes = numel.value() * dstBytes.value();
-  if (dstTotalBytes > srcTotalBytes) {
-    return op->emitOpError("bitcast result requires more bytes than source storage");
-  }
-  return success();
+static LogicalResult verifyTileBitcastOperands(Operation *op, TileBufType srcTy, TileBufType dstTy)
+{
+    const bool sameMemorySpace = srcTy.getMemorySpace() == dstTy.getMemorySpace();
+    if (!sameMemorySpace) {
+        return op->emitOpError("expects src/result to have the same memorySpace");
+    }
+    const bool sameElementType = srcTy.getElementType() == dstTy.getElementType();
+    if (sameElementType) {
+        return op->emitOpError(
+            "expects src/result to have different element types; use "
+            "pto.treshape for shape/config changes");
+    }
+    const bool sameShape = srcTy.getShape() == dstTy.getShape();
+    if (!sameShape) {
+        return op->emitOpError(
+            "expects src/result to have the same shape; use pto.treshape for shape changes");
+    }
+    const bool sameValidShape = srcTy.getValidShape() == dstTy.getValidShape();
+    if (!sameValidShape) {
+        return op->emitOpError("expects src/result to have the same validShape");
+    }
+    const bool sameConfig = srcTy.getConfigAttr() == dstTy.getConfigAttr();
+    if (!sameConfig) {
+        return op->emitOpError("expects src/result to have the same tile config");
+    }
+
+    return verifyTileBitcastStorage(op, srcTy, dstTy);
 }
 
 mlir::LogicalResult mlir::pto::BitcastOp::verify() {

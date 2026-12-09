@@ -120,26 +120,9 @@ uint64_t mlir::pto::BF16x2Type::getPreferredAlignment(
     return mlir::pto::kValue4;
 }
 
-static VerifierTargetArch getVerifierTargetArch(Operation *op) {
-  auto module = op ? op->getParentOfType<ModuleOp>() : ModuleOp();
-  if (isA5ModuleTarget(module)) {
-    return VerifierTargetArch::A5;
-  }
-
-  if (auto archName = getVerifierArchName(op)) {
-    return archName->equals_insensitive("a5") ? VerifierTargetArch::A5
-                            : VerifierTargetArch::A2A3;
-  }
-
-  switch (getPTOParserTargetArch(op ? op->getContext() : nullptr)) {
-  case PTOParserTargetArch::A5:
-    return VerifierTargetArch::A5;
-  case PTOParserTargetArch::A3:
-  case PTOParserTargetArch::Unspecified:
-    return VerifierTargetArch::A2A3;
-  }
-
-  return VerifierTargetArch::A2A3;
+static VerifierTargetArch getVerifierTargetArch(Operation* op)
+{
+    return mlir::pto::getTargetArch(op) == mlir::pto::PTOArch::A5 ? VerifierTargetArch::A5 : VerifierTargetArch::A2A3;
 }
 
 static std::optional<StringRef> getVerifierArchName(Operation *op) {

@@ -170,126 +170,96 @@ bool MemoryDependentAnalyzer::DepBetween(
   return hasAlias;
 }
  
-bool MemoryDependentAnalyzer::MemAlias(const BaseMemInfo *a,
-                                       const BaseMemInfo *b) const {
-  pto::AddressSpace as = a->scope;
-  pto::AddressSpace bs = b->scope;
- 
-  // [Debug Log] 打印比较对象
-  if (isTraceEnabled()) {
-    llvm::errs() << "  [MemAlias Check]\n";
-    printValueDebug("    Root A", a->rootBuffer);
-    printValueDebug("    Root B", b->rootBuffer);
-    llvm::errs() << "    Scope A: " << static_cast<int>(as)
-                 << ", Scope B: " << static_cast<int>(bs) << "\n";
-  }
- 
-  if (as != bs) {
-    if (isTraceEnabled()) {
-      llvm::errs() << "    -> Scope Mismatch. False.\n";
-    }
-    return false;
-  }
-
-  // An unknown physical address cannot establish independence across roots.
-  // Views of the same tile allocation can still have disjoint relative ranges.
-  // Keep integer-to-pointer casts conservative even when their roots match.
-  const bool hasUnknownRange = a->aliasesUnknownRange || b->aliasesUnknownRange;
-  const bool sharesTileRoot = a->rootBuffer && a->rootBuffer == b->rootBuffer &&
-                              a->rootBuffer.getDefiningOp<pto::AllocTileOp>();
-  if (hasUnknownRange && !sharesTileRoot) {
-    if (isTraceEnabled()) {
-      llvm::errs() << "    -> Unknown range in same scope. True.\n";
-    }
-    return true;
-  }
-
-  // 1. GM 内存
-  if (as == pto::AddressSpace::GM) {
-    return isGMBufferOverlap(a, b);
-  }
-
-  // 2. Local Memory (UB/L1)
-  // TWO SOURCES set these addresses, not one. PTOPlanMemory writes them back to
-  // allocation roots; and under --pto-level=level3 the caller writes them itself as a
-  // constant `addr` operand on alloc_tile, which PTOIRTranslator records with the flag
-  // set. "Known" means the analyzer can trust the address is real and stable, NOT that a
-  // particular pass produced it.
-  //
-  // Comparing these ranges is also the only way two DISTINCT roots at partially
-  // overlapping addresses are seen to alias, which is what makes aliasing non-transitive
-  // and lets a buffer clique hold more than one tile.
-  //
-  // PTOPlanMemory writes physical addresses back to allocation roots. Once an
-  // async MTE3 store has consumed the source SSA, a later allocation can reuse
-  // the same physical range with a different alloc_tile root. Compare those
-  // ranges directly when both sides carry known physical local addresses.
-  if (a->hasKnownPhysicalAddresses && b->hasKnownPhysicalAddresses) {
-    if (isTraceEnabled()) {
-      llvm::errs() << "    -> Comparing known physical local ranges.\n";
-    }
-    if (a->baseAddresses.empty() || b->baseAddresses.empty()) {
-      return true;
-    }
-    if (a->allocateSize == 0 || b->allocateSize == 0) {
-      return true;
-    }
-    return isBufferAddressRangeOverlap(a, b);
-  }
-
-  if (a->rootBuffer == b->rootBuffer) {
-    if (a->baseAddresses.empty() || b->baseAddresses.empty()) {
-      return true;
-    }
-    if (a->allocateSize == 0 || b->allocateSize == 0) {
-      return true;
-    }
-    return isBufferAddressRangeOverlap(a, b);
-  }
- 
-  // 2.2 深层比较：穿透 View
-  Value realRootA = GetRealRoot(a->rootBuffer);
-  Value realRootB = GetRealRoot(b->rootBuffer);
- 
-  if (isTraceEnabled()) {
-    llvm::errs() << "    [Deep Check] Surface Roots differ. Digging deeper...\n";
-    printValueDebug("      Real Root A", realRootA);
-    printValueDebug("      Real Root B", realRootB);
-  }
- 
-  if (realRootA == realRootB && realRootA != nullptr) {
-    if (isTraceEnabled()) {
-      llvm::errs() << "      -> MATCH! Real roots are the same.\n";
-    }
-    if (a->baseAddresses.empty() || b->baseAddresses.empty()) {
-      return true;
-    }
-    if (a->allocateSize == 0 || b->allocateSize == 0) {
-      return true;
-    }
-      return isBufferAddressRangeOverlap(a, b);
-  } else {
-    if (isTraceEnabled()) {
-      llvm::errs() << "      -> Mismatch. Real roots differ.\n";
-    }
-  }
-
-  // 2.3 Cross-root absolute-address overlap check.
-  //
-  // Roots genuinely differ (different alloc_tile/address SSA). Historically
-  // MemAlias returned false here, but PlanMemory can reuse the same physical
-  // UB region for distinct allocations whose
-  // byte ranges overlap. Re-derive the absolute address and check overlap so
-  // a cross-pipe hazard (e.g. MTE3 tstore vs a V-pipe write into an
-  // overlapping region) is not silently dropped (issue #934).
-  bool crossRootOverlap = isLocalBufferOverlapCrossRoot(a, b);
-  if (isTraceEnabled()) {
-    llvm::errs() << "      -> Cross-root overlap check: "
-                 << (crossRootOverlap ? "true" : "false") << "\n";
-  }
-  return crossRootOverlap;
+static bool haveDisjointScaleBanks(const BaseMemInfo& lhs, const BaseMemInfo& rhs)
+{
+    return lhs.scaleBank && rhs.scaleBank && lhs.scaleBank != rhs.scaleBank;
 }
- 
+
+static bool mustAssumeAliasForUnknownRange(const BaseMemInfo* a, const BaseMemInfo* b)
+{
+    if (!a->aliasesUnknownRange && !b->aliasesUnknownRange) {
+        return false;
+    }
+    // Views of the same tile allocation can still use relative byte ranges.
+    const Value root = a->rootBuffer;
+    const bool sharesRoot = root && root == b->rootBuffer;
+    return !sharesRoot || !root.getDefiningOp<pto::AllocTileOp>();
+}
+
+static bool canCompareLocalRangesDirectly(const BaseMemInfo* a, const BaseMemInfo* b)
+{
+    // PlanMemory and constant alloc_tile addresses both provide physical ranges.
+    if (a->hasKnownPhysicalAddresses && b->hasKnownPhysicalAddresses) {
+        if (isTraceEnabled()) {
+            llvm::errs() << "    -> Comparing known physical local ranges.\n";
+        }
+        return true;
+    }
+    if (a->rootBuffer == b->rootBuffer) {
+        return true;
+    }
+
+    const Value realRootA = GetRealRoot(a->rootBuffer);
+    const Value realRootB = GetRealRoot(b->rootBuffer);
+    const bool sharesRealRoot = realRootA && realRootA == realRootB;
+    if (isTraceEnabled()) {
+        llvm::errs() << "    [Deep Check] Surface Roots differ. Digging deeper...\n";
+        printValueDebug("      Real Root A", realRootA);
+        printValueDebug("      Real Root B", realRootB);
+        llvm::errs() << (sharesRealRoot ? "      -> MATCH! Real roots are the same.\n" :
+            "      -> Mismatch. Real roots differ.\n");
+    }
+    return sharesRealRoot;
+}
+
+bool MemoryDependentAnalyzer::MemAlias(const BaseMemInfo* a, const BaseMemInfo* b) const
+{
+    const auto scopeA = a->scope;
+    const auto scopeB = b->scope;
+    const bool trace = isTraceEnabled();
+    if (trace) {
+        llvm::errs() << "  [MemAlias Check]\n";
+        printValueDebug("    Root A", a->rootBuffer);
+        printValueDebug("    Root B", b->rootBuffer);
+        llvm::errs() << "    Scope A: " << static_cast<int>(scopeA)
+            << ", Scope B: " << static_cast<int>(scopeB) << "\n";
+    }
+
+    if (scopeA != scopeB) {
+        if (trace) {
+            llvm::errs() << "    -> Scope Mismatch. False.\n";
+        }
+        return false;
+    }
+
+    if (scopeA == pto::AddressSpace::SCALING && haveDisjointScaleBanks(*a, *b)) {
+        return false;
+    }
+
+    if (mustAssumeAliasForUnknownRange(a, b)) {
+        if (trace) {
+            llvm::errs() << "    -> Unknown range in same scope. True.\n";
+        }
+        return true;
+    }
+
+    if (scopeA == pto::AddressSpace::GM) {
+        return isGMBufferOverlap(a, b);
+    }
+
+    if (canCompareLocalRangesDirectly(a, b)) {
+        const bool hasEmptyAddressSet = a->baseAddresses.empty() || b->baseAddresses.empty();
+        const bool hasUnknownSize = a->allocateSize == 0 || b->allocateSize == 0;
+        return hasEmptyAddressSet || hasUnknownSize || isBufferAddressRangeOverlap(a, b);
+    }
+
+    const bool crossRootOverlap = isLocalBufferOverlapCrossRoot(a, b);
+    if (trace) {
+        llvm::errs() << "      -> Cross-root overlap check: " << (crossRootOverlap ? "true" : "false") << "\n";
+    }
+    return crossRootOverlap;
+}
+
 bool MemoryDependentAnalyzer::isGMBufferOverlap(const BaseMemInfo *a,
                                                 const BaseMemInfo *b) const {
   if (a->baseAddresses.empty() || b->baseAddresses.empty()) {

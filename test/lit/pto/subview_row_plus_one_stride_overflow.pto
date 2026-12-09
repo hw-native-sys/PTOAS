@@ -1,0 +1,37 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt --split-input-file --verify-diagnostics --pto-resolve-buffer-select %s
+
+!wide = !pto.tile_buf<mat, 2x9223372036854775807xi8, compact=2>
+!window = !pto.tile_buf<mat, 1x32xi8, compact=2>
+module {
+  func.func @plain_row_plus_one_overflow() {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %base = pto.declare_tile -> !wide
+    // expected-error@+1 {{physical tile stride exceeds the signed 64-bit range}}
+    %view = pto.subview %base[%one, %zero] sizes [1, 32] : !wide -> !window
+    return
+  }
+}
+
+// -----
+
+!wide = !pto.tile_buf<mat, 32x9223372036854775807xi8, slayout=row_major, fractal=512, compact=2>
+!window = !pto.tile_buf<mat, 16x32xi8, slayout=row_major, fractal=512, compact=2>
+module {
+  func.func @boxed_row_plus_one_overflow() {
+    %zero = arith.constant 0 : index
+    %row = arith.constant 16 : index
+    %base = pto.declare_tile -> !wide
+    // expected-error@+1 {{physical tile stride exceeds the signed 64-bit range}}
+    %view = pto.subview %base[%row, %zero] sizes [16, 32] : !wide -> !window
+    return
+  }
+}

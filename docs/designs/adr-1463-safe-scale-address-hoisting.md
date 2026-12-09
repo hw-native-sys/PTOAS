@@ -1,6 +1,18 @@
+<!--
+Copyright (c) 2026 Huawei Technologies Co., Ltd.
+This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+CANN Open Software License Agreement Version 2.0 (the "License").
+Please refer to the License for details. You may not use this file except in compliance with the License.
+THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+See LICENSE in the root of the software repository for the full text of the License.
+-->
+
 # ADR: safe A5 scale-address hoisting
 
-Status: proposed
+**Status**
+
+Superseded. This ADR records the old compiler behavior. Current MX code uses [A5 MX scale addresses](../PTO_IR_manual.md#a5-mx-scale-addresses).
 
 Issue: https://github.com/hw-native-sys/PTOAS/issues/1463
 

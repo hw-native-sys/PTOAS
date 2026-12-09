@@ -1,0 +1,209 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: cat %t/types %t/plan > %t/plan.pto
+// RUN: cat %t/types %t/wrong-slot > %t/wrong-slot.pto
+// RUN: cat %t/types %t/overflow > %t/overflow.pto
+// RUN: cat %t/types %t/offset > %t/offset.pto
+// RUN: ptoas --pto-arch=a5 --pto-level=level2 --emit-pto-ir --mlir-print-ir-after=pto-plan-memory %t/plan.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=PLAN --implicit-check-not='error:'
+// RUN: ptoas --pto-arch=a5 --pto-level=level2 --emit-pto-ir %t/plan.pto -o - | pto-test-opt --canonicalize | FileCheck %s --check-prefix=LOWER --implicit-check-not='pto.subview'
+// RUN: not ptoas --pto-arch=a5 --pto-level=level3 --emit-pto-ir %t/wrong-slot.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=MAPPING
+// RUN: not ptoas --pto-arch=a5 --pto-level=level3 --emit-pto-ir %t/overflow.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=BOUNDS
+// RUN: pto-test-opt --pto-resolve-buffer-select --canonicalize %t/offset.pto | FileCheck %s --check-prefix=OFFSET
+// RUN: pto-test-opt --verify-diagnostics %t/odd-source
+// RUN: pto-test-opt --verify-diagnostics %t/odd-source-dynamic
+// RUN: pto-test-opt --verify-diagnostics %t/odd-source-raw
+// RUN: pto-test-opt --verify-diagnostics %t/odd-source-mat
+// RUN: pto-test-opt --verify-diagnostics %t/odd-source-row-major
+// RUN: not pto-test-opt --pto-resolve-buffer-select %t/nested-odd-source 2>&1 | FileCheck %s --check-prefix=NESTED
+
+// The right payload subview starts at 4096. The scale window at column 32
+// adds 128 bytes to the root, so the planner places that root at 128.
+// PLAN-LABEL: func.func @paired_right_scale_window(
+// PLAN: %[[ROOT_ADDR:[^ ]+]] = arith.constant 128 : i64
+// PLAN: %[[ROOT:[^ ]+]] = pto.alloc_tile addr = %[[ROOT_ADDR]] : !pto.tile_buf<scaling, 4x64x!pto.f8E8M0
+// PLAN: %{{[^ ]+}} = pto.subview %[[ROOT]]{{.*}}sizes [4, 32]
+
+// LOWER-LABEL: func.func @paired_right_scale_window(
+// LOWER-DAG: %[[B_ADDR:[^ ]+]] = arith.constant 4096 : i64
+// LOWER-DAG: %[[BS_ADDR:[^ ]+]] = arith.constant 256 : i64
+// LOWER: %[[B:[^ ]+]] = pto.alloc_tile addr = %[[B_ADDR]] {{.*}}!pto.tile_buf<right, 128x32x
+// LOWER: %[[BS:[^ ]+]] = pto.alloc_tile addr = %[[BS_ADDR]] {{.*}}!pto.tile_buf<scaling, 4x32x!pto.f8E8M0
+// LOWER: pto.tmov {{.*}} outs(%[[BS]]
+// LOWER: pto.tmatmul.mx ins(%{{[^,]+}}, %{{[^,]+}}, %[[B]], %[[BS]]
+
+// MAPPING: error: {{.*}}A5 MX scale contract V3: derived scale address 256 lies outside the static write interval
+// BOUNDS: error: {{.*}}A5 MX scale contract V1: scale write must be 32-byte aligned and fit in its 4096-byte bank
+
+// A view at [2, 16] in a 4-row ScaleRight tile adds 2 * 16 + 16 * 4 = 96 bytes.
+// OFFSET-LABEL: func.func @right_scale_block_offset(
+// OFFSET: %[[OFFSET:[^ ]+]] = arith.constant 96 : i64
+// OFFSET: %[[VIEW:[^ ]+]] = pto.alloc_tile addr = %[[OFFSET]] {{.*}}!pto.tile_buf<scaling, 4x64x!pto.f8E8M0
+// OFFSET: pto.tile_buf_addr %[[VIEW]]
+
+// NESTED: error: 'pto.subview' op A5 fractal=32 subview offsets require complete source row or column groups
+
+//--- odd-source
+!odd = !pto.tile_buf<scaling, 3x64x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!window = !pto.tile_buf<scaling, 2x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+module attributes {pto.target_arch = "a5"} {
+  func.func @odd_source_column_slice(%src: !odd) {
+    %zero = arith.constant 0 : index
+    %col = arith.constant 16 : index
+    %prefix = pto.subview %src[%zero, %zero] sizes [2, 32] : !odd -> !window
+    // expected-error@+1 {{A5 fractal=32 subview offsets require complete source row or column groups}}
+    %slice = pto.subview %src[%zero, %col] sizes [2, 32] : !odd -> !window
+    return
+  }
+}
+
+//--- odd-source-dynamic
+!odd = !pto.tile_buf<scaling, 3x64x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!window = !pto.tile_buf<scaling, 2x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+module attributes {pto.target_arch = "a5"} {
+  func.func @odd_source_dynamic_column_slice(%src: !odd, %dynamic: index) {
+    %zero = arith.constant 0 : index
+    // expected-error@+1 {{A5 fractal=32 subview offsets require complete source row or column groups}}
+    %runtime = pto.subview %src[%zero, %dynamic] sizes [2, 32] : !odd -> !window
+    return
+  }
+}
+
+//--- odd-source-raw
+!odd = !pto.tile_buf<scaling, 3x64xi8, blayout=col_major, slayout=col_major, fractal=32>
+!window = !pto.tile_buf<scaling, 2x32xi8, blayout=col_major, slayout=col_major, fractal=32>
+!scale = !pto.tile_buf<scaling, 2x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+module attributes {pto.target_arch = "a5"} {
+  func.func @odd_raw_column_slice(%src: !odd) -> !scale {
+    %zero = arith.constant 0 : index
+    %col = arith.constant 16 : index
+    // expected-error@+1 {{A5 fractal=32 subview offsets require complete source row or column groups}}
+    %slice = pto.subview %src[%zero, %col] sizes [2, 32] : !odd -> !window
+    %scale = pto.bitcast %slice : !window -> !scale
+    return %scale : !scale
+  }
+}
+
+//--- odd-source-mat
+!odd = !pto.tile_buf<mat, 3x64x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!window = !pto.tile_buf<mat, 2x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+module attributes {pto.target_arch = "a5"} {
+  func.func @odd_mat_column_slice(%src: !odd) {
+    %zero = arith.constant 0 : index
+    %col = arith.constant 16 : index
+    // expected-error@+1 {{A5 fractal=32 subview offsets require complete source row or column groups}}
+    %slice = pto.subview %src[%zero, %col] sizes [2, 32] : !odd -> !window
+    return
+  }
+}
+
+//--- odd-source-row-major
+!odd = !pto.tile_buf<scaling, 32x3x!pto.f8E8M0, slayout=row_major, fractal=32>
+!window = !pto.tile_buf<scaling, 16x2x!pto.f8E8M0, slayout=row_major, fractal=32>
+module attributes {pto.target_arch = "a5"} {
+  func.func @odd_source_row_slice(%src: !odd) {
+    %zero = arith.constant 0 : index
+    %row = arith.constant 16 : index
+    // expected-error@+1 {{A5 fractal=32 subview offsets require complete source row or column groups}}
+    %slice = pto.subview %src[%row, %zero] sizes [16, 2] : !odd -> !window
+    return
+  }
+}
+
+//--- nested-odd-source
+!odd = !pto.tile_buf<scaling, 3x64x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!prefix = !pto.tile_buf<scaling, 2x64x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!window = !pto.tile_buf<scaling, 2x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+module attributes {pto.target_arch = "a5"} {
+  func.func @nested_odd_source() {
+    %base = arith.constant 0 : i64
+    %zero = arith.constant 0 : index
+    %col = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %base : !odd
+    %prefix = pto.subview %src[%zero, %zero] sizes [2, 64] : !odd -> !prefix
+    %slice = pto.subview %prefix[%zero, %col] sizes [2, 32] : !prefix -> !window
+    return
+  }
+}
+
+//--- types
+!a = !pto.tile_buf<left, 32x128xf8E4M3FN, blayout=col_major, slayout=row_major>
+!b = !pto.tile_buf<right, 128x32xf8E4M3FN, slayout=col_major>
+!b_pool = !pto.tile_buf<right, 256x32xf8E4M3FN, slayout=col_major>
+!as = !pto.tile_buf<scaling, 32x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!bs = !pto.tile_buf<scaling, 4x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!bs_block = !pto.tile_buf<scaling, 2x16x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!bs_pool = !pto.tile_buf<scaling, 4x64x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!bs_table = !pto.tile_buf<mat, 4x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+!out = !pto.tile_buf<acc, 32x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+
+//--- plan
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @paired_right_scale_window(%table: !bs_table) {
+    %zero = arith.constant 0 : index
+    %col = arith.constant 32 : index
+    %row = arith.constant 128 : index
+    %b_pool = pto.alloc_tile : !b_pool
+    %b = pto.subview %b_pool[%row, %zero] sizes [128, 32] : !b_pool -> !b
+    %bs_pool = pto.alloc_tile : !bs_pool
+    %bs = pto.subview %bs_pool[%zero, %col] sizes [4, 32] : !bs_pool -> !bs
+    %a = pto.alloc_tile : !a
+    %as = pto.alloc_tile : !as
+    %out = pto.alloc_tile : !out
+    pto.tmov ins(%table : !bs_table) outs(%bs : !bs)
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !a, !as, !b, !bs) outs(%out : !out)
+    return
+  }
+}
+
+//--- wrong-slot
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @right_scale_window_misses_payload(%table: !bs_table) {
+    %addr0 = arith.constant 0 : i64
+    %addr4096 = arith.constant 4096 : i64
+    %zero = arith.constant 0 : index
+    %col = arith.constant 32 : index
+    %bs_pool = pto.alloc_tile addr = %addr0 : !bs_pool
+    %bs = pto.subview %bs_pool[%zero, %col] sizes [4, 32] : !bs_pool -> !bs
+    %a = pto.alloc_tile addr = %addr0 : !a
+    %as = pto.alloc_tile addr = %addr0 : !as
+    %b = pto.alloc_tile addr = %addr4096 : !b
+    %out = pto.alloc_tile addr = %addr0 : !out
+    pto.tmov ins(%table : !bs_table) outs(%bs : !bs)
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !a, !as, !b, !bs) outs(%out : !out)
+    return
+  }
+}
+
+//--- overflow
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @right_scale_window_exceeds_bank(%table: !bs_table) {
+    %base = arith.constant 3968 : i64
+    %zero = arith.constant 0 : index
+    %col = arith.constant 32 : index
+    %bs_pool = pto.alloc_tile addr = %base : !bs_pool
+    %bs = pto.subview %bs_pool[%zero, %col] sizes [4, 32] : !bs_pool -> !bs
+    pto.tmov ins(%table : !bs_table) outs(%bs : !bs)
+    return
+  }
+}
+
+//--- offset
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @right_scale_block_offset() -> i64 {
+    %base = arith.constant 0 : i64
+    %row = arith.constant 2 : index
+    %col = arith.constant 16 : index
+    %pool = pto.alloc_tile addr = %base : !bs_pool
+    %view = pto.subview %pool[%row, %col] sizes [2, 16] : !bs_pool -> !bs_block
+    %ptr = pto.tile_buf_addr %view : !bs_block -> !pto.ptr<!pto.f8E8M0, scaling>
+    %address = pto.castptr %ptr : !pto.ptr<!pto.f8E8M0, scaling> -> i64
+    return %address : i64
+  }
+}

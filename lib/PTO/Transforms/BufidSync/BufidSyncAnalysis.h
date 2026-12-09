@@ -73,8 +73,13 @@ struct BufIdInterval {
   SmallVector<PipelineType> pipes;
 };
 
-inline void printTileValue(llvm::raw_ostream &os, Value val) {
-  val.printAsOperand(os, OpPrintingFlags());
+inline void printTileValue(llvm::raw_ostream& os, Value val)
+{
+    if (val) {
+        val.printAsOperand(os, OpPrintingFlags());
+    } else {
+        os << "<unknown tile>";
+    }
 }
 
 inline llvm::StringRef stringifyAddressSpaceShort(pto::AddressSpace as) {
