@@ -989,6 +989,32 @@ passed_count=$((ok_count + determinism_only_count))
 matched_count=$((passed_count + fail_count + skip_count))
 log "MATCHED=${matched_count} PASS=${passed_count} CORRECTNESS_OK=${ok_count} DETERMINISM_ONLY=${determinism_only_count} FAIL=${fail_count} SKIP=${skip_count}"
 
+# A selection that matches nothing is a typo, not a run: the filter narrows the
+# manifest too, so 0 expected against 0 actual would otherwise exit 0.
+if [[ -n "${RUN_ONLY_CASES_NORM}" ]]; then
+  if (( matched_count == 0 )); then
+    log "ERROR: run-only selection matched no testcase: ${RUN_ONLY_CASES}"
+    status=1
+  else
+    # Name the tokens that selected nothing (same rules the filter used).
+    while IFS= read -r run_only_token; do
+      [[ -n "${run_only_token}" ]] || continue
+      run_only_token_hit=0
+      while IFS= read -r run_only_case_id; do
+        [[ -n "${run_only_case_id}" ]] || continue
+        if run_only_matches "${run_only_token}" "${run_only_case_id#*/}" \
+            "${run_only_case_id%%/*}" "${run_only_case_id}"; then
+          run_only_token_hit=1
+          break
+        fi
+      done < <(awk -F'\t' 'NR > 1 && $1 != "" { print $1 }' "${RESULTS_TSV}")
+      if (( run_only_token_hit == 0 )); then
+        log "WARNING: run-only token matched nothing: ${run_only_token}"
+      fi
+    done < <(printf '%s\n' "${RUN_ONLY_CASES_NORM}" | tr ',' '\n')
+  fi
+fi
+
 coverage_tmp_dir="$(mktemp -d -t ptoas-board-coverage.XXXXXX)"
 actual_cases_file="${coverage_tmp_dir}/actual.txt"
 expected_cases_file="${coverage_tmp_dir}/expected.txt"

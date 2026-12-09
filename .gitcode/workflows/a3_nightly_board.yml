@@ -20,7 +20,7 @@ name: A3 Nightly Board
 # the labels are AND-matched, so every requested label must exist on the host.
 #
 # A full sweep occupies the single A3 slot for hours. Serialize runs the same
-# way the PyPTO smoke does, so two `/a3-nightly` comments or a comment plus the
+# way the PyPTO smoke does, so two `/a3-board` comments or a comment plus the
 # 01:00 schedule cannot pile onto the same board.
 concurrency:
   max: 1
@@ -46,13 +46,12 @@ on:
         description: "Comma/space separated testcase names to run (empty = all A3 cases)"
         type: string
         default: ""
-  # Trigger an early full sweep from a PR comment: `/a3-nightly`. This runs the
-  # same job as the 01:00 schedule, so use it when the preflight needs to be
-  # validated before the next night.
+  # `/a3-board` runs the sweep on the comment's pull request head; the 01:00
+  # schedule runs it on master. `/a3-probe` remains the cheap preflight.
   pull_request_comment:
     types: [created]
     branches: [ '**' ]
-    comments: [ '^(?:\/)?a3-nightly' ]
+    comments: [ '^(?:\/)?a3-board(\s|$)' ]
 
 env:
   # The driver derives every artifact from WORKSPACE; keep the checkout and the
@@ -75,6 +74,8 @@ jobs:
         identifier: process_checkout
         uses: checkout
         with:
+          # The commit this run is about: the pull request's head for a comment
+          # trigger, and for the 01:00 schedule the default branch.
           ref: ${{ atomgit.sha }}
           token: ${{ secrets.GIT_TOKEN }}
 
@@ -134,8 +135,31 @@ jobs:
           PTOAS_BOARD_ST_PART: "0"
           PTOAS_BOARD_RUN_ONLY: ${{ inputs.run_only_cases }}
           INPUT_DEVICE: ${{ inputs.device }}
+          # `/a3-board incore_2,rmsnorm_rope`: read through `env:`, which carries
+          # the body verbatim. Empty for the schedule and workflow_dispatch.
+          COMMENT_BODY: ${{ atomgit.event.comment.body }}
+          # Fork gate: a pull request whose head lives in another repository must
+          # not run here (empty for the schedule and workflow_dispatch).
+          BASE_REPO: ${{ atomgit.event.pull_request.base.repo.full_name }}
+          HEAD_REPO: ${{ atomgit.event.pull_request.head.repo.full_name }}
         run: |
           set -euo pipefail
+          # A comment runs the pull request's head on the shared board, so refuse a
+          # head from another repository: a fork's code is neither reviewed nor
+          # owned here. The schedule carries no pull request, so both sides are
+          # empty and the check passes.
+          if [[ "${BASE_REPO:-}" != "${HEAD_REPO:-}" ]]; then
+            echo "ERROR: this board runs a pull request's own head; this one comes" \
+              "from ${HEAD_REPO:-<unknown>} while the base is ${BASE_REPO:-<unknown>}." \
+              "Push a branch to the base repository instead." >&2
+            exit 1
+          fi
+          # Fail closed: if a comment event ever loses the pull request repository
+          # fields, both sides above are empty and the fork check would pass.
+          if [[ -n "${COMMENT_BODY:-}" && -z "${BASE_REPO:-}" ]]; then
+            echo "ERROR: comment-triggered run without pull_request repo fields" >&2
+            exit 1
+          fi
           workspace="${{ steps.process_checkout.outputs.path }}"
           [[ -n "${workspace}" ]] || workspace="${PWD}"
           export WORKSPACE="${workspace}"
@@ -150,7 +174,33 @@ jobs:
           # The driver applies its own fixed skip list (mix_kernel, the two
           # vadd_validshape cases and print); an extra skip input is deliberately
           # not exposed until the driver accepts one.
-          export RUN_ONLY_CASES="${PTOAS_BOARD_RUN_ONLY:-}"
+          #
+          # Selection: the workflow input, or for a comment trigger the text after
+          # the keyword on the comment's first line. Same parser as
+          # a5_nightly_board.yml; keep the two in step.
+          run_only="${PTOAS_BOARD_RUN_ONLY:-}"
+          if [[ -z "${run_only}" && -n "${COMMENT_BODY:-}" ]]; then
+            first_line="${COMMENT_BODY%%$'\n'*}"
+            run_only="$(printf '%s\n' "${first_line}" \
+              | sed -E 's#^[[:space:]]*/?a3-board([[:space:]]+|$)##; s#[[:space:]]+$##')"
+            second_line=""
+            if [[ "${COMMENT_BODY}" == *$'\n'* ]]; then
+              second_line="${COMMENT_BODY#*$'\n'}"
+              second_line="${second_line%%$'\n'*}"
+              second_line="${second_line#"${second_line%%[![:space:]]*}"}"
+              second_line="${second_line%"${second_line##*[![:space:]]}"}"
+            fi
+            if [[ -z "${run_only}" && -n "${second_line}" ]]; then
+              echo "selection ignored: only the first line is parsed (second line: ${second_line})" >&2
+            fi
+          fi
+          if [[ -n "${run_only}" ]]; then
+            echo "case selection: ${run_only}"
+          fi
+          # pre_smoke.sh re-derives RUN_ONLY_CASES from PTOAS_BOARD_RUN_ONLY for
+          # the board runner, so set both: exporting only RUN_ONLY_CASES would be
+          # overwritten with the (empty) workflow input a few lines later.
+          export RUN_ONLY_CASES="${run_only}" PTOAS_BOARD_RUN_ONLY="${run_only}"
 
           # The driver writes ./run_test.log relative to its cwd; pin cwd to the
           # checkout so the log and the payload both land under WORKSPACE.

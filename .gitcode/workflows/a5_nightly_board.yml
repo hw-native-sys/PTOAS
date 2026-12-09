@@ -54,7 +54,7 @@ on:
   pull_request_comment:
     types: [created]
     branches: [ '**' ]
-    comments: [ '^(?:\/)?a5-board' ]
+    comments: [ '^(?:\/)?a5-board(\s|$)' ]
 
 env:
   # Step `if` expressions cannot read vars.* in GitCode; mirror the variable
@@ -78,12 +78,11 @@ jobs:
         identifier: process_checkout
         uses: checkout
         with:
-          # Always the default branch. A comment-triggered run carries no review
-          # gate, and the sweep occupies the shared four-card board for hours, so
-          # `/a5-board` must not execute an arbitrary pull-request branch (a fork
-          # head would run unreviewed code on shared hardware). It means "run the
-          # board against master now".
-          ref: master
+          # The commit this run is about: the pull request's head for a comment
+          # trigger, and for workflow_dispatch the ref the caller picked (usually
+          # the default branch; this workflow has no schedule).
+          # That is what atomgit.sha already holds, so no branch logic is needed.
+          ref: ${{ atomgit.sha }}
           token: ${{ secrets.GIT_TOKEN }}
 
       - name: Prepare the per-run CI root
@@ -183,6 +182,13 @@ jobs:
           PTOAS_A5_DEVICE_ID: ${{ vars.PTOAS_A5_DEVICE_ID }}
           INPUT_SKIP_CASES: ${{ inputs.skip_cases }}
           INPUT_RUN_ONLY_CASES: ${{ inputs.run_only_cases }}
+          # `/a5-board VectorAddition,tadd`: read through `env:`, which carries the
+          # body verbatim. Empty for workflow_dispatch.
+          COMMENT_BODY: ${{ atomgit.event.comment.body }}
+          # Fork gate: a pull request whose head lives in another repository must
+          # not run here (empty for the schedule and workflow_dispatch).
+          BASE_REPO: ${{ atomgit.event.pull_request.base.repo.full_name }}
+          HEAD_REPO: ${{ atomgit.event.pull_request.head.repo.full_name }}
           INPUT_PTO_ISA_COMMIT: ${{ inputs.pto_isa_commit }}
         run: |
           set -euo pipefail
@@ -193,11 +199,26 @@ jobs:
           # state file; record it as a manual run. `--no-sync` keeps the build in
           # the checkout the workflow already selected instead of rsyncing it
           # into the CI root (which would need rsync on the runner).
+          # A comment runs the pull request's head on the shared board, so refuse a
+          # head from another repository: a fork's code is neither reviewed nor
+          # owned here. workflow_dispatch carries no pull request, so both sides are
+          # empty and the check passes.
+          if [[ "${BASE_REPO:-}" != "${HEAD_REPO:-}" ]]; then
+            echo "ERROR: this board runs a pull request's own head; this one comes" \
+              "from ${HEAD_REPO:-<unknown>} while the base is ${BASE_REPO:-<unknown>}." \
+              "Push a branch to the base repository instead." >&2
+            exit 1
+          fi
+          # Fail closed: if a comment event ever loses the pull request repository
+          # fields, both sides above are empty and the fork check would pass.
+          if [[ -n "${COMMENT_BODY:-}" && -z "${BASE_REPO:-}" ]]; then
+            echo "ERROR: comment-triggered run without pull_request repo fields" >&2
+            exit 1
+          fi
           args=(--workspace "${workspace}" --ci-root "${ci_root}" --scope manual --no-sync)
-          # Attribute the run to what was actually built, not to the event: on a
-          # `pull_request_comment` event `atomgit.sha` is the pull request's head
-          # while the checkout above is `master`, so the state file and the Feishu
-          # card would name a commit the board never ran.
+          # Attribute the run to what the checkout actually contains, so the state
+          # file names the commit the board ran even if the ref expression ever
+          # resolves differently from the event.
           export PTOAS_CI_COMMIT_SHA="$(git -C "${workspace}" rev-parse HEAD)"
           # A comment-triggered run carries no inputs, so the fallback must land
           # on card 2: the driver's own pick is the first idle card (0), which
@@ -210,8 +231,28 @@ jobs:
           if [[ -n "${INPUT_SKIP_CASES:-}" ]]; then
             args+=(--skip-cases "${INPUT_SKIP_CASES}")
           fi
-          if [[ -n "${INPUT_RUN_ONLY_CASES:-}" ]]; then
-            args+=(--run-only "${INPUT_RUN_ONLY_CASES}")
+          # Selection: the workflow input, or for a comment trigger the text after
+          # the keyword on the comment's first line. Same parser as
+          # a3_nightly_board.yml; keep the two in step.
+          run_only="${INPUT_RUN_ONLY_CASES:-}"
+          if [[ -z "${run_only}" && -n "${COMMENT_BODY:-}" ]]; then
+            first_line="${COMMENT_BODY%%$'\n'*}"
+            run_only="$(printf '%s\n' "${first_line}" \
+              | sed -E 's#^[[:space:]]*/?a5-board([[:space:]]+|$)##; s#[[:space:]]+$##')"
+            second_line=""
+            if [[ "${COMMENT_BODY}" == *$'\n'* ]]; then
+              second_line="${COMMENT_BODY#*$'\n'}"
+              second_line="${second_line%%$'\n'*}"
+              second_line="${second_line#"${second_line%%[![:space:]]*}"}"
+              second_line="${second_line%"${second_line##*[![:space:]]}"}"
+            fi
+            if [[ -z "${run_only}" && -n "${second_line}" ]]; then
+              echo "selection ignored: only the first line is parsed (second line: ${second_line})" >&2
+            fi
+          fi
+          if [[ -n "${run_only}" ]]; then
+            echo "case selection from the comment: ${run_only}"
+            args+=(--run-only "${run_only}")
           fi
           if [[ -n "${INPUT_PTO_ISA_COMMIT:-}" ]]; then
             args+=(--pto-isa-commit "${INPUT_PTO_ISA_COMMIT}")

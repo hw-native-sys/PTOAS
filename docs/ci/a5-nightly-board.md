@@ -25,10 +25,34 @@ The workflow is independent from `pto-as_action.yml`: it defines
 `workflow_dispatch` and the `/a5-board` pull-request comment, and it has no
 schedule, so the PR pipeline's `/compile` command never starts a board run.
 
-`/a5-board` always checks out **`master`**, not the pull request's branch: the
-comment carries no review gate and the sweep occupies the shared four-card board
-for hours, so it must not execute an unreviewed (possibly fork) branch on shared
-hardware. It means "run the board against master now".
+`/a5-board` checks out the commit the run is about: the pull request's head for a
+comment on a pull request, the default branch for a schedule (the A3 board has
+one, this workflow does not), and whatever ref the caller picked for
+`workflow_dispatch`. That is what `atomgit.sha` already holds, so the workflow
+passes it directly.
+
+A comment therefore validates that pull request's code on the board. Because the
+code is then unreviewed, a comment is refused when the pull request's head lives
+in another repository (a fork): `atomgit.event.pull_request.head.repo.full_name`
+must equal the base repository.
+
+That is the whole gate. A branch pushed to this repository still runs on the
+board before anyone has reviewed it, and the job carries `id-token: write` and a
+checkout token — an accepted cost of "a comment validates the pull request",
+not something the workflow prevents.
+
+The comment can also name what to run: `/a5-board VectorAddition,tadd` runs only
+those cases. Everything after the keyword on the first line is passed to the
+driver as `--run-only`, which accepts testcase names or model groups; a bare
+`/a5-board` still runs the full sweep. Note that a name that happens to be a
+model group expands to the whole group, not to one case, and that a selection
+saves only the sweep: the payload generation and the PTOAS build run either way,
+so a one-case comment still costs most of a full run on a cold tree. A case list
+must be on the keyword line -- the second line is commentary, and a list placed
+there is reported as ignored rather than silently expanding to the full sweep.
+
+A name that matches nothing now fails the run instead of passing with zero
+cases; a token that matched nothing is named in the log.
 
 The GitCode job is **self-contained**. It creates a per-run CI root under the
 checkout (`.ci-root`), creates the Python venv the driver expects, and pre-clones
