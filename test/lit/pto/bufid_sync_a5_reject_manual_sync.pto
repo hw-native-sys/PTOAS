@@ -1,0 +1,263 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+
+// Issue #1804 placed manual and automatic tile operations in different functions.
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --enable-bufid_sync --pto-backend=emitc %t/mixeddynamic.pto -o - 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=REJECT -DOP=pto.get_buf_dyn
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --enable-bufid_sync --emit-pto-ir %t/mixeddynamic.pto -o - 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=REJECT -DOP=pto.get_buf_dyn
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --enable-bufid_sync --pto-backend=vpto --emit-pto-ir %t/mixeddynamic.pto -o - 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=REJECT -DOP=pto.get_buf_dyn
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --enable-bufid_sync --pto-backend=vpto --emit-vpto %t/mixeddynamic.pto -o - 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=REJECT -DOP=pto.get_buf_dyn
+
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --enable-bufid_sync --emit-pto-ir %t/static.pto -o - 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=REJECT -DOP=pto.get_buf
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --enable-bufid_sync --emit-pto-ir %t/rls_buf.pto -o - 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=REJECT -DOP=pto.rls_buf
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --enable-bufid_sync --emit-pto-ir %t/rls_buf_dyn.pto -o - 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=REJECT -DOP=pto.rls_buf_dyn
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --enable-bufid_sync --emit-pto-ir %t/pipe_attr.pto -o - 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=REJECT -DOP=pto.get_buf_dyn
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --enable-bufid_sync --emit-pto-ir %t/set_flag.pto -o - 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=REJECT -DOP=pto.set_flag
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --enable-bufid_sync --emit-pto-ir %t/wait_flag.pto -o - 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=REJECT -DOP=pto.wait_flag
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --enable-bufid_sync --emit-pto-ir %t/set_flag_dyn.pto -o - 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=REJECT -DOP=pto.set_flag_dyn
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --enable-bufid_sync --emit-pto-ir %t/wait_flag_dyn.pto -o - 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=REJECT -DOP=pto.wait_flag_dyn
+
+// High-level events are rewritten, and the TVEC barrier is erased on A5.
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --enable-bufid_sync --emit-pto-ir %t/record_event.pto -o - 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=REJECT -DOP=pto.record_event
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --enable-bufid_sync --emit-pto-ir %t/wait_event.pto -o - 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=REJECT -DOP=pto.wait_event
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --enable-bufid_sync --emit-pto-ir %t/barrier.pto -o - 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=REJECT -DOP=pto.barrier
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --enable-bufid_sync --emit-pto-ir %t/barrier_sync.pto -o - 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=REJECT -DOP=pto.barrier_sync
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --enable-bufid_sync --emit-pto-ir %t/tsync.pto -o - 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=REJECT -DOP=pto.tsync
+
+// RUN: not pto-test-opt --pto-bufid-sync %t/mixeddynamic.pto 2>&1 | FileCheck %s --check-prefix=PASS
+// RUN: ptoas --pto-arch=a5 --pto-level=level2 --enable-bufid_sync --emit-pto-ir %t/automatic.pto -o - \
+// RUN:   | FileCheck %s --check-prefix=AUTO
+// RUN: ptoas --pto-arch=a5 --pto-level=level2 --pto-backend=emitc %t/manual.pto -o - \
+// RUN:   | FileCheck %s --check-prefix=MANUAL --implicit-check-not='get_buf(' --implicit-check-not='rls_buf('
+// RUN: ptoas --pto-arch=a5 --pto-level=level2 --enable-insert-sync --emit-pto-ir %t/mixeddynamic.pto -o - \
+// RUN:   | FileCheck %s --check-prefix=INSERT
+
+// REJECT: error: --enable-bufid_sync cannot be combined with manual intra-core synchronization op '[[OP]]' in function '@probe';
+// REJECT-SAME: mixing manual and automatic synchronization is not supported (remove manual intra-core sync to use --enable-bufid_sync, or disable --enable-bufid_sync for manual synchronization)
+// PASS: error: bufid_sync cannot run on function '@probe' containing manual intra-core synchronization op 'pto.get_buf_dyn';
+// PASS-SAME: mixing manual and automatic synchronization is not supported (remove manual intra-core sync to use --enable-bufid_sync, or disable --enable-bufid_sync for manual synchronization)
+
+// AUTO: func.func private @ext_decl(i32)
+// AUTO-LABEL: func.func @automatic
+// AUTO: pto.get_buf
+// AUTO: pto.rls_buf
+// AUTO: pto.fence.barrier_all
+// AUTO: pto.sync.set
+// AUTO: pto.sync.wait
+
+// MANUAL-LABEL: void manual(
+// MANUAL: get_buf(PIPE_MTE2, [[ID:[a-zA-Z_][a-zA-Z_0-9]*]], 0);
+// MANUAL: TLOAD
+// MANUAL: rls_buf(PIPE_MTE2, [[ID]], 0);
+// MANUAL: get_buf(PIPE_MTE3, [[ID]], 0);
+// MANUAL: TSTORE
+// MANUAL: rls_buf(PIPE_MTE3, [[ID]], 0);
+
+// INSERT-LABEL: func.func @probe
+// INSERT: pto.get_buf_dyn
+// INSERT: pto.tload
+// INSERT: pto.set_flag[<PIPE_MTE2>, <PIPE_MTE3>, <[[PROBE_EVENT:EVENT_ID[0-9]+]]>]
+// INSERT: pto.rls_buf_dyn
+// INSERT: pto.wait_flag[<PIPE_MTE2>, <PIPE_MTE3>, <[[PROBE_EVENT]]>]
+// INSERT: pto.tstore
+// INSERT-LABEL: func.func @automatic
+// INSERT: pto.tload
+// INSERT: pto.set_flag
+// INSERT: pto.wait_flag
+// INSERT: pto.tstore
+
+//--- mixeddynamic.pto
+!view = !pto.partition_tensor_view<1x64xf32>
+module {
+  func.func @probe(%src: !view, %dst: !view, %id: index) {
+    %tile = pto.alloc_tile : !pto.tile_buf<vec, 1x64xf32>
+    pto.get_buf_dyn "TLOAD", %id, 0
+    pto.tload ins(%src : !view) outs(%tile : !pto.tile_buf<vec, 1x64xf32>)
+    pto.rls_buf_dyn "TLOAD", %id, 0
+    pto.get_buf_dyn "TSTORE_VEC", %id, 0
+    pto.tstore ins(%tile : !pto.tile_buf<vec, 1x64xf32>) outs(%dst : !view)
+    pto.rls_buf_dyn "TSTORE_VEC", %id, 0
+    return
+  }
+
+  func.func @automatic(%src: !view, %dst: !view, %id: index) {
+    %tile = pto.alloc_tile : !pto.tile_buf<vec, 1x64xf32>
+    pto.tload ins(%src : !view) outs(%tile : !pto.tile_buf<vec, 1x64xf32>)
+    pto.tstore ins(%tile : !pto.tile_buf<vec, 1x64xf32>) outs(%dst : !view)
+    return
+  }
+}
+
+//--- static.pto
+module {
+  func.func @probe() {
+    pto.get_buf "TLOAD", 0, 0
+    pto.rls_buf "TLOAD", 0, 0
+    return
+  }
+
+  func.func @automatic() {
+    return
+  }
+}
+
+//--- rls_buf.pto
+module {
+  func.func @probe() {
+    pto.rls_buf "TLOAD", 0, 0
+    return
+  }
+}
+
+//--- rls_buf_dyn.pto
+module {
+  func.func @probe(%cond: i1, %id: index, %count: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    scf.if %cond {
+      scf.for %i = %c0 to %count step %c1 {
+        pto.rls_buf_dyn "TLOAD", %id, 0
+      }
+    }
+    return
+  }
+}
+
+//--- pipe_attr.pto
+module {
+  module @nested {
+    func.func @probe(%id: index) {
+      pto.get_buf_dyn "PIPE_MTE2", %id, 0
+      return
+    }
+  }
+}
+
+//--- set_flag.pto
+module {
+  func.func @probe() {
+    pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <EVENT_ID0>]
+    return
+  }
+}
+
+//--- wait_flag.pto
+module {
+  func.func @probe() {
+    pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <EVENT_ID0>]
+    return
+  }
+}
+
+//--- set_flag_dyn.pto
+module {
+  func.func @probe(%id: index) {
+    pto.set_flag_dyn [#pto.pipe<PIPE_MTE2>, #pto.pipe<PIPE_V>, %id]
+    return
+  }
+}
+
+//--- wait_flag_dyn.pto
+module {
+  func.func @probe(%id: index) {
+    pto.wait_flag_dyn [#pto.pipe<PIPE_MTE2>, #pto.pipe<PIPE_V>, %id]
+    return
+  }
+}
+
+//--- record_event.pto
+module {
+  func.func @probe() {
+    pto.record_event [#pto.pipe_event_type<TLOAD>, #pto.pipe_event_type<TVEC>, #pto.event<EVENT_ID0>]
+    return
+  }
+}
+
+//--- wait_event.pto
+module {
+  func.func @probe() {
+    pto.wait_event [#pto.pipe_event_type<TLOAD>, #pto.pipe_event_type<TVEC>, #pto.event<EVENT_ID0>]
+    return
+  }
+}
+
+//--- barrier.pto
+module {
+  func.func @probe() {
+    pto.barrier <PIPE_ALL>
+    return
+  }
+}
+
+//--- barrier_sync.pto
+module {
+  func.func @probe() {
+    pto.barrier_sync [<TVEC>]
+    return
+  }
+}
+
+//--- tsync.pto
+!view = !pto.partition_tensor_view<32x32xf32>
+module {
+  func.func @probe(%src0: !view, %src1: !view) {
+    pto.tsync ins(%src0, %src1 : !view, !view)
+    return
+  }
+}
+
+//--- automatic.pto
+!view = !pto.partition_tensor_view<1x64xf32>
+module {
+  func.func private @ext_decl(i32)
+
+  func.func @automatic(%src: !view, %dst: !view) {
+    pto.section.vector {
+      %tile = pto.alloc_tile : !pto.tile_buf<vec, 1x64xf32>
+      pto.tload ins(%src : !view) outs(%tile : !pto.tile_buf<vec, 1x64xf32>)
+      pto.tstore ins(%tile : !pto.tile_buf<vec, 1x64xf32>) outs(%dst : !view)
+      pto.fence.barrier_all #pto.fence_scope<gm>
+      pto.sync.set <PIPE_MTE3>, 1
+      pto.sync.wait <PIPE_MTE2>, 1
+    }
+    return
+  }
+}
+
+//--- manual.pto
+!view = !pto.partition_tensor_view<1x64xf32>
+module {
+  func.func @manual(%src: !view, %dst: !view, %id: index) {
+    %tile = pto.alloc_tile : !pto.tile_buf<vec, 1x64xf32>
+    pto.get_buf_dyn "TLOAD", %id, 0
+    pto.tload ins(%src : !view) outs(%tile : !pto.tile_buf<vec, 1x64xf32>)
+    pto.rls_buf_dyn "TLOAD", %id, 0
+    pto.get_buf_dyn "TSTORE_VEC", %id, 0
+    pto.tstore ins(%tile : !pto.tile_buf<vec, 1x64xf32>) outs(%dst : !view)
+    pto.rls_buf_dyn "TSTORE_VEC", %id, 0
+    return
+  }
+}

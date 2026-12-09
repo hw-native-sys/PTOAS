@@ -630,6 +630,13 @@ bool hasExplicitSyncOps(func::FuncOp func);
 /// Fence opaque calls in A5 MX functions. Returns true when a multi-block CFG
 /// required whole-function barriers in place of event analysis.
 bool insertConservativeBarriersForMxCFG(func::FuncOp func, bool inspectHelperBodies = false);
+
+/// Returns the first explicit intra-core synchronization op under `root`, or
+/// nullptr if none exists. Includes static and dynamic buffer and flag ops,
+/// event ops, pipeline barriers, and tsync. Cross-core sync, GM visibility
+/// fences, and vecscope/SIMT thread synchronization are excluded.
+Operation *findExplicitIntraCoreSyncOp(Operation *root);
+
 void checkSyncIRIndex(const SyncIRs &syncIR, int index);
 void checkCondition(bool condition, const std::string &message);
  

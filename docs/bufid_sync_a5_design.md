@@ -76,6 +76,12 @@ must prove that the final emitted sequence has no same-id nesting.
 Input:
 
 - PTO MLIR after frontend lowering and memory planning where possible.
+- Input for `--enable-bufid_sync` must contain no manual intra-core
+  synchronization ops in any function in the module. Choose one intra-core
+  synchronization mode for the whole kernel. The restriction applies within
+  a function, across functions in the module, and across files that make up
+  the same kernel. Compile independent kernel files that use manual
+  intra-core synchronization with `--enable-bufid_sync` disabled.
 - `PTOIRTranslator` SyncIR built in `SyncAnalysisMode::NORMALSYNC`.
 - `MemoryDependentAnalyzer` results reused from `InsertSync`.
 
@@ -604,4 +610,13 @@ Recommended regression tests:
 - `get_buf` emission is deterministic by physical id and pipe; `rls_buf`
   emission uses the reverse order.
 - `--enable-bufid_sync` is rejected unless the effective target arch is A5.
+- With `--enable-bufid_sync`, the driver rejects manual intra-core
+  synchronization before lowering can rewrite or erase the source op.
+  Invoking `pto-bufid-sync` directly also fails on a function with manual
+  intra-core synchronization. Both diagnostics identify the conflicting op
+  and its enclosing function when present. Remove the manual intra-core ops
+  to use automatic insertion, or disable `--enable-bufid_sync` and manage
+  intra-core synchronization manually.
+- Cross-core synchronization, GM visibility fences, and vecscope and SIMT
+  thread synchronization remain allowed.
 - Debug output is gated by `--enable-bufid-sync-debug` or LLVM debug flags.

@@ -71,6 +71,13 @@ def PTOBufidSync : Pass<"pto-bufid-sync", "func::FuncOp"> {
     Analyzes cross-pipeline local buffer dependencies and wraps dependent
     operations with A5 buffer-id synchronization. Unlike pto-insert-sync, this
     pass emits get_buf/rls_buf pairs instead of set_flag/wait_flag events.
+
+    Fails if a function contains a manual intra-core synchronization op.
+    With `--enable-bufid_sync`, the compiler checks the entire input module.
+    Use one intra-core synchronization mode for the whole kernel, including
+    across functions and files. Disable `--enable-bufid_sync` for manual
+    synchronization. Cross-core synchronization and GM visibility fences
+    are allowed in either mode.
   }];
 
   let constructor = "mlir::pto::createPTOBufidSyncPass()";

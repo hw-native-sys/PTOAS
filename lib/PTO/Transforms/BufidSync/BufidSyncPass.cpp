@@ -30,15 +30,6 @@ namespace pto {
 #include "PTO/Transforms/Passes.h.inc"
 
 namespace {
-// True if the function already carries hand-written get_buf/rls_buf ops, in
-// which case this pass must not run.
-static bool hasExistingBufSyncOps(func::FuncOp func) {
-  bool found = false;
-  func.walk([&found](pto::GetBufOp) { found = true; });
-  func.walk([&found](pto::RlsBufOp) { found = true; });
-  return found;
-}
-
 // Linear-scan physical id allocation with reuse. Returns failure if the
 // function still needs more than the available physical buf ids after reuse.
 static LogicalResult allocatePhysicalBufIds(BufidSyncIdAlloc &idAlloc) {
@@ -77,8 +68,13 @@ void PTOBufidSyncPass::runOnOperation()
     if (func.isDeclaration()) {
         return;
     }
-    if (hasExistingBufSyncOps(func)) {
-        LLVM_DEBUG(llvm::dbgs() << "bufid_sync: existing get_buf ops found, skipping pass.\n");
+    if (Operation* syncOp = findExplicitIntraCoreSyncOp(func)) {
+        syncOp->emitError() << "bufid_sync cannot run on function '@" << func.getSymName()
+                            << "' containing manual intra-core synchronization op '" << syncOp->getName()
+                            << "'; mixing manual and automatic synchronization is not supported "
+                               "(remove manual intra-core sync to use --enable-bufid_sync, or "
+                               "disable --enable-bufid_sync for manual synchronization)";
+        signalPassFailure();
         return;
     }
     if (insertConservativeBarriersForMxCFG(func, inspectHelperBodies)) {

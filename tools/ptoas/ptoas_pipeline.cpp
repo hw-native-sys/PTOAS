@@ -15,6 +15,7 @@
 #include "ptoas_internal.h"
 #include "PTO/IR/TileProvenance.h"
 #include "llvm/ADT/DenseSet.h"
+#include "PTO/Transforms/InsertSync/SyncCommon.h"
 #include "PTO/Transforms/VPTOBridgeTokens.h"
 #include "PTO/Transforms/VMIFastmathState.h"
 #include "PTO/Transforms/VMILayoutPlanner.h"
@@ -1416,6 +1417,29 @@ static LogicalResult validateTAssignConfiguration(ModuleOp module, PTOBuildLevel
     return success();
 }
 
+static LogicalResult validateBufidSyncConfiguration(ModuleOp module)
+{
+    if (!enableBufidSync) {
+        return success();
+    }
+    // Check source ops before LoweringSyncToPipe rewrites or erases them.
+    if (Operation* syncOp = pto::findExplicitIntraCoreSyncOp(module)) {
+        auto func = syncOp->getParentOfType<func::FuncOp>();
+        auto diag = syncOp->emitError()
+                    << "--enable-bufid_sync cannot be combined with manual "
+                       "intra-core synchronization op '"
+                    << syncOp->getName() << "'";
+        if (func) {
+            diag << " in function '@" << func.getSymName() << "'";
+        }
+        diag << "; mixing manual and automatic synchronization is not supported "
+                "(remove manual intra-core sync to use --enable-bufid_sync, or "
+                "disable --enable-bufid_sync for manual synchronization)";
+        return failure();
+    }
+    return success();
+}
+
 static LogicalResult validateAllocationConfiguration(ModuleOp module, PTOBuildLevel level)
 {
     bool hasUserPlannedMultiAddrs = false;
@@ -1469,6 +1493,7 @@ static LogicalResult validateAllocationConfiguration(ModuleOp module, PTOBuildLe
 static LogicalResult validateCompileOptions(ModuleOp module, PTOBuildLevel level)
 {
     return failed(validateAutoSyncTailHints(module)) || failed(validateTAssignConfiguration(module, level)) ||
+                   failed(validateBufidSyncConfiguration(module)) ||
                    failed(validateAllocationConfiguration(module, level)) ||
                    !validateReserveBufferLevelRules(module, level) ?
                failure() :

@@ -410,4 +410,22 @@ bool hasExplicitSyncOps(func::FuncOp func) {
   return hasExplicitSync;
 }
 
+Operation* findExplicitIntraCoreSyncOp(Operation* root)
+{
+    if (!root) {
+        return nullptr;
+    }
+    Operation* found = nullptr;
+    root->walk([&](Operation* op) {
+        if (isa<pto::GetBufOp, pto::RlsBufOp, pto::GetBufDynOp, pto::RlsBufDynOp, pto::SetFlagOp, pto::WaitFlagOp,
+                pto::SetFlagDynOp, pto::WaitFlagDynOp, pto::RecordEventOp, pto::WaitEventOp, pto::BarrierOp,
+                pto::BarrierSyncOp, pto::TSyncOp>(op)) {
+            found = op;
+            return WalkResult::interrupt();
+        }
+        return WalkResult::advance();
+    });
+    return found;
+}
+
 } // namespace mlir::pto

@@ -11,6 +11,19 @@ The PTO micro Instruction model operates on the Ascend 950's **Decoupled Access-
 
 These ops coordinate data flow between pipelines within a single vector core.
 
+On A5, choose one intra-core synchronization mode for the entire kernel.
+Use `--enable-bufid_sync` with no manual intra-core synchronization ops, or
+disable it and write the intra-core synchronization explicitly. Mixing these
+modes within a function, across functions in a module, or across files that
+make up the same kernel is unsupported. Independent kernel files may choose
+their modes separately.
+
+With `--enable-bufid_sync`, the compiler stops if any manual intra-core
+synchronization op appears in the input module. The diagnostic identifies the
+op and its enclosing function when present. Cross-core synchronization and
+GM visibility fences are allowed in either mode. The same applies to
+`pto.mem_bar` in vecscope and `pto.syncthreads` in SIMT.
+
 ### `pto.set_flag`
 
 - **syntax:** `pto.set_flag["SRC_PIPE", "DST_PIPE", "EVENT_ID"]`
@@ -125,7 +138,9 @@ Dynamic variants of `get_buf`/`rls_buf` where `buf_id` is provided as an SSA val
   - `op_type`: same pipe-like attribute as the static form
   - `buf_id`: an SSA value of `index` type (e.g. `iter & 1` for ping-pong)
   - `mode`: same mode parameter (default `0`)
-- **constraints and limitations:** The BufidSync auto-insertion pass only uses the static form (`get_buf`/`rls_buf`). Use the dynamic form (`get_buf_dyn`/`rls_buf_dyn`) when buf_id must be computed at runtime.
+- **constraints and limitations:** `--enable-bufid_sync` inserts static
+  `get_buf`/`rls_buf` pairs. For runtime-computed buffer IDs, disable
+  `--enable-bufid_sync` and write the dynamic forms explicitly.
 
 Example (SIMT double-buffering with `iter & 1`):
 
