@@ -2774,21 +2774,38 @@ def EventIdArraySetOp : PTO_Op<"eventid_array_set"> {
 //===----------------------------------------------------------------------===//
 //
 // Mirrors the `eventid_array` triad (declare / get / set) for a generic
-// statically-shaped scalar stack array. Disjoint from the tile-buf / scratch
-// memory world: the array is ordinary function-local stack storage, never PTO
-// memory-planned tile storage.
+// statically-shaped array. Disjoint from the tile-buf / scratch memory world:
+// the array is ordinary function-local storage, never PTO memory-planned tile
+// storage.
+
+// Element of a function-local array: a scalar, or a vector register. A logical
+// `!pto.vmi.vreg` element exists only before `vmi-to-vpto`, which rewrites the
+// array into one physical `!pto.local_array` of `!pto.vreg` per vreg part.
+def LocalArrayElementType :
+  AnyTypeOf<[ScalarType, VMI_VRegTypeConstraint,
+             PTO_PhysicalVRegTypeConstraint],
+            "scalar or vector-register">;
 
 def DeclareLocalArrayOp : PTO_Op<"declare_local_array"> {
-  let summary = "Declare a stack-local statically-shaped array";
+  let summary = "Declare a function-local statically-shaped array";
   let description = [{
     Lowers to ordinary function-local stack storage, such as a C++ variable
-    `T a[d1][d2]...;` or an equivalent LLVM allocation. The element type is
-    restricted to scalars (integer / float); no nested aggregates.
+    `T a[d1][d2]...;` or an equivalent LLVM allocation, for scalar and physical
+    vreg elements. The element type is restricted to scalars or vector
+    registers; no nested aggregates.
+
+    A logical `!pto.vmi.vreg` element is a pre-lowering form: the array carries
+    no storage class, every use must be an element access, and `vmi-to-vpto`
+    splits it into physical parts. Because only in-function element access keeps
+    the promotion and materialization paths complete, such an array must not
+    escape its declaring function.
 
     This op does not participate in PTO memory planning.
   }];
 
   let results = (outs LocalArrayType:$array);
+
+  let hasVerifier = 1;
 
   let assemblyFormat = [{
     attr-dict `->` qualified(type($array))
@@ -2807,7 +2824,7 @@ def LocalArrayGetOp : PTO_Op<"local_array_get"> {
     LocalArrayType:$array,
     Variadic<Index>:$indices
   );
-  let results = (outs ScalarType:$result);
+  let results = (outs LocalArrayElementType:$result);
 
   let hasVerifier = 1;
 
@@ -2827,7 +2844,7 @@ def LocalArraySetOp : PTO_Op<"local_array_set"> {
   let arguments = (ins
     LocalArrayType:$array,
     Variadic<Index>:$indices,
-    ScalarType:$value
+    LocalArrayElementType:$value
   );
   let results = (outs);
 

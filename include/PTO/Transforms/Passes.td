@@ -1377,6 +1377,40 @@ def VMIMaskGranularityAssignment
                            "mlir::scf::SCFDialect"];
 }
 
+def VMIVRegArraySROA : Pass<"vmi-vreg-array-sroa", "mlir::func::FuncOp"> {
+  let summary = "Promote a function-local vreg array to individual SSA values";
+  let description = [{
+    A function-local array of logical vregs is a pre-lowering construct: the C++
+    toolchain only produces one while the array is still a stack object, and
+    register promotion removes it before any vector op is materialised. The IR
+    this dialect emits sits after that point, so a stack array with a
+    runtime-variable element address is a construct no later stage expects: the
+    device backend has no 2048-bit access at a dynamic address, on the stack
+    ("Unsupported Inst must be hoisted") or in UB
+    ("Cannot select v64f32 ... addrspace 6"), and the C++ front end fails on the
+    same construct.
+
+    This pass performs the promotion the toolchain would have done. It first
+    folds the loops that feed a run-time value into an element index (an index
+    written as a loop variable becomes a constant once the loop unrolls), then
+    replaces a rank-1 array whose every access carries a compile-time constant
+    index with one SSA value per element. Every later pass then sees ordinary
+    vreg values, and layout assignment solves each element with the same
+    relations it uses for any other value.
+
+    The constructs it cannot promote are reported here instead of reaching the
+    backend: an index no unroll can fold, an array that escapes, a rank above
+    one, and a read before the first write.
+  }];
+  let constructor = "mlir::pto::createVMIVRegArraySROAPass()";
+  let options = [
+    Option<"maxAutoUnroll", "max-auto-unroll", "int64_t", "16",
+           "Largest constant trip count this pass unrolls to fold an array element index to a constant. 0 disables the automatic unroll; a negative value removes the limit.">
+  ];
+  let dependentDialects = ["mlir::func::FuncDialect", "mlir::pto::PTODialect",
+                           "mlir::arith::ArithDialect", "mlir::scf::SCFDialect"];
+}
+
 def VMILayoutRematerialize : Pass<"vmi-layout-rematerialize", "ModuleOp"> {
   let summary = "Rematerialize cheap VMI producers at layout helpers";
   let description = [{

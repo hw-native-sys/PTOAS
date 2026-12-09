@@ -293,11 +293,12 @@ LogicalResult LocalArrayType::verify(
              << " must be a positive static size, got " << d;
     }
   }
-  if (!elementType.isIntOrFloat()) {
-    return emitError()
-           << "'!pto.local_array' element type must be a scalar integer or "
-              "float, got "
-           << elementType;
-  }
+    bool isScalarElement = elementType.isIntOrFloat();
+    bool isVectorRegisterElement = mlir::isa<mlir::pto::VRegType, mlir::pto::VMIVRegType>(elementType);
+    if (!isScalarElement && !isVectorRegisterElement) {
+        return emitError() << "'!pto.local_array' element type must be a scalar integer or float, or a vector "
+                              "register (!pto.vreg / !pto.vmi.vreg), got "
+                           << elementType;
+    }
   return success();
 }

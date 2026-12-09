@@ -108,6 +108,9 @@ std::unique_ptr<Pass> createPTOMarkLastUsePass();
 std::unique_ptr<Pass> createPTOFusionRegionGenPass();
 
 std::unique_ptr<Pass> createPTOUnrollLoopsPass();
+/// Promote a function-local vreg array whose every element access has a
+/// compile-time constant index to individual SSA values.
+std::unique_ptr<Pass> createVMIVRegArraySROAPass();
 /// Backward-compatible alias of createPTOUnrollLoopsPass().
 std::unique_ptr<Pass> createPTOUnrollSIMTForPass();
 std::unique_ptr<Pass> createPTOConvertSCFToCFWithLoopHintsPass();

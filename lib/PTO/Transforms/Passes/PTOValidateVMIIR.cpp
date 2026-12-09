@@ -100,6 +100,12 @@ bool isVMISemanticOp(Operation* op)
 
 bool isStructuralOp(Operation* op)
 {
+    // A function-local array of logical vregs is opaque storage: its accesses are
+    // the boundary where a VMI value becomes addressable, not VMI semantics. They
+    // therefore count as structural transports for the VMI boundary contract.
+    if (isa<pto::DeclareLocalArrayOp, pto::LocalArrayGetOp, pto::LocalArraySetOp>(op)) {
+        return true;
+    }
     StringRef name = op->getName().getStringRef();
     return name == "builtin.module" || name.starts_with("func.") || name.starts_with("scf.") || name.starts_with("cf.");
 }
@@ -237,8 +243,26 @@ LogicalResult verifyBoundaryTypeTree(Operation* owner, Type type, llvm::raw_ostr
     return verifyTypeTree(owner, type, diagOS, verifyBoundaryType);
 }
 
+/// True when @p type is the element type of a function-local array carried by
+/// @p owner. Such an element type is the one VMI type the layout assignment
+/// leaves unassigned on purpose: the array is opaque storage and takes no part
+/// in layout solving, so the array promotion finishes them first:
+/// right after the assignment.
+static bool isFunctionLocalArrayElementOf(Operation* owner, Type type)
+{
+    auto isArrayWithElement = [type](Type candidate) {
+        auto arrayType = dyn_cast<pto::LocalArrayType>(candidate);
+        return arrayType && arrayType.getElementType() == type;
+    };
+    return llvm::any_of(owner->getOperandTypes(), isArrayWithElement) ||
+           llvm::any_of(owner->getResultTypes(), isArrayWithElement);
+}
+
 LogicalResult verifyLayoutAssignedType(Operation* owner, Type type, llvm::raw_ostream* diagOS)
 {
+    if (isFunctionLocalArrayElementOf(owner, type)) {
+        return success();
+    }
     if (isVMIType(type) && !isLayoutAssignedVMIType(type)) {
         return emitInvariant(
             owner, diagOS,

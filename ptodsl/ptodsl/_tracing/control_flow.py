@@ -14,7 +14,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ptoas.mlir.dialects import scf
-from ptoas.mlir.ir import InsertionPoint, IntegerAttr, IntegerType, StringAttr, Operation
+from ptoas.mlir.ir import (
+    Attribute,
+    IndexType,
+    InsertionPoint,
+    IntegerAttr,
+    IntegerType,
+    Operation,
+    StringAttr,
+)
 
 from .._scalar_adaptation import coerce_runtime_loop_bounds
 from .._surface_values import unwrap_surface_value
@@ -107,6 +115,27 @@ def build_carry_loop_frame(start, stop, step, state_items, *, unroll=None, unrol
     )
 
 
+def _cast_to_carry_type(value, carry_type):
+    """Yield @p value as @p carry_type when the two only differ in int spelling.
+
+    A slot initialised from a Python ``int`` carries ``i32``, while the value that
+    updates it may be an ``index`` (a loop induction variable, for one). The loop
+    body has to yield the type its region argument declares, so the two spellings
+    are bridged here instead of failing verification on an otherwise valid program.
+    """
+    value_type = getattr(value, "type", None)
+    if value_type == carry_type:
+        return value
+    if not isinstance(value_type, (IntegerType, IndexType)) or not isinstance(
+        carry_type, (IntegerType, IndexType)
+    ):
+        return value
+    signedness = Attribute.parse("#pto.signedness<signed>")
+    return Operation.create(
+        "pto.index_cast", results=[carry_type], operands=[value], attributes={"signedness": signedness}
+    ).results[0]
+
+
 def yield_carry_loop_state(frame: CarryLoopFrame, **kwargs) -> None:
     """Validate one ``loop.update(...)`` call and emit the matching ``scf.yield``."""
     missing = [name for name in frame.state_names if name not in kwargs]
@@ -120,7 +149,15 @@ def yield_carry_loop_state(frame: CarryLoopFrame, **kwargs) -> None:
         raise RuntimeError("loop.update(...) must match carry names exactly; " + "; ".join(pieces))
     if frame.yielded:
         raise RuntimeError("loop.update(...) may only be called once per loop body")
-    scf.YieldOp([unwrap_surface_value(kwargs[name]) for name in frame.state_names])
+    iter_args = list(frame.for_op.body.arguments)
+    # The induction variable leads the block arguments when the loop carries any.
+    if len(iter_args) == len(frame.state_names) + 1:
+        iter_args = iter_args[1:]
+    values = []
+    for name, iter_arg in zip(frame.state_names, iter_args):
+        value = unwrap_surface_value(kwargs[name])
+        values.append(_cast_to_carry_type(value, iter_arg.type))
+    scf.YieldOp(values)
     frame.yielded = True
 
 

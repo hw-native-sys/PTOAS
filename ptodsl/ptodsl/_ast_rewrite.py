@@ -20,6 +20,7 @@ from ._ast_rewrite_analysis import (
     _SubscriptSlot,
     _drop_unreachable_tails,
     _read_before_assignment_slots,
+    _vreg_array_handles,
 )
 from ._ast_rewrite_normalizers import (
     _BoolOpRewriter,
@@ -123,6 +124,7 @@ def _rewrite_body_control_flow(function_def, static_env, section_rewriter, rejec
         function_body=function_def.body,
         section_uninitialized_aliases=section_rewriter.section_uninitialized_aliases,
         reject_bare_returns=reject_bare_returns,
+        array_handles=_vreg_array_handles(function_def),
     )
     entry_params = set()
     for _arg in (

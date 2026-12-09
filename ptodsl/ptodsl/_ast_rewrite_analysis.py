@@ -152,15 +152,143 @@ def _name_info(node) -> _NameInfo:
     return _NameInfo(visitor.loads, visitor.stores)
 
 
+def _assigned_values_by_name(function_def) -> dict[str, list]:
+    """Map each plain local name to the values assigned to it in @p function_def.
+
+    Both the array-handle set and the type-descriptor set are built from this view:
+    a name qualifies only when *every* assignment to it qualifies, so a rebinding
+    that changes the kind of value drops the name.
+    """
+    values_by_name: dict[str, list] = {}
+    for node in ast.walk(function_def):
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = [node.target], node.value
+        else:
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name):
+                values_by_name.setdefault(target.id, []).append(value)
+    return values_by_name
+
+
+def _propagate_qualifying_names(values_by_name, qualifies, names: set[str]) -> set[str]:
+    """Grow @p names by the bindings that only alias an already qualifying name.
+
+    ``alias = element_type`` and ``b = a`` are the same kind of rebinding: the
+    right-hand side is a name that already qualifies, so the left one does too. A
+    fixed point keeps the outcome independent of assignment order.
+    """
+    grew = True
+    while grew:
+        grew = False
+        for name, values in values_by_name.items():
+            if name in names:
+                continue
+            if all(qualifies(value) or (isinstance(value, ast.Name) and value.id in names) for value in values):
+                names.add(name)
+                grew = True
+    return names
+
+
+def _is_vreg_type_descriptor(node) -> bool:
+    """Whether @p node spells a vreg element type."""
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in {"vreg_type", "vreg"}
+    )
+
+
+def _vreg_type_descriptor_names(function_def) -> frozenset[str]:
+    """Names bound to a vreg type descriptor in @p function_def.
+
+    ``element_type = pto.vmi.vreg_type(4, pto.f32)`` followed by
+    ``pto.alloc_buffer((3,), element_type)`` is the same allocation as the inline
+    spelling, so the descriptor binding has to be followed.
+    """
+    values_by_name = _assigned_values_by_name(function_def)
+    names = {
+        name
+        for name, values in values_by_name.items()
+        if all(_is_vreg_type_descriptor(value) for value in values)
+    }
+    return frozenset(_propagate_qualifying_names(values_by_name, _is_vreg_type_descriptor, names))
+
+
+def _is_vreg_array_alloc(node, descriptor_names=frozenset()) -> bool:
+    """Whether @p node is a ``pto`` call that allocates a vreg array.
+
+    The buffer form spells the element type with a vreg type descriptor
+    (``pto.vmi.vreg_type(L, dtype)``, or the legacy ``pto.vmi.vreg(L, dtype)``),
+    possibly through a local name; ``pto.alloc_vreg_array`` is the dedicated
+    helper behind it.
+    """
+    if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+        return False
+    if node.func.attr == "alloc_vreg_array":
+        return True
+    if node.func.attr != "alloc_buffer":
+        return False
+    dtype = node.args[1] if len(node.args) >= 2 else None
+    for keyword in node.keywords:
+        if keyword.arg == "dtype":
+            dtype = keyword.value
+    if _is_vreg_type_descriptor(dtype):
+        return True
+    return isinstance(dtype, ast.Name) and dtype.id in descriptor_names
+
+
+def _vreg_array_handles(function_def) -> frozenset[str]:
+    """Names that only ever hold a vreg array handle in @p function_def.
+
+    A vreg array is function-local storage, so ``a[i]`` and ``a[i] = value``
+    lower to ``pto.local_array_get`` / ``pto.local_array_set``: real buffer
+    accesses with a side effect, not Python container slots. The subscript slot
+    ledger exists for Python lists, whose writes have to become loop-carried
+    values, and applying it to an array would demand a statically known index --
+    exactly the runtime indexing the array exists for.
+
+    A name qualifies only when *every* assignment to it is an array allocation or
+    another qualifying name. ``b = a`` therefore keeps the exclusion, while
+    ``b = a`` followed by ``b = [None] * Q`` does not: a rebound name falls back
+    to the container slot rules instead of silently losing them. Reading an
+    element into a name (``v = a[i]``) is never an alias -- that is a value
+    snapshot, and the name holds a vector, not the array.
+    """
+    values_by_name = _assigned_values_by_name(function_def)
+    descriptor_names = _vreg_type_descriptor_names(function_def)
+    handles = {
+        name
+        for name, values in values_by_name.items()
+        if all(_is_vreg_array_alloc(value, descriptor_names) for value in values)
+    }
+
+    def qualifies(value) -> bool:
+        return _is_vreg_array_alloc(value, descriptor_names)
+
+    return frozenset(_propagate_qualifying_names(values_by_name, qualifies, handles))
+
+
 class _SlotInfoVisitor(ast.NodeVisitor):
-    def __init__(self, static_env, static_iters=None):
+    def __init__(self, static_env, static_iters=None, array_handles=frozenset()):
         self._static_env = static_env
         self._static_iters = dict(static_iters or {})
+        self._array_handles = frozenset(array_handles)
         self.loads = set()
         self.stores = set()
         self.invalid_stores = []
 
     def visit_Subscript(self, node):
+        if self._is_array_access(node):
+            # A buffer access, not a container slot: the write is a side effect and
+            # carries no loop value, so it never enters the slot ledger. The index
+            # expression is still analysed -- ``array[slots[0]] = v`` reads a
+            # Python container, and that read is a loop-carried dependency of the
+            # subscript, not of the buffer.
+            self.visit(node.slice)
+            return
         if isinstance(node.ctx, ast.Load):
             self.loads.update(
                 _resolve_subscript_slots(
@@ -179,6 +307,9 @@ class _SlotInfoVisitor(ast.NodeVisitor):
 
     def visit_AugAssign(self, node):
         if isinstance(node.target, ast.Subscript):
+            if self._is_array_access(node.target):
+                self.visit(node.value)
+                return
             slots = _resolve_subscript_slots(node.target, self._static_env, self._static_iters, require_static=True)
             if slots:
                 self.loads.update(slots)
@@ -225,9 +356,12 @@ class _SlotInfoVisitor(ast.NodeVisitor):
     def visit_ClassDef(self, node):
         return
 
+    def _is_array_access(self, node) -> bool:
+        return isinstance(node.value, ast.Name) and node.value.id in self._array_handles
 
-def _slot_info(node, static_env, static_iters=None) -> _SlotInfo:
-    visitor = _SlotInfoVisitor(static_env, static_iters)
+
+def _slot_info(node, static_env, static_iters=None, array_handles=frozenset()) -> _SlotInfo:
+    visitor = _SlotInfoVisitor(static_env, static_iters, array_handles)
     if isinstance(node, list):
         for item in node:
             visitor.visit(item)
@@ -236,16 +370,18 @@ def _slot_info(node, static_env, static_iters=None) -> _SlotInfo:
     return _SlotInfo(visitor.loads, visitor.stores, tuple(visitor.invalid_stores))
 
 
-def _slot_live_before_block(stmts, live_after, static_env, static_iters=None) -> set[_SubscriptSlot]:
+def _slot_live_before_block(
+    stmts, live_after, static_env, static_iters=None, array_handles=frozenset()
+) -> set[_SubscriptSlot]:
     live = set(live_after)
     for stmt in reversed(stmts):
-        live = _slot_live_before_stmt(stmt, live, static_env, static_iters or {})
+        live = _slot_live_before_stmt(stmt, live, static_env, static_iters or {}, array_handles)
     return live
 
 
-def _slot_live_before_stmt(stmt, live_after, static_env, static_iters) -> set[_SubscriptSlot]:
+def _slot_live_before_stmt(stmt, live_after, static_env, static_iters, array_handles=frozenset()):
     if isinstance(stmt, (ast.With, ast.AsyncWith)):
-        live = _slot_live_before_block(stmt.body, live_after, static_env, static_iters)
+        live = _slot_live_before_block(stmt.body, live_after, static_env, static_iters, array_handles)
         # Python evaluates with-items from left to right and binds each
         # optional_vars immediately.  Reverse the sequence for liveness so a
         # context expression can use a binding produced by an earlier item
@@ -255,14 +391,14 @@ def _slot_live_before_stmt(stmt, live_after, static_env, static_iters) -> set[_S
                 live = _kill_slots_for_with_target(
                     live, item.optional_vars, static_env, static_iters
                 )
-            live |= _slot_info(item.context_expr, static_env, static_iters).loads
+            live |= _slot_info(item.context_expr, static_env, static_iters, array_handles).loads
         return live
     if isinstance(stmt, ast.If):
-        test_info = _slot_info(stmt.test, static_env, static_iters)
+        test_info = _slot_info(stmt.test, static_env, static_iters, array_handles)
         return (
             set(test_info.loads)
-            | _slot_live_before_block(stmt.body, live_after, static_env, static_iters)
-            | _slot_live_before_block(stmt.orelse, live_after, static_env, static_iters)
+            | _slot_live_before_block(stmt.body, live_after, static_env, static_iters, array_handles)
+            | _slot_live_before_block(stmt.orelse, live_after, static_env, static_iters, array_handles)
         )
     if isinstance(stmt, ast.For):
         if _is_pto_attr_call(stmt.iter, "static_range") and isinstance(stmt.target, ast.Name):
@@ -271,26 +407,28 @@ def _slot_live_before_stmt(stmt, live_after, static_env, static_iters) -> set[_S
                 next_static_iters = dict(static_iters)
                 next_static_iters[stmt.target.id] = values
                 return (
-                    _slot_live_before_block(stmt.body, live_after, static_env, next_static_iters)
-                    | _slot_live_before_block(stmt.orelse, live_after, static_env, static_iters)
+                    _slot_live_before_block(stmt.body, live_after, static_env, next_static_iters, array_handles)
+                    | _slot_live_before_block(stmt.orelse, live_after, static_env, static_iters, array_handles)
                 )
-        iter_info = _slot_info(stmt.iter, static_env, static_iters)
-        body_info = _slot_info(stmt.body, static_env, static_iters)
-        orelse_info = _slot_info(stmt.orelse, static_env, static_iters)
+        iter_info = _slot_info(stmt.iter, static_env, static_iters, array_handles)
+        body_info = _slot_info(stmt.body, static_env, static_iters, array_handles)
+        orelse_info = _slot_info(stmt.orelse, static_env, static_iters, array_handles)
         assigned = body_info.stores | orelse_info.stores
         return (
             (set(live_after) - assigned)
             | set(iter_info.loads)
-            | _slot_live_before_block(stmt.body, set(), static_env, static_iters)
-            | _slot_live_before_block(stmt.orelse, set(), static_env, static_iters)
+            | _slot_live_before_block(stmt.body, set(), static_env, static_iters, array_handles)
+            | _slot_live_before_block(stmt.orelse, set(), static_env, static_iters, array_handles)
         )
-    info = _slot_info(stmt, static_env, static_iters)
+    info = _slot_info(stmt, static_env, static_iters, array_handles)
     live = _kill_slots_for_assigned_bases(live_after, stmt)
     return (set(live) - info.stores) | info.loads
 
 
-def _read_before_assignment_slots(stmts, static_env, static_iters=None, live_after=None) -> set[_SubscriptSlot]:
-    return _slot_live_before_block(stmts, set(live_after or ()), static_env, static_iters)
+def _read_before_assignment_slots(
+    stmts, static_env, static_iters=None, live_after=None, array_handles=frozenset()
+) -> set[_SubscriptSlot]:
+    return _slot_live_before_block(stmts, set(live_after or ()), static_env, static_iters, array_handles)
 
 
 def _kill_slots_for_assigned_bases(slots, stmt) -> set[_SubscriptSlot]:
@@ -943,6 +1081,7 @@ def _loop_has_return(stmts):
 __all__ = [
     "_NameInfo",
     "_SubscriptSlot",
+    "_vreg_array_handles",
     "_SlotInfo",
     "_NameInfoVisitor",
     "_name_info",

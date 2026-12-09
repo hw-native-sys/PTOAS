@@ -1176,6 +1176,13 @@ static void appendVMISemanticPipeline(OpPassManager& pm, pto::VMILoadSafetyPolic
     pm.addPass(createCanonicalizerPass());
     pm.addPass(createCSEPass());
     pm.addPass(pto::createVMILegalizeArithSelectPass());
+    // A function-local vreg array is a pre-lowering construct: the target has no
+    // 2048-bit access at a dynamic address, so it is promoted to individual SSA
+    // values here. Every later pass then sees ordinary vreg values instead of an
+    // array whose element layout would have to be reconciled. An array indexed by
+    // a loop variable is promotable only once that loop folds, which the pass does
+    // itself for loops with a small constant trip count.
+    pm.addNestedPass<func::FuncOp>(pto::createVMIVRegArraySROAPass());
     pm.addPass(pto::createVMIMaskGranularityAssignmentPass());
     pm.addPass(pto::createVMILayoutRematerializeWeakProducersPass());
     pto::VMILayoutAssignmentOptions layoutOptions;

@@ -184,10 +184,18 @@ addConversion([Ctx](pto::EventIdArrayType type) -> Type {
 // !pto.local_array<D1 x D2 x ... x T> -> !emitc.array<D1 x D2 x ... x T>.
 // Variables of this type render as `T a[D1][D2]...;` in the emitted C++.
 addConversion([this](pto::LocalArrayType type) -> std::optional<Type> {
-  Type convertedElem = convertType(type.getElementType());
-  if (!convertedElem)
-    return std::nullopt;
-  return emitc::ArrayType::get(type.getShape(), convertedElem);
+    // A vector-register element has no C++ carrier on this path: vreg arrays are
+    // a VPTO/LLVM-backend concept, materialized as aligned stack slots by the A5
+    // LLVM emitter. Failing the conversion keeps the op from being lowered into
+    // bogus C++.
+    if (type.hasVRegElement()) {
+        return std::nullopt;
+    }
+    Type convertedElem = convertType(type.getElementType());
+    if (!convertedElem) {
+        return std::nullopt;
+    }
+    return emitc::ArrayType::get(type.getShape(), convertedElem);
 });
 
 // !pto.struct<...> -> !emitc.opaque<"PtoStruct_...">. The matching C++

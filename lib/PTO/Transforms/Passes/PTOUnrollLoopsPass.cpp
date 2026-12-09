@@ -116,6 +116,11 @@ struct PTOUnrollLoopsImpl {
   /// trip count is not constant the loop cannot be unrolled natively: drop
   /// the attribute with a remark and keep the loop.
   UnrollOutcome tryFullUnroll(scf::ForOp forOp) const {
+    // MLIR derives the trip count from arith.constant bounds only, while this
+    // dialect spells every literal as pto.constant, so restate the bounds in the
+    // vocabulary the unroll utility recognizes.
+    IRRewriter rewriter(forOp.getContext());
+    pto::materializeConstantBounds(forOp, rewriter);
     std::optional<int64_t> tripCount = pto::getStaticTripCount(forOp);
     if (!tripCount) {
       // A loop promoted by pto-promote-persistent-fragment-loops must not
@@ -166,6 +171,8 @@ struct PTOUnrollLoopsImpl {
   /// statically known positive step; dynamic upper bounds are supported and
   /// produce an epilogue loop that threads live-out values.
   UnrollOutcome tryFactorUnroll(scf::ForOp forOp, int64_t factor) const {
+    IRRewriter rewriter(forOp.getContext());
+    pto::materializeConstantBounds(forOp, rewriter);
     // A huge factor makes loopUnrollByFactor clone the body an unbounded
     // number of times; refuse to unroll natively to bound compile time.
     if (maxUnrollFactor >= 0 && factor > maxUnrollFactor) {

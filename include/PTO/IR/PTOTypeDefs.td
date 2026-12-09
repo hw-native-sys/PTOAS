@@ -342,7 +342,30 @@ def EventIdArrayType : TypeDef<PTO_Dialect, "EventIdArray"> {
 // PTO memory planning lowering; its storage is owned by the enclosing function.
 def LocalArrayType : TypeDef<PTO_Dialect, "LocalArray"> {
   let mnemonic = "local_array";
-  let summary = "Stack-local statically-sized scalar array";
+  let summary = "Function-local statically-sized array";
+  let description = [{
+    A statically shaped, function-local array. Element types are scalars or
+    vector registers.
+
+    Storage is decided per element type and per pipeline stage:
+
+    * scalar and physical `!pto.vreg` elements are ordinary function-local stack
+      storage. The A5 LLVM emitter materializes an aligned `alloca` in the entry
+      block and reaches elements through GEP-based address arithmetic, so an
+      array that outgrows the register file spills to an aligned stack slot and
+      keeps working;
+    * a logical `!pto.vmi.vreg` element is a pre-lowering form only, and it has no
+      memory form at all: the target has no 2048-bit access at a dynamic address
+      (the device backend rejects it on the stack and in UB alike, and the C++
+      toolchain rejects the same construct). `vmi-vreg-array-sroa` therefore
+      promotes such an array to one SSA value per element before layout
+      assignment, unrolling the loop that would otherwise keep an index run-time
+      when its trip count is a small constant, and reports an index that cannot
+      be folded;
+      an out-of-range runtime value addresses a neighbouring stack slot.
+
+    This type does not participate in PTO memory planning.
+  }];
   let parameters = (ins
     ArrayRefParameter<"int64_t">:$shape,
     "mlir::Type":$elementType
@@ -357,6 +380,13 @@ def LocalArrayType : TypeDef<PTO_Dialect, "LocalArray"> {
       int64_t num = 1;
       for (int64_t d : getShape()) num *= d;
       return num;
+    }
+    bool hasVRegElement() const {
+      return ::llvm::isa<::mlir::pto::VRegType, ::mlir::pto::VMIVRegType>(
+          getElementType());
+    }
+    bool hasLogicalVRegElement() const {
+      return ::llvm::isa<::mlir::pto::VMIVRegType>(getElementType());
     }
   }];
 }

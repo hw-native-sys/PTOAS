@@ -185,6 +185,14 @@ static bool isLayoutType(Type type) { return isa<VMIVRegType, VMIMaskType>(type)
 
 static bool isVMILayoutStructuralOp(Operation* op)
 {
+    // A function-local array of logical vregs is opaque storage: it neither
+    // constrains nor propagates a lane layout, so the layout solver must not
+    // enumerate a relation for its accesses. The agreement between a store and a
+    // later load is established by normalising both ends to the element layout
+    // before VMI-to-VPTO lowering.
+    if (isa<pto::DeclareLocalArrayOp, pto::LocalArrayGetOp, pto::LocalArraySetOp>(op)) {
+        return true;
+    }
     return isa<
         cf::BranchOp, cf::CondBranchOp, cf::SwitchOp, func::CallOp, func::ReturnOp, scf::ConditionOp,
         scf::ExecuteRegionOp, scf::ForOp, scf::IfOp, scf::IndexSwitchOp, scf::YieldOp, scf::WhileOp>(op);

@@ -133,6 +133,7 @@ add_mlir_dialect_library(PTOTransforms
   VMI/VMIControlFlowSupport.cpp
   VMI/VMILegalizeArithSelect.cpp
   VMI/VMIMaskGranularityAssignment.cpp
+  VMI/VMIVRegArraySROA.cpp
   VMI/VMILowerUnifiedToLegacy.cpp
   VMI/VMINormalizeSignlessIntToUnsigned.cpp
   VMI/Layout/VMILayoutRematerializeWeakProducers.cpp

@@ -258,6 +258,25 @@ static FailureOr<StringRef> getVMIMaskPhysicalGranularity(VMIMaskType type)
     return getMaskGranularityForBits(*bits);
 }
 
+/// A function-local array whose element is a logical vreg becomes one physical
+/// array per physical vreg part, holding `!pto.vreg` elements. The scalar case
+/// keeps the identity conversion.
+static LogicalResult convertLogicalVRegArrayType(LocalArrayType type, SmallVectorImpl<Type>& results)
+{
+    auto elementType = cast<VMIVRegType>(type.getElementType());
+    FailureOr<int64_t> arity = getVMIPhysicalArity(elementType);
+    Type physicalElementType = getVMIPhysicalDataElementType(elementType);
+    FailureOr<int64_t> lanesPerPart = getDataLanesPerPart(physicalElementType);
+    if (failed(arity) || failed(lanesPerPart)) {
+        return failure();
+    }
+    Type physicalPartType = VRegType::get(type.getContext(), *lanesPerPart, physicalElementType);
+    for (int64_t i = 0; i < *arity; ++i) {
+        results.push_back(LocalArrayType::get(type.getContext(), type.getShape(), physicalPartType));
+    }
+    return success();
+}
+
 class VMIToVPTOTypeConverter final : public OneToNTypeConverter {
 public:
     VMIToVPTOTypeConverter()
@@ -289,6 +308,13 @@ public:
                 results.push_back(MaskType::get(type.getContext(), *physicalGranularity));
             }
             return success();
+        });
+        addConversion([](LocalArrayType type, SmallVectorImpl<Type>& results) -> LogicalResult {
+            if (!type.hasLogicalVRegElement()) {
+                results.push_back(type);
+                return success();
+            }
+            return convertLogicalVRegArrayType(type, results);
         });
         TypeConverter::addSourceMaterialization(materializeVPTOToVMI);
         TypeConverter::addArgumentMaterialization(materializeVPTOToVMI);

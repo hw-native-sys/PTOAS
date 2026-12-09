@@ -30,16 +30,88 @@ LogicalResult mlir::pto::AddPtrOp::verify()
     return success();
 }
 
+/// Return the element index when @p index is a compile-time constant, so the
+/// verifier can diagnose statically decidable out-of-range accesses. Runtime
+/// indices return std::nullopt: the caller owns their range contract.
+static std::optional<int64_t> getConstantLocalArrayIndex(Value index)
+{
+    if (auto constant = index.getDefiningOp<arith::ConstantIndexOp>()) {
+        return constant.value();
+    }
+    if (auto constant = index.getDefiningOp<arith::ConstantOp>()) {
+        if (auto intAttr = dyn_cast<IntegerAttr>(constant.getValue())) {
+            return intAttr.getInt();
+        }
+    }
+    // PTODSL materializes a literal index with `pto.constant`, not arith, so a
+    // `a[5]` written in the DSL reaches this check in that spelling.
+    if (auto constant = index.getDefiningOp<mlir::pto::ConstantOp>()) {
+        if (auto intAttr = dyn_cast<IntegerAttr>(constant.getValue())) {
+            return intAttr.getInt();
+        }
+    }
+    return std::nullopt;
+}
+
+static LogicalResult verifyLocalArrayConstantIndices(Operation *op, mlir::pto::LocalArrayType arrayTy,
+                                                     ValueRange indices)
+{
+    for (int64_t dim = 0; dim < static_cast<int64_t>(indices.size()); ++dim) {
+        std::optional<int64_t> constant = getConstantLocalArrayIndex(indices[dim]);
+        if (!constant) {
+            continue;
+        }
+        int64_t extent = arrayTy.getShape()[dim];
+        if (*constant < 0 || *constant >= extent) {
+            return op->emitOpError() << "constant index " << *constant << " for dimension " << dim
+                                     << " is out of range [0, " << extent << ")";
+        }
+    }
+    return success();
+}
+
+/// Whether a value crossing a function-local array matches its element type.
+/// An element type that spells no layout is the pre-normalization state of a
+/// logical vreg array: the layout assignment leaves the array alone (it is
+/// opaque storage), so the element layout is pinned afterwards by
+/// the array promotion. Accepting that state here keeps the IR legal
+/// between the two passes without weakening the check once the layout exists.
+static bool localArrayElementMatches(mlir::pto::LocalArrayType arrayTy, Type valueTy)
+{
+    Type elementTy = arrayTy.getElementType();
+    if (elementTy == valueTy) {
+        return true;
+    }
+    auto elementVReg = dyn_cast<mlir::pto::VMIVRegType>(elementTy);
+    auto valueVReg = dyn_cast<mlir::pto::VMIVRegType>(valueTy);
+    if (!elementVReg || !valueVReg || elementVReg.hasLayout()) {
+        return false;
+    }
+    return elementVReg.getElementCount() == valueVReg.getElementCount() &&
+           elementVReg.getElementType() == valueVReg.getElementType();
+}
+
+/// Shared prologue of `pto.local_array_get` / `pto.local_array_set`: the index
+/// count must match the rank, and every statically decidable index must stay in
+/// range.
+static LogicalResult verifyLocalArrayAccess(Operation* op, mlir::pto::LocalArrayType arrayTy, ValueRange indices)
+{
+    int64_t rank = arrayTy.getRank();
+    int64_t numIdx = static_cast<int64_t>(indices.size());
+    if (numIdx != rank) {
+        return op->emitOpError() << "expects " << rank << " indices for !pto.local_array of rank " << rank << ", got "
+                                 << numIdx;
+    }
+    return verifyLocalArrayConstantIndices(op, arrayTy, indices);
+}
+
 LogicalResult mlir::pto::LocalArrayGetOp::verify()
 {
     auto arrayTy = getArray().getType();
-    int64_t rank = arrayTy.getRank();
-    int64_t numIdx = static_cast<int64_t>(getIndices().size());
-    if (numIdx != rank) {
-        return emitOpError() << "expects " << rank << " indices for !pto.local_array of rank " << rank << ", got "
-                             << numIdx;
+    if (failed(verifyLocalArrayAccess(getOperation(), arrayTy, getIndices()))) {
+        return failure();
     }
-    if (getResult().getType() != arrayTy.getElementType()) {
+    if (!localArrayElementMatches(arrayTy, getResult().getType())) {
         return emitOpError() << "result type " << getResult().getType() << " does not match array element type "
                              << arrayTy.getElementType();
     }
@@ -49,18 +121,51 @@ LogicalResult mlir::pto::LocalArrayGetOp::verify()
 LogicalResult mlir::pto::LocalArraySetOp::verify()
 {
     auto arrayTy = getArray().getType();
-    int64_t rank = arrayTy.getRank();
-    int64_t numIdx = static_cast<int64_t>(getIndices().size());
-    if (numIdx != rank) {
-        return emitOpError() << "expects " << rank << " indices for !pto.local_array of rank " << rank << ", got "
-                             << numIdx;
+    if (failed(verifyLocalArrayAccess(getOperation(), arrayTy, getIndices()))) {
+        return failure();
     }
-    if (getValue().getType() != arrayTy.getElementType()) {
+    if (!localArrayElementMatches(arrayTy, getValue().getType())) {
         return emitOpError() << "value type " << getValue().getType() << " does not match array element type "
                              << arrayTy.getElementType();
     }
     return success();
 }
+
+LogicalResult mlir::pto::DeclareLocalArrayOp::verify()
+{
+    auto arrayTy = getArray().getType();
+    if (!arrayTy.hasLogicalVRegElement()) {
+        // Scalar and physical-vreg arrays keep the existing contract.
+        return success();
+    }
+    // A logical vreg array carries no storage class, so only two later forms
+    // exist: fully promoted to SSA, or split per physical part by
+    // `vmi-to-vpto`. Both are single-index and both need every use to be an
+    // element access; anything that lets the array escape would leave the
+    // lowering without a storage decision.
+    if (arrayTy.getRank() != 1) {
+        return emitOpError()
+               << "a logical vreg array must be rank-1, got rank "
+               << arrayTy.getRank();
+    }
+    if (arrayTy.getShape().front() <= 0) {
+        return emitOpError() << "a logical vreg array needs a positive static "
+                                "length, got "
+                             << arrayTy.getShape().front();
+    }
+    for (Operation *user : getArray().getUsers()) {
+        if (isa<LocalArrayGetOp, LocalArraySetOp>(user)) {
+            continue;
+        }
+        return emitOpError() << "a logical vreg array must not escape its "
+                                "declaring function; unexpected user '"
+                             << user->getName()
+                             << "'. Element access is limited to "
+                                "pto.local_array_get and pto.local_array_set";
+    }
+    return success();
+}
+
 
 // Resolve the field type reached by following a constant `path` of field
 // indices from `root`, descending through nested structs. Emits an actionable

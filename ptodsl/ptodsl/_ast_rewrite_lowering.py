@@ -318,8 +318,12 @@ class _ControlFlowRewriter:
         function_body=None,
         section_uninitialized_aliases=None,
         reject_bare_returns: bool = False,
+        array_handles=None,
     ):
         self._static_env = dict(static_env or {})
+        # Names bound to a vreg array: their subscripts are buffer accesses with
+        # a side effect, so they stay out of the Python-container slot ledger.
+        self._array_handles = frozenset(array_handles or ())
         self._section_uninitialized_aliases = set(section_uninitialized_aliases or ())
         self._counter = 0
         # Each entry names the SSA flags used to emulate Python loop control
@@ -883,6 +887,15 @@ class _ControlFlowRewriter:
             )
         ]
 
+    def _read_before_assignment_slots(self, stmts, static_iters=None, live_after=None):
+        return _read_before_assignment_slots(
+            stmts, self._static_env, static_iters, live_after=live_after,
+            array_handles=self._array_handles,
+        )
+
+    def _slot_info(self, node, static_iters=None):
+        return _slot_info(node, self._static_env, static_iters, self._array_handles)
+
     def _fresh(self, prefix: str) -> str:
         value = f"__pto_ast_{prefix}_{self._counter}"
         self._counter += 1
@@ -1323,8 +1336,8 @@ class _ControlFlowRewriter:
         cond_name = self._fresh("cond")
         then_info = _name_info(stmt.body)
         else_info = _name_info(stmt.orelse)
-        then_slot_info = _slot_info(stmt.body, self._static_env, static_iters)
-        else_slot_info = _slot_info(stmt.orelse, self._static_env, static_iters)
+        then_slot_info = self._slot_info(stmt.body, static_iters)
+        else_slot_info = self._slot_info(stmt.orelse, static_iters)
         assigned_slots = (
             then_slot_info.stores
             | else_slot_info.stores
@@ -1693,7 +1706,7 @@ class _ControlFlowRewriter:
     def _analyze_plain_for_carries(self, stmt, *, live_after, live_after_slots, static_iters, bound_before):
         """Compute the loop-carried names and slots of a plain runtime for."""
         body_info = _name_info(stmt.body)
-        body_slot_info = _slot_info(stmt.body, self._static_env, static_iters)
+        body_slot_info = self._slot_info(stmt.body, static_iters)
         if body_slot_info.invalid_stores:
             raise PTODSLAstRewriteError(body_slot_info.invalid_stores[0])
         assigned_live_after = body_info.stores & set(live_after)
@@ -1720,9 +1733,9 @@ class _ControlFlowRewriter:
             for name in sorted(body_info.stores & safe_reads)
             if name != stmt.target.id
         )
-        slot_reads_raw = _read_before_assignment_slots(stmt.body, self._static_env, static_iters)
-        slot_reads = _read_before_assignment_slots(
-            stmt.body, self._static_env, static_iters, live_after=assigned_slots_live_after
+        slot_reads_raw = self._read_before_assignment_slots(stmt.body, static_iters)
+        slot_reads = self._read_before_assignment_slots(
+            stmt.body, static_iters, live_after=assigned_slots_live_after
         )
         slot_implicit = slot_reads - slot_reads_raw
         safe_slots = slot_reads_raw | {
@@ -1981,7 +1994,7 @@ class _ControlFlowRewriter:
                 "break/continue or else clauses (these lower through pto._while)"
             )
         body_info = _name_info(stmt.body)
-        body_slot_info = _slot_info(stmt.body, self._static_env, static_iters)
+        body_slot_info = self._slot_info(stmt.body, static_iters)
         if body_slot_info.invalid_stores:
             raise PTODSLAstRewriteError(body_slot_info.invalid_stores[0])
         if body_slot_info.stores:
@@ -2117,8 +2130,8 @@ class _ControlFlowRewriter:
             )
 
         body_info = _name_info(stmt.body)
-        body_slot_info = _slot_info(stmt.body, self._static_env, static_iters)
-        else_slot_info = _slot_info(stmt.orelse, self._static_env, static_iters)
+        body_slot_info = self._slot_info(stmt.body, static_iters)
+        else_slot_info = self._slot_info(stmt.orelse, static_iters)
         if body_slot_info.invalid_stores or else_slot_info.invalid_stores:
             raise PTODSLAstRewriteError(
                 (body_slot_info.invalid_stores or else_slot_info.invalid_stores)[0]

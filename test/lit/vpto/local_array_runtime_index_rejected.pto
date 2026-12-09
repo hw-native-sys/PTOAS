@@ -1,0 +1,58 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: not ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto-llvm-ir %s -o /dev/null 2>&1 | FileCheck %s
+
+// A run-time element address on a function-local vreg array is rejected at the
+// promotion step instead of reaching the backend.
+//
+// The device backend has no 2048-bit access at a dynamic address -- on the stack
+// it reports "Unsupported Inst must be hoisted", in UB "Cannot select: v64f32
+// ... addrspace 6" -- and the C++ toolchain rejects the same construct, so this
+// is a property of the target. An index that no unroll can fold (here it comes
+// from a kernel argument) therefore has to be reported while the array is still
+// visible, which is what this test pins.
+//
+// The restriction is on the element width, not on how the element type is
+// spelled: a logical `!pto.vmi.vreg` and a physical `!pto.vreg` are both 256
+// bytes wide, so both are reported.
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @runtime_index_rejected(%src: !pto.ptr<f32, ub>,
+                                    %dst: !pto.ptr<f32, ub>, %i: index)
+      attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %a = pto.declare_local_array -> !pto.local_array<2x!pto.vmi.vreg<128xf32>>
+    %v = pto.vmi.vload %src[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<128xf32>
+    pto.local_array_set %a[%i], %v
+        : !pto.local_array<2x!pto.vmi.vreg<128xf32>>, !pto.vmi.vreg<128xf32>
+    %r = pto.local_array_get %a[%i]
+        : !pto.local_array<2x!pto.vmi.vreg<128xf32>> -> !pto.vmi.vreg<128xf32>
+    pto.vmi.vstore %r, %dst[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
+    return
+  }
+
+  func.func @runtime_index_rejected_physical(%src: !pto.ptr<f32, ub>,
+                                             %dst: !pto.ptr<f32, ub>, %i: index)
+      attributes {pto.kernel} {
+    %c0 = arith.constant 0 : index
+    %a = pto.declare_local_array -> !pto.local_array<2x!pto.vreg<64xf32>>
+    %v = pto.vlds %src[%c0] : !pto.ptr<f32, ub>, index -> !pto.vreg<64xf32>
+    pto.local_array_set %a[%i], %v
+        : !pto.local_array<2x!pto.vreg<64xf32>>, !pto.vreg<64xf32>
+    %r = pto.local_array_get %a[%i]
+        : !pto.local_array<2x!pto.vreg<64xf32>> -> !pto.vreg<64xf32>
+    %mask = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+    pto.vsts %r, %dst[%c0], %mask {dist = "PK_B64"}
+        : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+    return
+  }
+}
+
+// CHECK: error: function-local vreg array index must be a compile-time constant
+// CHECK-SAME: this target has no 2048-bit access at a dynamic address

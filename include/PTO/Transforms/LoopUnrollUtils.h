@@ -19,8 +19,10 @@
 
 #include "PTO/IR/PTO.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Matchers.h"
+#include "mlir/IR/PatternMatch.h"
 #include "mlir/Support/LogicalResult.h"
 
 #include <cstdint>
@@ -31,6 +33,27 @@ namespace mlir {
 namespace pto {
 constexpr unsigned kUnrollFactorAttrBitWidth = 32;
 
+
+/// Spell a `pto.constant` bound or step as the builtin `arith.constant` that
+/// MLIR's unroll utilities derive trip counts from.  The DSL emits every literal
+/// in this dialect's own vocabulary, so a loop whose bounds are PTO constants
+/// looks un-unrollable to those utilities even though the trip count is static.
+inline void materializeConstantBounds(scf::ForOp forOp, RewriterBase &rewriter)
+{
+    for (OpOperand &bound : forOp->getOpOperands()) {
+        auto ptoConstant = bound.get().getDefiningOp<ConstantOp>();
+        if (!ptoConstant) {
+            continue;
+        }
+        auto value = dyn_cast<TypedAttr>(ptoConstant.getValue());
+        if (!value || value.getType() != bound.get().getType()) {
+            continue;
+        }
+        rewriter.setInsertionPoint(ptoConstant);
+        Value replacement = rewriter.create<arith::ConstantOp>(ptoConstant.getLoc(), value);
+        bound.set(replacement);
+    }
+}
 
 /// Compute the constant trip count of *forOp*, or std::nullopt when any of
 /// the bounds/step is not a compile-time constant, the step is not positive,

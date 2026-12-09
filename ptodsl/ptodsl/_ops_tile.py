@@ -20,6 +20,7 @@ from ._diagnostics import (
 )
 from ._host_tensors import resolve_tensor_data_entry
 from ._scalar_coercion import coerce_scalar_to_type, materialize_scalar_literal
+from . import _vreg_array
 from ._scalar_adaptation import (
     classify_runtime_scalar_type,
     coerce_runtime_i1_value,
@@ -390,6 +391,11 @@ def alloc_buffer(shape, dtype, **kwargs):
     kernel or helper body. UB scratch uses explicit ``pto.castptr`` /
     ``pto.addptr`` pointer authoring and an appropriate host launch wrapper.
     """
+    # An array of logical vector registers is a different object from the
+    # explicit-body scalar scratch below: it is a declared function-local array
+    # with addressable element access, available wherever VMI ops are authored.
+    if _vreg_array.is_vreg_array_element(dtype):
+        return _vreg_array.alloc_vreg_array(shape, dtype, kwargs)
     if kwargs:
         unexpected = ", ".join(sorted(kwargs))
         raise TypeError(
