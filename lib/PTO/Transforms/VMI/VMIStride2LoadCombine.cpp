@@ -147,7 +147,7 @@ GatherResults emitGatherLoads(OpBuilder& builder, VMIGatherOp gather, Value offs
     }
     int64_t lanes = type.getElementCount();
     int64_t rowLanes = plan.rowType.getElementCount();
-    if (plan.shape == Stride2CombineShape::HalfWidthB16) {
+    if (plan.shape == Stride2CombineShape::HalfWidth) {
         // For half-width B16 results, the row contains one 32-bit pair per
         // result lane. Unzip the pairs without changing their element bits.
         auto pairType = VMIVRegType::get(builder.getContext(), lanes, builder.getI32Type(), {});

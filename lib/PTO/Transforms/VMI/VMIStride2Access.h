@@ -24,7 +24,7 @@ namespace pto {
 
 class VMIVRegType;
 
-enum class Stride2CombineShape { FullWidth, HalfWidthB16, ShortGather, ByteGather };
+enum class Stride2CombineShape { FullWidth, HalfWidth, ShortGather, ByteGather };
 
 struct Stride2CombinePlan {
     Stride2CombineShape shape;
@@ -42,7 +42,8 @@ struct Stride2Access {
     Value activeCount;
 };
 
-// Analysis can bound any single-register ramp. These queries select the
+// Analysis can bound a ramp for a single-register data vector, including B8
+// data with B16 indices spread over two registers. These queries select the
 // narrower set of shapes that each combine can lower.
 std::optional<Stride2CombinePlan> planStride2Gather(VMIVRegType resultType, Type memoryElement);
 std::optional<Stride2CombinePlan> planStride2Scatter(VMIVRegType valueType);

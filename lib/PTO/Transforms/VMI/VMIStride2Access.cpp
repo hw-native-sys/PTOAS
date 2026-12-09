@@ -254,8 +254,9 @@ std::optional<int64_t> getStride2DataRowLanes(VMIVRegType type)
 {
     Type elem = type.getElementType();
     unsigned bits = getPTOStorageElemBitWidth(elem);
-    bool supportedElement = (bits == 16 || bits == 32) &&
-                            (isa<IntegerType>(elem) || elem.isF16() || elem.isBF16() || elem.isF32());
+    bool supportedElement = bits == kValue8 ||
+                            ((bits == kValue16 || bits == kValue32) &&
+                             (isa<IntegerType>(elem) || elem.isF16() || elem.isBF16() || elem.isF32()));
     if (!supportedElement || type.hasLayout()) {
         return std::nullopt;
     }
@@ -285,7 +286,7 @@ std::optional<Stride2CombinePlan> planSameWidthCombine(VMIVRegType type)
     }
     unsigned bits = getPTOStorageElemBitWidth(type.getElementType());
     bool halfWidthB16 = bits == 16 && 2 * lanes == *rowLanes;
-    auto shape = halfWidthB16 ? Stride2CombineShape::HalfWidthB16 : Stride2CombineShape::ShortGather;
+    auto shape = halfWidthB16 ? Stride2CombineShape::HalfWidth : Stride2CombineShape::ShortGather;
     return Stride2CombinePlan{shape, *rowLanes};
 }
 
@@ -416,7 +417,8 @@ std::optional<Stride2Ramp> matchStride2Ramp(Value indices, Value mask, int64_t m
 std::optional<Stride2CombinePlan> mlir::pto::planStride2Gather(VMIVRegType resultType, Type memoryElement)
 {
     Type resultElement = resultType.getElementType();
-    if (memoryElement == resultElement) {
+    bool sameWidthGather = memoryElement == resultElement && getPTOStorageElemBitWidth(resultElement) != kValue8;
+    if (sameWidthGather) {
         return planSameWidthCombine(resultType);
     }
     bool byteGather = memoryElement.isUnsignedInteger(8) && resultElement.isUnsignedInteger(16);
@@ -438,10 +440,18 @@ std::optional<Stride2CombinePlan> mlir::pto::planStride2Gather(VMIVRegType resul
 std::optional<Stride2CombinePlan> mlir::pto::planStride2Scatter(VMIVRegType valueType)
 {
     auto plan = planSameWidthCombine(valueType);
-    if (!plan || plan->shape == Stride2CombineShape::ShortGather) {
-        return std::nullopt;
+    if (plan && plan->shape != Stride2CombineShape::ShortGather) {
+        return plan;
     }
-    return plan;
+    // Pack each even/odd byte pair into one B16 lane. The contiguous store
+    // uses a B8 vector with twice the original logical lane count.
+    int64_t storeLanes = 2 * valueType.getElementCount();
+    bool canPackBytes = plan && getPTOStorageElemBitWidth(valueType.getElementType()) == kValue8 &&
+                        isLegalVMILogicalLaneCount(storeLanes);
+    if (canPackBytes) {
+        return Stride2CombinePlan{Stride2CombineShape::HalfWidth, storeLanes};
+    }
+    return std::nullopt;
 }
 
 std::optional<Stride2Access> mlir::pto::matchStride2Access(Value indices, Value mask, Value data)
@@ -449,9 +459,11 @@ std::optional<Stride2Access> mlir::pto::matchStride2Access(Value indices, Value 
     auto dataType = cast<VMIVRegType>(data.getType());
     auto indexType = cast<VMIVRegType>(indices.getType());
     auto integer = dyn_cast<IntegerType>(indexType.getElementType());
+    unsigned dataBits = getPTOStorageElemBitWidth(dataType.getElementType());
+    unsigned indexBits = std::max(dataBits, static_cast<unsigned>(kValue16));
     bool matchingIndexType = integer && !integer.isSigned() && !indexType.hasLayout() &&
                              indexType.getElementCount() == dataType.getElementCount() &&
-                             integer.getWidth() == getPTOStorageElemBitWidth(dataType.getElementType());
+                             integer.getWidth() == indexBits;
     if (!matchingIndexType || !getStride2DataRowLanes(dataType)) {
         return std::nullopt;
     }

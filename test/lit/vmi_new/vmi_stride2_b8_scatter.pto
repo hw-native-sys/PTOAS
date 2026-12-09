@@ -1,0 +1,140 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -canonicalize -cse -vmi-pre-assignment-combine -canonicalize -cse | FileCheck %s
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto %s -o - | FileCheck %s --check-prefix=VPTO --implicit-check-not='pto.vscatter '
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto-llvm-ir %s -o - | FileCheck %s --check-prefix=LLVM
+
+!index128 = !pto.vmi.vreg<128xi16>
+!mask128 = !pto.vmi.mask<128xpred>
+!byte128 = !pto.vmi.vreg<128xui8>
+!byte_ptr = !pto.ptr<ui8, ub>
+!scale128 = !pto.vmi.vreg<128x!pto.f8E8M0>
+!scale_ptr = !pto.ptr<!pto.f8E8M0, ub>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @scatter_b8_full(%even_value: !pto.vmi.vreg<256xui8>, %odd_value: !pto.vmi.vreg<256xui8>) {
+    %address = arith.constant 0 : i64
+    %destination = pto.castptr %address : i64 -> !pto.ptr<ui8, ub>
+    %count = arith.constant 256 : index
+    %mask = pto.vmi.create_mask %count : index -> !pto.vmi.mask<256xpred>
+    %zero = arith.constant 0 : i16
+    %one = arith.constant 1 : i16
+    %two = arith.constant 2 : i16
+    %ramp = pto.vmi.iota %zero : i16 -> !pto.vmi.vreg<256xi16>
+    %ones = pto.vmi.broadcast %one : i16 -> !pto.vmi.vreg<256xi16>
+    %twos = pto.vmi.broadcast %two : i16 -> !pto.vmi.vreg<256xi16>
+    %even = pto.vmi.vmul %ramp, %twos, %mask : !pto.vmi.vreg<256xi16>, !pto.vmi.vreg<256xi16>, !pto.vmi.mask<256xpred> -> !pto.vmi.vreg<256xi16>
+    %odd = pto.vmi.vadd %even, %ones, %mask : !pto.vmi.vreg<256xi16>, !pto.vmi.vreg<256xi16>, !pto.vmi.mask<256xpred> -> !pto.vmi.vreg<256xi16>
+    pto.vmi.vscatter %even_value, %destination, %even, %mask : !pto.vmi.vreg<256xui8>, !pto.ptr<ui8, ub>, !pto.vmi.vreg<256xi16>, !pto.vmi.mask<256xpred>
+    pto.vmi.vscatter %odd_value, %destination, %odd, %mask : !pto.vmi.vreg<256xui8>, !pto.ptr<ui8, ub>, !pto.vmi.vreg<256xi16>, !pto.vmi.mask<256xpred>
+    return
+  }
+
+  func.func @scatter_b8_tail(%even_value: !pto.vmi.vreg<128xui8>, %odd_value: !pto.vmi.vreg<128xui8>) {
+    %address = arith.constant 0 : i64
+    %destination = pto.castptr %address : i64 -> !pto.ptr<ui8, ub>
+    %count = arith.constant 65 : index
+    %mask = pto.vmi.create_mask %count : index -> !pto.vmi.mask<128xpred>
+    %zero = arith.constant 0 : i16
+    %one = arith.constant 1 : i16
+    %two = arith.constant 2 : i16
+    %ramp = pto.vmi.iota %zero : i16 -> !pto.vmi.vreg<128xi16>
+    %ones = pto.vmi.broadcast %one : i16 -> !pto.vmi.vreg<128xi16>
+    %twos = pto.vmi.broadcast %two : i16 -> !pto.vmi.vreg<128xi16>
+    %even = pto.vmi.vmul %ramp, %twos, %mask : !pto.vmi.vreg<128xi16>, !pto.vmi.vreg<128xi16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xi16>
+    %odd = pto.vmi.vadd %even, %ones, %mask : !pto.vmi.vreg<128xi16>, !pto.vmi.vreg<128xi16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xi16>
+    pto.vmi.vscatter %even_value, %destination, %even, %mask : !pto.vmi.vreg<128xui8>, !pto.ptr<ui8, ub>, !pto.vmi.vreg<128xi16>, !pto.vmi.mask<128xpred>
+    pto.vmi.vscatter %odd_value, %destination, %odd, %mask : !pto.vmi.vreg<128xui8>, !pto.ptr<ui8, ub>, !pto.vmi.vreg<128xi16>, !pto.vmi.mask<128xpred>
+    return
+  }
+
+  func.func @scatter_b8_scale(%even_value: !scale128, %odd_value: !scale128) {
+    %address = arith.constant 0 : i64
+    %destination = pto.castptr %address : i64 -> !scale_ptr
+    %count = arith.constant 128 : index
+    %mask = pto.vmi.create_mask %count : index -> !mask128
+    %zero = arith.constant 0 : i16
+    %one = arith.constant 1 : i16
+    %two = arith.constant 2 : i16
+    %ramp = pto.vmi.iota %zero : i16 -> !index128
+    %ones = pto.vmi.broadcast %one : i16 -> !index128
+    %twos = pto.vmi.broadcast %two : i16 -> !index128
+    %even = pto.vmi.vmul %ramp, %twos, %mask : !index128, !index128, !mask128 -> !index128
+    %odd = pto.vmi.vadd %even, %ones, %mask : !index128, !index128, !mask128 -> !index128
+    pto.vmi.vscatter %odd_value, %destination, %odd, %mask : !scale128, !scale_ptr, !index128, !mask128
+    pto.vmi.vscatter %even_value, %destination, %even, %mask : !scale128, !scale_ptr, !index128, !mask128
+    return
+  }
+
+  func.func @scatter_b8_odd_start(%low_value: !byte128, %high_value: !byte128) {
+    %address = arith.constant 31 : i64
+    %destination = pto.castptr %address : i64 -> !byte_ptr
+    %count = arith.constant 65 : index
+    %mask = pto.vmi.create_mask %count : index -> !mask128
+    %zero = arith.constant 0 : i16
+    %one = arith.constant 1 : i16
+    %two = arith.constant 2 : i16
+    %ramp = pto.vmi.iota %zero : i16 -> !index128
+    %ones = pto.vmi.broadcast %one : i16 -> !index128
+    %twos = pto.vmi.broadcast %two : i16 -> !index128
+    %even = pto.vmi.vmul %ramp, %twos, %mask : !index128, !index128, !mask128 -> !index128
+    %low = pto.vmi.vadd %even, %ones, %mask : !index128, !index128, !mask128 -> !index128
+    %high = pto.vmi.vadd %even, %twos, %mask : !index128, !index128, !mask128 -> !index128
+    pto.vmi.vscatter %high_value, %destination, %high, %mask : !byte128, !byte_ptr, !index128, !mask128
+    pto.vmi.vscatter %low_value, %destination, %low, %mask : !byte128, !byte_ptr, !index128, !mask128
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @scatter_b8_full(
+// CHECK-NOT: pto.vmi.scatter
+// CHECK: pto.vmi.interleave_store %arg0, %arg1
+// CHECK-NOT: pto.vmi.scatter
+// CHECK: return
+
+// Two 128-lane B8 values are zipped into one 256-lane vector. The original
+// 65-lane masks limit the single contiguous store to 130 bytes.
+// CHECK-LABEL: func.func @scatter_b8_tail(
+// CHECK-NOT: pto.vmi.scatter
+// CHECK: %[[C130:.*]] = arith.constant 130 : index
+// CHECK: %[[PAIRS:.*]] = pto.vmi.vzip %arg0, %arg1
+// CHECK: %[[BYTES:.*]] = pto.vmi.bitcast %[[PAIRS]]
+// CHECK: %[[TAIL_MASK:.*]] = pto.vmi.create_mask %[[C130]]
+// CHECK: pto.vmi.masked_store %[[BYTES]], {{.*}}, %[[TAIL_MASK]]
+// CHECK-NOT: pto.vmi.scatter
+// CHECK: return
+
+// The lower index is odd, but the effective start address is 31 + 1 = 32.
+// The second scatter's value must become the first byte of each pair.
+// CHECK-LABEL: func.func @scatter_b8_odd_start(
+// CHECK-DAG: %[[START:.*]] = arith.constant 1 : index
+// CHECK-DAG: %[[ADDR:.*]] = arith.constant 31 : i64
+// CHECK-DAG: %[[COUNT:.*]] = arith.constant 130 : index
+// CHECK: %[[DEST:.*]] = pto.castptr %[[ADDR]]
+// CHECK: %[[ZIP:.*]] = pto.vmi.vzip %arg0, %arg1
+// CHECK: %[[ROW:.*]] = pto.vmi.bitcast %[[ZIP]]
+// CHECK: %[[MASK:.*]] = pto.vmi.create_mask %[[COUNT]]
+// CHECK: pto.vmi.masked_store %[[ROW]], %[[DEST]][%[[START]]], %[[MASK]]
+// CHECK-NOT: pto.vmi.scatter
+// CHECK: return
+
+// VPTO-LABEL: func.func @scatter_b8_full(
+// VPTO: pto.vstsx2 {{.*}}"INTLV_B8"
+// VPTO-LABEL: func.func @scatter_b8_tail(
+// VPTO: %[[LOW:[^,]+]], %{{[^ ]+}} = pto.vintlv
+// VPTO: pto.vsts {{.*}} : !pto.vreg<256xui8>
+// VPTO-LABEL: func.func @scatter_b8_odd_start(
+// VPTO: pto.vintlv %arg0, %arg1
+// VPTO: pto.vsts
+
+// The scale type uses the integer byte instructions after the rewrite.
+// LLVM-LABEL: define {{.*}}@scatter_b8_scale(
+// LLVM: call {{.*}}@llvm.hivm.vintlv.v256i8(
+// LLVM: call void @llvm.hivm.vstsx1.v256i8(
+// LLVM: ret void
