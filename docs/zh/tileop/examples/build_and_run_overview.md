@@ -10,7 +10,7 @@
 2. 使用 `ptoas` 生成 kernel C++
 3. 准备 `launch.cpp`，把 kernel entry 暴露成 host 可调用 wrapper
 4. 使用 CCE 编译器把 kernel C++ 与 `launch.cpp` 编译成 host 可链接的 fatobj
-5. 在 host 程序中分配内存、调用 launch wrapper，并通过 AscendCL（Ascend Computing Language，昇腾编程语言，简称ACL）运行
+5. 在 host 程序中分配内存、调用 launch wrapper，并通过 AscendCL（Ascend Computing Language，昇腾计算语言）运行
 
 如果你的生成代码需要调用 PTO 指令 API，则它会通过 `pto-isa` 提供的统一入口头文件：
 
@@ -193,7 +193,7 @@ host 程序的基本流程通常如下：
 9. 逐元素比较 `hostC[i]` 与 `hostA[i] + hostB[i]`
 10. 释放 host / device 内存，销毁 stream，复位 device，并调用 `aclFinalize`
 
-下面是第 6、7 步的调用片段，可放在 `main.cpp` 中。调用前需完成 ACL 初始化、stream 创建、三个 device 缓冲区的分配和输入拷贝；调用后检查返回值，再将 4096 字节输出拷回 host 进行比较。完整 host 程序还需检查各个 ACL 调用的返回值，并在退出前释放已申请的资源。
+下面是第 6、7 步的调用片段，可放在 `main.cpp` 中。调用前需完成 AscendCL 初始化、stream 创建、三个 device 缓冲区的分配和输入拷贝；调用后检查返回值，再将 4096 字节输出拷回 host 进行比较。完整 host 程序还需检查各个 AscendCL 调用的返回值，并在退出前释放已申请的资源。
 
 ```cpp
 #include "acl/acl.h"

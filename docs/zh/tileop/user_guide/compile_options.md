@@ -55,52 +55,40 @@
 
 上表中的两个自动同步选项互斥：`--enable-insert-sync` 和 `--enable-inject-barrier-all-sync` 一次只能启用一个，同时指定会直接报错。
 
-`--vmi-fastmath` 默认开启。它是整个 pipeline 的 VMI 转换状态：部分 `f32` 到 `bf16` 的 `Z` 舍入且不饱和快速转换会使用位级截断（例如 `f32` 位模式 `0x7F800001` 可能变为表示正无穷的 `bf16` 位模式 `0x7F80`），同时布局分配在该状态下增加相应的 dense same-layout bf16 位级截断候选；关闭后移除这一 NaN 放宽候选，仍保留普通 `vcvt` 实现，包括自然 lane_stride = 2 结果加 `ensure_layout`，以及适用长度的双输入配对候选。如果程序要求保留这类 NaN 结果，请显式传入 `--vmi-fastmath=false`。
+`--vmi-fastmath` 默认开启，作为整条 VMI 流水线的统一转换状态，主要控制以下三方面行为：
 
-开启时，布局分配前的合并阶段还会将 FP32 `vmul` 与 `vadd` 融合为 `vmula`。乘积必须只有一个使用者，两条指令的 mask 必须相同，且未激活 lane 均采用置零语义。融合后乘加只舍入一次。需要保留乘法与加法各自的舍入结果时，传入 `--vmi-fastmath=false`。
+1. **整条 VMI 流水线共享状态**：该开关在布局分配前的合并、布局分配与 lowering 等 VMI 流水线阶段间共享同一取值，确保候选选择与最终生成结果保持一致。
+2. **允许 `f32` 到 `bf16` 位级截断快速路径**：开启时，部分 `f32` 到 `bf16` 的 `Z` 舍入且不饱和转换允许使用位级截断，布局分配也会相应增加 dense same-layout 的 `bf16` 位级截断候选。该路径可能改变 NaN 结果（例如 `f32` 位模式 `0x7F800001` 可能变为表示正无穷的 `bf16` 位模式 `0x7F80`）。关闭后移除这一 NaN 放宽候选，仍保留普通 `vcvt` 实现（包括自然 `lane_stride = 2` 结果加 `ensure_layout`，以及适用长度的双输入配对候选）。
+3. **启用 FP32 乘加融合**：开启时，布局分配前的合并阶段会将满足条件的 FP32 `vmul` 与 `vadd` 融合为 `vmula`（要求乘积仅有一个使用者、两条指令的 mask 相同，且未激活 lane 均采用置零语义）。融合后乘加只舍入一次。
 
-遇到 VMI 布局搜索预算耗尽时，可仅对当前编译增大预算，例如同时传入
-`--vmi-layout-max-frontier-entries=1024 --vmi-layout-max-transitions=32768`。
-两个参数均必须大于零，按子图分别计数；增大预算可能增加编译时间和内存占用。
+如果程序需要保留上述 `f32` 到 `bf16` 的 NaN 转换结果，或需要保留 FP32 乘法与加法各自的舍入结果，请显式传入 `--vmi-fastmath=false`。
+
+`--vmi-load-safety` 默认使用 `policy`：未证明的读域会被接受，CLI 默认不打印这类 remark。`warn` 会向标准错误输出打印 warning，`error` 只接受已证明安全的读。静态证明越界的读在所有策略下都会失败。该选项同时约束布局选择和 lowering，避免布局阶段选中便宜但未证明的图、随后 lowering 才发现不合法。
+
+遇到 VMI 布局搜索预算耗尽时，可仅对当前编译增大预算，例如同时传入 `--vmi-layout-max-frontier-entries=1024 --vmi-layout-max-transitions=32768`。两个参数均必须大于零，按子图分别计数；增大预算可能增加编译时间和内存占用。
 
 ## 向 Bisheng 透传后端选项
 
-这些参数原样交给 bisheng：`-mllvm <arg>` 按 `-mllvm` 配对交给 LLVM codegen 解析器，
-`-Xbisheng <arg>`、`--bisheng-arg=<arg>` 和顶层模块属性 `pto.bisheng_args` 交给 bisheng
-驱动。效果等同于你自己敲 `bisheng ...`：`ptoas` 不校验、不改写、不重排，只拒绝一个完全
-空的 token。它只负责**位置**——这些 token 插在自己的参数之后、固定的
-`-c -x ir - -o <tmp.o>` 尾巴之前，所以带取值的 `-o <path>` 会被自己的 `-o` 覆盖；但一个
-**裸露的**取参 token（裸 `-o`、`-x`、`-mllvm`、`--`）会吃掉尾巴里的下一个 token，那是
-使用者自己的选择：多数情况 bisheng 会用它自己的报错指出问题，但裸 `-o` 在 CANN 9.2.0-beta.2
-上仍是 rc 0（产物与不加参数时等效，只是命令行结构变了）——这类形式请自己确认。
+`ptoas` 支持将后端编译选项原样透传给 `bisheng`，具体行为与规则如下：
+
+- **透传入口**：`-mllvm <arg>` 按 `-mllvm` 配对透传给 LLVM codegen 解析器；`-Xbisheng <arg>`、`--bisheng-arg=<arg>` 以及顶层模块属性 `pto.bisheng_args` 透传给 `bisheng` 驱动。
+- **原样转发**：`ptoas` 不对透传参数做校验、改写或重排（仅拒绝空字符串 token），效果等同于直接向 `bisheng` 传入相应选项。
+- **插入位置与覆盖规则**：`ptoas` 仅控制这些参数在命令行中的插入位置——位于 `ptoas` 自动生成的参数之后、固定末尾参数（如 `-c -x ir - -o <tmp.o>`）之前。因此，用户透传的带取值 `-o <path>` 会被 `ptoas` 固定末尾参数中的 `-o <tmp.o>` 覆盖。
+- **特殊参数形式的注意事项**：如果透传了需要后续取值但未提供取值的选项（例如单独的 `-o`、`-x`、`-mllvm`）或选项终止符 `--`，都会破坏 `bisheng` 对 `ptoas` 固定末尾参数的解析（前者会将固定末尾参数中的下一个参数当作取值，后者会使后续末尾参数被当作位置参数）。多数情况下 `bisheng` 会直接报错；但在 CANN 9.2.0-beta.2 上，单独传入 `-o` 仍会返回退出码 0（产物与不加该选项时等效，但命令行结构已改变），使用此类形式时请自行确认。
 
 ```bash
-# issue #1729 的场景：关闭 VF 预留 UBUF，裸的 bisheng 驱动选项
+# 示例：通过 -Xbisheng 直接透传 bisheng 驱动选项，关闭 VF 预留 UBUF
 ptoas kernel.pto --pto-arch=a5 --pto-backend=vpto \
   -Xbisheng --cce-disable-vf-stack-reserved-ubuf -o kernel.o
 ```
 
-`-Xbisheng` 和 `-mllvm` 各吃一个 token，`--bisheng-arg=<arg>` 一次一个；同样的 token
-也可以写进输入文件顶层模块的属性，例如
-`pto.bisheng_args = ["--cce-disable-vf-stack-reserved-ubuf"]`。四种来源合并成一份列表
-（模块属性在前，命令行按出现顺序在后）。生效范围：`--pto-backend=vpto` 的设备
-LLVM 编译、`emitc` 设备端 C++（含 fatobj）、VPTO bridge wrapper 的前端编译；host stub
-（`bisheng -cc1`）和 target-attribute 探测不接收。只输出文本的模式（`--emit-vpto`、
-`--emit-pto-ir`、`emitc -o x.cpp`）不跑设备编译，会提示这些参数未被使用。参数在读取后
-即被移除，不会进入导出的 MLIR / C++ / fatobj；需要看合并结果时设
-`PTOAS_DEBUG_BISHENG_ARGS=1`。失败时 `ptoas` 会打印完整命令（`Command: ...`），bisheng
-自己的报错原样输出。
+`-Xbisheng` 和 `-mllvm` 每次接收一个参数 token，`--bisheng-arg=<arg>` 同样每次透传一个 token；相同的参数也可以写入输入文件顶层模块属性，例如 `pto.bisheng_args = ["--cce-disable-vf-stack-reserved-ubuf"]`。四种来源会合并为一份列表（模块属性在前，命令行按出现顺序在后）。
 
-需要留意：`ptoas` 不会阻止你覆盖它自己的选择，例如 `--cce-aicore-arch=dav-c310` 会改变
-kernel metadata（在 a5 vector kernel 上仍然 rc 0），而
-`-mllvm -cce-vf-enable-vf-ldst-elimination=true` 因为排在 `ptoas` 的 `=false` 之后而生效，
-会重新打开已知的 CANN 误编译类别——这两个都是使用者显式要求的结果，`ptoas` 既不检测也不警告。
+生效范围包括：`--pto-backend=vpto` 的设备 LLVM 编译、`emitc` 设备端 C++（含 fatobj）以及 VPTO bridge wrapper 的前端编译；host stub（`bisheng -cc1`）和 target-attribute 探测不接收这些参数。仅输出文本的模式（`--emit-vpto`、`--emit-pto-ir`、`emitc -o x.cpp`）不执行设备编译，会提示这些参数未被使用。参数在读取后即被移除，不会进入导出的 MLIR / C++ / fatobj；如需查看合并结果，可设置环境变量 `PTOAS_DEBUG_BISHENG_ARGS=1`。编译失败时，`ptoas` 会打印完整命令（`Command: ...`），并原样输出 `bisheng` 的报错信息。
 
-在 PTODSL 里用 `pto.jit(ptoas_flags=[...])` 透传，元素必须以 `--` 开头，例如
-`ptoas_flags=["--bisheng-arg=--cce-disable-vf-stack-reserved-ubuf"]`；它同时进入 native
-build 的缓存键。
+需要留意：`ptoas` 不会阻止用户覆盖 `ptoas` 默认传入的后端参数。例如，传入 `--cce-aicore-arch=dav-c310` 会改变 kernel metadata（在 a5 vector kernel 上仍返回退出码 0），而传入 `-mllvm -cce-vf-enable-vf-ldst-elimination=true` 会因为排在 `ptoas` 默认的 `=false` 之后而生效，从而重新打开已知的 CANN 误编译类别——这两种情况均视为用户显式指定的结果，`ptoas` 既不检测也不警告。
 
-`--vmi-load-safety` 默认使用 `policy`：未证明的读域会被接受，CLI 默认不打印这类 remark。`warn` 会向标准错误输出打印 warning，`error` 只接受已证明安全的读。静态证明越界的读在所有策略下都会失败。该选项同时约束布局选择和 lowering，避免布局阶段选中便宜但未证明的图、随后 lowering 才发现不合法。
+在 PTODSL 中可通过 `pto.jit(ptoas_flags=[...])` 透传，列表元素必须以 `--` 开头，例如 `ptoas_flags=["--bisheng-arg=--cce-disable-vf-stack-reserved-ubuf"]`；该参数也会计入 native build 的缓存键。
 
 ## 选项使用顺序
 
