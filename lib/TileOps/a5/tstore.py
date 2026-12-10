@@ -16,6 +16,7 @@ import ptodsl.tilelib as tilelib
 from ._load_store import (
     ACC_STORE_DTYPES,
     LOAD_STORE_DTYPES,
+    _is_row_plus_one_tile,
     tstore_acc_nz2dn_constraint,
     tstore_acc_nz2nd_constraint,
     tstore_acc_nz2nz_constraint,
@@ -166,8 +167,9 @@ def template_tstore_nz(src: pto.Tile, dst: pto.PartitionTensorView):
     n_burst = g1
     len_burst = valid_rows * c0_size_bytes
     gm_stride = s1 * elem_bytes
-    ub_stride = ub_rows * c0_size_bytes
-    tile_stride = g1 * ub_rows * g4
+    ub_panel_rows = ub_rows + int(_is_row_plus_one_tile(src.config))
+    ub_stride = ub_panel_rows * c0_size_bytes
+    tile_stride = g1 * ub_panel_rows * g4
 
     ub_ptr = src.as_ptr()
     gm_ptr = dst.as_ptr()

@@ -18,6 +18,7 @@ import unittest
 from dataclasses import replace
 
 from ptodsl.tilelib import NoMatchingTemplate, ScalarType, TileSpec, ViewSpec, select
+from ptodsl.tilelib.render import render_best
 
 
 # Element strides of the canonical f32 NZ view [2, 1, 2, 16, 8] (#1768).
@@ -291,17 +292,34 @@ class NzLoadStoreTest(unittest.TestCase):
         self.assertEqual(select("pto.tload", "a5", load_specs).name, "template_tload_nz2nz")
         self.assertEqual(select("pto.tstore", "a5", store_specs).name, "template_tstore_nz")
 
-    def test_row_plus_one_tiles_are_rejected(self):
-        # compact=2 (row_plus_one) pads each C0 block with one extra row, so
-        # the physical pitch is (rows + 1) * 32 bytes while the templates step
-        # by the dense rows * 32 pitch; both directions must fail selection
-        # instead of silently corrupting the tile.
+    def test_row_plus_one_is_supported_for_nz_store_sources(self):
         for compact_mode in ("row_plus_one", "RowPlusOne", 2):
             with self.subTest(compact_mode=compact_mode):
                 with self.assertRaises(NoMatchingTemplate):
                     select("pto.tload", "a5", nz_load_specs(compact_mode=compact_mode))
+                store_specs = nz_store_specs(compact_mode=compact_mode)
+                self.assertEqual(select("pto.tstore", "a5", store_specs).name, "template_tstore_nz")
+                store_specs["src"] = replace(store_specs["src"], s_fractal_size=1024)
                 with self.assertRaises(NoMatchingTemplate):
-                    select("pto.tstore", "a5", nz_store_specs(compact_mode=compact_mode))
+                    select("pto.tstore", "a5", store_specs)
+
+    def test_nz_store_lowering_uses_padded_ub_pitch(self):
+        for mode, panel_bytes, group_elements in (("null", 1024, 1024), ("row_plus_one", 1056, 1056)):
+            with self.subTest(compact_mode=mode):
+                specs = nz_store_specs(
+                    shape=(2, 2, 2, 16, 16),
+                    strides=(1024, 512, 256, 16, 1),
+                    dtype="bf16",
+                    tile_shape=(32, 64),
+                    compact_mode=mode,
+                )
+                mlir = render_best("pto.tstore", "a5", specs)
+                self.assertRegex(mlir, rf"pto.constant {group_elements} : index")
+                pitch_pattern = (
+                    rf"(%\d+) = pto.constant {panel_bytes} : i64[\s\S]*"
+                    rf"nburst\(%\d+, \1, %\d+\)"
+                )
+                self.assertRegex(mlir, pitch_pattern)
 
     def test_load_rejects_geometry_violations(self):
         for shape in (
