@@ -322,6 +322,24 @@ jobs:
               --no-build-isolation --no-deps \
               --config-settings="build-dir=${PTO_BUILD_DIR}"
 
+      - name: Run Linx CPU-SIM tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          revision="$(jq -er '.revision' test/linx/Runtime/config/cpu-sim.json)"
+          isa_dir="${RUNNER_TEMP}/linx-cpu-sim/pto-isa"
+          archive="${RUNNER_TEMP}/linx-cpu-sim/pto-isa.tar.gz"
+          mkdir -p "${isa_dir}"
+          curl --fail --location --silent --show-error --retry 3 \
+            --output "${archive}" \
+            "https://codeload.github.com/hw-native-sys/pto-isa/tar.gz/${revision}"
+          tar -xzf "${archive}" --strip-components=1 -C "${isa_dir}"
+          python3 test/linx/Runtime/run_cpu_sim.py \
+            --ptoas "${PTOAS_VENV}/bin/ptoas" \
+            --pto-isa-root "${isa_dir}" \
+            --cxx "${PTOAS_CMAKE_CXX_COMPILER}" \
+            --output-dir "${RUNNER_TEMP}/linx-cpu-sim/results"
+
       - name: Test PTOAS editable install
         shell: bash
         run: |
