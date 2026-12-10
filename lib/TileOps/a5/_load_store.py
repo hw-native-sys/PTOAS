@@ -93,11 +93,7 @@ def _is_tile_layout(config, *, row_major: bool, s_layout: str) -> bool:
 
 
 def _is_row_plus_one_tile(config) -> bool:
-    # compact=2 (row_plus_one) pads each C0 column block with one extra row:
-    # the physical pitch between blocks is (rows + 1) * 32 bytes, while the
-    # NZ load/store templates step bursts by the dense rows * 32 pitch and
-    # would silently corrupt the tile (cf. alloc_multi_tile's rejection of
-    # row_plus_one slots for the same footprint reason).
+    # RowPlusOne adds one physical row to every C0 column block.
     if config is None:
         return False
     mode = getattr(config, "compact_mode", None)
@@ -143,9 +139,11 @@ def _nz_c0(dtype):
     return _NZ_C0_BY_DTYPE.get(str(dtype).lower())
 
 
-def _is_nz_dma_tile(config, c0) -> bool:
-    if not _is_tile_layout(config, row_major=False, s_layout="row_major") or _is_row_plus_one_tile(config):
+def _is_nz_dma_tile(config, c0, *, allow_row_plus_one=False) -> bool:
+    if not _is_tile_layout(config, row_major=False, s_layout="row_major"):
         return False
+    if _is_row_plus_one_tile(config):
+        return allow_row_plus_one and config.s_fractal_size == 512
     # Fractal 512 uses a 32-byte inner column block. Fractal 1024 has a fixed
     # width of 16 columns, which matches the DMA block for two-byte elements.
     return config.s_fractal_size == 512 or (config.s_fractal_size == 1024 and c0 == 16)
@@ -372,7 +370,7 @@ def tstore_nz_constraint(
     c0 = _nz_c0(dst_dtype)
     if _view_rank(dst_shape) != 5 or _conflicting_nz_view_layout(dst_layout, dst_shape, dst_strides, c0):
         return False
-    if not _is_nz_dma_tile(src_config, c0):
+    if not _is_nz_dma_tile(src_config, c0, allow_row_plus_one=True):
         return False
     # The store iterates g0 burst groups of g1 C0 column blocks stepping by
     # s0/s1, so the column extents and strides must be statically known.  The

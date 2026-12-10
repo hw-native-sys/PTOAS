@@ -49,6 +49,7 @@ class _TemplateTileConfig:
     b_layout: str
     s_layout: str
     s_fractal_size: int
+    compact_mode: str | int
 
 
 class _TemplateTile(TileValue):
@@ -78,6 +79,7 @@ class _TemplateTile(TileValue):
             b_layout=spec.b_layout,
             s_layout=spec.s_layout,
             s_fractal_size=spec.s_fractal_size,
+            compact_mode=spec.compact_mode,
         )
         self.pad_value = getattr(spec, "pad_value", "Null")
 

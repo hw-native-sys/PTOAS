@@ -87,6 +87,10 @@ pto.tstore ins(%src : !pto.tile_buf<...>)
 - Static dst shape dims and static src valid-shape dims must be positive.
 - `src.loc ∈ {vec, mat, acc}`.
 - For `loc=vec` / `loc=mat`: src element type ∈ `{i8, i16, i32, i64, f16, bf16, f32}`; src/dst element bitwidth must match.
+- The A5 VPTO NZ-to-NZ store supports a Vec source with 512-byte fractals and
+  `compact=row_plus_one`. Each UB column block uses a physical pitch of
+  `(rows + 1) * 32` bytes. The DMA stores the valid rows using the destination
+  view strides and skips the extra UB row.
 - For `loc=acc`:
   - src element type must be `i32` or `f32`.
   - dst element type ∈ `{i32, f32, f16, bf16}`.
