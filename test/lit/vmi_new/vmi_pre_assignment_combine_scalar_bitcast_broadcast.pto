@@ -1,0 +1,75 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -canonicalize | FileCheck %s
+// RUN: pto-test-opt %s -pto-lower-generic-ops -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -canonicalize -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+
+module {
+  func.func private @use_scalar(f32)
+
+  // The bitcast and its integer input are defined outside the broadcast's loop.
+  // The scalar call must still use the original scalar bitcast.
+  func.func @broadcast_in_loop(%lhs: i32, %rhs: i32, %end: index, %dst: !pto.ptr<f32, ub>) {
+    %bits = arith.addi %lhs, %rhs : i32
+    %scalar = pto.bitcast %bits : i32 -> f32
+    func.call @use_scalar(%scalar) : (f32) -> ()
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %aligned = pto.assume_divisible %dst, 32 : !pto.ptr<f32, ub>
+    %seed = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<64xpred>
+    scf.for %i = %c0 to %end step %c1 {
+      %v = pto.vmi.vbrc %scalar : f32 -> !pto.vmi.vreg<64xf32>
+      pto.vmi.vstore %v, %aligned[%c0], %seed : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<64xpred>
+    }
+    return
+  }
+
+  func.func @broadcast_bf16(%lhs: i16, %rhs: i16) -> !pto.vmi.vreg<128xbf16> {
+    %bits = arith.subi %lhs, %rhs : i16
+    %scalar = arith.bitcast %bits : i16 to bf16
+    %v = pto.vmi.vbrc %scalar : bf16 -> !pto.vmi.vreg<128xbf16>
+    return %v : !pto.vmi.vreg<128xbf16>
+  }
+
+  func.func @compare_f16(%v: !pto.vmi.vreg<64xf16>, %seed: !pto.vmi.mask<64xpred>,
+                        %bits: i16) -> !pto.vmi.mask<64xpred> {
+    %scalar = arith.bitcast %bits : i16 to f16
+    %mask = pto.vmi.vcmps %v, %scalar, %seed {cmp = "lt"}
+        : !pto.vmi.vreg<64xf16>, f16, !pto.vmi.mask<64xpred> -> !pto.vmi.mask<64xpred>
+    return %mask : !pto.vmi.mask<64xpred>
+  }
+}
+
+// CHECK-LABEL: func.func @broadcast_in_loop
+// CHECK: %[[BITS:.*]] = arith.addi
+// CHECK: %[[SCALAR:.*]] = pto.bitcast %[[BITS]] : i32 -> f32
+// CHECK: call @use_scalar(%[[SCALAR]])
+// CHECK: scf.for
+// CHECK: %[[INTV:.*]] = pto.vmi.broadcast %[[BITS]] : i32 -> !pto.vmi.vreg<64xi32>
+// CHECK-NEXT: %[[FLOATV:.*]] = pto.vmi.bitcast %[[INTV]] : !pto.vmi.vreg<64xi32> -> !pto.vmi.vreg<64xf32>
+// CHECK-NEXT: pto.vmi.masked_store %[[FLOATV]]
+
+// CHECK-LABEL: func.func @broadcast_bf16(
+// CHECK: %[[BITS16:.*]] = arith.subi
+// CHECK-NOT: arith.bitcast
+// CHECK: %[[INT16:.*]] = pto.vmi.broadcast %[[BITS16]] : i16 -> !pto.vmi.vreg<128xi16>
+// CHECK-NEXT: %[[BF16:.*]] = pto.vmi.bitcast %[[INT16]] : !pto.vmi.vreg<128xi16> -> !pto.vmi.vreg<128xbf16>
+// CHECK-NEXT: return %[[BF16]]
+
+// CHECK-LABEL: func.func @compare_f16(
+// CHECK-NOT: arith.bitcast
+// CHECK: %[[INT16_SHORT:.*]] = pto.vmi.broadcast %{{.*}} : i16 -> !pto.vmi.vreg<64xi16>
+// CHECK-NEXT: %[[F16:.*]] = pto.vmi.bitcast %[[INT16_SHORT]] : !pto.vmi.vreg<64xi16> -> !pto.vmi.vreg<64xf16>
+// CHECK-NEXT: %[[CMP:.*]] = pto.vmi.cmpf {{.*}}%[[F16]]
+// CHECK-NEXT: %[[MASK:.*]] = pto.vmi.mask_and %[[CMP]]
+// CHECK-NEXT: return %[[MASK]]
+
+// LOWER-LABEL: func.func @broadcast_bf16(
+// LOWER: %[[DUP:.*]] = pto.vdup {{.*}} : i16, !pto.mask<b16> -> !pto.vreg<128xi16>
+// LOWER: %[[CAST:.*]] = pto.vbitcast %[[DUP]] : !pto.vreg<128xi16> -> !pto.vreg<128xbf16>
+// LOWER: return %[[CAST]]

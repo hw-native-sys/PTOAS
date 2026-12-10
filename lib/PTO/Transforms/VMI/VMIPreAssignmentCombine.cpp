@@ -10,6 +10,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "PTO/IR/PTO.h"
+#include "PTO/IR/PTOTypeUtils.h"
 #include "PTO/IR/VMIUtils.h"
 #include "PTO/Transforms/VMILayoutPlanner.h"
 #include "VMIBroadcastGatherCombine.h"
@@ -25,6 +26,7 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/Operation.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Pass/Pass.h"
@@ -276,6 +278,47 @@ static LogicalResult fuseVMILoadBroadcasts(ModuleOp module, AliasAnalysis& alias
         }
     }
     return success();
+}
+
+static void rewriteFloatScalarBroadcasts(ModuleOp module)
+{
+    module.walk([&](VMIBroadcastOp broadcast) {
+        auto resultType = cast<VMIVRegType>(broadcast.getResult().getType());
+        Type elementType = resultType.getElementType();
+        const bool isFp8 = isPTOFloat8Type(elementType);
+        // BiSheng may reject a floating-point broadcast fed by a scalar bitcast.
+        const bool canBroadcastAsInteger = isFp8 || elementType.isF16() || elementType.isBF16() || elementType.isF32();
+        if (!canBroadcastAsInteger) {
+            return;
+        }
+
+        OpBuilder builder(broadcast);
+        Value scalar = broadcast.getValue();
+        Value bits;
+        FloatAttr constant;
+        if (auto bitcast = scalar.getDefiningOp<arith::BitcastOp>()) {
+            bits = bitcast.getIn();
+        } else if (auto ptoBitcast = scalar.getDefiningOp<pto::BitcastOp>()) {
+            bits = ptoBitcast.getSrc();
+        } else if (isFp8 && matchPattern(scalar, m_Constant(&constant))) {
+            // FP8 has no scalar broadcast lowering. Recover the exact bits
+            // even when canonicalization has already folded the scalar bitcast.
+            APInt rawBits = constant.getValue().bitcastToAPInt();
+            auto integerType = builder.getIntegerType(rawBits.getBitWidth());
+            bits = builder.create<arith::ConstantOp>(broadcast.getLoc(), builder.getIntegerAttr(integerType, rawBits));
+        }
+        if (!bits || !isa<IntegerType>(bits.getType())) {
+            return;
+        }
+
+        auto integerType =
+            VMIVRegType::get(module.getContext(), resultType.getElementCount(), bits.getType(), resultType.getLayout());
+        auto integerBroadcast = builder.create<VMIBroadcastOp>(broadcast.getLoc(), integerType, bits);
+        auto vectorBitcast = builder.create<VMIBitcastOp>(broadcast.getLoc(), resultType, integerBroadcast.getResult());
+        vectorBitcast->setDiscardableAttrs(broadcast->getDiscardableAttrDictionary());
+        broadcast.getResult().replaceAllUsesWith(vectorBitcast.getResult());
+        broadcast.erase();
+    });
 }
 
 struct ScalarBroadcastMatch {
@@ -792,7 +835,9 @@ struct VMIPreAssignmentCombinePass : pto::impl::VMIPreAssignmentCombineBase<VMIP
             failed(fuseVMILoadBroadcasts(getOperation(), aliasAnalysis)) ||
             failed(fusePTOScalarUBLoadBroadcasts(getOperation(), aliasAnalysis))) {
             signalPassFailure();
+            return;
         }
+        rewriteFloatScalarBroadcasts(getOperation());
     }
 };
 

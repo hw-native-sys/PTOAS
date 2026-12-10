@@ -1,0 +1,145 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto %s -o - | FileCheck %s --check-prefix=VPTO
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto-llvm-ir %s -o - | FileCheck %s --check-prefix=LLVM
+
+// A scalar byte load followed by a bitcast and broadcast must reach the
+// backend as an integer broadcast followed by a vector bitcast.
+module attributes {pto.target_arch = "a5"} {
+  module attributes {pto.backend = "vpto", pto.kernel_kind = #pto.kernel_kind<vector>, pto.target_arch = "a5"} {
+    func.func @probe_e5m2() attributes {pto.entry, pto.kernel_kind = #pto.kernel_kind<vector>} {
+      %0 = pto.constant 0 : i64
+      %1 = pto.castptr %0 : i64 -> !pto.ptr<ui8, ub>
+      %2 = pto.constant 256 : i64
+      %3 = pto.castptr %2 : i64 -> !pto.ptr<f8E5M2, ub>
+      pto.vecscope {
+        %4 = pto.constant 0 : index
+        %5 = pto.load %1[%4] : !pto.ptr<ui8, ub>, index -> ui8
+        %6 = builtin.unrealized_conversion_cast %5 : ui8 to i8
+        %7 = pto.bitcast %6 : i8 -> f8E5M2
+        %8 = pto.vmi.vbrc %7 : f8E5M2 -> !pto.vmi.vreg<128xf8E5M2>
+        pto.vmi.vstore %8, %3[%4] : !pto.vmi.vreg<128xf8E5M2>, !pto.ptr<f8E5M2, ub>, index
+      }
+      return
+    }
+
+    func.func @probe_e4m3fn() attributes {pto.entry, pto.kernel_kind = #pto.kernel_kind<vector>} {
+      %0 = pto.constant 0 : i64
+      %1 = pto.castptr %0 : i64 -> !pto.ptr<i8, ub>
+      %2 = pto.constant 256 : i64
+      %3 = pto.castptr %2 : i64 -> !pto.ptr<f8E4M3FN, ub>
+      pto.vecscope {
+        %4 = pto.constant 0 : index
+        %5 = pto.load %1[%4] : !pto.ptr<i8, ub>, index -> i8
+        %6 = pto.bitcast %5 : i8 -> f8E4M3FN
+        %7 = pto.vmi.vbrc %6 : f8E4M3FN -> !pto.vmi.vreg<128xf8E4M3FN>
+        pto.vmi.vstore %7, %3[%4] : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index
+      }
+      return
+    }
+
+    func.func @probe_other_fp8_formats() attributes {pto.entry, pto.kernel_kind = #pto.kernel_kind<vector>} {
+      %src_addr = pto.constant 0 : i64
+      %e4_addr = pto.constant 256 : i64
+      %e4_fnuz_addr = pto.constant 512 : i64
+      %e4_b11_addr = pto.constant 768 : i64
+      %e5_fnuz_addr = pto.constant 1024 : i64
+      %src = pto.castptr %src_addr : i64 -> !pto.ptr<i8, ub>
+      %e4_dst = pto.castptr %e4_addr : i64 -> !pto.ptr<f8E4M3, ub>
+      %e4_fnuz_dst = pto.castptr %e4_fnuz_addr : i64 -> !pto.ptr<f8E4M3FNUZ, ub>
+      %e4_b11_dst = pto.castptr %e4_b11_addr : i64 -> !pto.ptr<f8E4M3B11FNUZ, ub>
+      %e5_fnuz_dst = pto.castptr %e5_fnuz_addr : i64 -> !pto.ptr<f8E5M2FNUZ, ub>
+      pto.vecscope {
+        %offset = pto.constant 0 : index
+        %bits = pto.load %src[%offset] : !pto.ptr<i8, ub>, index -> i8
+        %e4 = pto.bitcast %bits : i8 -> f8E4M3
+        %e4_vec = pto.vmi.vbrc %e4 : f8E4M3 -> !pto.vmi.vreg<128xf8E4M3>
+        pto.vmi.vstore %e4_vec, %e4_dst[%offset] : !pto.vmi.vreg<128xf8E4M3>, !pto.ptr<f8E4M3, ub>, index
+        %e4_fnuz = pto.bitcast %bits : i8 -> f8E4M3FNUZ
+        %e4_fnuz_vec = pto.vmi.vbrc %e4_fnuz : f8E4M3FNUZ -> !pto.vmi.vreg<128xf8E4M3FNUZ>
+        pto.vmi.vstore %e4_fnuz_vec, %e4_fnuz_dst[%offset]
+            : !pto.vmi.vreg<128xf8E4M3FNUZ>, !pto.ptr<f8E4M3FNUZ, ub>, index
+        %e4_b11 = pto.bitcast %bits : i8 -> f8E4M3B11FNUZ
+        %e4_b11_vec = pto.vmi.vbrc %e4_b11 : f8E4M3B11FNUZ -> !pto.vmi.vreg<128xf8E4M3B11FNUZ>
+        pto.vmi.vstore %e4_b11_vec, %e4_b11_dst[%offset]
+            : !pto.vmi.vreg<128xf8E4M3B11FNUZ>, !pto.ptr<f8E4M3B11FNUZ, ub>, index
+        %e5_fnuz = pto.bitcast %bits : i8 -> f8E5M2FNUZ
+        %e5_fnuz_vec = pto.vmi.vbrc %e5_fnuz : f8E5M2FNUZ -> !pto.vmi.vreg<128xf8E5M2FNUZ>
+        pto.vmi.vstore %e5_fnuz_vec, %e5_fnuz_dst[%offset]
+            : !pto.vmi.vreg<128xf8E5M2FNUZ>, !pto.ptr<f8E5M2FNUZ, ub>, index
+      }
+      return
+    }
+
+    // Canonicalization folds the scalar bitcast. The broadcast must still
+    // preserve the sign bit of negative zero.
+    func.func @probe_e5m2_constant() attributes {pto.entry, pto.kernel_kind = #pto.kernel_kind<vector>} {
+      %0 = pto.constant 0 : i64
+      %1 = pto.castptr %0 : i64 -> !pto.ptr<f8E5M2, ub>
+      pto.vecscope {
+        %2 = pto.constant 0 : index
+        %3 = arith.constant -128 : i8
+        %4 = pto.bitcast %3 : i8 -> f8E5M2
+        %5 = pto.vmi.vbrc %4 : f8E5M2 -> !pto.vmi.vreg<128xf8E5M2>
+        pto.vmi.vstore %5, %1[%2] : !pto.vmi.vreg<128xf8E5M2>, !pto.ptr<f8E5M2, ub>, index
+      }
+      return
+    }
+  }
+}
+
+// VPTO-LABEL: func.func @probe_e5m2(
+// VPTO-NOT: arith.bitcast
+// VPTO: %[[BYTE:.*]] = pto.load {{.*}} -> ui8
+// VPTO-NEXT: %[[BITS:.*]] = builtin.unrealized_conversion_cast %[[BYTE]] : ui8 to i8
+// VPTO: %[[MASK:.*]], %{{.*}} = pto.plt_b8 {{.*}} : i32 -> !pto.mask<b8>, i32
+// VPTO: %[[DUP:.*]] = pto.vdup %[[BITS]], %{{.*}} : i8, !pto.mask<b8> -> !pto.vreg<256xi8>
+// VPTO-NEXT: %[[FP8:.*]] = pto.vbitcast %[[DUP]] : !pto.vreg<256xi8> -> !pto.vreg<256xf8E5M2>
+// VPTO-NEXT: pto.vsts %[[FP8]], {{.*}}, %[[MASK]] : !pto.vreg<256xf8E5M2>
+
+// VPTO-LABEL: func.func @probe_e4m3fn(
+// VPTO: %[[E4BITS:.*]] = pto.load {{.*}} -> i8
+// VPTO: %[[E4DUP:.*]] = pto.vdup %[[E4BITS]], %{{.*}} : i8, !pto.mask<b8> -> !pto.vreg<256xi8>
+// VPTO-NEXT: %[[E4FP:.*]] = pto.vbitcast %[[E4DUP]] : !pto.vreg<256xi8> -> !pto.vreg<256xf8E4M3FN>
+// VPTO-NEXT: pto.vsts %[[E4FP]], {{.*}} : !pto.vreg<256xf8E4M3FN>
+
+// VPTO-LABEL: func.func @probe_other_fp8_formats(
+// VPTO: %[[OTHER_BITS:.*]] = pto.load {{.*}} -> i8
+// VPTO: %[[OTHER_DUP:.*]] = pto.vdup %[[OTHER_BITS]], %{{.*}} : i8, !pto.mask<b8> -> !pto.vreg<256xi8>
+// VPTO-DAG: %[[E4:.*]] = pto.vbitcast %[[OTHER_DUP]] : !pto.vreg<256xi8> -> !pto.vreg<256xf8E4M3>
+// VPTO-DAG: pto.vsts %[[E4]], {{.*}} : !pto.vreg<256xf8E4M3>
+// VPTO-DAG: %[[E4_FNUZ:.*]] = pto.vbitcast %[[OTHER_DUP]] : !pto.vreg<256xi8> -> !pto.vreg<256xf8E4M3FNUZ>
+// VPTO-DAG: pto.vsts %[[E4_FNUZ]], {{.*}} : !pto.vreg<256xf8E4M3FNUZ>
+// VPTO-DAG: %[[E4_B11:.*]] = pto.vbitcast %[[OTHER_DUP]] : !pto.vreg<256xi8> -> !pto.vreg<256xf8E4M3B11FNUZ>
+// VPTO-DAG: pto.vsts %[[E4_B11]], {{.*}} : !pto.vreg<256xf8E4M3B11FNUZ>
+// VPTO-DAG: %[[E5_FNUZ:.*]] = pto.vbitcast %[[OTHER_DUP]] : !pto.vreg<256xi8> -> !pto.vreg<256xf8E5M2FNUZ>
+// VPTO-DAG: pto.vsts %[[E5_FNUZ]], {{.*}} : !pto.vreg<256xf8E5M2FNUZ>
+
+// VPTO-LABEL: func.func @probe_e5m2_constant(
+// VPTO: %[[NEG_ZERO:.*]] = arith.constant -128 : i8
+// VPTO: %[[CONST_DUP:.*]] = pto.vdup %[[NEG_ZERO]], %{{.*}} : i8, !pto.mask<b8> -> !pto.vreg<256xi8>
+// VPTO-NEXT: %[[CONST_FP:.*]] = pto.vbitcast %[[CONST_DUP]] : !pto.vreg<256xi8> -> !pto.vreg<256xf8E5M2>
+// VPTO-NEXT: pto.vsts %[[CONST_FP]], {{.*}} : !pto.vreg<256xf8E5M2>
+
+// LLVM-LABEL: define {{.*}} @probe_e5m2_mix_aiv(
+// LLVM: %[[BYTE:.*]] = load i8
+// LLVM: %[[DUP:.*]] = call <256 x i8> @llvm.hivm.vdups.z.v256i8(i8 %[[BYTE]],
+// LLVM-NEXT: %{{.*}} = bitcast <256 x i8> %[[DUP]] to <256 x float8e5m2>
+// LLVM-NEXT: call void @llvm.hivm.vstsx1.v256f8e5m2(<256 x i8> %[[DUP]],
+
+// LLVM-LABEL: define {{.*}} @probe_e4m3fn_mix_aiv(
+// LLVM: %[[E4BYTE:.*]] = load i8
+// LLVM: %[[E4DUP:.*]] = call <256 x i8> @llvm.hivm.vdups.z.v256i8(i8 %[[E4BYTE]],
+// LLVM-NEXT: %{{.*}} = bitcast <256 x i8> %[[E4DUP]] to <256 x float8e4m3>
+// LLVM-NEXT: call void @llvm.hivm.vstsx1.v256f8e4m3(<256 x i8> %[[E4DUP]],
+
+// LLVM-LABEL: define {{.*}} @probe_e5m2_constant_mix_aiv(
+// LLVM: %[[CONST_DUP:.*]] = call <256 x i8> @llvm.hivm.vdups.z.v256i8(i8 -128,
+// LLVM-NEXT: %{{.*}} = bitcast <256 x i8> %[[CONST_DUP]] to <256 x float8e5m2>
+// LLVM-NEXT: call void @llvm.hivm.vstsx1.v256f8e5m2(<256 x i8> %[[CONST_DUP]],
