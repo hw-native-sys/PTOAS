@@ -624,7 +624,7 @@ install_pto() {
     "${INSTALL_TYPE}" "${TARGET_INSTALL_PATH}" "${FILELIST_FILE}"
   log_with_errorlevel "$?" "error" "[ERROR]: ERR_NO:${INSTALL_FAILED};ERR_DES:Install pto module files failed."
 
-  pto_install_wheel "${TARGET_VERSION_DIR}" "${TARGET_MOULDE_DIR}" "${IS_FOR_ALL}"
+  pto_install_wheel "${TARGET_VERSION_DIR}" "${TARGET_MOULDE_DIR}"
   log_with_errorlevel "$?" "error" "[ERROR]: ERR_NO:${INSTALL_FAILED};ERR_DES:Install PTOAS wheel failed."
 
   # Removed lib directory from package root

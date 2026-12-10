@@ -86,8 +86,8 @@ module {
 
 // A short continuous vload is a dense load: how few elements it touches is a
 // property of the physical access VMIToVPTO plans, not of the value's layout.
-// The store aliases a unit-stride group_store; generated candidates choose
-// either scalar stores from separate parts or a compact streaming store.
+// The store still aliases a unit-stride group_store, whose slots = 1 lowering
+// is the only place that can pack a multi-part group product.
 // LEGACY-LABEL: func.func @compact_1(
 // LEGACY-NOT: pto.vmi.group_slot_load
 // LEGACY: pto.vmi.load

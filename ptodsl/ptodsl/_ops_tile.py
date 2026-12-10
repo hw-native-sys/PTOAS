@@ -719,14 +719,6 @@ def tstore(tile, part, *, fp=None):
     )
 
 
-def tprefetch(src, dst):
-    """``pto.tprefetch ins(src) outs(dst)`` – prefetch global data into a local tile buffer."""
-    _pto.tprefetch(
-        unwrap_surface_value(src),
-        unwrap_surface_value(dst),
-    )
-
-
 def tmov(src, dst, *, fp=None, mode=None, st_phase=None):
     """``pto.tmov ins(src) outs(dst)`` – move data between tile domains."""
     kwargs = {}
@@ -790,46 +782,6 @@ def tconcat(src0, src1, dst):
         unwrap_surface_value(src0),
         unwrap_surface_value(src1),
         unwrap_surface_value(dst),
-    )
-
-
-def tconcatidx(src0, src1, src0_idx, src1_idx, dst):
-    """``pto.tconcatidx ins(src0, src1, src0Idx, src1Idx) outs(dst)``.
-
-    Concatenates ``src0`` and ``src1`` along the column dimension with the
-    per-row copy counts carried by the ``src0_idx`` / ``src1_idx`` tiles.
-    """
-    _pto.tconcatidx(
-        unwrap_surface_value(src0),
-        unwrap_surface_value(src1),
-        unwrap_surface_value(src0_idx),
-        unwrap_surface_value(src1_idx),
-        unwrap_surface_value(dst),
-    )
-
-
-def tinterleave(src0, src1, dst0, dst1):
-    """``pto.tinterleave ins(src0, src1) outs(dst0, dst1)``."""
-    _pto.tinterleave(
-        unwrap_surface_value(src0),
-        unwrap_surface_value(src1),
-        unwrap_surface_value(dst0),
-        unwrap_surface_value(dst1),
-    )
-
-
-def tdeinterleave(src, dst0, dst1, *, src1=None):
-    """``pto.tdeinterleave ins(src[, src1]) outs(dst0, dst1)``.
-
-    Single-source form de-interleaves ``src`` into two half-width tiles;
-    two-source form (``src1``) de-interleaves a matching pair.
-    """
-    srcs = [unwrap_surface_value(src)]
-    if src1 is not None:
-        srcs.append(unwrap_surface_value(src1))
-    _pto.tdeinterleave(
-        srcs,
-        [unwrap_surface_value(dst0), unwrap_surface_value(dst1)],
     )
 
 
@@ -985,40 +937,6 @@ def _coerce_tile_scalar_operand(tile, scalar, *, context: str):
     return _constant_like(scalar, infer_tile_element_type(wrap_surface_value(tile)))
 
 
-_POW_PRECISION_TOKENS = ("default", "high_precision")
-_GATHER_OOB_TOKENS = ("undefined", "clamp", "wrap", "zero")
-_SCATTER_ATOMIC_TOKENS = ("none", "add", "max", "min")
-_SCATTER_OOB_TOKENS = ("undefined", "skip", "clamp", "wrap")
-_SCATTER_CONFLICT_TOKENS = ("default", "last")
-
-
-def _parse_pto_enum_attr(value, *, attr_name, tokens, context: str):
-    """Build a PTO enum attribute from a snake_case token or enum name.
-
-    Some PTO enum attributes (pow precision, gather/scatter OOB and atomic
-    modes, ...) have no generated Python enum class, so the attribute is
-    parsed from its assembly form after validating the token.
-    """
-    if value is None or isinstance(value, Attribute):
-        return value
-    token = value if isinstance(value, str) else getattr(value, "name", None)
-    if token is not None:
-        normalized = "".join(ch for ch in str(token) if ch.isalnum()).lower()
-        matched = next(
-            (
-                token_case
-                for token_case in tokens
-                if "".join(ch for ch in token_case if ch.isalnum()).lower() == normalized
-            ),
-            None,
-        )
-        if matched is not None:
-            return Attribute.parse(f"#pto<{attr_name} {matched}>")
-    raise ValueError(
-        f"{context} does not support {value!r}; expected one of {', '.join(tokens)}"
-    )
-
-
 def tadd(src0, src1, dst):
     """``pto.tadd ins(src0, src1) outs(dst)``."""
     _pto.tadd(
@@ -1038,31 +956,11 @@ def taddrelu(src0, src1, dst):
     )
 
 
-def taddc(src0, src1, src2, dst):
-    """``pto.taddc ins(src0, src1, src2) outs(dst)``."""
-    _pto.taddc(
-        unwrap_surface_value(src0),
-        unwrap_surface_value(src1),
-        unwrap_surface_value(src2),
-        unwrap_surface_value(dst),
-    )
-
-
 def tsub(src0, src1, dst):
     """``pto.tsub ins(src0, src1) outs(dst)``."""
     _pto.tsub(
         unwrap_surface_value(src0),
         unwrap_surface_value(src1),
-        unwrap_surface_value(dst),
-    )
-
-
-def tsubc(src0, src1, src2, dst):
-    """``pto.tsubc ins(src0, src1, src2) outs(dst)``."""
-    _pto.tsubc(
-        unwrap_surface_value(src0),
-        unwrap_surface_value(src1),
-        unwrap_surface_value(src2),
         unwrap_surface_value(dst),
     )
 
@@ -1194,35 +1092,6 @@ def tmuls(src, scalar, dst):
     _pto.tmuls(
         unwrap_surface_value(src),
         _coerce_tile_scalar_operand(src, scalar, context="tmuls"),
-        unwrap_surface_value(dst),
-    )
-
-
-def taddsc(src0, scalar, src1, dst):
-    """``pto.taddsc ins(src0, scalar, src1) outs(dst)``."""
-    _pto.taddsc(
-        unwrap_surface_value(src0),
-        _coerce_tile_scalar_operand(src0, scalar, context="taddsc"),
-        unwrap_surface_value(src1),
-        unwrap_surface_value(dst),
-    )
-
-
-def tsubsc(src0, scalar, src1, dst):
-    """``pto.tsubsc ins(src0, scalar, src1) outs(dst)``."""
-    _pto.tsubsc(
-        unwrap_surface_value(src0),
-        _coerce_tile_scalar_operand(src0, scalar, context="tsubsc"),
-        unwrap_surface_value(src1),
-        unwrap_surface_value(dst),
-    )
-
-
-def taxpy(src, scalar, dst):
-    """``pto.taxpy ins(src, scalar) outs(dst)``."""
-    _pto.taxpy(
-        unwrap_surface_value(src),
-        _coerce_tile_scalar_operand(src, scalar, context="taxpy"),
         unwrap_surface_value(dst),
     )
 
@@ -1363,46 +1232,6 @@ def trecip(src, dst, *, precision=None, recip_precision=_UNSET):
     )
 
 
-def tpow(base, exp, dst, *, tmp=None, precision=None):
-    """``pto.tpow ins(base, exp) outs(dst)`` – dst = pow(base, exp).
-
-    ``tmp`` is the backend scratch tile required by the floating-point
-    lowering path; it must be omitted for the pure integer path.
-    """
-    _pto.tpow(
-        unwrap_surface_value(base),
-        unwrap_surface_value(exp),
-        unwrap_surface_value(dst),
-        tmp=None if tmp is None else unwrap_surface_value(tmp),
-        precision_type=_parse_pto_enum_attr(
-            precision,
-            attr_name="pow_precision",
-            tokens=_POW_PRECISION_TOKENS,
-            context="tpow precision",
-        ),
-    )
-
-
-def tpows(src, scalar, dst, *, tmp=None, precision=None):
-    """``pto.tpows ins(src, scalar) outs(dst)`` – dst = pow(src, scalar).
-
-    ``tmp`` is the backend scratch tile required by the floating-point
-    lowering path; it must be omitted for the pure integer path.
-    """
-    _pto.tpows(
-        unwrap_surface_value(src),
-        _coerce_tile_scalar_operand(src, scalar, context="tpows"),
-        unwrap_surface_value(dst),
-        tmp=None if tmp is None else unwrap_surface_value(tmp),
-        precision_type=_parse_pto_enum_attr(
-            precision,
-            attr_name="pow_precision",
-            tokens=_POW_PRECISION_TOKENS,
-            context="tpows precision",
-        ),
-    )
-
-
 def tabs(src, dst):
     """``pto.tabs ins(src) outs(dst)``."""
     _pto.tabs(
@@ -1426,85 +1255,6 @@ def tdequant(src, scale, offset, dst):
         unwrap_surface_value(scale),
         unwrap_surface_value(offset),
         unwrap_surface_value(dst),
-    )
-
-
-def tquant(src, fp, dst, quant_type, *, offset=None, tmp=None):
-    """``pto.tquant ins(src, fp[, offset]) outs(dst[, tmp])``.
-
-    Quantizes ``src`` to a lower-precision format using the scaling
-    parameters held in the ``fp`` tile.  ``quant_type`` selects the mode
-    (``INT8_SYM`` / ``INT8_ASYM``); INT8_ASYM additionally requires the
-    ``offset`` tile.
-    """
-    kwargs = {}
-    if offset is not None:
-        kwargs["offset"] = unwrap_surface_value(offset)
-    if tmp is not None:
-        kwargs["tmp"] = unwrap_surface_value(tmp)
-    _pto.tquant(
-        unwrap_surface_value(src),
-        unwrap_surface_value(fp),
-        unwrap_surface_value(dst),
-        _normalize_enum_attr(
-            quant_type,
-            enum_cls=_pto.QuantType,
-            attr_cls=_pto.QuantTypeAttr,
-            context="tquant quant_type",
-        ),
-        **kwargs,
-    )
-
-
-def tquant_mx(src, dst, exp, max_tile, scaling, quant_type, *, exp_zz=None,
-              scale_alg=None, store_mode=None, group_axis=None, interleave=None):
-    """``pto.tquant.mx ins(src) outs(dst, exp, max, scaling[, exp_zz])``.
-
-    A5-only MX quantization form: quantizes ``src`` into ``dst`` and
-    materializes the auxiliary ``exp``, ``max``, and ``scaling`` tiles
-    (``quant_type`` selects ``MXFP8`` / ``MXFP4_E2M1``).  The Python parameter
-    for the ``max`` output is spelled ``max_tile`` to avoid shadowing the
-    built-in ``max``; it is passed through positionally.
-    """
-    kwargs = {}
-    if exp_zz is not None:
-        kwargs["exp_zz"] = unwrap_surface_value(exp_zz)
-    if scale_alg is not None:
-        kwargs["quant_scale_alg"] = _normalize_enum_attr(
-            scale_alg,
-            enum_cls=_pto.QuantScaleAlg,
-            attr_cls=_pto.QuantScaleAlgAttr,
-            context="tquant_mx scale_alg",
-        )
-    if store_mode is not None:
-        kwargs["store_mode"] = _normalize_enum_attr(
-            store_mode,
-            enum_cls=_pto.VecStoreMode,
-            attr_cls=_pto.VecStoreModeAttr,
-            context="tquant_mx store_mode",
-        )
-    if group_axis is not None:
-        kwargs["grp_axis"] = _normalize_enum_attr(
-            group_axis,
-            enum_cls=_pto.MxGroupAxis,
-            attr_cls=_pto.MxGroupAxisAttr,
-            context="tquant_mx group_axis",
-        )
-    if interleave is not None:
-        kwargs["interleave"] = interleave
-    _pto.tquant_mx(
-        unwrap_surface_value(src),
-        unwrap_surface_value(dst),
-        unwrap_surface_value(exp),
-        unwrap_surface_value(max_tile),
-        unwrap_surface_value(scaling),
-        _normalize_enum_attr(
-            quant_type,
-            enum_cls=_pto.QuantType,
-            attr_cls=_pto.QuantTypeAttr,
-            context="tquant_mx quant_type",
-        ),
-        **kwargs,
     )
 
 
@@ -2209,38 +1959,6 @@ def tgatherb(src, offsets, dst):
     )
 
 
-def mgather(mem, idx, dst, *, coalesce, scratch=None, gather_oob=None):
-    """``pto.mgather ins(mem, idx) outs(dst)`` – indexed gather-load.
-
-    Loads elements from the global table ``mem`` into the VEC tile ``dst``
-    using the per-element indices held in ``idx``; ``coalesce`` selects the
-    ``row`` / ``elem`` addressing mode.  ``scratch`` is the contiguous GM
-    staging workspace required by the GM -> L1 ``elem``-coalesced path.
-    """
-    kwargs = {}
-    if scratch is not None:
-        kwargs["scratch"] = unwrap_surface_value(scratch)
-    if gather_oob is not None:
-        kwargs["gather_oob"] = _parse_pto_enum_attr(
-            gather_oob,
-            attr_name="gather_oob",
-            tokens=_GATHER_OOB_TOKENS,
-            context="mgather gather_oob",
-        )
-    _pto.mgather(
-        unwrap_surface_value(mem),
-        unwrap_surface_value(idx),
-        unwrap_surface_value(dst),
-        _normalize_enum_attr(
-            coalesce,
-            enum_cls=_pto.Coalesce,
-            attr_cls=_pto.CoalesceAttr,
-            context="mgather coalesce",
-        ),
-        **kwargs,
-    )
-
-
 def tci(start, dst, *, tmp=None, descending=False):
     """``pto.tci`` – generate contiguous integer sequence into dst tile (DPS)."""
     _pto.tci(
@@ -2268,50 +1986,6 @@ def tscatter(src, dst, *, indexes=None, axis=None, mask_pattern=None):
     )
 
 
-def mscatter(src, idx, mem, *, coalesce=None, atomic_op=None, oob=None, conflict=None):
-    """``pto.mscatter ins(src, idx) outs(mem)`` – indexed scatter-store.
-
-    Stores elements from the VEC tile ``src`` into the global table ``mem``
-    using the per-element indices held in ``idx``; ``coalesce`` selects the
-    ``row`` / ``elem`` addressing mode (inferred when omitted).
-    """
-    kwargs = {}
-    if coalesce is not None:
-        kwargs["coalesce"] = _normalize_enum_attr(
-            coalesce,
-            enum_cls=_pto.Coalesce,
-            attr_cls=_pto.CoalesceAttr,
-            context="mscatter coalesce",
-        )
-    if atomic_op is not None:
-        kwargs["scatter_atomic_op"] = _parse_pto_enum_attr(
-            atomic_op,
-            attr_name="scatter_atomic_op",
-            tokens=_SCATTER_ATOMIC_TOKENS,
-            context="mscatter atomic_op",
-        )
-    if oob is not None:
-        kwargs["scatter_oob"] = _parse_pto_enum_attr(
-            oob,
-            attr_name="scatter_oob",
-            tokens=_SCATTER_OOB_TOKENS,
-            context="mscatter oob",
-        )
-    if conflict is not None:
-        kwargs["scatter_conflict"] = _parse_pto_enum_attr(
-            conflict,
-            attr_name="scatter_conflict",
-            tokens=_SCATTER_CONFLICT_TOKENS,
-            context="mscatter conflict",
-        )
-    _pto.mscatter(
-        unwrap_surface_value(src),
-        unwrap_surface_value(idx),
-        unwrap_surface_value(mem),
-        **kwargs,
-    )
-
-
 def tsel(mask, src0, src1, dst, *, tmp=None):
     """``pto.tsel ins(mask, src0, src1, tmp) outs(dst)`` with synthesized scratch when omitted."""
     resolved_tmp = tmp if tmp is not None else _resolve_selection_tmp(dst, tmp, context="tsel")
@@ -2331,23 +2005,6 @@ def tsels(mask, src, scalar, dst, *, tmp=None):
         unwrap_surface_value(mask),
         unwrap_surface_value(src),
         _coerce_tile_scalar_operand(src, scalar, context="tsels"),
-        unwrap_surface_value(dst),
-        tmp=unwrap_surface_value(resolved_tmp),
-    )
-
-
-def tpartsel(mask, src0, src1, dst, *, tmp=None):
-    """``pto.tpartsel ins(mask, src0, src1, tmp) outs(dst)``.
-
-    Selects between two tiles with differing physical views:
-    ``dst[i,j] = mask[i,j] ? src0[i,j] : src1[i,j]``.  The scratch tile is
-    synthesized when omitted, mirroring ``pto.tsel``.
-    """
-    resolved_tmp = tmp if tmp is not None else _resolve_selection_tmp(dst, tmp, context="tpartsel")
-    _pto.tpartsel(
-        unwrap_surface_value(mask),
-        unwrap_surface_value(src0),
-        unwrap_surface_value(src1),
         unwrap_surface_value(dst),
         tmp=unwrap_surface_value(resolved_tmp),
     )
@@ -2513,49 +2170,6 @@ def tpartmin(src0, src1, dst):
         unwrap_surface_value(src1),
         unwrap_surface_value(dst),
     )
-
-
-def tpartargmax(src0, src1, src0_idx, src1_idx, dst, dst_idx):
-    """``pto.tpartargmax ins(src0, src1, src0Idx, src1Idx) outs(dst, dstIdx)``.
-
-    Partial elementwise max keeping both the winning value (``dst``) and the
-    source selector (``dstIdx``).
-    """
-    _pto.tpartargmax(
-        unwrap_surface_value(src0),
-        unwrap_surface_value(src1),
-        unwrap_surface_value(src0_idx),
-        unwrap_surface_value(src1_idx),
-        unwrap_surface_value(dst),
-        unwrap_surface_value(dst_idx),
-    )
-
-
-def tpartargmin(src0, src1, src0_idx, src1_idx, dst, dst_idx):
-    """``pto.tpartargmin ins(src0, src1, src0Idx, src1Idx) outs(dst, dstIdx)``.
-
-    Partial elementwise min keeping both the winning value (``dst``) and the
-    source selector (``dstIdx``).
-    """
-    _pto.tpartargmin(
-        unwrap_surface_value(src0),
-        unwrap_surface_value(src1),
-        unwrap_surface_value(src0_idx),
-        unwrap_surface_value(src1_idx),
-        unwrap_surface_value(dst),
-        unwrap_surface_value(dst_idx),
-    )
-
-
-def tsync(*events):
-    """``pto.tsync ins(events...)`` – direct TSYNC mapping.
-
-    A thin bridge for explicit synchronization over the given tile operands;
-    lowers to a ``TSYNC(...)`` intrinsic call with the same operand list.
-    """
-    if not events:
-        raise ValueError("pto.tsync requires at least one event operand")
-    _pto.tsync([unwrap_surface_value(event) for event in events])
 
 
 def tfillpad(src, dst):

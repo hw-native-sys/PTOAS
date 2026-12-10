@@ -20,9 +20,9 @@ FailureOr<StringRef> buildCarryBinaryCallee(MLIRContext *context, Type resultTyp
 }
 
 FailureOr<StringRef> buildVselCallee(MLIRContext *context, Type resultType) {
-    std::string vec = getCANN900StorageVectorTypeFragment(resultType);
-    if (vec.empty()) {
-        return failure();
+  std::string vec = getCANN900VectorTypeFragment(resultType);
+  if (vec.empty()) {
+    return failure();
   }
   return StringAttr::get(context, "llvm.hivm.vsel." + vec).getValue();
 }
@@ -35,8 +35,8 @@ FailureOr<StringRef> buildVselrCallee(MLIRContext *context, Type resultType) {
   }
 
   std::optional<LowpPayloadABI> abi = getLowpPayloadABI(elementType, context);
-  std::string vec = abi ? "v" + std::to_string(*lanes) + abi->intrinsicElementFragment.str() :
-                          getCANN900StorageVectorTypeFragment(resultType);
+  std::string vec = abi ? "v" + std::to_string(*lanes) + abi->intrinsicElementFragment.str()
+                        : getCANN900VectorTypeFragment(resultType);
   if (vec.empty()) {
     return failure();
   }

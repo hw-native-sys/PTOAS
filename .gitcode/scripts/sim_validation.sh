@@ -123,21 +123,7 @@ PTODSL_MEMORY_BUDGET_GIB="${PTODSL_MEMORY_BUDGET_GIB:-4}"
 CAMODEL_THREADS="${CAMODEL_THREADS:-}"
 SIM_PYTHON_BIN="${SIM_PYTHON_BIN:-${CI_SIM_PYTHON_BIN:-}}"
 PYPTO_REF="${PYPTO_REF:-ef6ce7cd8bd33b4c93b58dc34830a20b145736ac}"
-# Every suite has to compile device objects against one pto-isa revision. The
-# runner images export PTO_ISA_PATH=<shared source checkout> through their
-# systemd drop-in and ptoas prefers PTO_ISA_PATH over PTO_ISA_ROOT
-# (tools/ptoas/ObjectEmission.cpp), so an unpinned lookup silently changes what
-# the gate tests whenever that shared checkout moves: on 2026-12-03 both hosts
-# served 3b4faf67 while four runs of the same code failed different units
-# (issue1607_lowprec_dtype_gaps, then vgather_dsl_i8_ui8_256) and passed twice.
-# The pin records 3b4faf67 (2026-09-15), the revision those runs actually used,
-# and verify_pto_isa_pin() points PTO_ISA_PATH at the pinned copy.
-#
-# It must be a revision of PTO_ISA_REPO_URL (default github hw-native-sys):
-# the workspace tree is copied from a clone of that remote and the fetch below
-# goes to its origin, so a GitCode-only SHA is rejected with
-# "upload-pack: not our ref".
-PTO_ISA_COMMIT="${PTO_ISA_COMMIT:-3b4faf67aebb3e0d41be7952c56908b3adba7a8f}"
+PTO_ISA_COMMIT="${PTO_ISA_COMMIT:-927253b784344d4ecbed524fd44737097c2bc3e0}"
 # Upstream sources; an environment that cannot reach github can provide a
 # local checkout (PTO_ISA_SOURCE_DIR/PYPTO_SOURCE_DIR) or an internal mirror.
 PTO_ISA_REPO_URL="${PTO_ISA_REPO_URL:-https://github.com/hw-native-sys/pto-isa.git}"
@@ -147,12 +133,6 @@ PYPTO_SOURCE_DIR="${PYPTO_SOURCE_DIR:-}"
 PYPTO_WORKSPACE="${PYPTO_WORKSPACE:-${BUILD_ROOT}/pypto-ci}"
 PYPTO_RUN_WORKSPACE="${PYPTO_RUN_WORKSPACE:-${BUILD_ROOT}/pypto-run}"
 PTO_ISA_ROOT="${PTO_ISA_ROOT:-${BUILD_ROOT}/pto-isa-ci}"
-# `ptoas` resolves its pto-isa include directory from PTO_ISA_PATH/PTO_ISA_ROOT
-# (tools/ptoas/ObjectEmission.cpp), so the value must be in the environment of
-# every child it spawns, not just a shell variable here. PTO_ISA_PATH outranks
-# PTO_ISA_ROOT and the runner image sets it, so verify_pto_isa_pin() re-points
-# it at the pinned tree once that tree has been checked.
-export PTO_ISA_ROOT
 SUITE_STATUS=0
 SIM_SUITE="${SIM_SUITE:-all}"
 
@@ -642,74 +622,18 @@ run_tilelib_st() {
       2>&1 | tee "${BUILD_ROOT}/tilelib-st.log"
 }
 
-# Confirm that ${PTO_ISA_ROOT} is the pinned revision and make it the tree the
-# include lookup resolves. Comparing object ids means a short SHA or a tag in
-# PTO_ISA_COMMIT works; a modified or added file under the directories the
-# compiler reads is rejected because "HEAD equals the pin" is not the same as
-# "this is the pinned source".
-verify_pto_isa_pin() {
-  local want have dirty
-  [[ -f "${PTO_ISA_ROOT}/include/pto/pto-inst.hpp" ]] || {
-    echo "ERROR: pto-isa is not prepared at ${PTO_ISA_ROOT}" >&2
-    return 1
-  }
-  # `git rev-parse --git-dir` rather than a .git directory test: a worktree or a
-  # submodule checkout keeps .git as a file and is still verifiable.
-  if ! git -C "${PTO_ISA_ROOT}" rev-parse --git-dir >/dev/null 2>&1; then
-    # materialize_repo leaves a clone behind on both of its paths, so a tree
-    # without git metadata was put there by hand or by a vendoring step this
-    # script cannot check. An unverifiable tree is not a pinned one.
-    echo "ERROR: ${PTO_ISA_ROOT} has no git metadata, so its revision cannot be verified;" \
-      "point PTO_ISA_SOURCE_DIR at a clone or let the script clone it" >&2
-    return 1
-  fi
-  want="$(git -C "${PTO_ISA_ROOT}" rev-parse --verify "${PTO_ISA_COMMIT}^{commit}" 2>/dev/null || true)"
-  have="$(git -C "${PTO_ISA_ROOT}" rev-parse HEAD 2>/dev/null || true)"
-  if [[ -z "${want}" || "${want}" != "${have}" ]]; then
-    echo "ERROR: pto-isa is at ${have:-<unknown>}, expected the pin ${want:-${PTO_ISA_COMMIT}}" >&2
-    return 1
-  fi
-  # Scoped to the include roots ObjectEmission adds (include/ and tests/common/)
-  # and to untracked files as well: a stray header there is picked up by the
-  # compiler even though git does not know it. Build artifacts elsewhere in the
-  # tree stay allowed.
-  dirty="$(git -C "${PTO_ISA_ROOT}" status --porcelain --untracked-files=all \
-    -- include tests/common 2>/dev/null || true)"
-  if [[ -n "${dirty}" ]]; then
-    echo "ERROR: pto-isa at ${have} has local changes under include/ or tests/common/:" >&2
-    printf '%s\n' "${dirty}" >&2
-    return 1
-  fi
-  # Held back until the tree is verified: until then this would only hide the
-  # runner's shared checkout behind an unverified path.
-  export PTO_ISA_PATH="${PTO_ISA_ROOT}"
-  echo "pto-isa: pinned at ${have} (${PTO_ISA_ROOT})"
-}
-
 prepare_pto_isa() {
   command -v git >/dev/null 2>&1 || return 1
   if [[ ! -f "${PTO_ISA_ROOT}/include/pto/pto-inst.hpp" ]]; then
     materialize_repo "${PTO_ISA_REPO_URL}" "${PTO_ISA_SOURCE_DIR}" "${PTO_ISA_ROOT}" || return 1
-  fi
-  if git -C "${PTO_ISA_ROOT}" rev-parse --git-dir >/dev/null 2>&1; then
-    # A copied local source may already carry the pin; only reach out over the
+    # A copied local source already carries the pin; only reach out over the
     # network when it does not.
-    if ! git -C "${PTO_ISA_ROOT}" rev-parse --verify "${PTO_ISA_COMMIT}^{commit}" >/dev/null 2>&1; then
-      # A depth-1 fetch can only name a full object id: a short SHA or a tag the
-      # tree does not already have cannot be resolved by the remote side.
-      if [[ ! "${PTO_ISA_COMMIT}" =~ ^[0-9a-f]{40}$ ]]; then
-        echo "ERROR: pto-isa at ${PTO_ISA_ROOT} does not contain ${PTO_ISA_COMMIT};" \
-          "a pin that is not already present must be a full 40-character SHA" >&2
-        return 1
-      fi
+    if ! git -C "${PTO_ISA_ROOT}" cat-file -e "${PTO_ISA_COMMIT}^{commit}" 2>/dev/null; then
       git_retry -C "${PTO_ISA_ROOT}" fetch --depth 1 origin "${PTO_ISA_COMMIT}" || return 1
     fi
-    # Force the checkout even when HEAD already matches: a reused workspace can
-    # carry local edits, and accepting them silently is what the pin exists to
-    # prevent.
     git_retry -C "${PTO_ISA_ROOT}" checkout --force "${PTO_ISA_COMMIT}" || return 1
   fi
-  verify_pto_isa_pin
+  [[ -f "${PTO_ISA_ROOT}/include/pto/pto-inst.hpp" ]]
 }
 
 # The PTODSL suite runs as one process per case slice so a stuck case costs a
@@ -977,24 +901,16 @@ needs_suite() {
 # connect timeout after 132 s and took the TileLang and PyPTO steps down with
 # it. Retry the network operations a few times before giving up.
 git_retry() {
-  local attempt status=1
+  local attempt status
   for attempt in 1 2 3; do
     if git "$@"; then
       return 0
-    else
-      # An if without else returns 0 to $?, so the status must be taken here;
-      # reading $? after the fi reported "failed with 0" and made every retry
-      # look successful, which silently left the pinned tree un-checked-out and
-      # let the suites compile against whatever revision happened to be there.
-      status=$?
     fi
+    status=$?
     echo "WARNING: git $1 failed with ${status} (attempt ${attempt}/3)" >&2
-    # No sleep after the last attempt: nothing follows it but the failure.
-    if (( attempt < 3 )); then
-      sleep "$(( attempt * 10 ))"
-    fi
+    sleep "$(( attempt * 10 ))"
   done
-  return "${status}"
+  return "${status:-1}"
 }
 
 # Give a suite its checkout under the workspace: copy a locally provided
@@ -1021,18 +937,13 @@ materialize_repo() {
 # suite would make every suite depend on the network, which is how a transient
 # github TLS error turned the PyPTO step into a failure.
 if [[ "${MODE}" != "test" ]]; then
-  # Every suite spawns ptoas, which compiles device objects against pto-isa:
-  # vpto and ptodsl included, not only tilelib/pypto. The consequence is that
-  # the build step now depends on pto-isa being available; when
-  # PTO_ISA_SOURCE_DIR is set (the provisioned runners) that costs nothing, and
-  # otherwise it is one depth-1 fetch. The alternative - falling back to the
-  # CANN headers when pto-isa cannot be had - is the silent substitution this
-  # script exists to remove.
-  echo "Preparing pto-isa for the simulator suites"
-  prepare_pto_isa || {
-    echo "ERROR: failed to prepare pto-isa at ${PTO_ISA_ROOT}" >&2
-    exit 1
-  }
+  if needs_suite tilelib || needs_suite pypto; then
+    echo "Preparing pto-isa for the tilelib/pypto suites"
+    prepare_pto_isa || {
+      echo "ERROR: failed to prepare pto-isa at ${PTO_ISA_ROOT}" >&2
+      exit 1
+    }
+  fi
   if needs_suite pypto; then
     echo "Preparing PyPTO (checkout, compiler, frontend and runtime)"
     prepare_pypto || {
@@ -1046,16 +957,6 @@ if [[ "${MODE}" == "build" ]]; then
   echo "PTOAS build ready: ${PTOAS_BIN}"
   exit 0
 fi
-
-# The suites compile device objects against ${PTO_ISA_ROOT}, and the runner
-# image also exports PTO_ISA_PATH, which ptoas prefers. Refuse to run on a tree
-# the pin does not describe, in either mode: a result produced against an
-# unnamed tree cannot be read as a pass or a fail. Read-only here, so the build
-# step stays the only one that fetches.
-verify_pto_isa_pin || {
-  echo "ERROR: refusing to run the simulator suites on an unverified pto-isa tree" >&2
-  exit 1
-}
 
 case "${SIM_SUITE}" in
   vpto)

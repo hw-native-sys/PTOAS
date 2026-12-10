@@ -15,4 +15,4 @@ module {
   }
 }
 
-// CHECK: expected element count to be one of 1, 2, 4, 8, 64, 128, 256
+// CHECK: expected a positive element count

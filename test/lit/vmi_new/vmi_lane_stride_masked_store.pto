@@ -8,7 +8,8 @@
 // FOR A PARTICULAR PURPOSE. See LICENSE in the root of the software repository
 // for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-fold | FileCheck %s --check-prefix=FOLD
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-fold -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
 
 module {
   func.func @vmi_lane_stride2_masked_store_f16(
@@ -17,10 +18,16 @@ module {
       %dst: !pto.ptr<f16, ub>, %offset: index) {
     %c16 = arith.constant 16 : index
     %aligned_offset = arith.muli %offset, %c16 : index
-    pto.vmi.vstore %value, %dst[%aligned_offset], %mask
-        : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous, lane_stride = 2>>,
+    %value_c = pto.vmi.ensure_layout %value
+        : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+        -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+    %mask_c = pto.vmi.ensure_mask_layout %mask
+        : !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+        -> !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous>>
+    pto.vmi.vstore %value_c, %dst[%aligned_offset], %mask_c
+        : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>,
           !pto.ptr<f16, ub>,
-          index, !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+          index, !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous>>
     return
   }
 
@@ -30,27 +37,50 @@ module {
       %dst: !pto.ptr<ui8, ub>, %offset: index) {
     %c32 = arith.constant 32 : index
     %aligned_offset = arith.muli %offset, %c32 : index
-    pto.vmi.vstore %value, %dst[%aligned_offset], %mask
-        : !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous, lane_stride = 4>>,
+    %value_c = pto.vmi.ensure_layout %value
+        : !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>
+    %mask_c = pto.vmi.ensure_mask_layout %mask
+        : !pto.vmi.mask<64xb8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+        -> !pto.vmi.mask<64xb8, #pto.vmi.layout<contiguous>>
+    pto.vmi.vstore %value_c, %dst[%aligned_offset], %mask_c
+        : !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>,
           !pto.ptr<ui8, ub>,
-          index, !pto.vmi.mask<64xb8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+          index, !pto.vmi.mask<64xb8, #pto.vmi.layout<contiguous>>
     return
   }
 }
 
-// Store directly from the sparse layout using the original data and predicate.
-// Packing is performed by the store distribution, without explicit conversions.
+// FOLD-LABEL: func.func @vmi_lane_stride2_masked_store_f16(
+// FOLD-SAME: %[[VALUE:.*]]: !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// FOLD-SAME: %[[MASK:.*]]: !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// FOLD-NOT: pto.vmi.ensure_layout
+// FOLD-NOT: pto.vmi.ensure_mask_layout
+// FOLD: pto.vmi.masked_store %[[VALUE]]
+// FOLD-SAME: %[[MASK]]
+// FOLD-SAME: !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// FOLD-SAME: !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+
+// FOLD-LABEL: func.func @vmi_lane_stride4_masked_store_ui8(
+// FOLD-SAME: %[[VALUE:.*]]: !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+// FOLD-SAME: %[[MASK:.*]]: !pto.vmi.mask<64xb8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+// FOLD-NOT: pto.vmi.ensure_layout
+// FOLD-NOT: pto.vmi.ensure_mask_layout
+// FOLD: pto.vmi.masked_store %[[VALUE]]
+// FOLD-SAME: %[[MASK]]
+// FOLD-SAME: !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+// FOLD-SAME: !pto.vmi.mask<64xb8, #pto.vmi.layout<contiguous, lane_stride = 4>>
 
 // LOWER-LABEL: func.func @vmi_lane_stride2_masked_store_f16(
-// LOWER-SAME: %[[VALUE:[^,]+]]: !pto.vreg<128xf16>, %[[MASK:[^,]+]]: !pto.mask<b32>, %[[DST:[^,]+]]: !pto.ptr<f16, ub>, %[[OFFSET:[^:]+]]: index)
-// LOWER-NEXT: %[[SCALE:.*]] = arith.constant 16 : index
-// LOWER-NEXT: %[[ALIGNED:.*]] = arith.muli %[[OFFSET]], %[[SCALE]] : index
-// LOWER-NEXT: pto.vsts %[[VALUE]], %[[DST]][%[[ALIGNED]]], %[[MASK]] {dist = "PK_B32"} : !pto.vreg<128xf16>, !pto.ptr<f16, ub>, index, !pto.mask<b32>
-// LOWER-NEXT: return
+// LOWER-SAME: %[[VALUE:[^,]+]]: !pto.vreg<128xf16>
+// LOWER-SAME: %[[MASK:[^,]+]]: !pto.mask<b32>
+// LOWER: pto.vsts %[[VALUE]], {{.*}}, %[[MASK]] {dist = "PK_B32"} : !pto.vreg<128xf16>, !pto.ptr<f16, ub>, index, !pto.mask<b32>
+// LOWER-NOT: pto.vmi.
+// LOWER-NOT: !pto.vmi.
 
 // LOWER-LABEL: func.func @vmi_lane_stride4_masked_store_ui8(
-// LOWER-SAME: %[[VALUE:[^,]+]]: !pto.vreg<256xui8>, %[[MASK:[^,]+]]: !pto.mask<b32>, %[[DST:[^,]+]]: !pto.ptr<ui8, ub>, %[[OFFSET:[^:]+]]: index)
-// LOWER-NEXT: %[[SCALE:.*]] = arith.constant 32 : index
-// LOWER-NEXT: %[[ALIGNED:.*]] = arith.muli %[[OFFSET]], %[[SCALE]] : index
-// LOWER-NEXT: pto.vsts %[[VALUE]], %[[DST]][%[[ALIGNED]]], %[[MASK]] {dist = "PK4_B32"} : !pto.vreg<256xui8>, !pto.ptr<ui8, ub>, index, !pto.mask<b32>
-// LOWER-NEXT: return
+// LOWER-SAME: %[[VALUE:[^,]+]]: !pto.vreg<256xui8>
+// LOWER-SAME: %[[MASK:[^,]+]]: !pto.mask<b32>
+// LOWER: pto.vsts %[[VALUE]], {{.*}}, %[[MASK]] {dist = "PK4_B32"} : !pto.vreg<256xui8>, !pto.ptr<ui8, ub>, index, !pto.mask<b32>
+// LOWER-NOT: pto.vmi.
+// LOWER-NOT: !pto.vmi.

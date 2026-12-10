@@ -8,9 +8,12 @@
 
 // RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s
 
-// Check the generated candidate chosen for this compute/cast/store graph.
-// BF16 payload bits occupy the high half of f32; interleaving zero low halves
-// widens all 128 lanes into two consecutive 64-lane physical vectors.
+// A width-changing cast whose sub-32-bit side carries elementwise compute keeps
+// that side contiguous.  The lane-stride carrier is elementBits * laneStride
+// wide, so it splits the 128-lane bf16 class over two physical parts and makes
+// every sub-word op in the class - here the pto.vmi.vmax - two physical ops.
+// The native {c(), d(f)} cast puts the wide side into the deinterleaved
+// family and avoids the internal shuffle of same-layout BF16 widening.
 
 module {
   func.func @narrow_side_compute_contiguous(
@@ -32,26 +35,15 @@ module {
 }
 
 // CHECK-LABEL: func.func @narrow_side_compute_contiguous(
-// CHECK: pto.vmi.vmax {{.*}} : !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>, {{.*}} -> !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>
-// CHECK: pto.vmi.extf {{.*}} {{{.*}}} : !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
-// CHECK-NOT: lane_stride = 2
-
-// The compute-carrying bf16 side stays contiguous and the same-layout
-// BF16/F32 row widens by interleaving zero low halves, then views each
-// 128-lane half as 64 contiguous f32 lanes.
-// LOWER-LABEL: func.func @narrow_side_compute_contiguous(
-// LOWER: %[[ACC:.*]] = pto.vmax
-// LOWER: %[[ZERO:.*]] = pto.constant 0.000000e+00 : bf16
-// LOWER: %[[VZ:.*]] = pto.vdup %[[ZERO]], {{.*}} : bf16, !pto.mask<b16> -> !pto.vreg<128xbf16>
-// LOWER: %[[LO:.*]], %[[HI:.*]] = pto.vintlv %[[VZ]], %[[ACC]] : !pto.vreg<128xbf16>, !pto.vreg<128xbf16> -> !pto.vreg<128xbf16>, !pto.vreg<128xbf16>
-// LOWER: %[[F0:.*]] = pto.vbitcast %[[LO]] : !pto.vreg<128xbf16> -> !pto.vreg<64xf32>
-// LOWER: %[[F1:.*]] = pto.vbitcast %[[HI]] : !pto.vreg<128xbf16> -> !pto.vreg<64xf32>
-// LOWER: %[[BASE:.*]] = pto.addptr %arg2, %arg3 : <f32, ub>, index -> <f32, ub>
-// LOWER: %[[ALIGN:.*]] = pto.init_align
-// LOWER: %[[COUNT0:.*]] = pto.constant 64 : i32
-// LOWER: %[[ALIGN1:.*]], %[[BASE1:.*]] = pto.vstus %[[ALIGN]], %[[COUNT0]], %[[F0]], %[[BASE]]
-// LOWER: %[[COUNT1:.*]] = pto.constant 64 : i32
-// LOWER: %[[ALIGN2:.*]], %[[BASE2:.*]] = pto.vstus %[[ALIGN1]], %[[COUNT1]], %[[F1]], %[[BASE1]]
-// LOWER: %[[END:.*]] = pto.constant 0 : i32
-// LOWER: pto.vstas %[[ALIGN2]], %[[BASE2]], %[[END]]
-// LOWER-NOT: pto.vcvt
+// CHECK-SAME: %[[VAL_0:[a-zA-Z0-9_.$-]+]]: !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>,
+// CHECK-SAME: %[[VAL_1:[a-zA-Z0-9_.$-]+]]: !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>,
+// CHECK-SAME: %[[VAL_2:[a-zA-Z0-9_.$-]+]]: !pto.ptr<f32, ub>,
+// CHECK-SAME: %[[VAL_3:[a-zA-Z0-9_.$-]+]]: index) {
+// CHECK-NEXT: %[[VAL_4:[a-zA-Z0-9_.$-]+]] = arith.constant 128 : index
+// CHECK-NEXT: %[[VAL_5:[a-zA-Z0-9_.$-]+]] = pto.vmi.create_mask %[[VAL_4]] : index -> !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
+// CHECK-NEXT: %[[VAL_6:[a-zA-Z0-9_.$-]+]] = pto.vmi.create_mask %[[VAL_4]] : index -> !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>>
+// CHECK-NEXT: %[[VAL_7:[a-zA-Z0-9_.$-]+]] = pto.vmi.vmax %[[VAL_0]], %[[VAL_1]], %[[VAL_6]] : !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>
+// CHECK-NEXT: %[[VAL_8:[a-zA-Z0-9_.$-]+]] = pto.vmi.extf %[[VAL_7]] : !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+// CHECK-NEXT: pto.vmi.store %[[VAL_8]], %[[VAL_2]]{{\[}}%[[VAL_3]]] : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index
+// CHECK-NEXT: return
+// CHECK-NEXT: }

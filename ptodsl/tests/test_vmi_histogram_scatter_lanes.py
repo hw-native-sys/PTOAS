@@ -81,8 +81,7 @@ def main():
             try:
                 build(kind, lanes)
             except ValueError as exc:
-                assert ("1, 2, 4, 8, 64, 128, 256" in str(exc) or
-                        "received an invalid VMI type" in str(exc)), str(exc)
+                assert "1, 2, 4, 8, 64, 128, 256" in str(exc), str(exc)
             else:
                 raise AssertionError(f"{kind} accepted illegal lanes={lanes}")
 
@@ -91,15 +90,14 @@ def main():
             try:
                 build(kind, 128, mask_n=mask_lanes)
             except ValueError as exc:
-                assert "mask" in str(exc).lower(), str(exc)
+                assert "mask" in str(exc), str(exc)
             else:
                 raise AssertionError(f"{kind} accepted mask lanes={mask_lanes}")
     for offsets in (96, 64):
         try:
             build("vscatter", 128, offsets_n=offsets)
         except ValueError as exc:
-            assert ("offsets" in str(exc) or
-                    "VMIVRegType.get received an invalid VMI type" in str(exc)), str(exc)
+            assert "offsets" in str(exc), str(exc)
         else:
             raise AssertionError(f"vscatter accepted offsets lanes={offsets}")
 

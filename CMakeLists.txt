@@ -49,7 +49,7 @@ if((NOT DEFINED MLIR_DIR OR MLIR_DIR STREQUAL "")
       "MLIR package directory derived from LLVM_BUILD_DIR")
 endif()
 
-project(ptoas VERSION 0.80)
+project(ptoas VERSION 0.79)
 
 # cann-cmake otherwise replaces an explicit CI launcher with its local ccache.
 if(CMAKE_C_COMPILER_LAUNCHER OR CMAKE_CXX_COMPILER_LAUNCHER)
@@ -75,7 +75,10 @@ endif()
 set(PTOAS_RELEASE_VERSION_OVERRIDE ""
     CACHE STRING "Override the version printed by ptoas --version")
 # scikit-build-core owns wheel metadata and supplies its resolved PEP 621
-# version here.
+# version here. The optional label distinguishes distributions that install the
+# same CLI without making CMake a second source of package-version truth.
+set(PTOAS_CLI_VERSION_LABEL ""
+    CACHE STRING "Optional label prepended to the packaged ptoas version")
 
 # Editable installs intentionally link against the developer's external LLVM
 # build instead of bundling it. Apply that contract explicitly to every native
@@ -116,6 +119,10 @@ endif()
 if(SKBUILD AND SKBUILD_PROJECT_VERSION_FULL)
   set(PTOAS_CLI_VERSION "${SKBUILD_PROJECT_VERSION_FULL}")
 endif()
+if(PTOAS_CLI_VERSION_LABEL)
+  set(PTOAS_CLI_VERSION
+      "${PTOAS_CLI_VERSION_LABEL} ${PTOAS_CLI_VERSION}")
+endif()
 if(PTOAS_RELEASE_VERSION_OVERRIDE)
   set(PTOAS_CLI_VERSION "${PTOAS_RELEASE_VERSION_OVERRIDE}")
 endif()
@@ -132,10 +139,6 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # 1. 显式寻找 LLVM (这是解决 tablegen 报错的关键)
 # =========================================================
 find_package(LLVM REQUIRED CONFIG)
-# Generated VMIPAT fragments use LLVM Support's zlib decoder.
-if(NOT LLVM_ENABLE_ZLIB)
-  message(FATAL_ERROR "VMIPAT catalogs require LLVM built with LLVM_ENABLE_ZLIB=ON")
-endif()
 message(STATUS "Found LLVM ${LLVM_PACKAGE_VERSION}")
 message(STATUS "LLVM CMake Dir: ${LLVM_CMAKE_DIR}")
 message(STATUS "LLVM Include Dir: ${LLVM_INCLUDE_DIRS}")

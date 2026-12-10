@@ -8,63 +8,90 @@
 // FOR A PARTICULAR PURPOSE. See LICENSE in the root of the software repository
 // for the full text of the License.
 
-// The internal pto.vmi.unpack escape hatch has no layout-assignment relation.
-// Return the explicit-layout value instead; the ABI boundary exposes the same
-// physical parts during -vmi-to-vpto.
 // RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-to-vpto | FileCheck %s
 
 module {
   func.func @vmi_to_vpto_extui_u8_to_u32(
-      %input: !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>) -> !pto.vmi.vreg<256xui32, #pto.vmi.layout<deinterleaved = 4>> {
+      %input: !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>)
+      -> (!pto.vreg<64xui32>, !pto.vreg<64xui32>,
+          !pto.vreg<64xui32>, !pto.vreg<64xui32>) {
     %wide = pto.vmi.vcvt %input        : !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>
         -> !pto.vmi.vreg<256xui32, #pto.vmi.layout<deinterleaved = 4>>
-    return %wide
-        : !pto.vmi.vreg<256xui32, #pto.vmi.layout<deinterleaved = 4>>
+    %p0, %p1, %p2, %p3 = "pto.vmi.unpack"(%wide)
+        : (!pto.vmi.vreg<256xui32, #pto.vmi.layout<deinterleaved = 4>>)
+        -> (!pto.vreg<64xui32>, !pto.vreg<64xui32>,
+            !pto.vreg<64xui32>, !pto.vreg<64xui32>)
+    return %p0, %p1, %p2, %p3
+        : !pto.vreg<64xui32>, !pto.vreg<64xui32>,
+          !pto.vreg<64xui32>, !pto.vreg<64xui32>
   }
 
   func.func @vmi_to_vpto_extui_u8_to_u16(
-      %input: !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>) -> !pto.vmi.vreg<256xui16, #pto.vmi.layout<deinterleaved = 2>> {
+      %input: !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>)
+      -> (!pto.vreg<128xui16>, !pto.vreg<128xui16>) {
     %wide = pto.vmi.vcvt %input        : !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>
         -> !pto.vmi.vreg<256xui16, #pto.vmi.layout<deinterleaved = 2>>
-    return %wide
-        : !pto.vmi.vreg<256xui16, #pto.vmi.layout<deinterleaved = 2>>
+    %even, %odd = "pto.vmi.unpack"(%wide)
+        : (!pto.vmi.vreg<256xui16, #pto.vmi.layout<deinterleaved = 2>>)
+        -> (!pto.vreg<128xui16>, !pto.vreg<128xui16>)
+    return %even, %odd : !pto.vreg<128xui16>, !pto.vreg<128xui16>
   }
 
   func.func @vmi_to_vpto_extui_deint2_u16_to_deint4_u32(
       %input: !pto.vmi.vreg<256xui16,
-          #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<256xui32, #pto.vmi.layout<deinterleaved = 4>> {
+          #pto.vmi.layout<deinterleaved = 2>>)
+      -> (!pto.vreg<64xui32>, !pto.vreg<64xui32>,
+          !pto.vreg<64xui32>, !pto.vreg<64xui32>) {
     %wide = pto.vmi.extui %input
         : !pto.vmi.vreg<256xui16, #pto.vmi.layout<deinterleaved = 2>>
         -> !pto.vmi.vreg<256xui32, #pto.vmi.layout<deinterleaved = 4>>
-    return %wide
-        : !pto.vmi.vreg<256xui32, #pto.vmi.layout<deinterleaved = 4>>
+    %p0, %p1, %p2, %p3 = "pto.vmi.unpack"(%wide)
+        : (!pto.vmi.vreg<256xui32, #pto.vmi.layout<deinterleaved = 4>>)
+        -> (!pto.vreg<64xui32>, !pto.vreg<64xui32>,
+            !pto.vreg<64xui32>, !pto.vreg<64xui32>)
+    return %p0, %p1, %p2, %p3
+        : !pto.vreg<64xui32>, !pto.vreg<64xui32>,
+          !pto.vreg<64xui32>, !pto.vreg<64xui32>
   }
 
   func.func @vmi_to_vpto_trunci_i32_to_ui8(
-      %wide: !pto.vmi.vreg<256xi32, #pto.vmi.layout<deinterleaved = 4>>) -> !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>> {
+      %wide: !pto.vmi.vreg<256xi32, #pto.vmi.layout<deinterleaved = 4>>)
+      -> !pto.vreg<256xui8> {
     %narrow = pto.vmi.vcvt %wide {saturate = "SAT"}
         : !pto.vmi.vreg<256xi32, #pto.vmi.layout<deinterleaved = 4>>
         -> !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>
-    return %narrow
-        : !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>
+    %p = "pto.vmi.unpack"(%narrow)
+        : (!pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>)
+        -> !pto.vreg<256xui8>
+    return %p : !pto.vreg<256xui8>
   }
 
   func.func @vmi_to_vpto_trunci_i32_d4_to_ui16_d2(
-      %wide: !pto.vmi.vreg<256xi32, #pto.vmi.layout<deinterleaved = 4>>) -> !pto.vmi.vreg<256xui16, #pto.vmi.layout<deinterleaved = 2>> {
+      %wide: !pto.vmi.vreg<256xi32, #pto.vmi.layout<deinterleaved = 4>>)
+      -> (!pto.vreg<128xui16>, !pto.vreg<128xui16>) {
     %narrow = pto.vmi.vcvt %wide {saturate = "SAT"}
         : !pto.vmi.vreg<256xi32, #pto.vmi.layout<deinterleaved = 4>>
         -> !pto.vmi.vreg<256xui16, #pto.vmi.layout<deinterleaved = 2>>
-    return %narrow
-        : !pto.vmi.vreg<256xui16, #pto.vmi.layout<deinterleaved = 2>>
+    %low, %high = "pto.vmi.unpack"(%narrow)
+        : (!pto.vmi.vreg<256xui16, #pto.vmi.layout<deinterleaved = 2>>)
+        -> (!pto.vreg<128xui16>, !pto.vreg<128xui16>)
+    return %low, %high : !pto.vreg<128xui16>, !pto.vreg<128xui16>
   }
 
   func.func @vmi_to_vpto_fptosi_f32_to_i32(
-      %input: !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>) -> !pto.vmi.vreg<256xsi32, #pto.vmi.layout<deinterleaved = 4>> {
+      %input: !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>)
+      -> (!pto.vreg<64xsi32>, !pto.vreg<64xsi32>,
+          !pto.vreg<64xsi32>, !pto.vreg<64xsi32>) {
     %wide = pto.vmi.vcvt %input {saturate = "SAT"}
         : !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
         -> !pto.vmi.vreg<256xsi32, #pto.vmi.layout<deinterleaved = 4>>
-    return %wide
-        : !pto.vmi.vreg<256xsi32, #pto.vmi.layout<deinterleaved = 4>>
+    %p0, %p1, %p2, %p3 = "pto.vmi.unpack"(%wide)
+        : (!pto.vmi.vreg<256xsi32, #pto.vmi.layout<deinterleaved = 4>>)
+        -> (!pto.vreg<64xsi32>, !pto.vreg<64xsi32>,
+            !pto.vreg<64xsi32>, !pto.vreg<64xsi32>)
+    return %p0, %p1, %p2, %p3
+        : !pto.vreg<64xsi32>, !pto.vreg<64xsi32>,
+          !pto.vreg<64xsi32>, !pto.vreg<64xsi32>
   }
 
   func.func @vmi_to_vpto_group_slot_trunci_i32_to_ui8(
@@ -102,12 +129,25 @@ module {
   }
 
   func.func @vmi_to_vpto_group_slot_extui_slots1_ui8_to_ui16(
-      %input: !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 1>>) -> !pto.vmi.vreg<8xui16, #pto.vmi.layout<num_groups = 8, slots = 1>> {
+      %input: !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 1>>)
+      -> (!pto.vreg<128xui16>, !pto.vreg<128xui16>,
+          !pto.vreg<128xui16>, !pto.vreg<128xui16>,
+          !pto.vreg<128xui16>, !pto.vreg<128xui16>,
+          !pto.vreg<128xui16>, !pto.vreg<128xui16>) {
     %wide = pto.vmi.vcvt %input
         : !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 1>>
         -> !pto.vmi.vreg<8xui16, #pto.vmi.layout<num_groups = 8, slots = 1>>
-    return %wide
-        : !pto.vmi.vreg<8xui16, #pto.vmi.layout<num_groups = 8, slots = 1>>
+    %p0, %p1, %p2, %p3, %p4, %p5, %p6, %p7 = "pto.vmi.unpack"(%wide)
+        : (!pto.vmi.vreg<8xui16, #pto.vmi.layout<num_groups = 8, slots = 1>>)
+        -> (!pto.vreg<128xui16>, !pto.vreg<128xui16>,
+            !pto.vreg<128xui16>, !pto.vreg<128xui16>,
+            !pto.vreg<128xui16>, !pto.vreg<128xui16>,
+            !pto.vreg<128xui16>, !pto.vreg<128xui16>)
+    return %p0, %p1, %p2, %p3, %p4, %p5, %p6, %p7
+        : !pto.vreg<128xui16>, !pto.vreg<128xui16>,
+          !pto.vreg<128xui16>, !pto.vreg<128xui16>,
+          !pto.vreg<128xui16>, !pto.vreg<128xui16>,
+          !pto.vreg<128xui16>, !pto.vreg<128xui16>
   }
 
   func.func @vmi_to_vpto_group_slot_extui_slots1_ui8_to_ui32(
@@ -145,39 +185,61 @@ module {
   }
 
   func.func @vmi_to_vpto_group_slot_extui_slots8_ui8_to_ui16(
-      %input: !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>) -> !pto.vmi.vreg<8xui16, #pto.vmi.layout<num_groups = 8, slots = 8>> {
+      %input: !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>)
+      -> !pto.vreg<128xui16> {
     %wide = pto.vmi.vcvt %input
         : !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>
         -> !pto.vmi.vreg<8xui16, #pto.vmi.layout<num_groups = 8, slots = 8>>
-    return %wide
-        : !pto.vmi.vreg<8xui16, #pto.vmi.layout<num_groups = 8, slots = 8>>
+    %part = "pto.vmi.unpack"(%wide)
+        : (!pto.vmi.vreg<8xui16, #pto.vmi.layout<num_groups = 8, slots = 8>>)
+        -> !pto.vreg<128xui16>
+    return %part : !pto.vreg<128xui16>
   }
 
   func.func @vmi_to_vpto_group_slot_extui_slots8_ui8_to_ui32(
-      %input: !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 4>>) -> !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>> {
+      %input: !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 4>>)
+      -> !pto.vreg<64xui32> {
     %wide = pto.vmi.vcvt %input
         : !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 4>>
         -> !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>
-    return %wide
-        : !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>
+    %part = "pto.vmi.unpack"(%wide)
+        : (!pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>>)
+        -> !pto.vreg<64xui32>
+    return %part : !pto.vreg<64xui32>
   }
 
   func.func @vmi_to_vpto_group_slot_extsi_slots8_si16_to_si32(
-      %input: !pto.vmi.vreg<8xsi16, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>) -> !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>> {
+      %input: !pto.vmi.vreg<8xsi16, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>)
+      -> !pto.vreg<64xsi32> {
     %wide = pto.vmi.vcvt %input
         : !pto.vmi.vreg<8xsi16, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>
         -> !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>
-    return %wide
-        : !pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>
+    %part = "pto.vmi.unpack"(%wide)
+        : (!pto.vmi.vreg<8xsi32, #pto.vmi.layout<num_groups = 8, slots = 8>>)
+        -> !pto.vreg<64xsi32>
+    return %part : !pto.vreg<64xsi32>
   }
 
   func.func @vmi_to_vpto_group_slot_trunci_slots1_ui16_to_ui8(
-      %input: !pto.vmi.vreg<8xui16, #pto.vmi.layout<num_groups = 8, slots = 1>>) -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 1>> {
+      %input: !pto.vmi.vreg<8xui16, #pto.vmi.layout<num_groups = 8, slots = 1>>)
+      -> (!pto.vreg<256xui8>, !pto.vreg<256xui8>,
+          !pto.vreg<256xui8>, !pto.vreg<256xui8>,
+          !pto.vreg<256xui8>, !pto.vreg<256xui8>,
+          !pto.vreg<256xui8>, !pto.vreg<256xui8>) {
     %narrow = pto.vmi.vcvt %input {saturate = "SAT"}
         : !pto.vmi.vreg<8xui16, #pto.vmi.layout<num_groups = 8, slots = 1>>
         -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 1>>
-    return %narrow
-        : !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 1>>
+    %p0, %p1, %p2, %p3, %p4, %p5, %p6, %p7 = "pto.vmi.unpack"(%narrow)
+        : (!pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 1>>)
+        -> (!pto.vreg<256xui8>, !pto.vreg<256xui8>,
+            !pto.vreg<256xui8>, !pto.vreg<256xui8>,
+            !pto.vreg<256xui8>, !pto.vreg<256xui8>,
+            !pto.vreg<256xui8>, !pto.vreg<256xui8>)
+    return %p0, %p1, %p2, %p3, %p4, %p5, %p6, %p7
+        : !pto.vreg<256xui8>, !pto.vreg<256xui8>,
+          !pto.vreg<256xui8>, !pto.vreg<256xui8>,
+          !pto.vreg<256xui8>, !pto.vreg<256xui8>,
+          !pto.vreg<256xui8>, !pto.vreg<256xui8>
   }
 
   func.func @vmi_to_vpto_group_slot_trunci_slots1_ui32_to_ui16(
@@ -294,14 +356,10 @@ module {
 // CHECK-LABEL: func.func @vmi_to_vpto_trunci_i32_d4_to_ui16_d2(
 // CHECK-SAME: %[[P0:.*]]: !pto.vreg<64xi32>, %[[P1:.*]]: !pto.vreg<64xi32>, %[[P2:.*]]: !pto.vreg<64xi32>, %[[P3:.*]]: !pto.vreg<64xi32>
 // CHECK: %[[MASK:.*]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
-// Deinterleaved=4 is channel-major: logical lanes 4j/4j+2 feed result part
-// 0 (EVEN/ODD) and logical lanes 4j+1/4j+3 feed result part 1.  The old
-// CHECK paired adjacent source parts and therefore did not describe the
-// d4 -> d2 lane map.
 // CHECK: %[[R0_EVEN:.*]] = pto.vcvt %[[P0]], %[[MASK]] {part = "EVEN", sat = "SAT"} : !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<128xui16>
-// CHECK: %[[R0_ODD:.*]] = pto.vcvt %[[P2]], %[[MASK]] {part = "ODD", sat = "SAT"} : !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<128xui16>
+// CHECK: %[[R0_ODD:.*]] = pto.vcvt %[[P1]], %[[MASK]] {part = "ODD", sat = "SAT"} : !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<128xui16>
 // CHECK: pto.vor %[[R0_EVEN]], %[[R0_ODD]]
-// CHECK: %[[R1_EVEN:.*]] = pto.vcvt %[[P1]], %[[MASK]] {part = "EVEN", sat = "SAT"} : !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<128xui16>
+// CHECK: %[[R1_EVEN:.*]] = pto.vcvt %[[P2]], %[[MASK]] {part = "EVEN", sat = "SAT"} : !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<128xui16>
 // CHECK: %[[R1_ODD:.*]] = pto.vcvt %[[P3]], %[[MASK]] {part = "ODD", sat = "SAT"} : !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<128xui16>
 // CHECK: pto.vor %[[R1_EVEN]], %[[R1_ODD]]
 // CHECK-NOT: pto.vmi.
@@ -326,21 +384,11 @@ module {
 // CHECK-NOT: !pto.vmi.
 // CHECK-NOT: unrealized_conversion_cast
 
-// Both mainline and VMIPAT pack the slots=8 result before its aligned store.
-// Two vpack stages (one for 16-bit results) feed one NORM_B* write.
 // CHECK-LABEL: func.func @vmi_to_vpto_group_slot_trunci_slots8_i32_to_ui8(
-// CHECK: %[[SRC_I32_UI8:.*]] = pto.pset_b32 "PAT_VL8" : !pto.mask<b32>
-// CHECK: pto.vcvt {{.*}}, %[[SRC_I32_UI8]] {part = "P0", sat = "SAT"} : !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<256xui8>
-// CHECK: %[[BITCAST_I32_UI8:.*]] = pto.vbitcast {{.*}} : !pto.vreg<256xui8> -> !pto.vreg<64xui32>
-// CHECK: %[[PACK16_I32_UI8:.*]] = pto.vpack %[[BITCAST_I32_UI8]], "LOWER" : !pto.vreg<64xui32> -> !pto.vreg<128xui16>
-// CHECK: %[[PACK8_I32_UI8:.*]] = pto.vpack %[[PACK16_I32_UI8]], "LOWER" : !pto.vreg<128xui16> -> !pto.vreg<256xui8>
-// CHECK: %[[NORM_MASK_I32_UI8:.*]] = pto.pset_b8 "PAT_VL8" : !pto.mask<b8>
-// CHECK: pto.vsts %[[PACK8_I32_UI8]], {{.*}}[{{.*}}], %[[NORM_MASK_I32_UI8]] {dist = "NORM_B8"}
-// CHECK-NOT: pto.vsts
-// CHECK-NOT: pto.vselr
-// CHECK-NOT: pto.vdup
+// CHECK: pto.pset_b32 "PAT_VL8"
+// CHECK: pto.vcvt {{.*}} {part = "P0", sat = "SAT"} : !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<256xui8>
+// CHECK: pto.vsts
 // CHECK-NOT: pto.vstus
-// CHECK-NOT: dist = "1PT_B8"
 // CHECK-NOT: pto.vmi.
 // CHECK-NOT: !pto.vmi.
 // CHECK-NOT: unrealized_conversion_cast
@@ -368,20 +416,20 @@ module {
 // CHECK-NOT: !pto.vmi.
 
 // CHECK-LABEL: func.func @vmi_to_vpto_group_slot_extui_slots8_ui8_to_ui16(
-// CHECK: %[[SRC_UI8_UI16:.*]] = pto.pset_b8 "PAT_VL16" : !pto.mask<b8>
-// CHECK: pto.vcvt {{.*}}, %[[SRC_UI8_UI16]] {part = "EVEN"} : !pto.vreg<256xui8>, !pto.mask<b8> -> !pto.vreg<128xui16>
+// CHECK: %[[VL16:.*]] = pto.pset_b8 "PAT_VL16" : !pto.mask<b8>
+// CHECK: pto.vcvt {{.*}}, %[[VL16]] {part = "EVEN"} : !pto.vreg<256xui8>, !pto.mask<b8> -> !pto.vreg<128xui16>
 // CHECK-NOT: pto.vmi.
 // CHECK-NOT: !pto.vmi.
 
 // CHECK-LABEL: func.func @vmi_to_vpto_group_slot_extui_slots8_ui8_to_ui32(
-// CHECK: %[[SRC_UI8_UI32:.*]] = pto.pset_b8 "PAT_VL32" : !pto.mask<b8>
-// CHECK: pto.vcvt {{.*}}, %[[SRC_UI8_UI32]] {part = "P0"} : !pto.vreg<256xui8>, !pto.mask<b8> -> !pto.vreg<64xui32>
+// CHECK: %[[VL32:.*]] = pto.pset_b8 "PAT_VL32" : !pto.mask<b8>
+// CHECK: pto.vcvt {{.*}}, %[[VL32]] {part = "P0"} : !pto.vreg<256xui8>, !pto.mask<b8> -> !pto.vreg<64xui32>
 // CHECK-NOT: pto.vmi.
 // CHECK-NOT: !pto.vmi.
 
 // CHECK-LABEL: func.func @vmi_to_vpto_group_slot_extsi_slots8_si16_to_si32(
-// CHECK: %[[SRC_SI16_SI32:.*]] = pto.pset_b16 "PAT_VL16" : !pto.mask<b16>
-// CHECK: pto.vcvt {{.*}}, %[[SRC_SI16_SI32]] {part = "EVEN"} : !pto.vreg<128xsi16>, !pto.mask<b16> -> !pto.vreg<64xsi32>
+// CHECK: %[[VL16S:.*]] = pto.pset_b16 "PAT_VL16" : !pto.mask<b16>
+// CHECK: pto.vcvt {{.*}}, %[[VL16S]] {part = "EVEN"} : !pto.vreg<128xsi16>, !pto.mask<b16> -> !pto.vreg<64xsi32>
 // CHECK-NOT: pto.vmi.
 // CHECK-NOT: !pto.vmi.
 
@@ -400,105 +448,30 @@ module {
 // CHECK-NOT: !pto.vmi.
 
 // CHECK-LABEL: func.func @vmi_to_vpto_group_slot_trunci_slots8_ui32_to_ui16(
-// CHECK: %[[SRC_UI32_UI16:.*]] = pto.pset_b32 "PAT_VL8" : !pto.mask<b32>
-// CHECK: pto.vcvt {{.*}}, %[[SRC_UI32_UI16]] {part = "EVEN", sat = "SAT"} : !pto.vreg<64xui32>, !pto.mask<b32> -> !pto.vreg<128xui16>
-// CHECK: %[[BITCAST_UI32_UI16:.*]] = pto.vbitcast {{.*}} : !pto.vreg<128xui16> -> !pto.vreg<64xui32>
-// CHECK: %[[PACK_UI32_UI16:.*]] = pto.vpack %[[BITCAST_UI32_UI16]], "LOWER" : !pto.vreg<64xui32> -> !pto.vreg<128xui16>
-// CHECK: %[[NORM_MASK_UI32_UI16:.*]] = pto.pset_b16 "PAT_VL8" : !pto.mask<b16>
-// CHECK: pto.vsts %[[PACK_UI32_UI16]], {{.*}}[{{.*}}], %[[NORM_MASK_UI32_UI16]] {dist = "NORM_B16"}
-// CHECK-NOT: pto.vsts
-// CHECK-NOT: pto.vselr
-// CHECK-NOT: pto.vdup
+// CHECK: pto.vcvt {{.*}} {part = "EVEN", sat = "SAT"} : !pto.vreg<64xui32>, !pto.mask<b32> -> !pto.vreg<128xui16>
+// CHECK: pto.vbitcast {{.*}} : !pto.vreg<128xui16> -> !pto.vreg<64xui32>
+// CHECK: pto.vsts
 // CHECK-NOT: pto.vstus
-// CHECK-NOT: dist = "1PT_B16"
 // CHECK-NOT: pto.vmi.
 // CHECK-NOT: !pto.vmi.
-// CHECK-NOT: unrealized_conversion_cast
 
 // CHECK-LABEL: func.func @vmi_to_vpto_group_slot_trunci_slots8_i32_to_ui8_lane_stride(
-// CHECK: %[[SRC_I32_UI8_LS:.*]] = pto.pset_b32 "PAT_VL8" : !pto.mask<b32>
-// CHECK: pto.vcvt {{.*}}, %[[SRC_I32_UI8_LS]] {part = "P0", sat = "SAT"} : !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<256xui8>
-// CHECK: %[[BITCAST_I32_UI8_LS:.*]] = pto.vbitcast {{.*}} : !pto.vreg<256xui8> -> !pto.vreg<64xui32>
-// CHECK: %[[PACK16_I32_UI8_LS:.*]] = pto.vpack %[[BITCAST_I32_UI8_LS]], "LOWER" : !pto.vreg<64xui32> -> !pto.vreg<128xui16>
-// CHECK: %[[PACK8_I32_UI8_LS:.*]] = pto.vpack %[[PACK16_I32_UI8_LS]], "LOWER" : !pto.vreg<128xui16> -> !pto.vreg<256xui8>
-// CHECK: %[[NORM_MASK_I32_UI8_LS:.*]] = pto.pset_b8 "PAT_VL8" : !pto.mask<b8>
-// CHECK: pto.vsts %[[PACK8_I32_UI8_LS]], {{.*}}[{{.*}}], %[[NORM_MASK_I32_UI8_LS]] {dist = "NORM_B8"}
-// CHECK-NOT: pto.vsts
-// CHECK-NOT: pto.vselr
-// CHECK-NOT: pto.vdup
+// CHECK: pto.vcvt {{.*}} {part = "P0", sat = "SAT"} : !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<256xui8>
+// CHECK: pto.vpack {{.*}} "LOWER" : !pto.vreg<64xui32> -> !pto.vreg<128xui16>
+// CHECK: %[[PACKED_I32_UI8:.*]] = pto.vpack {{.*}} "LOWER" : !pto.vreg<128xui16> -> !pto.vreg<256xui8>
+// CHECK: pto.vsts %[[PACKED_I32_UI8]],
 // CHECK-NOT: pto.vstus
-// CHECK-NOT: dist = "1PT_B8"
 // CHECK-NOT: dist = "1PT_B32"
 // CHECK-NOT: pto.vmi.
 // CHECK-NOT: !pto.vmi.
 // CHECK-NOT: unrealized_conversion_cast
 
 // CHECK-LABEL: func.func @vmi_to_vpto_group_slot_trunci_slots8_ui16_to_ui8_lane_stride(
-// CHECK: %[[SRC_UI16_UI8_LS:.*]] = pto.pset_b16 "PAT_VL8" : !pto.mask<b16>
-// CHECK: pto.vcvt {{.*}}, %[[SRC_UI16_UI8_LS]] {part = "EVEN", sat = "SAT"} : !pto.vreg<128xui16>, !pto.mask<b16> -> !pto.vreg<256xui8>
-// CHECK: %[[BITCAST_UI16_UI8_LS:.*]] = pto.vbitcast {{.*}} : !pto.vreg<256xui8> -> !pto.vreg<128xui16>
-// CHECK: %[[PACK_UI16_UI8_LS:.*]] = pto.vpack %[[BITCAST_UI16_UI8_LS]], "LOWER" : !pto.vreg<128xui16> -> !pto.vreg<256xui8>
-// CHECK: %[[NORM_MASK_UI16_UI8_LS:.*]] = pto.pset_b8 "PAT_VL8" : !pto.mask<b8>
-// CHECK: pto.vsts %[[PACK_UI16_UI8_LS]], {{.*}}[{{.*}}], %[[NORM_MASK_UI16_UI8_LS]] {dist = "NORM_B8"}
-// CHECK-NOT: pto.vsts
-// CHECK-NOT: pto.vselr
-// CHECK-NOT: pto.vdup
+// CHECK: pto.vcvt {{.*}} {part = "EVEN", sat = "SAT"} : !pto.vreg<128xui16>, !pto.mask<b16> -> !pto.vreg<256xui8>
+// CHECK: %[[PACKED_UI16_UI8:.*]] = pto.vpack {{.*}} "LOWER" : !pto.vreg<128xui16> -> !pto.vreg<256xui8>
+// CHECK: pto.vsts %[[PACKED_UI16_UI8]],
 // CHECK-NOT: pto.vstus
-// CHECK-NOT: dist = "1PT_B8"
 // CHECK-NOT: dist = "1PT_B32"
 // CHECK-NOT: pto.vmi.
 // CHECK-NOT: !pto.vmi.
 // CHECK-NOT: unrealized_conversion_cast
-
-// ASSIGN-LABEL: func.func @vmi_to_vpto_extui_u8_to_u32(
-// ASSIGN: pto.vmi.extui %arg0 {{{.*}}}
-
-// ASSIGN-LABEL: func.func @vmi_to_vpto_extui_u8_to_u16(
-// ASSIGN: pto.vmi.extui %arg0 {{{.*}}}
-
-// ASSIGN-LABEL: func.func @vmi_to_vpto_extui_deint2_u16_to_deint4_u32(
-// ASSIGN: pto.vmi.extui %arg0 {{{.*}}}
-
-// ASSIGN-LABEL: func.func @vmi_to_vpto_trunci_i32_to_ui8(
-// ASSIGN: pto.vmi.trunci %arg0 {{{.*}}, saturate = "SAT"}
-
-// ASSIGN-LABEL: func.func @vmi_to_vpto_trunci_i32_d4_to_ui16_d2(
-// ASSIGN: pto.vmi.trunci %arg0 {{{.*}}, saturate = "SAT"}
-
-// ASSIGN-LABEL: func.func @vmi_to_vpto_fptosi_f32_to_i32(
-// ASSIGN: pto.vmi.fptosi %arg0 {{{.*}}, saturate = "SAT"}
-
-// ASSIGN-LABEL: func.func @vmi_to_vpto_group_slot_trunci_i32_to_ui8(
-// ASSIGN: pto.vmi.trunci %arg0 {{{.*}}, saturate = "SAT"}
-// ASSIGN: pto.vmi.group_store %{{.*}}, {{.*}}[{{.*}}], %c1 {num_groups = 8 : i64, {{.*}}}
-
-// Group-slot narrowing preserves the group layout and changes its lane stride.
-// ASSIGN-LABEL: func.func @vmi_to_vpto_group_slot_trunci_slots8_i32_to_ui8(
-// ASSIGN: %[[NARROW:.*]] = pto.vmi.trunci %arg0 {{{.*}}, saturate = "SAT"} : !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>> -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 4>>
-// ASSIGN: %[[PACKED:.*]] = pto.vmi.ensure_layout %[[NARROW]]
-// ASSIGN: pto.vmi.group_store %[[PACKED]],
-
-// ASSIGN-LABEL: func.func @vmi_to_vpto_group_slot_extui_slots1_ui8_to_ui32(
-// ASSIGN: pto.vmi.group_store %{{.*}}, {{.*}}[{{.*}}], %c1 {num_groups = 8 : i64, {{.*}}}
-
-// ASSIGN-LABEL: func.func @vmi_to_vpto_group_slot_extui_slots1_ui16_to_ui32(
-// ASSIGN: pto.vmi.group_store %{{.*}}, {{.*}}[{{.*}}], %c1 {num_groups = 8 : i64, {{.*}}}
-
-// ASSIGN-LABEL: func.func @vmi_to_vpto_group_slot_trunci_slots1_ui32_to_ui16(
-// ASSIGN: pto.vmi.trunci %arg0 {{{.*}}, saturate = "SAT"}
-// ASSIGN: pto.vmi.group_store %{{.*}}, {{.*}}[{{.*}}], %c1 {num_groups = 8 : i64, {{.*}}}
-
-// ASSIGN-LABEL: func.func @vmi_to_vpto_group_slot_trunci_slots8_ui32_to_ui16(
-// ASSIGN: %[[NARROW:.*]] = pto.vmi.trunci %arg0 {{{.*}}, saturate = "SAT"} : !pto.vmi.vreg<8xui32, #pto.vmi.layout<num_groups = 8, slots = 8>> -> !pto.vmi.vreg<8xui16, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>
-// ASSIGN: %[[PACKED:.*]] = pto.vmi.ensure_layout %[[NARROW]]
-// ASSIGN: pto.vmi.group_store %[[PACKED]],
-
-// ASSIGN-LABEL: func.func @vmi_to_vpto_group_slot_trunci_slots8_i32_to_ui8_lane_stride(
-// ASSIGN: %[[NARROW:.*]] = pto.vmi.trunci %arg0 {{{.*}}, saturate = "SAT"} : !pto.vmi.vreg<8xi32, #pto.vmi.layout<num_groups = 8, slots = 8>> -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 4>>
-// ASSIGN: %[[PACKED:.*]] = pto.vmi.ensure_layout %[[NARROW]]
-// ASSIGN: pto.vmi.group_store %[[PACKED]],
-
-// ASSIGN-LABEL: func.func @vmi_to_vpto_group_slot_trunci_slots8_ui16_to_ui8_lane_stride(
-// ASSIGN: %[[NARROW:.*]] = pto.vmi.trunci %arg0 {{{.*}}, saturate = "SAT"} : !pto.vmi.vreg<8xui16, #pto.vmi.layout<num_groups = 8, slots = 8>> -> !pto.vmi.vreg<8xui8, #pto.vmi.layout<num_groups = 8, slots = 8, lane_stride = 2>>
-// ASSIGN: %[[PACKED:.*]] = pto.vmi.ensure_layout %[[NARROW]]
-// ASSIGN: pto.vmi.group_store %[[PACKED]],

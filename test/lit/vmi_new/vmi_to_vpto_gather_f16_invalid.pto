@@ -22,4 +22,5 @@ module {
   }
 }
 
-// CHECK: VMI-UNSUPPORTED{{:}} no complete generated VMIPAT read graph matches the signature
+// CHECK: VMI{{-}}UNSUPPORTED{{:}} pto.vmi.gather lowers through pto.vgather2/pto.vgather2_bc + pto.vsel only
+// CHECK-SAME: or 32-bit results

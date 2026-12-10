@@ -101,7 +101,6 @@ test/samples/**/npu_validation/*
 
 # Local workspace
 .planning/
-/.scratch/
 .work/
 .local/
 

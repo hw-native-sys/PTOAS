@@ -18,10 +18,4 @@ module {
   }
 }
 
-// The generated cast catalog pairs a deinterleaved=4 source with a
-// deinterleaved=2 result, not a plain contiguous result. Bind the fail-closed
-// rejection to the exact TruncF source/result shape.
-// CHECK: VMI{{-}}UNSUPPORTED{{:}} no generated VMIPAT graph matches the signature
-// CHECK: note: see current operation: %{{.*}} = "pto.vmi.truncf"
-// CHECK-SAME: !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
-// CHECK-SAME: -> !pto.vmi.vreg<256xf16, #pto.vmi.layout<contiguous>>
+// CHECK: VMI{{-}}UNSUPPORTED{{:}} pto.vmi.truncf supports f32/f16/bf16 source narrowing

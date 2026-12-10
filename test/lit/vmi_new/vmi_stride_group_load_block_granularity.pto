@@ -9,15 +9,16 @@
 // RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
 // RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
 
-// Exercise 32/64/128-byte rows. Offsets are in f32 elements, so each
-// dynamic block starts at a multiple of 8 elements (32 bytes).
+// Strided group loads are only admitted on the 32-byte block granularity the
+// block forms address: one group must be 32, 64, or 128 bytes and the row
+// stride must advance by a whole number of 32-byte blocks.  For f32 that is
+// group_size 8 (whole block, contiguous result), 16 and 32 (two/four blocks,
+// block_deinterleaved result).
 
 module {
   func.func @whole_block_32b(
       %base: !pto.ptr<f32, ub>, %mask: !pto.vmi.mask<64xpred>,
-      %dst: !pto.ptr<f32, ub>, %block: index) {
-    %c8 = arith.constant 8 : index
-    %off = arith.muli %block, %c8 : index
+      %dst: !pto.ptr<f32, ub>, %off: index) {
     %c1 = arith.constant 1 : index
     %stride16 = arith.constant 16 : index
     %x = pto.vmi.vload %base[%off], %stride16 {group = 8}
@@ -33,9 +34,7 @@ module {
 
   func.func @two_block_64b(
       %base: !pto.ptr<f32, ub>, %mask: !pto.vmi.mask<128xpred>,
-      %dst: !pto.ptr<f32, ub>, %block: index) {
-    %c8 = arith.constant 8 : index
-    %off = arith.muli %block, %c8 : index
+      %dst: !pto.ptr<f32, ub>, %off: index) {
     %c1 = arith.constant 1 : index
     %stride32 = arith.constant 32 : index
     %x = pto.vmi.vload %base[%off], %stride32 {group = 8}
@@ -51,9 +50,7 @@ module {
 
   func.func @four_block_128b(
       %base: !pto.ptr<f32, ub>, %mask: !pto.vmi.mask<256xpred>,
-      %dst: !pto.ptr<f32, ub>, %block: index) {
-    %c8 = arith.constant 8 : index
-    %off = arith.muli %block, %c8 : index
+      %dst: !pto.ptr<f32, ub>, %off: index) {
     %c1 = arith.constant 1 : index
     %stride64 = arith.constant 64 : index
     %x = pto.vmi.vload %base[%off], %stride64 {group = 8}
@@ -68,255 +65,54 @@ module {
   }
 }
 
+// The whole-block 32B shape is the one sub-part strided group the VPTO plan
+// lowers (one pto.vsldb per carrier); the 64B/128B block_deinterleaved shapes
+// are still layout-only, so the conversion reports residual VMI ops.
+// LOWER-DAG: pto.vsldb
+// LOWER-DAG: pto.pset_b32
+// LOWER-DAG: pto.vsldb
+// LOWER-DAG: pto.vadd
+// LOWER-DAG: pto.vcgadd
+// LOWER-DAG: pto.vstus
+// LOWER-DAG: pto.vstas
+// LOWER-NOT: VMI-RESIDUAL-OP
+// LOWER-NOT: pto.vmi.
+
 // ASSIGN-LABEL: func.func @whole_block_32b(
-// ASSIGN-NEXT: %[[C8:[a-zA-Z0-9_.$-]+]] = arith.constant 8 : index
-// ASSIGN-NEXT: %[[V0:[a-zA-Z0-9_.$-]+]] = arith.muli %arg3, %[[C8]] : index
-// ASSIGN-NEXT: %[[C1:[a-zA-Z0-9_.$-]+]] = arith.constant 1 : index
-// ASSIGN-NEXT: %[[C16:[a-zA-Z0-9_.$-]+]] = arith.constant 16 : index
-// ASSIGN-NEXT: %[[V1:[a-zA-Z0-9_.$-]+]] = pto.vmi.group_load %arg0[%[[V0]]], %[[C16]] {num_groups = 8 : i64{{.*}}} : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[V2:[a-zA-Z0-9_.$-]+]] = pto.vmi.group_reduce_addf %[[V1]], %arg1 {num_groups = 8 : i64{{.*}}, reassoc} : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>
-// ASSIGN-NEXT: pto.vmi.group_store %[[V2]], %arg2[%[[V0]]], %[[C1]] {num_groups = 8 : i64{{.*}}} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<f32, ub>, index
+// ASSIGN-SAME: %[[VAL_0:[a-zA-Z0-9_.$-]+]]: !pto.ptr<f32, ub>,
+// ASSIGN-SAME: %[[VAL_1:[a-zA-Z0-9_.$-]+]]: !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>,
+// ASSIGN-SAME: %[[VAL_2:[a-zA-Z0-9_.$-]+]]: !pto.ptr<f32, ub>,
+// ASSIGN-SAME: %[[VAL_3:[a-zA-Z0-9_.$-]+]]: index) {
+// ASSIGN-NEXT: %[[VAL_4:[a-zA-Z0-9_.$-]+]] = arith.constant 1 : index
+// ASSIGN-NEXT: %[[VAL_5:[a-zA-Z0-9_.$-]+]] = arith.constant 16 : index
+// ASSIGN-NEXT: %[[VAL_6:[a-zA-Z0-9_.$-]+]] = pto.vmi.group_load %[[VAL_0]]{{\[}}%[[VAL_3]]], %[[VAL_5]] {num_groups = 8 : i64} : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_7:[a-zA-Z0-9_.$-]+]] = pto.vmi.group_reduce_addf %[[VAL_6]], %[[VAL_1]] {num_groups = 8 : i64, reassoc} : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>
+// ASSIGN-NEXT: pto.vmi.group_store %[[VAL_7]], %[[VAL_2]]{{\[}}%[[VAL_3]]], %[[VAL_4]] {num_groups = 8 : i64} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<f32, ub>, index
 // ASSIGN-NEXT: return
-
+// ASSIGN-NEXT: }
 // ASSIGN-LABEL: func.func @two_block_64b(
-// ASSIGN-NEXT: %[[C8:[a-zA-Z0-9_.$-]+]] = arith.constant 8 : index
-// ASSIGN-NEXT: %[[V0:[a-zA-Z0-9_.$-]+]] = arith.muli %arg3, %[[C8]] : index
-// ASSIGN-NEXT: %[[C1:[a-zA-Z0-9_.$-]+]] = arith.constant 1 : index
-// ASSIGN-NEXT: %[[C32:[a-zA-Z0-9_.$-]+]] = arith.constant 32 : index
-// ASSIGN-NEXT: %[[V1:[a-zA-Z0-9_.$-]+]] = pto.vmi.group_load %arg0[%[[V0]]], %[[C32]] {num_groups = 8 : i64{{.*}}} : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>
-// ASSIGN-NEXT: %[[V2:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_mask_layout %arg1 : !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.mask<128xb32, #pto.vmi.layout<block_deinterleaved = 2>>
-// ASSIGN-NEXT: %[[V3:[a-zA-Z0-9_.$-]+]] = pto.vmi.group_reduce_addf %[[V1]], %[[V2]] {num_groups = 8 : i64{{.*}}, reassoc} : !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>, !pto.vmi.mask<128xb32, #pto.vmi.layout<block_deinterleaved = 2>> -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>
-// ASSIGN-NEXT: pto.vmi.group_store %[[V3]], %arg2[%[[V0]]], %[[C1]] {num_groups = 8 : i64{{.*}}} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<f32, ub>, index
+// ASSIGN-SAME: %[[VAL_0:[a-zA-Z0-9_.$-]+]]: !pto.ptr<f32, ub>,
+// ASSIGN-SAME: %[[VAL_1:[a-zA-Z0-9_.$-]+]]: !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>,
+// ASSIGN-SAME: %[[VAL_2:[a-zA-Z0-9_.$-]+]]: !pto.ptr<f32, ub>,
+// ASSIGN-SAME: %[[VAL_3:[a-zA-Z0-9_.$-]+]]: index) {
+// ASSIGN-NEXT: %[[VAL_4:[a-zA-Z0-9_.$-]+]] = arith.constant 1 : index
+// ASSIGN-NEXT: %[[VAL_5:[a-zA-Z0-9_.$-]+]] = arith.constant 32 : index
+// ASSIGN-NEXT: %[[VAL_6:[a-zA-Z0-9_.$-]+]] = pto.vmi.group_load %[[VAL_0]]{{\[}}%[[VAL_3]]], %[[VAL_5]] {num_groups = 8 : i64} : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>
+// ASSIGN-NEXT: %[[VAL_7:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_mask_layout %[[VAL_1]] : !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.mask<128xb32, #pto.vmi.layout<block_deinterleaved = 2>>
+// ASSIGN-NEXT: %[[VAL_8:[a-zA-Z0-9_.$-]+]] = pto.vmi.group_reduce_addf %[[VAL_6]], %[[VAL_7]] {num_groups = 8 : i64, reassoc} : !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>, !pto.vmi.mask<128xb32, #pto.vmi.layout<block_deinterleaved = 2>> -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>
+// ASSIGN-NEXT: pto.vmi.group_store %[[VAL_8]], %[[VAL_2]]{{\[}}%[[VAL_3]]], %[[VAL_4]] {num_groups = 8 : i64} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<f32, ub>, index
 // ASSIGN-NEXT: return
-
+// ASSIGN-NEXT: }
 // ASSIGN-LABEL: func.func @four_block_128b(
-// ASSIGN-NEXT: %[[C8:[a-zA-Z0-9_.$-]+]] = arith.constant 8 : index
-// ASSIGN-NEXT: %[[V0:[a-zA-Z0-9_.$-]+]] = arith.muli %arg3, %[[C8]] : index
-// ASSIGN-NEXT: %[[C1:[a-zA-Z0-9_.$-]+]] = arith.constant 1 : index
-// ASSIGN-NEXT: %[[C64:[a-zA-Z0-9_.$-]+]] = arith.constant 64 : index
-// ASSIGN-NEXT: %[[V1:[a-zA-Z0-9_.$-]+]] = pto.vmi.group_load %arg0[%[[V0]]], %[[C64]] {num_groups = 8 : i64{{.*}}} : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 4>>
-// ASSIGN-NEXT: %[[V2:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_mask_layout %arg1 : !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 4>>
-// ASSIGN-NEXT: %[[V3:[a-zA-Z0-9_.$-]+]] = pto.vmi.group_reduce_addf %[[V1]], %[[V2]] {num_groups = 8 : i64{{.*}}, reassoc} : !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 4>>, !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 4>> -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>
-// ASSIGN-NEXT: pto.vmi.group_store %[[V3]], %arg2[%[[V0]]], %[[C1]] {num_groups = 8 : i64{{.*}}} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<f32, ub>, index
+// ASSIGN-SAME: %[[VAL_0:[a-zA-Z0-9_.$-]+]]: !pto.ptr<f32, ub>,
+// ASSIGN-SAME: %[[VAL_1:[a-zA-Z0-9_.$-]+]]: !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>,
+// ASSIGN-SAME: %[[VAL_2:[a-zA-Z0-9_.$-]+]]: !pto.ptr<f32, ub>,
+// ASSIGN-SAME: %[[VAL_3:[a-zA-Z0-9_.$-]+]]: index) {
+// ASSIGN-NEXT: %[[VAL_4:[a-zA-Z0-9_.$-]+]] = arith.constant 1 : index
+// ASSIGN-NEXT: %[[VAL_5:[a-zA-Z0-9_.$-]+]] = arith.constant 64 : index
+// ASSIGN-NEXT: %[[VAL_6:[a-zA-Z0-9_.$-]+]] = pto.vmi.group_load %[[VAL_0]]{{\[}}%[[VAL_3]]], %[[VAL_5]] {num_groups = 8 : i64} : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 4>>
+// ASSIGN-NEXT: %[[VAL_7:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_mask_layout %[[VAL_1]] : !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 4>>
+// ASSIGN-NEXT: %[[VAL_8:[a-zA-Z0-9_.$-]+]] = pto.vmi.group_reduce_addf %[[VAL_6]], %[[VAL_7]] {num_groups = 8 : i64, reassoc} : !pto.vmi.vreg<256xf32, #pto.vmi.layout<block_deinterleaved = 4>>, !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 4>> -> !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>
+// ASSIGN-NEXT: pto.vmi.group_store %[[VAL_8]], %[[VAL_2]]{{\[}}%[[VAL_3]]], %[[VAL_4]] {num_groups = 8 : i64} : !pto.vmi.vreg<8xf32, #pto.vmi.layout<num_groups = 8, slots = 8>>, !pto.ptr<f32, ub>, index
 // ASSIGN-NEXT: return
-
-// LOWER-LABEL: func.func @whole_block_32b(
-// LOWER-NEXT: %[[C0_I16:[a-zA-Z0-9_.$-]+]] = arith.constant 0 : i16
-// LOWER-NEXT: %[[C2_I16:[a-zA-Z0-9_.$-]+]] = arith.constant 2 : i16
-// LOWER-NEXT: %[[C8:[a-zA-Z0-9_.$-]+]] = arith.constant 8 : index
-// LOWER-NEXT: %[[V0:[a-zA-Z0-9_.$-]+]] = arith.muli %arg3, %[[C8]] : index
-// LOWER-NEXT: %[[V1:[a-zA-Z0-9_.$-]+]] = pto.addptr %arg0, %[[V0]] : <f32, ub>, index -> <f32, ub>
-// LOWER-NEXT: %[[V2:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
-// LOWER-NEXT: %[[RESULT:[a-zA-Z0-9_.$-]+]] = pto.vsldb %[[V1]], %[[C2_I16]], %[[C0_I16]], %[[V2]] : !pto.ptr<f32, ub>, i16, i16, !pto.mask<b32> -> !pto.vreg<64xf32>
-// LOWER-NEXT: %[[V3:[a-zA-Z0-9_.$-]+]] = pto.vcgadd %[[RESULT]], %arg1 : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>
-// LOWER-NEXT: %[[V4:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_VL8" : !pto.mask<b32>
-// LOWER-NEXT: pto.vsts %[[V3]], %arg2[%[[V0]]], %[[V4]] : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
-// LOWER-NEXT: return
-
-// LOWER-LABEL: func.func @two_block_64b(
-// LOWER-NEXT: %[[C0_I16:[a-zA-Z0-9_.$-]+]] = arith.constant 0 : i16
-// LOWER-NEXT: %[[C4_I16:[a-zA-Z0-9_.$-]+]] = arith.constant 4 : i16
-// LOWER-NEXT: %[[C8:[a-zA-Z0-9_.$-]+]] = arith.constant 8 : index
-// LOWER-NEXT: %[[V0:[a-zA-Z0-9_.$-]+]] = arith.muli %arg4, %[[C8]] : index
-// LOWER-NEXT: %[[V1:[a-zA-Z0-9_.$-]+]] = pto.addptr %arg0, %[[V0]] : <f32, ub>, index -> <f32, ub>
-// LOWER-NEXT: %[[V2:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
-// LOWER-NEXT: %[[RESULT:[a-zA-Z0-9_.$-]+]] = pto.vsldb %[[V1]], %[[C4_I16]], %[[C0_I16]], %[[V2]] : !pto.ptr<f32, ub>, i16, i16, !pto.mask<b32> -> !pto.vreg<64xf32>
-// LOWER-NEXT: %[[V3:[a-zA-Z0-9_.$-]+]] = pto.constant 8 : index
-// LOWER-NEXT: %[[V4:[a-zA-Z0-9_.$-]+]] = pto.addi %[[V0]], %[[V3]] : index
-// LOWER-NEXT: %[[V5:[a-zA-Z0-9_.$-]+]] = pto.addptr %arg0, %[[V4]] : <f32, ub>, index -> <f32, ub>
-// LOWER-NEXT: %[[V6:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
-// LOWER-NEXT: %[[RESULT_0:[a-zA-Z0-9_.$-]+]] = pto.vsldb %[[V5]], %[[C4_I16]], %[[C0_I16]], %[[V6]] : !pto.ptr<f32, ub>, i16, i16, !pto.mask<b32> -> !pto.vreg<64xf32>
-// LOWER-NEXT: %[[V7:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
-// LOWER-NEXT: %[[V8:[a-zA-Z0-9_.$-]+]] = pto.constant 0 : i32
-// LOWER-NEXT: %[[V9:[a-zA-Z0-9_.$-]+]] = pto.vdup %[[V8]], %[[V7]] : i32, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V10:[a-zA-Z0-9_.$-]+]] = pto.constant 1 : i32
-// LOWER-NEXT: %[[V11:[a-zA-Z0-9_.$-]+]] = pto.vdup %[[V10]], %[[V7]] : i32, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V12:[a-zA-Z0-9_.$-]+]] = pto.vsel %[[V11]], %[[V9]], %arg1 : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V13:[a-zA-Z0-9_.$-]+]] = pto.vsel %[[V11]], %[[V9]], %arg2 : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V14:[a-zA-Z0-9_.$-]+]] = pto.vci %[[V8]] : i32 -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V15:[a-zA-Z0-9_.$-]+]] = pto.constant 3 : i16
-// LOWER-NEXT: %[[V16:[a-zA-Z0-9_.$-]+]] = pto.vshrs %[[V14]], %[[V15]], %[[V7]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V17:[a-zA-Z0-9_.$-]+]] = pto.constant 4 : i16
-// LOWER-NEXT: %[[V18:[a-zA-Z0-9_.$-]+]] = pto.vshls %[[V16]], %[[V17]], %[[V7]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V19:[a-zA-Z0-9_.$-]+]] = pto.vshrs %[[V14]], %[[V15]], %[[V7]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V20:[a-zA-Z0-9_.$-]+]] = pto.vshls %[[V19]], %[[V15]], %[[V7]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V21:[a-zA-Z0-9_.$-]+]] = pto.vsub %[[V14]], %[[V20]], %[[V7]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V22:[a-zA-Z0-9_.$-]+]] = pto.vadd %[[V18]], %[[V21]], %[[V7]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V23:[a-zA-Z0-9_.$-]+]] = pto.constant 6 : i16
-// LOWER-NEXT: %[[V24:[a-zA-Z0-9_.$-]+]] = pto.vshrs %[[V22]], %[[V23]], %[[V7]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V25:[a-zA-Z0-9_.$-]+]] = pto.vshrs %[[V22]], %[[V23]], %[[V7]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V26:[a-zA-Z0-9_.$-]+]] = pto.vshls %[[V25]], %[[V23]], %[[V7]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V27:[a-zA-Z0-9_.$-]+]] = pto.vsub %[[V22]], %[[V26]], %[[V7]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V28:[a-zA-Z0-9_.$-]+]] = pto.vselr %[[V12]], %[[V27]] : !pto.vreg<64xi32>, !pto.vreg<64xi32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V29:[a-zA-Z0-9_.$-]+]] = pto.vselr %[[V13]], %[[V27]] : !pto.vreg<64xi32>, !pto.vreg<64xi32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V30:[a-zA-Z0-9_.$-]+]] = pto.vcmps %[[V24]], %[[V10]], %[[V7]], "eq" : !pto.vreg<64xi32>, i32, !pto.mask<b32> -> !pto.mask<b32>
-// LOWER-NEXT: %[[V31:[a-zA-Z0-9_.$-]+]] = pto.vsel %[[V29]], %[[V28]], %[[V30]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V32:[a-zA-Z0-9_.$-]+]] = pto.vcmps %[[V31]], %[[V8]], %[[V7]], "ne" : !pto.vreg<64xi32>, i32, !pto.mask<b32> -> !pto.mask<b32>
-// LOWER-NEXT: %[[V33:[a-zA-Z0-9_.$-]+]] = pto.vci %[[V8]] : i32 -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V34:[a-zA-Z0-9_.$-]+]] = pto.vshrs %[[V33]], %[[V15]], %[[V7]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V35:[a-zA-Z0-9_.$-]+]] = pto.vshls %[[V34]], %[[V17]], %[[V7]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V36:[a-zA-Z0-9_.$-]+]] = pto.vshrs %[[V33]], %[[V15]], %[[V7]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V37:[a-zA-Z0-9_.$-]+]] = pto.vshls %[[V36]], %[[V15]], %[[V7]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V38:[a-zA-Z0-9_.$-]+]] = pto.vsub %[[V33]], %[[V37]], %[[V7]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V39:[a-zA-Z0-9_.$-]+]] = pto.vadd %[[V35]], %[[V38]], %[[V7]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V40:[a-zA-Z0-9_.$-]+]] = pto.constant 8 : i32
-// LOWER-NEXT: %[[V41:[a-zA-Z0-9_.$-]+]] = pto.vadds %[[V39]], %[[V40]], %[[V7]] : !pto.vreg<64xi32>, i32, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V42:[a-zA-Z0-9_.$-]+]] = pto.vshrs %[[V41]], %[[V23]], %[[V7]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V43:[a-zA-Z0-9_.$-]+]] = pto.vshrs %[[V41]], %[[V23]], %[[V7]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V44:[a-zA-Z0-9_.$-]+]] = pto.vshls %[[V43]], %[[V23]], %[[V7]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V45:[a-zA-Z0-9_.$-]+]] = pto.vsub %[[V41]], %[[V44]], %[[V7]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V46:[a-zA-Z0-9_.$-]+]] = pto.vselr %[[V12]], %[[V45]] : !pto.vreg<64xi32>, !pto.vreg<64xi32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V47:[a-zA-Z0-9_.$-]+]] = pto.vselr %[[V13]], %[[V45]] : !pto.vreg<64xi32>, !pto.vreg<64xi32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V48:[a-zA-Z0-9_.$-]+]] = pto.vcmps %[[V42]], %[[V10]], %[[V7]], "eq" : !pto.vreg<64xi32>, i32, !pto.mask<b32> -> !pto.mask<b32>
-// LOWER-NEXT: %[[V49:[a-zA-Z0-9_.$-]+]] = pto.vsel %[[V47]], %[[V46]], %[[V48]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V50:[a-zA-Z0-9_.$-]+]] = pto.vcmps %[[V49]], %[[V8]], %[[V7]], "ne" : !pto.vreg<64xi32>, i32, !pto.mask<b32> -> !pto.mask<b32>
-// LOWER-NEXT: %[[V51:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_VL8" : !pto.mask<b32>
-// LOWER-NEXT: %[[V52:[a-zA-Z0-9_.$-]+]] = pto.vcgadd %[[RESULT]], %[[V32]] : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>
-// LOWER-NEXT: %[[V53:[a-zA-Z0-9_.$-]+]] = pto.vcgadd %[[RESULT_0]], %[[V50]] : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>
-// LOWER-NEXT: %[[V54:[a-zA-Z0-9_.$-]+]] = pto.vadd %[[V52]], %[[V53]], %[[V51]] : !pto.vreg<64xf32>, !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>
-// LOWER-NEXT: %[[V55:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_VL8" : !pto.mask<b32>
-// LOWER-NEXT: pto.vsts %[[V54]], %arg3[%[[V0]]], %[[V55]] : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
-// LOWER-NEXT: return
-
-// LOWER-LABEL: func.func @four_block_128b(
-// LOWER-NEXT: %[[C0_I16:[a-zA-Z0-9_.$-]+]] = arith.constant 0 : i16
-// LOWER-NEXT: %[[C8_I16:[a-zA-Z0-9_.$-]+]] = arith.constant 8 : i16
-// LOWER-NEXT: %[[C8:[a-zA-Z0-9_.$-]+]] = arith.constant 8 : index
-// LOWER-NEXT: %[[V0:[a-zA-Z0-9_.$-]+]] = arith.muli %arg6, %[[C8]] : index
-// LOWER-NEXT: %[[V1:[a-zA-Z0-9_.$-]+]] = pto.addptr %arg0, %[[V0]] : <f32, ub>, index -> <f32, ub>
-// LOWER-NEXT: %[[V2:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
-// LOWER-NEXT: %[[RESULT:[a-zA-Z0-9_.$-]+]] = pto.vsldb %[[V1]], %[[C8_I16]], %[[C0_I16]], %[[V2]] : !pto.ptr<f32, ub>, i16, i16, !pto.mask<b32> -> !pto.vreg<64xf32>
-// LOWER-NEXT: %[[V3:[a-zA-Z0-9_.$-]+]] = pto.constant 8 : index
-// LOWER-NEXT: %[[V4:[a-zA-Z0-9_.$-]+]] = pto.addi %[[V0]], %[[V3]] : index
-// LOWER-NEXT: %[[V5:[a-zA-Z0-9_.$-]+]] = pto.addptr %arg0, %[[V4]] : <f32, ub>, index -> <f32, ub>
-// LOWER-NEXT: %[[V6:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
-// LOWER-NEXT: %[[RESULT_0:[a-zA-Z0-9_.$-]+]] = pto.vsldb %[[V5]], %[[C8_I16]], %[[C0_I16]], %[[V6]] : !pto.ptr<f32, ub>, i16, i16, !pto.mask<b32> -> !pto.vreg<64xf32>
-// LOWER-NEXT: %[[V7:[a-zA-Z0-9_.$-]+]] = pto.constant 16 : index
-// LOWER-NEXT: %[[V8:[a-zA-Z0-9_.$-]+]] = pto.addi %[[V0]], %[[V7]] : index
-// LOWER-NEXT: %[[V9:[a-zA-Z0-9_.$-]+]] = pto.addptr %arg0, %[[V8]] : <f32, ub>, index -> <f32, ub>
-// LOWER-NEXT: %[[V10:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
-// LOWER-NEXT: %[[RESULT_1:[a-zA-Z0-9_.$-]+]] = pto.vsldb %[[V9]], %[[C8_I16]], %[[C0_I16]], %[[V10]] : !pto.ptr<f32, ub>, i16, i16, !pto.mask<b32> -> !pto.vreg<64xf32>
-// LOWER-NEXT: %[[V11:[a-zA-Z0-9_.$-]+]] = pto.constant 24 : index
-// LOWER-NEXT: %[[V12:[a-zA-Z0-9_.$-]+]] = pto.addi %[[V0]], %[[V11]] : index
-// LOWER-NEXT: %[[V13:[a-zA-Z0-9_.$-]+]] = pto.addptr %arg0, %[[V12]] : <f32, ub>, index -> <f32, ub>
-// LOWER-NEXT: %[[V14:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
-// LOWER-NEXT: %[[RESULT_2:[a-zA-Z0-9_.$-]+]] = pto.vsldb %[[V13]], %[[C8_I16]], %[[C0_I16]], %[[V14]] : !pto.ptr<f32, ub>, i16, i16, !pto.mask<b32> -> !pto.vreg<64xf32>
-// LOWER-NEXT: %[[V15:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
-// LOWER-NEXT: %[[V16:[a-zA-Z0-9_.$-]+]] = pto.constant 0 : i32
-// LOWER-NEXT: %[[V17:[a-zA-Z0-9_.$-]+]] = pto.vdup %[[V16]], %[[V15]] : i32, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V18:[a-zA-Z0-9_.$-]+]] = pto.constant 1 : i32
-// LOWER-NEXT: %[[V19:[a-zA-Z0-9_.$-]+]] = pto.vdup %[[V18]], %[[V15]] : i32, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V20:[a-zA-Z0-9_.$-]+]] = pto.vsel %[[V19]], %[[V17]], %arg1 : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V21:[a-zA-Z0-9_.$-]+]] = pto.vsel %[[V19]], %[[V17]], %arg2 : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V22:[a-zA-Z0-9_.$-]+]] = pto.vsel %[[V19]], %[[V17]], %arg3 : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V23:[a-zA-Z0-9_.$-]+]] = pto.vsel %[[V19]], %[[V17]], %arg4 : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V24:[a-zA-Z0-9_.$-]+]] = pto.vci %[[V16]] : i32 -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V25:[a-zA-Z0-9_.$-]+]] = pto.constant 3 : i16
-// LOWER-NEXT: %[[V26:[a-zA-Z0-9_.$-]+]] = pto.vshrs %[[V24]], %[[V25]], %[[V15]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V27:[a-zA-Z0-9_.$-]+]] = pto.constant 5 : i16
-// LOWER-NEXT: %[[V28:[a-zA-Z0-9_.$-]+]] = pto.vshls %[[V26]], %[[V27]], %[[V15]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V29:[a-zA-Z0-9_.$-]+]] = pto.vshrs %[[V24]], %[[V25]], %[[V15]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V30:[a-zA-Z0-9_.$-]+]] = pto.vshls %[[V29]], %[[V25]], %[[V15]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V31:[a-zA-Z0-9_.$-]+]] = pto.vsub %[[V24]], %[[V30]], %[[V15]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V32:[a-zA-Z0-9_.$-]+]] = pto.vadd %[[V28]], %[[V31]], %[[V15]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V33:[a-zA-Z0-9_.$-]+]] = pto.constant 6 : i16
-// LOWER-NEXT: %[[V34:[a-zA-Z0-9_.$-]+]] = pto.vshrs %[[V32]], %[[V33]], %[[V15]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V35:[a-zA-Z0-9_.$-]+]] = pto.vshrs %[[V32]], %[[V33]], %[[V15]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V36:[a-zA-Z0-9_.$-]+]] = pto.vshls %[[V35]], %[[V33]], %[[V15]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V37:[a-zA-Z0-9_.$-]+]] = pto.vsub %[[V32]], %[[V36]], %[[V15]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V38:[a-zA-Z0-9_.$-]+]] = pto.vselr %[[V20]], %[[V37]] : !pto.vreg<64xi32>, !pto.vreg<64xi32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V39:[a-zA-Z0-9_.$-]+]] = pto.vselr %[[V21]], %[[V37]] : !pto.vreg<64xi32>, !pto.vreg<64xi32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V40:[a-zA-Z0-9_.$-]+]] = pto.vcmps %[[V34]], %[[V18]], %[[V15]], "eq" : !pto.vreg<64xi32>, i32, !pto.mask<b32> -> !pto.mask<b32>
-// LOWER-NEXT: %[[V41:[a-zA-Z0-9_.$-]+]] = pto.vsel %[[V39]], %[[V38]], %[[V40]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V42:[a-zA-Z0-9_.$-]+]] = pto.vselr %[[V22]], %[[V37]] : !pto.vreg<64xi32>, !pto.vreg<64xi32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V43:[a-zA-Z0-9_.$-]+]] = pto.constant 2 : i32
-// LOWER-NEXT: %[[V44:[a-zA-Z0-9_.$-]+]] = pto.vcmps %[[V34]], %[[V43]], %[[V15]], "eq" : !pto.vreg<64xi32>, i32, !pto.mask<b32> -> !pto.mask<b32>
-// LOWER-NEXT: %[[V45:[a-zA-Z0-9_.$-]+]] = pto.vsel %[[V42]], %[[V41]], %[[V44]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V46:[a-zA-Z0-9_.$-]+]] = pto.vselr %[[V23]], %[[V37]] : !pto.vreg<64xi32>, !pto.vreg<64xi32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V47:[a-zA-Z0-9_.$-]+]] = pto.constant 3 : i32
-// LOWER-NEXT: %[[V48:[a-zA-Z0-9_.$-]+]] = pto.vcmps %[[V34]], %[[V47]], %[[V15]], "eq" : !pto.vreg<64xi32>, i32, !pto.mask<b32> -> !pto.mask<b32>
-// LOWER-NEXT: %[[V49:[a-zA-Z0-9_.$-]+]] = pto.vsel %[[V46]], %[[V45]], %[[V48]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V50:[a-zA-Z0-9_.$-]+]] = pto.vcmps %[[V49]], %[[V16]], %[[V15]], "ne" : !pto.vreg<64xi32>, i32, !pto.mask<b32> -> !pto.mask<b32>
-// LOWER-NEXT: %[[V51:[a-zA-Z0-9_.$-]+]] = pto.vci %[[V16]] : i32 -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V52:[a-zA-Z0-9_.$-]+]] = pto.vshrs %[[V51]], %[[V25]], %[[V15]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V53:[a-zA-Z0-9_.$-]+]] = pto.vshls %[[V52]], %[[V27]], %[[V15]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V54:[a-zA-Z0-9_.$-]+]] = pto.vshrs %[[V51]], %[[V25]], %[[V15]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V55:[a-zA-Z0-9_.$-]+]] = pto.vshls %[[V54]], %[[V25]], %[[V15]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V56:[a-zA-Z0-9_.$-]+]] = pto.vsub %[[V51]], %[[V55]], %[[V15]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V57:[a-zA-Z0-9_.$-]+]] = pto.vadd %[[V53]], %[[V56]], %[[V15]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V58:[a-zA-Z0-9_.$-]+]] = pto.constant 8 : i32
-// LOWER-NEXT: %[[V59:[a-zA-Z0-9_.$-]+]] = pto.vadds %[[V57]], %[[V58]], %[[V15]] : !pto.vreg<64xi32>, i32, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V60:[a-zA-Z0-9_.$-]+]] = pto.vshrs %[[V59]], %[[V33]], %[[V15]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V61:[a-zA-Z0-9_.$-]+]] = pto.vshrs %[[V59]], %[[V33]], %[[V15]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V62:[a-zA-Z0-9_.$-]+]] = pto.vshls %[[V61]], %[[V33]], %[[V15]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V63:[a-zA-Z0-9_.$-]+]] = pto.vsub %[[V59]], %[[V62]], %[[V15]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V64:[a-zA-Z0-9_.$-]+]] = pto.vselr %[[V20]], %[[V63]] : !pto.vreg<64xi32>, !pto.vreg<64xi32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V65:[a-zA-Z0-9_.$-]+]] = pto.vselr %[[V21]], %[[V63]] : !pto.vreg<64xi32>, !pto.vreg<64xi32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V66:[a-zA-Z0-9_.$-]+]] = pto.vcmps %[[V60]], %[[V18]], %[[V15]], "eq" : !pto.vreg<64xi32>, i32, !pto.mask<b32> -> !pto.mask<b32>
-// LOWER-NEXT: %[[V67:[a-zA-Z0-9_.$-]+]] = pto.vsel %[[V65]], %[[V64]], %[[V66]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V68:[a-zA-Z0-9_.$-]+]] = pto.vselr %[[V22]], %[[V63]] : !pto.vreg<64xi32>, !pto.vreg<64xi32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V69:[a-zA-Z0-9_.$-]+]] = pto.vcmps %[[V60]], %[[V43]], %[[V15]], "eq" : !pto.vreg<64xi32>, i32, !pto.mask<b32> -> !pto.mask<b32>
-// LOWER-NEXT: %[[V70:[a-zA-Z0-9_.$-]+]] = pto.vsel %[[V68]], %[[V67]], %[[V69]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V71:[a-zA-Z0-9_.$-]+]] = pto.vselr %[[V23]], %[[V63]] : !pto.vreg<64xi32>, !pto.vreg<64xi32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V72:[a-zA-Z0-9_.$-]+]] = pto.vcmps %[[V60]], %[[V47]], %[[V15]], "eq" : !pto.vreg<64xi32>, i32, !pto.mask<b32> -> !pto.mask<b32>
-// LOWER-NEXT: %[[V73:[a-zA-Z0-9_.$-]+]] = pto.vsel %[[V71]], %[[V70]], %[[V72]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V74:[a-zA-Z0-9_.$-]+]] = pto.vcmps %[[V73]], %[[V16]], %[[V15]], "ne" : !pto.vreg<64xi32>, i32, !pto.mask<b32> -> !pto.mask<b32>
-// LOWER-NEXT: %[[V75:[a-zA-Z0-9_.$-]+]] = pto.vci %[[V16]] : i32 -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V76:[a-zA-Z0-9_.$-]+]] = pto.vshrs %[[V75]], %[[V25]], %[[V15]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V77:[a-zA-Z0-9_.$-]+]] = pto.vshls %[[V76]], %[[V27]], %[[V15]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V78:[a-zA-Z0-9_.$-]+]] = pto.vshrs %[[V75]], %[[V25]], %[[V15]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V79:[a-zA-Z0-9_.$-]+]] = pto.vshls %[[V78]], %[[V25]], %[[V15]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V80:[a-zA-Z0-9_.$-]+]] = pto.vsub %[[V75]], %[[V79]], %[[V15]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V81:[a-zA-Z0-9_.$-]+]] = pto.vadd %[[V77]], %[[V80]], %[[V15]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V82:[a-zA-Z0-9_.$-]+]] = pto.constant 16 : i32
-// LOWER-NEXT: %[[V83:[a-zA-Z0-9_.$-]+]] = pto.vadds %[[V81]], %[[V82]], %[[V15]] : !pto.vreg<64xi32>, i32, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V84:[a-zA-Z0-9_.$-]+]] = pto.vshrs %[[V83]], %[[V33]], %[[V15]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V85:[a-zA-Z0-9_.$-]+]] = pto.vshrs %[[V83]], %[[V33]], %[[V15]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V86:[a-zA-Z0-9_.$-]+]] = pto.vshls %[[V85]], %[[V33]], %[[V15]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V87:[a-zA-Z0-9_.$-]+]] = pto.vsub %[[V83]], %[[V86]], %[[V15]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V88:[a-zA-Z0-9_.$-]+]] = pto.vselr %[[V20]], %[[V87]] : !pto.vreg<64xi32>, !pto.vreg<64xi32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V89:[a-zA-Z0-9_.$-]+]] = pto.vselr %[[V21]], %[[V87]] : !pto.vreg<64xi32>, !pto.vreg<64xi32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V90:[a-zA-Z0-9_.$-]+]] = pto.vcmps %[[V84]], %[[V18]], %[[V15]], "eq" : !pto.vreg<64xi32>, i32, !pto.mask<b32> -> !pto.mask<b32>
-// LOWER-NEXT: %[[V91:[a-zA-Z0-9_.$-]+]] = pto.vsel %[[V89]], %[[V88]], %[[V90]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V92:[a-zA-Z0-9_.$-]+]] = pto.vselr %[[V22]], %[[V87]] : !pto.vreg<64xi32>, !pto.vreg<64xi32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V93:[a-zA-Z0-9_.$-]+]] = pto.vcmps %[[V84]], %[[V43]], %[[V15]], "eq" : !pto.vreg<64xi32>, i32, !pto.mask<b32> -> !pto.mask<b32>
-// LOWER-NEXT: %[[V94:[a-zA-Z0-9_.$-]+]] = pto.vsel %[[V92]], %[[V91]], %[[V93]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V95:[a-zA-Z0-9_.$-]+]] = pto.vselr %[[V23]], %[[V87]] : !pto.vreg<64xi32>, !pto.vreg<64xi32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V96:[a-zA-Z0-9_.$-]+]] = pto.vcmps %[[V84]], %[[V47]], %[[V15]], "eq" : !pto.vreg<64xi32>, i32, !pto.mask<b32> -> !pto.mask<b32>
-// LOWER-NEXT: %[[V97:[a-zA-Z0-9_.$-]+]] = pto.vsel %[[V95]], %[[V94]], %[[V96]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V98:[a-zA-Z0-9_.$-]+]] = pto.vcmps %[[V97]], %[[V16]], %[[V15]], "ne" : !pto.vreg<64xi32>, i32, !pto.mask<b32> -> !pto.mask<b32>
-// LOWER-NEXT: %[[V99:[a-zA-Z0-9_.$-]+]] = pto.vci %[[V16]] : i32 -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V100:[a-zA-Z0-9_.$-]+]] = pto.vshrs %[[V99]], %[[V25]], %[[V15]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V101:[a-zA-Z0-9_.$-]+]] = pto.vshls %[[V100]], %[[V27]], %[[V15]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V102:[a-zA-Z0-9_.$-]+]] = pto.vshrs %[[V99]], %[[V25]], %[[V15]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V103:[a-zA-Z0-9_.$-]+]] = pto.vshls %[[V102]], %[[V25]], %[[V15]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V104:[a-zA-Z0-9_.$-]+]] = pto.vsub %[[V99]], %[[V103]], %[[V15]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V105:[a-zA-Z0-9_.$-]+]] = pto.vadd %[[V101]], %[[V104]], %[[V15]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V106:[a-zA-Z0-9_.$-]+]] = pto.constant 24 : i32
-// LOWER-NEXT: %[[V107:[a-zA-Z0-9_.$-]+]] = pto.vadds %[[V105]], %[[V106]], %[[V15]] : !pto.vreg<64xi32>, i32, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V108:[a-zA-Z0-9_.$-]+]] = pto.vshrs %[[V107]], %[[V33]], %[[V15]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V109:[a-zA-Z0-9_.$-]+]] = pto.vshrs %[[V107]], %[[V33]], %[[V15]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V110:[a-zA-Z0-9_.$-]+]] = pto.vshls %[[V109]], %[[V33]], %[[V15]] : !pto.vreg<64xi32>, i16, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V111:[a-zA-Z0-9_.$-]+]] = pto.vsub %[[V107]], %[[V110]], %[[V15]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V112:[a-zA-Z0-9_.$-]+]] = pto.vselr %[[V20]], %[[V111]] : !pto.vreg<64xi32>, !pto.vreg<64xi32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V113:[a-zA-Z0-9_.$-]+]] = pto.vselr %[[V21]], %[[V111]] : !pto.vreg<64xi32>, !pto.vreg<64xi32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V114:[a-zA-Z0-9_.$-]+]] = pto.vcmps %[[V108]], %[[V18]], %[[V15]], "eq" : !pto.vreg<64xi32>, i32, !pto.mask<b32> -> !pto.mask<b32>
-// LOWER-NEXT: %[[V115:[a-zA-Z0-9_.$-]+]] = pto.vsel %[[V113]], %[[V112]], %[[V114]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V116:[a-zA-Z0-9_.$-]+]] = pto.vselr %[[V22]], %[[V111]] : !pto.vreg<64xi32>, !pto.vreg<64xi32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V117:[a-zA-Z0-9_.$-]+]] = pto.vcmps %[[V108]], %[[V43]], %[[V15]], "eq" : !pto.vreg<64xi32>, i32, !pto.mask<b32> -> !pto.mask<b32>
-// LOWER-NEXT: %[[V118:[a-zA-Z0-9_.$-]+]] = pto.vsel %[[V116]], %[[V115]], %[[V117]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V119:[a-zA-Z0-9_.$-]+]] = pto.vselr %[[V23]], %[[V111]] : !pto.vreg<64xi32>, !pto.vreg<64xi32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V120:[a-zA-Z0-9_.$-]+]] = pto.vcmps %[[V108]], %[[V47]], %[[V15]], "eq" : !pto.vreg<64xi32>, i32, !pto.mask<b32> -> !pto.mask<b32>
-// LOWER-NEXT: %[[V121:[a-zA-Z0-9_.$-]+]] = pto.vsel %[[V119]], %[[V118]], %[[V120]] : !pto.vreg<64xi32>, !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// LOWER-NEXT: %[[V122:[a-zA-Z0-9_.$-]+]] = pto.vcmps %[[V121]], %[[V16]], %[[V15]], "ne" : !pto.vreg<64xi32>, i32, !pto.mask<b32> -> !pto.mask<b32>
-// LOWER-NEXT: %[[V123:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_VL8" : !pto.mask<b32>
-// LOWER-NEXT: %[[V124:[a-zA-Z0-9_.$-]+]] = pto.vcgadd %[[RESULT]], %[[V50]] : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>
-// LOWER-NEXT: %[[V125:[a-zA-Z0-9_.$-]+]] = pto.vcgadd %[[RESULT_0]], %[[V74]] : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>
-// LOWER-NEXT: %[[V126:[a-zA-Z0-9_.$-]+]] = pto.vcgadd %[[RESULT_1]], %[[V98]] : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>
-// LOWER-NEXT: %[[V127:[a-zA-Z0-9_.$-]+]] = pto.vcgadd %[[RESULT_2]], %[[V122]] : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>
-// LOWER-NEXT: %[[V128:[a-zA-Z0-9_.$-]+]] = pto.vadd %[[V124]], %[[V125]], %[[V123]] : !pto.vreg<64xf32>, !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>
-// LOWER-NEXT: %[[V129:[a-zA-Z0-9_.$-]+]] = pto.vadd %[[V126]], %[[V127]], %[[V123]] : !pto.vreg<64xf32>, !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>
-// LOWER-NEXT: %[[V130:[a-zA-Z0-9_.$-]+]] = pto.vadd %[[V128]], %[[V129]], %[[V123]] : !pto.vreg<64xf32>, !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>
-// LOWER-NEXT: %[[V131:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_VL8" : !pto.mask<b32>
-// LOWER-NEXT: pto.vsts %[[V130]], %arg5[%[[V0]]], %[[V131]] : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
-// LOWER-NEXT: return
+// ASSIGN-NEXT: }

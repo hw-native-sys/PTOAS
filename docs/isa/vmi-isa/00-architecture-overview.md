@@ -67,10 +67,10 @@ Logical vector register. `L` is the logical lane count; `T` is the element type.
 | `f16` / `bf16` / `i16` / `ui16` / `si16` | 16 | 128 | `1, 2, 4, 8, 64, 128, 256` |
 | `i8` / `ui8` / `si8` / `fp8_e4m3` / `fp8_e5m2` | 8 | 256 | `1, 2, 4, 8, 64, 128, 256` |
 
-These are the legal lane counts for both `!pto.vmi.vreg` and `!pto.vmi.mask`.
-The type verifier rejects all other lane counts in VMI IR, including internal
-lowering inputs. Tail length is a value or mask property; it does not enlarge
-the logical type's lane count.
+These are the legal lane counts on the formal public VMI/PTODSL surface.
+PTOAS currently accepts additional positive lane counts in internal VMI IR for
+lowering intermediates and compatibility tests; those are not public PTODSL
+type-construction choices.
 
 - **Full vector**: `L · bitwidth(T) == N · 2048` (integer multiple of 256B).
 - **Compact/partial vector**: `L · bitwidth(T) < 2048` — still backed by one
@@ -245,11 +245,10 @@ The operation dispatch lists are maintained explicitly, not inferred from every
 mask operand in the dialect. Direct `vsel`, `vadd`, `vmul`, and `vcmp`/`vcmps`
 uses are covered. For `vcadd`/`vcmax`/`vcmin`, and `vgather`, run
 `vmi-lower-unified-to-legacy` first: directly assigning an unconstrained `pred`
-mask for f16 data still fails the data-width verifier. These normalization
-boundaries are recorded in `vmi_mask_granularity_assignment_boundaries.pto`.
-`pto.vmi.vgatherb` is explicitly unsupported: no VMI layout relation or lowering
-pattern is provided. Its negative test remains; the separate physical
-`pto.vgatherb` instruction is unaffected. `pmode="merge"` is rejected by the VMI verifier before these
+mask for f16 data still fails the data-width verifier. The corresponding f16
+`vgatherb` case remains a known gap even with that normalization. These gaps are
+recorded in `vmi_mask_granularity_assignment_boundaries.pto`; they are not intended
+rejection contracts. `pmode="merge"` is rejected by the VMI verifier before these
 passes and is not a supported workaround.
 
 **A5 load restriction**: `vload` has **no** mask operand — A5 loads are

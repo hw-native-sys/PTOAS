@@ -16,7 +16,6 @@
 #include "PTO/Transforms/Passes.h"
 #include "PTO/Transforms/VMIFastmathState.h"
 #include "PTO/Transforms/VMILayoutSupport.h"
-#include "PTO/Transforms/VMIPATPatterns.h"
 
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -53,7 +52,31 @@ bool containsVMIType(Type type)
 
 bool containsVMIType(Attribute attr)
 {
-    return attributeContainsTypeMatching(attr, [](Type type) { return containsVMIType(type); });
+    if (!attr) {
+        return false;
+    }
+
+    if (auto typeAttr = dyn_cast<TypeAttr>(attr)) {
+        if (containsVMIType(typeAttr.getValue())) {
+            return true;
+        }
+    }
+
+    if (auto typedAttr = dyn_cast<TypedAttr>(attr)) {
+        if (containsVMIType(typedAttr.getType())) {
+            return true;
+        }
+    }
+
+    if (auto arrayAttr = dyn_cast<ArrayAttr>(attr)) {
+        return llvm::any_of(arrayAttr, [](Attribute element) { return containsVMIType(element); });
+    }
+
+    if (auto dictAttr = dyn_cast<DictionaryAttr>(attr)) {
+        return llvm::any_of(dictAttr, [](NamedAttribute namedAttr) { return containsVMIType(namedAttr.getValue()); });
+    }
+
+    return false;
 }
 
 bool isSurfaceVMIType(Type type)
@@ -410,6 +433,13 @@ LogicalResult verifyOperationBoundary(Operation* op, llvm::raw_ostream* diagOS)
     }
 
     if (isVMISemanticOp(op) || isStructuralOp(op)) {
+        std::string reason;
+        if (failed(VMILayoutSupport().getGroupOperationShapeSupport(op, &reason))) {
+            InFlightDiagnostic diag = op->emitError() << kVMIDiagUnsupportedPrefix << op->getName() << ": " << reason;
+            (void)diag;
+            mirrorDiagnostic(diagOS, Twine(kVMIDiagUnsupportedPrefix) + reason);
+            return failure();
+        }
         return success();
     }
 
@@ -472,19 +502,286 @@ LogicalResult verifyLayoutHelperSupport(Operation* op, llvm::raw_ostream* diagOS
     return success();
 }
 
+template <typename OpT, typename SupportFn>
+static LogicalResult verifyGroupSlotsLayoutSupport(
+    Operation* op, OpT groupOp, VMILayoutAttr layout, llvm::raw_ostream* diagOS, StringRef message, SupportFn supports)
+{
+    if (!layout || !layout.isGroupSlots()) {
+        return success();
+    }
+    std::string reason;
+    if (failed(supports(groupOp, &reason))) {
+        return emitLayoutSupportContract(op, diagOS, message, reason);
+    }
+    return success();
+}
+
+static LogicalResult verifyVMIStoreSemanticSupport(
+    VMIStoreOp store, llvm::raw_ostream* diagOS, VMILayoutSupport& supports)
+{
+    auto valueType = cast<VMIVRegType>(store.getValue().getType());
+    VMILayoutAttr layout = valueType.getLayoutAttr();
+    if (!layout || layout.isContiguous()) {
+        return success();
+    }
+    std::string reason;
+    if (failed(supports.getStoreLayoutFact(valueType, &reason))) {
+        return emitLayoutSupportContract(
+            store, diagOS, "pto.vmi.store has no registered contiguous-memory layout support", reason);
+    }
+    return success();
+}
+
+static LogicalResult verifyVMIGroupLoadSemanticSupport(
+    VMIGroupLoadOp load, llvm::raw_ostream* diagOS, VMILayoutSupport& supports)
+{
+    auto resultType = cast<VMIVRegType>(load.getResult().getType());
+    VMILayoutAttr layout = resultType.getLayoutAttr();
+    if (!layout) {
+        return success();
+    }
+    std::string reason;
+    if (failed(supports.getGroupLoadLayoutFact(load, &reason))) {
+        return emitLayoutSupportContract(load, diagOS, "pto.vmi.group_load has no registered layout support", reason);
+    }
+    return success();
+}
+
+static LogicalResult verifyVMIGroupSlotLoadSemanticSupport(
+    VMIGroupSlotLoadOp load, llvm::raw_ostream* diagOS, VMILayoutSupport& supports)
+{
+    auto resultType = cast<VMIVRegType>(load.getResult().getType());
+    std::string reason;
+    if (failed(supports.getGroupSlotLoadLayoutFact(resultType, load.getNumGroupsAttr().getInt(), &reason))) {
+        return emitLayoutSupportContract(
+            load, diagOS, "pto.vmi.group_slot_load has no registered layout support", reason);
+    }
+    return success();
+}
+
+static LogicalResult verifyVMIGroupBroadcastLoadSemanticSupport(
+    VMIGroupBroadcastLoadOp load, llvm::raw_ostream* diagOS, VMILayoutSupport& supports)
+{
+    std::string reason;
+    if (failed(supports.getGroupBroadcastLoadSupport(load, &reason))) {
+        return emitLayoutSupportContract(
+            load, diagOS, "pto.vmi.group_broadcast_load has no registered layout support", reason);
+    }
+    return success();
+}
+
+static LogicalResult verifyVMIGroupMemorySemanticSupport(
+    Operation* op, llvm::raw_ostream* diagOS, VMILayoutSupport& supports)
+{
+    if (auto store = dyn_cast<VMIStoreOp>(op)) {
+        return verifyVMIStoreSemanticSupport(store, diagOS, supports);
+    }
+    if (auto load = dyn_cast<VMIGroupLoadOp>(op)) {
+        return verifyVMIGroupLoadSemanticSupport(load, diagOS, supports);
+    }
+    if (auto load = dyn_cast<VMIGroupSlotLoadOp>(op)) {
+        return verifyVMIGroupSlotLoadSemanticSupport(load, diagOS, supports);
+    }
+    if (auto load = dyn_cast<VMIGroupBroadcastLoadOp>(op)) {
+        return verifyVMIGroupBroadcastLoadSemanticSupport(load, diagOS, supports);
+    }
+    if (auto store = dyn_cast<VMIGroupStoreOp>(op)) {
+        auto valueType = cast<VMIVRegType>(store.getValue().getType());
+        return verifyGroupSlotsLayoutSupport(
+            op, store, valueType.getLayoutAttr(), diagOS,
+            "pto.vmi.group_store has no registered group_slots layout support",
+            [&supports, valueType](VMIGroupStoreOp groupStore, std::string* reason) {
+                return supports.getGroupStoreLayoutFact(valueType, groupStore.getNumGroupsAttr().getInt(), reason);
+            });
+    }
+    return success();
+}
+
+template <typename ReduceOpT, typename SupportFn>
+static LogicalResult verifyVMIGroupReduceSemanticSupport(
+    ReduceOpT reduce, llvm::raw_ostream* diagOS, StringRef message, SupportFn supports)
+{
+    auto resultType = cast<VMIVRegType>(reduce.getResult().getType());
+    return verifyGroupSlotsLayoutSupport(reduce, reduce, resultType.getLayoutAttr(), diagOS, message, supports);
+}
+
+static LogicalResult verifyVMIGroupReductionSemanticSupport(
+    Operation* op, llvm::raw_ostream* diagOS, VMILayoutSupport& supports)
+{
+    if (auto reduce = dyn_cast<VMIGroupReduceAddFOp>(op)) {
+        return verifyVMIGroupReduceSemanticSupport(
+            reduce, diagOS, "pto.vmi.group_reduce_addf has no registered group_slots layout support",
+            [&supports](VMIGroupReduceAddFOp groupReduce, std::string* reason) {
+                return supports.getGroupReduceAddFSupport(groupReduce, reason);
+            });
+    }
+    if (auto reduce = dyn_cast<VMIGroupReduceMaxFOp>(op)) {
+        return verifyVMIGroupReduceSemanticSupport(
+            reduce, diagOS, "pto.vmi.group_reduce_maxf has no registered group_slots layout support",
+            [&supports](VMIGroupReduceMaxFOp groupReduce, std::string* reason) {
+                return supports.getGroupReduceMaxFSupport(groupReduce, reason);
+            });
+    }
+    if (auto reduce = dyn_cast<VMIGroupReduceMinFOp>(op)) {
+        return verifyVMIGroupReduceSemanticSupport(
+            reduce, diagOS, "pto.vmi.group_reduce_minf has no registered group_slots layout support",
+            [&supports](VMIGroupReduceMinFOp groupReduce, std::string* reason) {
+                return supports.getGroupReduceMinFSupport(groupReduce, reason);
+            });
+    }
+    if (auto reduce = dyn_cast<VMIGroupReduceAddIOp>(op)) {
+        return verifyVMIGroupReduceSemanticSupport(
+            reduce, diagOS, "pto.vmi.group_reduce_addi has no registered group_slots layout support",
+            [&supports](VMIGroupReduceAddIOp groupReduce, std::string* reason) {
+                return supports.getGroupReduceAddISupport(groupReduce, reason);
+            });
+    }
+    if (auto reduce = dyn_cast<VMIGroupReduceMaxIOp>(op)) {
+        return verifyVMIGroupReduceSemanticSupport(
+            reduce, diagOS, "pto.vmi.group_reduce_maxi has no registered group_slots layout support",
+            [&supports](VMIGroupReduceMaxIOp groupReduce, std::string* reason) {
+                return supports.getGroupReduceMaxISupport(groupReduce, reason);
+            });
+    }
+    if (auto reduce = dyn_cast<VMIGroupReduceMinIOp>(op)) {
+        return verifyVMIGroupReduceSemanticSupport(
+            reduce, diagOS, "pto.vmi.group_reduce_mini has no registered group_slots layout support",
+            [&supports](VMIGroupReduceMinIOp groupReduce, std::string* reason) {
+                return supports.getGroupReduceMinISupport(groupReduce, reason);
+            });
+    }
+    return success();
+}
+
+static LogicalResult verifyVMIGroupBroadcastSemanticSupport(
+    VMIGroupBroadcastOp broadcast, llvm::raw_ostream* diagOS, VMILayoutSupport& supports)
+{
+    auto sourceType = cast<VMIVRegType>(broadcast.getSource().getType());
+    VMILayoutAttr layout = sourceType.getLayoutAttr();
+    if (!layout || !layout.isGroupSlots() || layout.getSlots() <= 0) {
+        return success();
+    }
+    std::string reason;
+    if (failed(supports.getGroupBroadcastSupport(broadcast, &reason))) {
+        return emitLayoutSupportContract(
+            broadcast, diagOS, "pto.vmi.group_broadcast has no registered layout support", reason);
+    }
+    return success();
+}
+
+static LogicalResult verifyVMIGroupSemanticSupport(Operation* op, llvm::raw_ostream* diagOS, VMILayoutSupport& supports)
+{
+    if (isa<VMIStoreOp, VMIGroupLoadOp, VMIGroupSlotLoadOp, VMIGroupBroadcastLoadOp, VMIGroupStoreOp>(op)) {
+        return verifyVMIGroupMemorySemanticSupport(op, diagOS, supports);
+    }
+    if (isa<VMIGroupReduceAddFOp, VMIGroupReduceMaxFOp, VMIGroupReduceMinFOp, VMIGroupReduceAddIOp,
+            VMIGroupReduceMaxIOp, VMIGroupReduceMinIOp>(op)) {
+        return verifyVMIGroupReductionSemanticSupport(op, diagOS, supports);
+    }
+    if (auto broadcast = dyn_cast<VMIGroupBroadcastOp>(op)) {
+        return verifyVMIGroupBroadcastSemanticSupport(broadcast, diagOS, supports);
+    }
+    return success();
+}
+
+static LogicalResult verifyVMIHistogramSemanticSupport(
+    Operation* op, llvm::raw_ostream* diagOS, VMILayoutSupport& supports);
+static LogicalResult verifyVMIVUnzipSemanticSupport(
+    Operation* op, llvm::raw_ostream* diagOS, VMILayoutSupport& supports);
+
+static LogicalResult verifyVMIScalarSemanticSupport(
+    Operation* op, llvm::raw_ostream* diagOS, VMILayoutSupport& supports)
+{
+    if (isa<VMIVdhistOp, VMIVchistOp>(op)) {
+        return verifyVMIHistogramSemanticSupport(op, diagOS, supports);
+    }
+
+    if (auto truncf = dyn_cast<VMITruncFOp>(op)) {
+        std::string reason;
+        // Grade against the pipeline state recorded on the module, like every other
+        // VMI pass: a standalone -pto-validate-vmi-ir run must accept exactly the IR
+        // the rest of the compiler accepts.
+        if (failed(supports.getTruncFSupport(truncf, &reason, getVMIFastmathState(op)))) {
+            return emitLayoutSupportContract(op, diagOS, "pto.vmi.truncf has no registered layout support", reason);
+        }
+        return success();
+    }
+
+    if (auto extf = dyn_cast<VMIExtFOp>(op)) {
+        std::string reason;
+        if (failed(supports.getExtFSupport(extf, &reason))) {
+            return emitLayoutSupportContract(op, diagOS, "pto.vmi.extf has no registered layout support", reason);
+        }
+        return success();
+    }
+
+    if (auto bitcast = dyn_cast<VMIBitcastOp>(op)) {
+        std::string reason;
+        if (failed(supports.getBitcastSupport(bitcast, &reason))) {
+            return emitLayoutSupportContract(op, diagOS, "pto.vmi.bitcast has no registered layout support", reason);
+        }
+        return success();
+    }
+
+    if (isa<VMIVUnzipOp, VMIVZipOp>(op)) {
+        return verifyVMIVUnzipSemanticSupport(op, diagOS, supports);
+    }
+
+    return success();
+}
+
+static LogicalResult verifyVMIHistogramSemanticSupport(
+    Operation* op, llvm::raw_ostream* diagOS, VMILayoutSupport& supports)
+{
+    std::string reason;
+    if (auto hist = dyn_cast<VMIVdhistOp>(op)) {
+        if (failed(supports.getVdhistSupport(hist, &reason))) {
+            return emitLayoutSupportContract(op, diagOS, "pto.vmi.vdhist has no registered histogram support", reason);
+        }
+        return success();
+    }
+    auto hist = cast<VMIVchistOp>(op);
+    if (failed(supports.getVchistSupport(hist, &reason))) {
+        return emitLayoutSupportContract(op, diagOS, "pto.vmi.vchist has no registered histogram support", reason);
+    }
+    return success();
+}
+
+static LogicalResult verifyVMIVUnzipSemanticSupport(
+    Operation* op, llvm::raw_ostream* diagOS, VMILayoutSupport& supports)
+{
+    std::string reason;
+    if (auto unzip = dyn_cast<VMIVUnzipOp>(op)) {
+        if (failed(supports.getVUnzipSupport(unzip, &reason))) {
+            return emitLayoutSupportContract(op, diagOS, "pto.vmi.vunzip has no registered layout support", reason);
+        }
+        return success();
+    }
+    auto zip = cast<VMIVZipOp>(op);
+    if (failed(supports.getVZipSupport(zip, &reason))) {
+        return emitLayoutSupportContract(op, diagOS, "pto.vmi.vzip has no registered layout support", reason);
+    }
+    return success();
+}
+
 LogicalResult verifyLayoutSemanticSupport(Operation* op, llvm::raw_ostream* diagOS)
 {
-    StringRef root = op->getName().getStringRef();
-    bool generatedOnly = isVMIPATOwnedRoot(root);
-    for (const VMIPATPattern* candidate : getVMIPATCandidates(op, root)) {
-        if (matchesVMIPATPattern(op, *candidate)) {
-            return success();
+    VMILayoutSupport supports;
+    if (auto split = dyn_cast<VMIDeinterleaveExtfOp>(op)) {
+        std::string reason;
+        if (failed(supports.getDeinterleaveExtfSupport(split, &reason))) {
+            return emitLayoutSupportContract(
+                op, diagOS, "pto.vmi.deinterleave_extf has no registered layout support", reason);
         }
+        return success();
     }
-    if (generatedOnly) {
-        return emitLayoutSupportContract(
-            op, diagOS, "VMIPAT-only root has no generated layout support",
-            "no graph matches the assigned operand/result types and attributes");
+    if (isa<VMIStoreOp, VMIGroupLoadOp, VMIGroupSlotLoadOp, VMIGroupBroadcastLoadOp, VMIGroupStoreOp,
+            VMIGroupReduceAddFOp, VMIGroupReduceMaxFOp, VMIGroupReduceMinFOp, VMIGroupReduceAddIOp,
+            VMIGroupReduceMaxIOp, VMIGroupReduceMinIOp, VMIGroupBroadcastOp>(op)) {
+        return verifyVMIGroupSemanticSupport(op, diagOS, supports);
+    }
+    if (isa<VMIVdhistOp, VMIVchistOp, VMITruncFOp, VMIExtFOp, VMIBitcastOp, VMIVUnzipOp, VMIVZipOp>(op)) {
+        return verifyVMIScalarSemanticSupport(op, diagOS, supports);
     }
     return success();
 }

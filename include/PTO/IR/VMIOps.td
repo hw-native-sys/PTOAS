@@ -19,17 +19,6 @@ def VMI_VRegTypeConstraint : Type<
   CPred<"::llvm::isa<::mlir::pto::VMIVRegType>($_self)">,
   "VMI logical vector register type">;
 
-// Semantic marker consumed by the Python VMIPAT metadata generator.  The
-// operation declares that an annotated layout is a representation boundary, not
-// a producer pin: its logical value is a pure function of logical lanes, so the
-// solver may select the generated natural relation and materialize an
-// independent ensure_layout at each annotated port.  C++ consumes the generated
-// root-name table, never this trait directly and never a per-op name list.
-def VMI_RepresentationBoundaryTrait :
-    NativeOpTrait<"VMIRepresentationBoundary"> {
-  let cppNamespace = "::mlir::pto";
-}
-
 def VMI_MaskTypeConstraint : Type<
   CPred<"::llvm::isa<::mlir::pto::VMIMaskType>($_self)">,
   "VMI logical mask type">;
@@ -139,7 +128,7 @@ def VMIConstantMaskOp : VMI_Op<"constant_mask", [Pure]> {
   let hasVerifier = 1;
 }
 
-def VMIMaskAndOp : VMI_Op<"mask_and", [Pure, VMI_RepresentationBoundaryTrait]> {
+def VMIMaskAndOp : VMI_Op<"mask_and", [Pure]> {
   let summary = "VMI logical predicate mask and";
   let arguments = (ins VMI_MaskTypeConstraint:$lhs, VMI_MaskTypeConstraint:$rhs);
   let results = (outs VMI_MaskTypeConstraint:$result);
@@ -147,7 +136,7 @@ def VMIMaskAndOp : VMI_Op<"mask_and", [Pure, VMI_RepresentationBoundaryTrait]> {
   let assemblyFormat = "$lhs `,` $rhs attr-dict `:` type($lhs) `,` type($rhs) `->` type($result)";
 }
 
-def VMIMaskOrOp : VMI_Op<"mask_or", [Pure, VMI_RepresentationBoundaryTrait]> {
+def VMIMaskOrOp : VMI_Op<"mask_or", [Pure]> {
   let summary = "VMI logical predicate mask or";
   let arguments = (ins VMI_MaskTypeConstraint:$lhs, VMI_MaskTypeConstraint:$rhs);
   let results = (outs VMI_MaskTypeConstraint:$result);
@@ -155,7 +144,7 @@ def VMIMaskOrOp : VMI_Op<"mask_or", [Pure, VMI_RepresentationBoundaryTrait]> {
   let assemblyFormat = "$lhs `,` $rhs attr-dict `:` type($lhs) `,` type($rhs) `->` type($result)";
 }
 
-def VMIMaskXOrOp : VMI_Op<"mask_xor", [Pure, VMI_RepresentationBoundaryTrait]> {
+def VMIMaskXOrOp : VMI_Op<"mask_xor", [Pure]> {
   let summary = "VMI logical predicate mask xor";
   let arguments = (ins VMI_MaskTypeConstraint:$lhs, VMI_MaskTypeConstraint:$rhs);
   let results = (outs VMI_MaskTypeConstraint:$result);
@@ -163,7 +152,7 @@ def VMIMaskXOrOp : VMI_Op<"mask_xor", [Pure, VMI_RepresentationBoundaryTrait]> {
   let assemblyFormat = "$lhs `,` $rhs attr-dict `:` type($lhs) `,` type($rhs) `->` type($result)";
 }
 
-def VMIMaskNotOp : VMI_Op<"mask_not", [Pure, VMI_RepresentationBoundaryTrait]> {
+def VMIMaskNotOp : VMI_Op<"mask_not", [Pure]> {
   let summary = "VMI logical predicate mask not";
   let arguments = (ins VMI_MaskTypeConstraint:$source);
   let results = (outs VMI_MaskTypeConstraint:$result);
@@ -171,7 +160,7 @@ def VMIMaskNotOp : VMI_Op<"mask_not", [Pure, VMI_RepresentationBoundaryTrait]> {
   let assemblyFormat = "$source attr-dict `:` type($source) `->` type($result)";
 }
 
-def VMICmpFOp : VMI_Op<"cmpf", [Pure, VMI_RepresentationBoundaryTrait]> {
+def VMICmpFOp : VMI_Op<"cmpf", [Pure]> {
   let summary = "VMI floating-point elementwise compare";
   let arguments = (ins StrAttr:$predicate, VMI_VRegTypeConstraint:$lhs, VMI_VRegTypeConstraint:$rhs);
   let results = (outs VMI_MaskTypeConstraint:$result);
@@ -179,7 +168,7 @@ def VMICmpFOp : VMI_Op<"cmpf", [Pure, VMI_RepresentationBoundaryTrait]> {
   let assemblyFormat = "$predicate `,` $lhs `,` $rhs attr-dict `:` type($lhs) `,` type($rhs) `->` type($result)";
 }
 
-def VMICmpIOp : VMI_Op<"cmpi", [Pure, VMI_RepresentationBoundaryTrait]> {
+def VMICmpIOp : VMI_Op<"cmpi", [Pure]> {
   let summary = "VMI integer elementwise compare";
   let arguments = (ins StrAttr:$predicate, VMI_VRegTypeConstraint:$lhs, VMI_VRegTypeConstraint:$rhs);
   let results = (outs VMI_MaskTypeConstraint:$result);
@@ -187,7 +176,7 @@ def VMICmpIOp : VMI_Op<"cmpi", [Pure, VMI_RepresentationBoundaryTrait]> {
   let assemblyFormat = "$predicate `,` $lhs `,` $rhs attr-dict `:` type($lhs) `,` type($rhs) `->` type($result)";
 }
 
-def VMISelectOp : VMI_Op<"select", [Pure, VMI_RepresentationBoundaryTrait]> {
+def VMISelectOp : VMI_Op<"select", [Pure]> {
   let summary = "VMI elementwise select";
   let arguments = (ins VMI_MaskTypeConstraint:$mask, VMI_VRegTypeConstraint:$true_value,
                        VMI_VRegTypeConstraint:$false_value);
@@ -196,7 +185,7 @@ def VMISelectOp : VMI_Op<"select", [Pure, VMI_RepresentationBoundaryTrait]> {
   let assemblyFormat = "$mask `,` $true_value `,` $false_value attr-dict `:` type($mask) `,` type($true_value) `,` type($false_value) `->` type($result)";
 }
 
-def VMIActivePrefixIndexOp : VMI_Op<"active_prefix_index", [VMI_RepresentationBoundaryTrait]> {
+def VMIActivePrefixIndexOp : VMI_Op<"active_prefix_index"> {
   let summary = "VMI per-lane active-prefix index from a predicate mask";
   let arguments = (ins VMI_MaskTypeConstraint:$mask);
   let results = (outs VMI_VRegTypeConstraint:$result);
@@ -204,7 +193,7 @@ def VMIActivePrefixIndexOp : VMI_Op<"active_prefix_index", [VMI_RepresentationBo
   let assemblyFormat = "$mask attr-dict `:` type($mask) `->` type($result)";
 }
 
-def VMICompressOp : VMI_Op<"compress", []> {
+def VMICompressOp : VMI_Op<"compress"> {
   let summary = "VMI compact active source lanes according to a predicate mask";
   let arguments = (ins VMI_VRegTypeConstraint:$source, VMI_MaskTypeConstraint:$mask);
   let results = (outs VMI_VRegTypeConstraint:$result);
@@ -225,13 +214,7 @@ def VMICompressStoreOp : VMI_Op<"compress_store", [DeclareOpInterfaceMethods<Mem
 }
 
 def VMIReduceAddIOp : VMI_Op<"reduce_addi"> {
-  let summary = "VMI masked integer add reduction with modulo result semantics";
-  let description = [{
-    Reduces active lanes of a 32-bit integer source into one VMI lane with
-    the same element type. The result is the modular sum modulo 2^32;
-    an empty mask produces zero. Signed and unsigned element types preserve
-    their signedness. Narrow integer inputs require explicit widening first.
-  }];
+  let summary = "VMI masked integer add reduction";
   let arguments = (ins VMI_VRegTypeConstraint:$source,
                        VMI_MaskTypeConstraint:$mask);
   let results = (outs VMI_VRegTypeConstraint:$result);
@@ -361,8 +344,8 @@ class VMIHistogramOp<string mnemonic, string summaryText>
   let description = [{
     Accumulates counts from logical byte source lanes selected by the mask.
     Source and mask lengths match; the accumulator independently selects
-    128 or 256 ui16 bins. Source/mask lengths must be one of
-    1/2/4/8/64/128/256 in both PTODSL and internal VMI IR.
+    128 or 256 ui16 bins. PTODSL restricts public source/mask lengths to
+    1/2/4/8/64/128/256. Internal IR retains general logical lengths.
   }];
   let arguments = (ins VMI_VRegTypeConstraint:$acc,
                        VMI_VRegTypeConstraint:$source,
@@ -378,7 +361,7 @@ def VMIVdhistOp : VMIHistogramOp<"vdhist",
 def VMIVchistOp : VMIHistogramOp<"vchist",
   "VMI cumulative histogram (chistv2 half-axis) over unsigned or signless 8-bit source lanes (interpreted as unsigned)">;
 
-def VMIExtFOp : VMI_Op<"extf", [Pure, VMI_RepresentationBoundaryTrait]> {
+def VMIExtFOp : VMI_Op<"extf", [Pure]> {
   let summary = "VMI floating-point elementwise extension";
   let description = [{
     Widens a floating-point vector.  The optional `mask` operand carries the
@@ -392,7 +375,7 @@ def VMIExtFOp : VMI_Op<"extf", [Pure, VMI_RepresentationBoundaryTrait]> {
   let assemblyFormat = "$source (`,` $mask^)? attr-dict `:` type($source) (`,` type($mask)^)? `->` type($result)";
 }
 
-def VMITruncFOp : VMI_Op<"truncf", [Pure, VMI_RepresentationBoundaryTrait]> {
+def VMITruncFOp : VMI_Op<"truncf", [Pure]> {
   let summary = "VMI floating-point elementwise truncation";
   let arguments = (ins VMI_VRegTypeConstraint:$source,
                    Optional<VMIMaskType>:$mask,
@@ -403,7 +386,7 @@ def VMITruncFOp : VMI_Op<"truncf", [Pure, VMI_RepresentationBoundaryTrait]> {
   let assemblyFormat = "$source (`,` $mask^)? attr-dict `:` type($source) (`,` type($mask)^)? `->` type($result)";
 }
 
-def VMIFPToSIOp : VMI_Op<"fptosi", [Pure, VMI_RepresentationBoundaryTrait]> {
+def VMIFPToSIOp : VMI_Op<"fptosi", [Pure]> {
   let summary = "VMI floating-point to signed integer elementwise conversion";
   let arguments = (ins VMI_VRegTypeConstraint:$source,
                    Optional<VMIMaskType>:$mask,
@@ -414,7 +397,7 @@ def VMIFPToSIOp : VMI_Op<"fptosi", [Pure, VMI_RepresentationBoundaryTrait]> {
   let assemblyFormat = "$source (`,` $mask^)? attr-dict `:` type($source) (`,` type($mask)^)? `->` type($result)";
 }
 
-def VMIFPToUIOp : VMI_Op<"fptoui", [Pure, VMI_RepresentationBoundaryTrait]> {
+def VMIFPToUIOp : VMI_Op<"fptoui", [Pure]> {
   let summary = "VMI floating-point to unsigned integer elementwise conversion";
   let arguments = (ins VMI_VRegTypeConstraint:$source,
                    Optional<VMIMaskType>:$mask,
@@ -425,7 +408,7 @@ def VMIFPToUIOp : VMI_Op<"fptoui", [Pure, VMI_RepresentationBoundaryTrait]> {
   let assemblyFormat = "$source (`,` $mask^)? attr-dict `:` type($source) (`,` type($mask)^)? `->` type($result)";
 }
 
-def VMISIToFPOp : VMI_Op<"sitofp", [Pure, VMI_RepresentationBoundaryTrait]> {
+def VMISIToFPOp : VMI_Op<"sitofp", [Pure]> {
   let summary = "VMI signed integer to floating-point elementwise conversion";
   let arguments = (ins VMI_VRegTypeConstraint:$source,
                    Optional<VMIMaskType>:$mask);
@@ -434,7 +417,7 @@ def VMISIToFPOp : VMI_Op<"sitofp", [Pure, VMI_RepresentationBoundaryTrait]> {
   let assemblyFormat = "$source (`,` $mask^)? attr-dict `:` type($source) (`,` type($mask)^)? `->` type($result)";
 }
 
-def VMIExtSIOp : VMI_Op<"extsi", [Pure, VMI_RepresentationBoundaryTrait]> {
+def VMIExtSIOp : VMI_Op<"extsi", [Pure]> {
   let summary = "VMI signed integer elementwise extension";
   let arguments = (ins VMI_VRegTypeConstraint:$source,
                    Optional<VMIMaskType>:$mask);
@@ -443,7 +426,7 @@ def VMIExtSIOp : VMI_Op<"extsi", [Pure, VMI_RepresentationBoundaryTrait]> {
   let assemblyFormat = "$source (`,` $mask^)? attr-dict `:` type($source) (`,` type($mask)^)? `->` type($result)";
 }
 
-def VMIExtUIOp : VMI_Op<"extui", [Pure, VMI_RepresentationBoundaryTrait]> {
+def VMIExtUIOp : VMI_Op<"extui", [Pure]> {
   let summary = "VMI unsigned integer elementwise extension";
   let arguments = (ins VMI_VRegTypeConstraint:$source,
                    Optional<VMIMaskType>:$mask);
@@ -452,7 +435,7 @@ def VMIExtUIOp : VMI_Op<"extui", [Pure, VMI_RepresentationBoundaryTrait]> {
   let assemblyFormat = "$source (`,` $mask^)? attr-dict `:` type($source) (`,` type($mask)^)? `->` type($result)";
 }
 
-def VMITruncIOp : VMI_Op<"trunci", [Pure, VMI_RepresentationBoundaryTrait]> {
+def VMITruncIOp : VMI_Op<"trunci", [Pure]> {
   let summary = "VMI saturating integer elementwise truncation";
   let arguments = (ins VMI_VRegTypeConstraint:$source,
                    Optional<VMIMaskType>:$mask,
@@ -464,11 +447,6 @@ def VMITruncIOp : VMI_Op<"trunci", [Pure, VMI_RepresentationBoundaryTrait]> {
 
 def VMIBitcastOp : VMI_Op<"bitcast", [Pure]> {
   let summary = "VMI bitwise vector reinterpretation";
-  let description = [{
-    Reinterpret the same total storage bits. Source and result element counts
-    must each be 1, 2, 4, 8, 64, 128, or 256. Layout relations are selected
-    by the lowering pattern catalog.
-  }];
   let arguments = (ins VMI_VRegTypeConstraint:$source);
   let results = (outs VMI_VRegTypeConstraint:$result);
   let hasVerifier = 1;
@@ -662,6 +640,14 @@ def VMIScatterOp : VMI_Op<"scatter", [DeclareOpInterfaceMethods<MemoryEffectsOpI
   let assemblyFormat = "$value `,` $destination `[` $indices `]` `,` $mask attr-dict `:` type($value) `,` type($destination) `,` type($indices) `,` type($mask)";
 }
 
+def VMIShuffleOp : VMI_Op<"shuffle", [Pure]> {
+  let summary = "VMI static lane shuffle";
+  let arguments = (ins VMI_VRegTypeConstraint:$source, DenseI64ArrayAttr:$indices);
+  let results = (outs VMI_VRegTypeConstraint:$result);
+  let hasVerifier = 1;
+  let assemblyFormat = "$source `[` $indices `]` attr-dict `:` type($source) `->` type($result)";
+}
+
 def VMIChannelSplitOp : VMI_Op<"channel_split"> {
   let summary = "VMI split interleaved logical channels";
   let arguments = (ins VMI_VRegTypeConstraint:$source);
@@ -699,7 +685,7 @@ def VMIDeinterleaveExtfOp : VMI_Op<"deinterleave_extf", [Pure]> {
   let assemblyFormat = "$source attr-dict `:` type($source) `->` type($even) `,` type($odd)";
 }
 
-def VMIVUnzipOp : VMI_Op<"vunzip", [Pure, VMI_RepresentationBoundaryTrait]> {
+def VMIVUnzipOp : VMI_Op<"vunzip", [Pure]> {
   let summary = "VMI split every element into its low and high half-width halves";
   let description = [{
     Unzip one logical vector register into two vectors.  The lane count is
@@ -751,7 +737,7 @@ def VMIVUnzipOp : VMI_Op<"vunzip", [Pure, VMI_RepresentationBoundaryTrait]> {
   }];
 }
 
-def VMIVZipOp : VMI_Op<"vzip", [Pure, VMI_RepresentationBoundaryTrait]> {
+def VMIVZipOp : VMI_Op<"vzip", [Pure]> {
   let summary = "VMI merge low and high half-width halves back into whole elements";
   let description = [{
     Inverse of pto.vmi.vunzip: zip the low and high half of every lane back
@@ -784,7 +770,6 @@ def VMIEnsureLayoutOp : VMI_Op<"ensure_layout", [Pure]> {
   let arguments = (ins VMI_VRegTypeConstraint:$source);
   let results = (outs VMI_VRegTypeConstraint:$result);
   let hasVerifier = 1;
-  let hasFolder = 1;
   let assemblyFormat = "$source attr-dict `:` type($source) `->` type($result)";
 }
 
@@ -880,8 +865,6 @@ def VMIPgeOp : VMI_Op<"pge", [Pure]> {
 
     When {group = C} is present, creates a grouped tail mask where
     the first N lanes within each of the C groups are active.
-    C must be positive and divide the mask element count exactly. Each
-    group's active prefix is clamped to that group's size.
     Replacement for `create_group_mask`.
 
     Example:
@@ -935,7 +918,7 @@ def VMIVaddOp : VMI_Op<"vadd", [Pure]> {
   let assemblyFormat = "$lhs `,` $rhs (`,` $mask^)? attr-dict `:` type($lhs) `,` type($rhs) (`,` type($mask)^)? `->` type($result)";
 }
 
-def VMIVaddcOp : VMI_Op<"vaddc", [Pure, VMI_RepresentationBoundaryTrait]> {
+def VMIVaddcOp : VMI_Op<"vaddc", [Pure]> {
   let summary = "VMI integer add with per-lane carry output";
   let description = [{
     Adds two integer vectors and returns both the truncated result and the
@@ -955,7 +938,7 @@ def VMIVaddcOp : VMI_Op<"vaddc", [Pure, VMI_RepresentationBoundaryTrait]> {
   let assemblyFormat = "$lhs `,` $rhs `,` $mask attr-dict `:` type($lhs) `,` type($rhs) `,` type($mask) `->` type($result) `,` type($carry)";
 }
 
-def VMIVsubcOp : VMI_Op<"vsubc", [Pure, VMI_RepresentationBoundaryTrait]> {
+def VMIVsubcOp : VMI_Op<"vsubc", [Pure]> {
   let summary = "VMI integer subtract with per-lane carry output";
   let description = [{
     Subtracts two integer vectors and returns both the truncated result and the
@@ -978,7 +961,7 @@ def VMIVsubcOp : VMI_Op<"vsubc", [Pure, VMI_RepresentationBoundaryTrait]> {
   }];
 }
 
-def VMIVaddcsOp : VMI_Op<"vaddcs", [Pure, VMI_RepresentationBoundaryTrait]> {
+def VMIVaddcsOp : VMI_Op<"vaddcs", [Pure]> {
   let summary = "VMI integer add with carry-in and carry-out";
   let description = [{
     Adds two integer vectors and a per-lane carry-in predicate, returning both
@@ -1004,7 +987,7 @@ def VMIVaddcsOp : VMI_Op<"vaddcs", [Pure, VMI_RepresentationBoundaryTrait]> {
   }];
 }
 
-def VMIVsubcsOp : VMI_Op<"vsubcs", [Pure, VMI_RepresentationBoundaryTrait]> {
+def VMIVsubcsOp : VMI_Op<"vsubcs", [Pure]> {
   let summary = "VMI integer subtract with carry-in and carry-out";
   let description = [{
     Subtracts two integer vectors with a per-lane not-borrow carry-in
@@ -1187,7 +1170,7 @@ def VMIVxorOp : VMI_Op<"vxor", [Pure]> {
   let assemblyFormat = "$lhs `,` $rhs (`,` $mask^)? attr-dict `:` type($lhs) `,` type($rhs) (`,` type($mask)^)? `->` type($result)";
 }
 
-def VMIVshlOp : VMI_Op<"vshl", [Pure, VMI_RepresentationBoundaryTrait]> {
+def VMIVshlOp : VMI_Op<"vshl", [Pure]> {
   let summary = "VMI elementwise left shift";
   let arguments = (ins VMI_VRegTypeConstraint:$lhs, VMI_VRegTypeConstraint:$rhs,
                        Variadic<VMI_MaskTypeConstraint>:$mask,
@@ -1197,7 +1180,7 @@ def VMIVshlOp : VMI_Op<"vshl", [Pure, VMI_RepresentationBoundaryTrait]> {
   let assemblyFormat = "$lhs `,` $rhs (`,` $mask^)? attr-dict `:` type($lhs) `,` type($rhs) (`,` type($mask)^)? `->` type($result)";
 }
 
-def VMIVshrOp : VMI_Op<"vshr", [Pure, VMI_RepresentationBoundaryTrait]> {
+def VMIVshrOp : VMI_Op<"vshr", [Pure]> {
   let summary = "VMI signedness-aware elementwise right shift";
   let arguments = (ins VMI_VRegTypeConstraint:$lhs, VMI_VRegTypeConstraint:$rhs,
                        Variadic<VMI_MaskTypeConstraint>:$mask,
@@ -1331,8 +1314,8 @@ def VMIVcmpsOp : VMI_Op<"vcmps", [Pure]> {
 }
 
 class VMI_VecScalarOp<string mnemonic, string summaryText,
-                      Type scalarType = AnyType, list<Trait> extraTraits = []>
-    : VMI_Op<mnemonic, !listconcat([Pure], extraTraits)> {
+                      Type scalarType = AnyType>
+    : VMI_Op<mnemonic, [Pure]> {
   let summary = summaryText;
   let description = [{
     Performs elementwise operation between a logical vector and a scalar.
@@ -1360,18 +1343,12 @@ class VMI_VecScalarOp<string mnemonic, string summaryText,
   }];
 }
 
-def VMIAddSOp :
-    VMI_VecScalarOp<"vadds", "VMI vector-scalar elementwise add", AnyType, [VMI_RepresentationBoundaryTrait]>;
-def VMIMulSOp :
-    VMI_VecScalarOp<"vmuls", "VMI vector-scalar elementwise multiply", AnyType, [VMI_RepresentationBoundaryTrait]>;
-def VMIMaxSOp :
-    VMI_VecScalarOp<"vmaxs", "VMI vector-scalar elementwise maximum", AnyType, [VMI_RepresentationBoundaryTrait]>;
-def VMIMinSOp :
-    VMI_VecScalarOp<"vmins", "VMI vector-scalar elementwise minimum", AnyType, [VMI_RepresentationBoundaryTrait]>;
-def VMIShlSOp :
-    VMI_VecScalarOp<"vshls", "VMI vector-scalar elementwise shift left", I16, [VMI_RepresentationBoundaryTrait]>;
-def VMIShrSOp :
-    VMI_VecScalarOp<"vshrs", "VMI vector-scalar elementwise shift right", I16, [VMI_RepresentationBoundaryTrait]>;
+def VMIAddSOp : VMI_VecScalarOp<"vadds", "VMI vector-scalar elementwise add">;
+def VMIMulSOp : VMI_VecScalarOp<"vmuls", "VMI vector-scalar elementwise multiply">;
+def VMIMaxSOp : VMI_VecScalarOp<"vmaxs", "VMI vector-scalar elementwise maximum">;
+def VMIMinSOp : VMI_VecScalarOp<"vmins", "VMI vector-scalar elementwise minimum">;
+def VMIShlSOp : VMI_VecScalarOp<"vshls", "VMI vector-scalar elementwise shift left", I16>;
+def VMIShrSOp : VMI_VecScalarOp<"vshrs", "VMI vector-scalar elementwise shift right", I16>;
 
 def VMIvSelOp : VMI_Op<"vsel", [Pure]> {
   let summary = "VMI elementwise select";
@@ -1480,7 +1457,7 @@ def VMIvcminOp : VMI_Op<"vcmin", [Pure]> {
   let assemblyFormat = "$source `,` $mask attr-dict `:` type($source) `,` type($mask) `->` type($result)";
 }
 
-def VMICvtOp : VMI_Op<"vcvt", [Pure, VMI_RepresentationBoundaryTrait]> {
+def VMICvtOp : VMI_Op<"vcvt", [Pure]> {
   let summary = "VMI unified elementwise type conversion";
   let description = [{
     Converts a VMI logical vector from one element type to another.
@@ -1491,8 +1468,8 @@ def VMICvtOp : VMI_Op<"vcvt", [Pure, VMI_RepresentationBoundaryTrait]> {
     - fp → fp, |dst| < |src|:  floating-point narrowing   (replaces truncf)
     - fp → int:                 signedness follows the result type
     - int → fp:                 currently requires an explicitly signed source
-    - int → int, |dst| > |src|: supported VCVTII widening pair
-    - int → int, |dst| < |src|: supported VCVTII narrowing pair
+    - int → int, |dst| > |src|: integer extension          (replaces extsi/extui)
+    - int → int, |dst| < |src|: integer truncation         (replaces trunci)
 
     Attributes:
     - `rounding`: rounding mode for fp narrowing and fp-to-integer
@@ -1500,17 +1477,12 @@ def VMICvtOp : VMI_Op<"vcvt", [Pure, VMI_RepresentationBoundaryTrait]> {
       H=half-up, Z=toward-zero; fp-to-integer accepts the hardware modes
       R/A/F/C/Z.
     - `saturate`: "SAT" or "NOSAT"; required for fp narrowing, integer
-      narrowing, and fp-to-int conversion. Signed 8-bit integer destinations
-      from wider integer sources accept only "NOSAT".
+      narrowing, and fp-to-int conversion.
     - `pmode`: predication mode; only "zero" is accepted.
 
     Signless integer element types use unsigned semantics. Thus fp→signless
-    follows the unsigned conversion path, and signless int→int widening follows
-    the unsigned VCVTII pair. Signed conversion semantics require explicit
-    `siN` types. Integer-to-integer pairs must be supported by VCVTII: in
-    particular, `si16`→`ui32` is supported and clamps negative values to zero;
-    it is not equivalent to zero extension. Unsupported width/sign pairs are
-    rejected.
+    follows the unsigned conversion path, and signless int→int widening uses
+    zero extension. Signed conversion semantics require explicit `siN` types.
 
     Example:
     ```mlir
@@ -1618,31 +1590,22 @@ def VMIVsstbOp : VMI_Op<"vsstb",
 
 def VMIVinterpretCastOp : VMI_Op<"vinterpret_cast", [Pure]> {
   let summary = "VMI bitwise vector reinterpretation";
-  let description = [{
-    Unified spelling of bitcast. It has the same element-count and storage-bit
-    constraints as pto.vmi.bitcast and is normalized to that op before physical
-    lowering. Supported concrete layouts come from the lowering patterns.
-  }];
   let arguments = (ins VMI_VRegTypeConstraint:$source);
   let results = (outs VMI_VRegTypeConstraint:$result);
   let hasVerifier = 1;
   let assemblyFormat = "$source attr-dict `:` type($source) `->` type($result)";
 }
 
-def VMIVselrOp : VMI_Op<"vselr",
-    [Pure, VMI_RepresentationBoundaryTrait]> {
+def VMIVselrOp : VMI_Op<"vselr", [Pure]> {
   let summary = "VMI dynamic lane select";
   let description = [{
     Dynamic lane permutation: for each lane i, result[i] = source[index[i]].
-    Selects lanes using a dynamic index vector operand.
-    Index and result use the same lane count M; the source lane count S is
-    independent.  Every legal VMI lane count (1, 2, 4, 8, 64, 128, or 256) is
-    accepted for S and M, and the index element storage width must match the
-    source element storage width.  Each index[i] must identify a logical source
-    lane in [0, S); behavior is unspecified for an out-of-range index.  The
-    operation uses the contiguous (Category C) representation.  A VMI value may
-    span several physical parts: a multi-part source lowers to one physical
-    `pto.vselr` per source part plus an index-part predicate merge.
+    Replaces the static-index `shuffle` op with a dynamic index vector operand.
+    Lowers 1:1 to `pto.vselr` for contiguous vectors with 64, 128, or 256 lanes
+    for 8-bit elements; 64 or 128 lanes for 16-bit elements; or 64 lanes for
+    32-bit elements.  Source, index, and result use the same lane count, and
+    the index element storage width must match the source element storage
+    width.  Other lane counts are not supported by this operation.
 
     Example:
     ```
@@ -1660,7 +1623,7 @@ def VMIVselrOp : VMI_Op<"vselr",
   }];
 }
 
-def VMIVintlvOp : VMI_Op<"vintlv", [Pure]> {
+def VMIVintlvOp : VMI_Op<"vintlv"> {
   let summary = "VMI interleave two vectors lane-by-lane (Category A: layout-transparent)";
   let arguments = (ins
     VMI_VRegTypeConstraint:$lhs,
@@ -1678,7 +1641,7 @@ def VMIVintlvOp : VMI_Op<"vintlv", [Pure]> {
   }];
 }
 
-def VMIVdintlvOp : VMI_Op<"vdintlv", [Pure]> {
+def VMIVdintlvOp : VMI_Op<"vdintlv"> {
   let summary = "VMI deinterleave two vectors by even/odd lanes (Category A: layout-transparent)";
   let arguments = (ins
     VMI_VRegTypeConstraint:$lhs,
@@ -1761,8 +1724,8 @@ def VMIVscatterOp : VMI_Op<"vscatter", [DeclareOpInterfaceMethods<MemoryEffectsO
     expanded together to B16 hardware request slots (128 requests per chunk).
     Duplicate active indices are allowed: when two or more active lanes share an
     index only one write is guaranteed and the written value is undefined.
-    Value/index/mask lane counts must match and be one of
-    1/2/4/8/64/128/256 in both PTODSL and internal VMI IR.
+    PTODSL requires matching value/index/mask lane counts in
+    1/2/4/8/64/128/256; internal IR retains general logical lengths.
 
     Example:
     ```
@@ -1872,7 +1835,7 @@ def VMIVpreluOp : VMI_Op<"vprelu", [Pure]> {
   let assemblyFormat = "$x `,` $alpha `,` $mask attr-dict `:` type($x) `,` type($alpha) `,` type($mask) `->` type($result)";
 }
 
-def VMIVmullOp : VMI_Op<"vmull", [Pure, VMI_RepresentationBoundaryTrait]> {
+def VMIVmullOp : VMI_Op<"vmull", [Pure]> {
   let summary = "VMI widening 32x32 multiply with low/high results";
   let description = [{
     Computes a per-lane 32-bit x 32-bit product and returns its low and high

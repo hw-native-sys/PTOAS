@@ -109,7 +109,7 @@ def ceildiv(lhs, rhs):
 
 
 def div(lhs, rhs, *, fastmath=None, precision=None):
-    """Divide runtime values with an optional A5 division selector."""
+    """Divide runtime values, optionally requesting correctly rounded A5 f32."""
     attrs = _arithmetic_attrs(fastmath=fastmath)
     if precision is not None:
         attrs["precisionType"] = _normalize_enum_attr(

@@ -558,11 +558,9 @@ VMIBitcast:
 
 Widen cast transfer (VMIExtF/ExtSI/ExtUI):
   Existing code:
-    ExtF enumerates the generated VMIPAT cast relations for dense widening;
-    the old getPreferredCastLayoutFact helper and its lane-stride preference
-    flag are retired, so compact and lane-stride rows are equal candidates.
+    ExtF uses getPreferredCastLayoutFact(...) for dense widening.
     ExtSI/ExtUI have a source group_slots slots=8 branch.
-    Generated cast relation enumeration drives the dense and group relations.
+    getPreferredCastLayoutFact(...)
 
   Transfer rules:
     These three ops are the same widening transfer relation at the layout
@@ -584,8 +582,7 @@ Widen cast transfer (VMIExtF/ExtSI/ExtUI):
 
 VMITruncF:
   Existing code:
-    Generated VMIPAT cast relation enumeration (the old
-    getPreferredCastLayoutFact helper is retired).
+    VMILayoutSupport::getPreferredCastLayoutFact(...)
     TruncF source group_slots slots=1 case
 
   Transfer rules:
@@ -604,8 +601,7 @@ VMITruncF:
 
 VMITruncI:
   Existing code:
-    Generated VMIPAT cast relation enumeration (the old
-    getPreferredCastLayoutFact helper is retired).
+    VMILayoutSupport::getPreferredCastLayoutFact(...)
     TruncI source group_slots slots=1/8 branch
 
   Transfer rules:
@@ -1673,7 +1669,7 @@ Failed: 0
 VMI simulator baseline:
 
 ```bash
-WORK_SPACE=/tmp/ptoas-layout-baseline-latest/sim \
+WORK_SPACE=/tmp/ptoas-vmi-baseline-latest/sim \
 CASE_PREFIX='vmi_new/' \
 JOBS=16 \
 test/vpto/scripts/run_host_vpto_validation_parallel.sh

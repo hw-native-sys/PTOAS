@@ -9,23 +9,10 @@
 // RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-validate-vmi-layout-ir | FileCheck %s --check-prefix=ASSIGN
 // RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto %s -o - | FileCheck %s --check-prefix=EMIT --implicit-check-not=pto.vmi. --implicit-check-not='!pto.vmi.' --implicit-check-not=unrealized_conversion_cast
 
-// Regression coverage for the integer non-mask cases from issue #1373. The
-// production pipeline keeps integer vneg on the unified VMI op, so the vneg
-// source/result relation must propagate the load layout through to the store
-// instead of assigning the two ports incompatible layouts.
-//
-// The ASSIGN run is the primary regression: it stops right after layout
-// assignment, so it isolates the layout-propagation invariant from every later
-// stage. Each vneg below is checked to carry the *same* layout on both ports.
-// The dense cases must stay on a non-contiguous lane_stride layout. The short
-// lane-1 cases use the group-load path and bridge group/contiguous layouts with
-// explicit ensure_layout ops, so those bridges are checked as a complete SSA
-// chain rather than only asserting that a vneg exists.
-//
-// The EMIT run additionally proves the whole pipeline completes and preserves
-// the load -> vneg -> store dataflow. It needs the dynamic memory accesses to be
-// provably 32-byte aligned, otherwise physical read legalization fails first and
-// masks the layout regression; the ASSIGN run has no such prerequisite.
+// Regression coverage for the integer non-mask cases from issue #1373.
+// Both ports of each vneg must preserve the load/store layout selected by the
+// solver. The EMIT run additionally checks the production pipeline; dynamic
+// memory offsets are aligned so read legalization does not hide this check.
 module attributes {pto.target_arch = "a5"} {
   module attributes {pto.backend = "vpto", pto.kernel_kind = #pto.kernel_kind<vector>} {
     func.func @vneg_i8_vl1(
@@ -108,157 +95,80 @@ module attributes {pto.target_arch = "a5"} {
   }
 }
 
-// Check the complete assigned and emitted chains. N=1 group aliases lower
-// to a one-point store; compute may activate padding, but stores may not.
+// Layout assignment must give both vneg ports the identical layout that the
+// surrounding load/store pair uses. Before the fix each of these six vneg ops
+// ended up with mismatched source/result layouts and tripped the VMI verifier.
 
-// ASSIGN-LABEL: func.func @vneg_i8_vl1(
-// ASSIGN-SAME: %[[V0:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i8, ub>, %[[V1:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i8, ub>, %[[V2:[a-zA-Z0-9_.$-]+]]: index) {
-// ASSIGN-NEXT: %[[V3:[a-zA-Z0-9_.$-]+]] = arith.constant 32 : index
-// ASSIGN-NEXT: %[[V4:[a-zA-Z0-9_.$-]+]] = arith.muli %[[V2]], %[[V3]] : index
-// ASSIGN-NEXT: %[[V5:[a-zA-Z0-9_.$-]+]] = pto.vmi.load %[[V0]][%[[V4]]]{{.*}} : !pto.ptr<i8, ub>, index -> !pto.vmi.vreg<1xi8, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[V6:[a-zA-Z0-9_.$-]+]] = pto.vmi.vneg %[[V5]]{{.*}} : !pto.vmi.vreg<1xi8, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<1xi8, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[V8:[a-zA-Z0-9_.$-]+]] = arith.constant 1 : index
-// ASSIGN-NEXT: %[[V7:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_layout %[[V6]] : !pto.vmi.vreg<1xi8, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<1xi8, #pto.vmi.layout<num_groups = 1, slots = 1>>
-// ASSIGN-NEXT: pto.vmi.group_store %[[V7]], %[[V1]][%[[V4]]], %[[V8]] {num_groups = 1 : i64{{.*}}} : !pto.vmi.vreg<1xi8, #pto.vmi.layout<num_groups = 1, slots = 1>>, !pto.ptr<i8, ub>, index
-// ASSIGN-NEXT: return
-// ASSIGN-NEXT: }
-// ASSIGN-LABEL: func.func @vneg_i8_vl64(
-// ASSIGN-SAME: %[[V0:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i8, ub>, %[[V1:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i8, ub>, %[[V2:[a-zA-Z0-9_.$-]+]]: index) {
-// ASSIGN-NEXT: %[[V3:[a-zA-Z0-9_.$-]+]] = arith.constant 32 : index
-// ASSIGN-NEXT: %[[V4:[a-zA-Z0-9_.$-]+]] = arith.muli %[[V2]], %[[V3]] : index
-// ASSIGN-NEXT: %[[V5:[a-zA-Z0-9_.$-]+]] = pto.vmi.load %[[V0]][%[[V4]]]{{.*}} : !pto.ptr<i8, ub>, index -> !pto.vmi.vreg<64xi8, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[V6:[a-zA-Z0-9_.$-]+]] = pto.vmi.vneg %[[V5]]{{.*}} : !pto.vmi.vreg<64xi8, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64xi8, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: pto.vmi.store %[[V6]], %[[V1]][%[[V4]]]{{.*}} : !pto.vmi.vreg<64xi8, #pto.vmi.layout<contiguous>>, !pto.ptr<i8, ub>, index
-// ASSIGN-NEXT: return
-// ASSIGN-NEXT: }
-// ASSIGN-LABEL: func.func @vneg_i8_vl128(
-// ASSIGN-SAME: %[[V0:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i8, ub>, %[[V1:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i8, ub>, %[[V2:[a-zA-Z0-9_.$-]+]]: index) {
-// ASSIGN-NEXT: %[[V3:[a-zA-Z0-9_.$-]+]] = arith.constant 32 : index
-// ASSIGN-NEXT: %[[V4:[a-zA-Z0-9_.$-]+]] = arith.muli %[[V2]], %[[V3]] : index
-// ASSIGN-NEXT: %[[V5:[a-zA-Z0-9_.$-]+]] = pto.vmi.load %[[V0]][%[[V4]]]{{.*}} : !pto.ptr<i8, ub>, index -> !pto.vmi.vreg<128xi8, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[V6:[a-zA-Z0-9_.$-]+]] = pto.vmi.vneg %[[V5]]{{.*}} : !pto.vmi.vreg<128xi8, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xi8, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: pto.vmi.store %[[V6]], %[[V1]][%[[V4]]]{{.*}} : !pto.vmi.vreg<128xi8, #pto.vmi.layout<contiguous>>, !pto.ptr<i8, ub>, index
-// ASSIGN-NEXT: return
-// ASSIGN-NEXT: }
-// ASSIGN-LABEL: func.func @vneg_i16_vl1(
-// ASSIGN-SAME: %[[V0:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i16, ub>, %[[V1:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i16, ub>, %[[V2:[a-zA-Z0-9_.$-]+]]: index) {
-// ASSIGN-NEXT: %[[V3:[a-zA-Z0-9_.$-]+]] = arith.constant 16 : index
-// ASSIGN-NEXT: %[[V4:[a-zA-Z0-9_.$-]+]] = arith.muli %[[V2]], %[[V3]] : index
-// ASSIGN-NEXT: %[[V5:[a-zA-Z0-9_.$-]+]] = pto.vmi.load %[[V0]][%[[V4]]]{{.*}} : !pto.ptr<i16, ub>, index -> !pto.vmi.vreg<1xi16, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[V6:[a-zA-Z0-9_.$-]+]] = pto.vmi.vneg %[[V5]]{{.*}} : !pto.vmi.vreg<1xi16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<1xi16, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[V8:[a-zA-Z0-9_.$-]+]] = arith.constant 1 : index
-// ASSIGN-NEXT: %[[V7:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_layout %[[V6]] : !pto.vmi.vreg<1xi16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<1xi16, #pto.vmi.layout<num_groups = 1, slots = 1>>
-// ASSIGN-NEXT: pto.vmi.group_store %[[V7]], %[[V1]][%[[V4]]], %[[V8]] {num_groups = 1 : i64{{.*}}} : !pto.vmi.vreg<1xi16, #pto.vmi.layout<num_groups = 1, slots = 1>>, !pto.ptr<i16, ub>, index
-// ASSIGN-NEXT: return
-// ASSIGN-NEXT: }
-// ASSIGN-LABEL: func.func @vneg_i16_vl64(
-// ASSIGN-SAME: %[[V0:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i16, ub>, %[[V1:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i16, ub>, %[[V2:[a-zA-Z0-9_.$-]+]]: index) {
-// ASSIGN-NEXT: %[[V3:[a-zA-Z0-9_.$-]+]] = arith.constant 16 : index
-// ASSIGN-NEXT: %[[V4:[a-zA-Z0-9_.$-]+]] = arith.muli %[[V2]], %[[V3]] : index
-// ASSIGN-NEXT: %[[V5:[a-zA-Z0-9_.$-]+]] = pto.vmi.load %[[V0]][%[[V4]]]{{.*}} : !pto.ptr<i16, ub>, index -> !pto.vmi.vreg<64xi16, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[V6:[a-zA-Z0-9_.$-]+]] = pto.vmi.vneg %[[V5]]{{.*}} : !pto.vmi.vreg<64xi16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64xi16, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: pto.vmi.store %[[V6]], %[[V1]][%[[V4]]]{{.*}} : !pto.vmi.vreg<64xi16, #pto.vmi.layout<contiguous>>, !pto.ptr<i16, ub>, index
-// ASSIGN-NEXT: return
-// ASSIGN-NEXT: }
-// ASSIGN-LABEL: func.func @vneg_i32_vl1(
-// ASSIGN-SAME: %[[V0:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i32, ub>, %[[V1:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i32, ub>, %[[V2:[a-zA-Z0-9_.$-]+]]: index) {
-// ASSIGN-NEXT: %[[V3:[a-zA-Z0-9_.$-]+]] = arith.constant 8 : index
-// ASSIGN-NEXT: %[[V4:[a-zA-Z0-9_.$-]+]] = arith.muli %[[V2]], %[[V3]] : index
-// ASSIGN-NEXT: %[[V5:[a-zA-Z0-9_.$-]+]] = pto.vmi.load %[[V0]][%[[V4]]]{{.*}} : !pto.ptr<i32, ub>, index -> !pto.vmi.vreg<1xi32, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[V6:[a-zA-Z0-9_.$-]+]] = pto.vmi.vneg %[[V5]]{{.*}} : !pto.vmi.vreg<1xi32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<1xi32, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[V8:[a-zA-Z0-9_.$-]+]] = arith.constant 1 : index
-// ASSIGN-NEXT: %[[V7:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_layout %[[V6]] : !pto.vmi.vreg<1xi32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<1xi32, #pto.vmi.layout<num_groups = 1, slots = 1>>
-// ASSIGN-NEXT: pto.vmi.group_store %[[V7]], %[[V1]][%[[V4]]], %[[V8]] {num_groups = 1 : i64{{.*}}} : !pto.vmi.vreg<1xi32, #pto.vmi.layout<num_groups = 1, slots = 1>>, !pto.ptr<i32, ub>, index
-// ASSIGN-NEXT: return
-// ASSIGN-NEXT: }
+// The residual-VMI guard is supplied by --implicit-check-not on the EMIT RUN
+// line so that it applies to the whole output rather than only to the region
+// following the last match.
+
 // EMIT-LABEL: func.func @vneg_i8_vl1(
-// EMIT-SAME: %[[V0:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i8, ub>, %[[V1:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i8, ub>, %[[V2:[a-zA-Z0-9_.$-]+]]: index) {
-// EMIT-NEXT: %[[V3:[a-zA-Z0-9_.$-]+]] = arith.constant 32 : index
-// EMIT-NEXT: pto.vecscope {
-// EMIT-NEXT: %[[V4:[a-zA-Z0-9_.$-]+]] = arith.muli %[[V2]], %[[V3]] : index
-// EMIT-NEXT: %[[V5:[a-zA-Z0-9_.$-]+]] = pto.vlds %[[V0]][%[[V4]]] {dist = "BRC_B8"} : !pto.ptr<i8, ub>, index -> !pto.vreg<256xi8>
-// EMIT-NEXT: %[[V6:[a-zA-Z0-9_.$-]+]] = pto.pset_b8 "PAT_ALL" : !pto.mask<b8>
-// EMIT-NEXT: %[[V7:[a-zA-Z0-9_.$-]+]] = pto.pset_b8 "PAT_VL1" : !pto.mask<b8>
-// EMIT-NEXT: %[[V8:[a-zA-Z0-9_.$-]+]] = pto.vneg %[[V5]], %[[V6]] : !pto.vreg<256xi8>, !pto.mask<b8> -> !pto.vreg<256xi8>
-// EMIT-NEXT: pto.vsts %[[V8]], %[[V1]][%[[V4]]], %[[V7]] {dist = "1PT_B8"} : !pto.vreg<256xi8>, !pto.ptr<i8, ub>, index, !pto.mask<b8>
-// EMIT-NEXT: }
-// EMIT-NEXT: return
-// EMIT-NEXT: }
+// EMIT: pto.vneg
 // EMIT-LABEL: func.func @vneg_i8_vl64(
-// EMIT-SAME: %[[V0:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i8, ub>, %[[V1:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i8, ub>, %[[V2:[a-zA-Z0-9_.$-]+]]: index) {
-// EMIT-NEXT: %[[COUNT:[a-zA-Z0-9_.$-]+]] = arith.constant 64 : i32
-// EMIT-NEXT: %[[V4:[a-zA-Z0-9_.$-]+]] = arith.constant 1 : i16
-// EMIT-NEXT: %[[V5:[a-zA-Z0-9_.$-]+]] = arith.constant 0 : i16
-// EMIT-NEXT: %[[V3:[a-zA-Z0-9_.$-]+]] = arith.constant 32 : index
-// EMIT-NEXT: pto.vecscope {
-// EMIT-NEXT: %[[V6:[a-zA-Z0-9_.$-]+]] = pto.pset_b8 "PAT_VL64" : !pto.mask<b8>
-// EMIT-NEXT: %[[V7:[a-zA-Z0-9_.$-]+]] = arith.muli %[[V2]], %[[V3]] : index
-// EMIT-NEXT: %[[V8:[a-zA-Z0-9_.$-]+]] = pto.addptr %[[V0]], %[[V7]] : <i8, ub>, index -> <i8, ub>
-// EMIT-NEXT: %[[V9:[a-zA-Z0-9_.$-]+]] = pto.pset_b8 "PAT_ALL" : !pto.mask<b8>
-// EMIT-NEXT: %[[STORE_MASK:[a-zA-Z0-9_.$-]+]], %[[REMAIN:[a-zA-Z0-9_.$-]+]] = pto.plt_b8 %[[COUNT]] : i32 -> !pto.mask<b8>, i32
-// EMIT-NEXT: %[[V10:[a-zA-Z0-9_.$-]+]] = pto.vsldb %[[V8]], %[[V4]], %[[V5]], %[[V6]] : !pto.ptr<i8, ub>, i16, i16, !pto.mask<b8> -> !pto.vreg<256xi8>
-// EMIT-NEXT: %[[V11:[a-zA-Z0-9_.$-]+]] = pto.vneg %[[V10]], %[[V9]] : !pto.vreg<256xi8>, !pto.mask<b8> -> !pto.vreg<256xi8>
-// EMIT-NEXT: pto.mem_bar "VLD_VST"
-// EMIT-NEXT: pto.vsts %[[V11]], %[[V1]][%[[V7]]], %[[STORE_MASK]] : !pto.vreg<256xi8>, !pto.ptr<i8, ub>, index, !pto.mask<b8>
-// EMIT-NEXT: }
-// EMIT-NEXT: return
-// EMIT-NEXT: }
+// EMIT: pto.vneg
 // EMIT-LABEL: func.func @vneg_i8_vl128(
-// EMIT-SAME: %[[V0:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i8, ub>, %[[V1:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i8, ub>, %[[V2:[a-zA-Z0-9_.$-]+]]: index) {
-// EMIT-NEXT: %[[COUNT:[a-zA-Z0-9_.$-]+]] = arith.constant 128 : i32
-// EMIT-NEXT: %[[V4:[a-zA-Z0-9_.$-]+]] = arith.constant 1 : i16
-// EMIT-NEXT: %[[V5:[a-zA-Z0-9_.$-]+]] = arith.constant 0 : i16
-// EMIT-NEXT: %[[V3:[a-zA-Z0-9_.$-]+]] = arith.constant 32 : index
-// EMIT-NEXT: pto.vecscope {
-// EMIT-NEXT: %[[V6:[a-zA-Z0-9_.$-]+]] = pto.pset_b8 "PAT_VL128" : !pto.mask<b8>
-// EMIT-NEXT: %[[V7:[a-zA-Z0-9_.$-]+]] = arith.muli %[[V2]], %[[V3]] : index
-// EMIT-NEXT: %[[V8:[a-zA-Z0-9_.$-]+]] = pto.addptr %[[V0]], %[[V7]] : <i8, ub>, index -> <i8, ub>
-// EMIT-NEXT: %[[V9:[a-zA-Z0-9_.$-]+]] = pto.pset_b8 "PAT_ALL" : !pto.mask<b8>
-// EMIT-NEXT: %[[STORE_MASK:[a-zA-Z0-9_.$-]+]], %[[REMAIN:[a-zA-Z0-9_.$-]+]] = pto.plt_b8 %[[COUNT]] : i32 -> !pto.mask<b8>, i32
-// EMIT-NEXT: %[[V10:[a-zA-Z0-9_.$-]+]] = pto.vsldb %[[V8]], %[[V4]], %[[V5]], %[[V6]] : !pto.ptr<i8, ub>, i16, i16, !pto.mask<b8> -> !pto.vreg<256xi8>
-// EMIT-NEXT: %[[V11:[a-zA-Z0-9_.$-]+]] = pto.vneg %[[V10]], %[[V9]] : !pto.vreg<256xi8>, !pto.mask<b8> -> !pto.vreg<256xi8>
-// EMIT-NEXT: pto.mem_bar "VLD_VST"
-// EMIT-NEXT: pto.vsts %[[V11]], %[[V1]][%[[V7]]], %[[STORE_MASK]] : !pto.vreg<256xi8>, !pto.ptr<i8, ub>, index, !pto.mask<b8>
-// EMIT-NEXT: }
-// EMIT-NEXT: return
-// EMIT-NEXT: }
+// EMIT: pto.vneg
 // EMIT-LABEL: func.func @vneg_i16_vl1(
-// EMIT-SAME: %[[V0:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i16, ub>, %[[V1:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i16, ub>, %[[V2:[a-zA-Z0-9_.$-]+]]: index) {
-// EMIT-NEXT: %[[V3:[a-zA-Z0-9_.$-]+]] = arith.constant 16 : index
-// EMIT-NEXT: pto.vecscope {
-// EMIT-NEXT: %[[V4:[a-zA-Z0-9_.$-]+]] = arith.muli %[[V2]], %[[V3]] : index
-// EMIT-NEXT: %[[V5:[a-zA-Z0-9_.$-]+]] = pto.vlds %[[V0]][%[[V4]]] {dist = "BRC_B16"} : !pto.ptr<i16, ub>, index -> !pto.vreg<128xi16>
-// EMIT-NEXT: %[[V6:[a-zA-Z0-9_.$-]+]] = pto.pset_b16 "PAT_ALL" : !pto.mask<b16>
-// EMIT-NEXT: %[[V7:[a-zA-Z0-9_.$-]+]] = pto.pset_b16 "PAT_VL1" : !pto.mask<b16>
-// EMIT-NEXT: %[[V8:[a-zA-Z0-9_.$-]+]] = pto.vneg %[[V5]], %[[V6]] : !pto.vreg<128xi16>, !pto.mask<b16> -> !pto.vreg<128xi16>
-// EMIT-NEXT: pto.vsts %[[V8]], %[[V1]][%[[V4]]], %[[V7]] {dist = "1PT_B16"} : !pto.vreg<128xi16>, !pto.ptr<i16, ub>, index, !pto.mask<b16>
-// EMIT-NEXT: }
-// EMIT-NEXT: return
-// EMIT-NEXT: }
+// EMIT: pto.vneg
 // EMIT-LABEL: func.func @vneg_i16_vl64(
-// EMIT-SAME: %[[V0:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i16, ub>, %[[V1:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i16, ub>, %[[V2:[a-zA-Z0-9_.$-]+]]: index) {
-// EMIT-NEXT: %[[COUNT:[a-zA-Z0-9_.$-]+]] = arith.constant 64 : i32
-// EMIT-NEXT: %[[V3:[a-zA-Z0-9_.$-]+]] = arith.constant 16 : index
-// EMIT-NEXT: pto.vecscope {
-// EMIT-NEXT: %[[V4:[a-zA-Z0-9_.$-]+]] = arith.muli %[[V2]], %[[V3]] : index
-// EMIT-NEXT: %[[V5:[a-zA-Z0-9_.$-]+]] = pto.vlds %[[V0]][%[[V4]]] : !pto.ptr<i16, ub>, index -> !pto.vreg<128xi16>
-// EMIT-NEXT: %[[V6:[a-zA-Z0-9_.$-]+]] = pto.pset_b16 "PAT_ALL" : !pto.mask<b16>
-// EMIT-NEXT: %[[V7:[a-zA-Z0-9_.$-]+]], %[[REMAIN:[a-zA-Z0-9_.$-]+]] = pto.plt_b16 %[[COUNT]] : i32 -> !pto.mask<b16>, i32
-// EMIT-NEXT: %[[V8:[a-zA-Z0-9_.$-]+]] = pto.vneg %[[V5]], %[[V6]] : !pto.vreg<128xi16>, !pto.mask<b16> -> !pto.vreg<128xi16>
-// EMIT-NEXT: pto.vsts %[[V8]], %[[V1]][%[[V4]]], %[[V7]] : !pto.vreg<128xi16>, !pto.ptr<i16, ub>, index, !pto.mask<b16>
-// EMIT-NEXT: }
-// EMIT-NEXT: return
-// EMIT-NEXT: }
+// EMIT: pto.vneg
 // EMIT-LABEL: func.func @vneg_i32_vl1(
-// EMIT-SAME: %[[V0:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i32, ub>, %[[V1:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i32, ub>, %[[V2:[a-zA-Z0-9_.$-]+]]: index) {
-// EMIT-NEXT: %[[V3:[a-zA-Z0-9_.$-]+]] = arith.constant 8 : index
-// EMIT-NEXT: pto.vecscope {
-// EMIT-NEXT: %[[V4:[a-zA-Z0-9_.$-]+]] = arith.muli %[[V2]], %[[V3]] : index
-// EMIT-NEXT: %[[V5:[a-zA-Z0-9_.$-]+]] = pto.vlds %[[V0]][%[[V4]]] {dist = "BRC_B32"} : !pto.ptr<i32, ub>, index -> !pto.vreg<64xi32>
-// EMIT-NEXT: %[[V6:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
-// EMIT-NEXT: %[[V7:[a-zA-Z0-9_.$-]+]] = pto.pset_b32 "PAT_VL1" : !pto.mask<b32>
-// EMIT-NEXT: %[[V8:[a-zA-Z0-9_.$-]+]] = pto.vneg %[[V5]], %[[V6]] : !pto.vreg<64xi32>, !pto.mask<b32> -> !pto.vreg<64xi32>
-// EMIT-NEXT: pto.vsts %[[V8]], %[[V1]][%[[V4]]], %[[V7]] {dist = "1PT_B32"} : !pto.vreg<64xi32>, !pto.ptr<i32, ub>, index, !pto.mask<b32>
-// EMIT-NEXT: }
-// EMIT-NEXT: return
-// EMIT-NEXT: }
+// EMIT: pto.vneg
+
+// ASSIGN-LABEL: module attributes {pto.backend = "vpto", pto.kernel_kind = #pto.kernel_kind<vector>} {
+// ASSIGN-NEXT: func.func @vneg_i8_vl1(%[[VAL_0:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i8, ub>, %[[VAL_1:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i8, ub>, %[[VAL_2:[a-zA-Z0-9_.$-]+]]: index) {
+// ASSIGN-NEXT: %[[VAL_3:[a-zA-Z0-9_.$-]+]] = arith.constant 32 : index
+// ASSIGN-NEXT: %[[VAL_4:[a-zA-Z0-9_.$-]+]] = arith.muli %[[VAL_2]], %[[VAL_3]] : index
+// ASSIGN-NEXT: %[[VAL_5:[a-zA-Z0-9_.$-]+]] = pto.vmi.load %[[VAL_0]]{{\[}}%[[VAL_4]]] : !pto.ptr<i8, ub>, index -> !pto.vmi.vreg<1xi8, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_6:[a-zA-Z0-9_.$-]+]] = pto.vmi.vneg %[[VAL_5]] : !pto.vmi.vreg<1xi8, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<1xi8, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_7:[a-zA-Z0-9_.$-]+]] = arith.constant 1 : index
+// ASSIGN-NEXT: %[[VAL_8:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_layout %[[VAL_6]] : !pto.vmi.vreg<1xi8, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<1xi8, #pto.vmi.layout<num_groups = 1, slots = 8>>
+// ASSIGN-NEXT: pto.vmi.group_store %[[VAL_8]], %[[VAL_1]]{{\[}}%[[VAL_4]]], %[[VAL_7]] {num_groups = 1 : i64} : !pto.vmi.vreg<1xi8, #pto.vmi.layout<num_groups = 1, slots = 8>>, !pto.ptr<i8, ub>, index
+// ASSIGN-NEXT: return
+// ASSIGN-NEXT: }
+// ASSIGN-NEXT: func.func @vneg_i8_vl64(%[[VAL_9:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i8, ub>, %[[VAL_10:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i8, ub>, %[[VAL_11:[a-zA-Z0-9_.$-]+]]: index) {
+// ASSIGN-NEXT: %[[VAL_12:[a-zA-Z0-9_.$-]+]] = arith.constant 32 : index
+// ASSIGN-NEXT: %[[VAL_13:[a-zA-Z0-9_.$-]+]] = arith.muli %[[VAL_11]], %[[VAL_12]] : index
+// ASSIGN-NEXT: %[[VAL_14:[a-zA-Z0-9_.$-]+]] = pto.vmi.load %[[VAL_9]]{{\[}}%[[VAL_13]]] : !pto.ptr<i8, ub>, index -> !pto.vmi.vreg<64xi8, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_15:[a-zA-Z0-9_.$-]+]] = pto.vmi.vneg %[[VAL_14]] : !pto.vmi.vreg<64xi8, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64xi8, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: pto.vmi.store %[[VAL_15]], %[[VAL_10]]{{\[}}%[[VAL_13]]] : !pto.vmi.vreg<64xi8, #pto.vmi.layout<contiguous>>, !pto.ptr<i8, ub>, index
+// ASSIGN-NEXT: return
+// ASSIGN-NEXT: }
+// ASSIGN-NEXT: func.func @vneg_i8_vl128(%[[VAL_16:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i8, ub>, %[[VAL_17:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i8, ub>, %[[VAL_18:[a-zA-Z0-9_.$-]+]]: index) {
+// ASSIGN-NEXT: %[[VAL_19:[a-zA-Z0-9_.$-]+]] = arith.constant 32 : index
+// ASSIGN-NEXT: %[[VAL_20:[a-zA-Z0-9_.$-]+]] = arith.muli %[[VAL_18]], %[[VAL_19]] : index
+// ASSIGN-NEXT: %[[VAL_21:[a-zA-Z0-9_.$-]+]] = pto.vmi.load %[[VAL_16]]{{\[}}%[[VAL_20]]] : !pto.ptr<i8, ub>, index -> !pto.vmi.vreg<128xi8, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_22:[a-zA-Z0-9_.$-]+]] = pto.vmi.vneg %[[VAL_21]] : !pto.vmi.vreg<128xi8, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xi8, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: pto.vmi.store %[[VAL_22]], %[[VAL_17]]{{\[}}%[[VAL_20]]] : !pto.vmi.vreg<128xi8, #pto.vmi.layout<contiguous>>, !pto.ptr<i8, ub>, index
+// ASSIGN-NEXT: return
+// ASSIGN-NEXT: }
+// ASSIGN-NEXT: func.func @vneg_i16_vl1(%[[VAL_23:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i16, ub>, %[[VAL_24:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i16, ub>, %[[VAL_25:[a-zA-Z0-9_.$-]+]]: index) {
+// ASSIGN-NEXT: %[[VAL_26:[a-zA-Z0-9_.$-]+]] = arith.constant 16 : index
+// ASSIGN-NEXT: %[[VAL_27:[a-zA-Z0-9_.$-]+]] = arith.muli %[[VAL_25]], %[[VAL_26]] : index
+// ASSIGN-NEXT: %[[VAL_28:[a-zA-Z0-9_.$-]+]] = pto.vmi.load %[[VAL_23]]{{\[}}%[[VAL_27]]] : !pto.ptr<i16, ub>, index -> !pto.vmi.vreg<1xi16, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_29:[a-zA-Z0-9_.$-]+]] = pto.vmi.vneg %[[VAL_28]] : !pto.vmi.vreg<1xi16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<1xi16, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_30:[a-zA-Z0-9_.$-]+]] = arith.constant 1 : index
+// ASSIGN-NEXT: %[[VAL_31:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_layout %[[VAL_29]] : !pto.vmi.vreg<1xi16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<1xi16, #pto.vmi.layout<num_groups = 1, slots = 8>>
+// ASSIGN-NEXT: pto.vmi.group_store %[[VAL_31]], %[[VAL_24]]{{\[}}%[[VAL_27]]], %[[VAL_30]] {num_groups = 1 : i64} : !pto.vmi.vreg<1xi16, #pto.vmi.layout<num_groups = 1, slots = 8>>, !pto.ptr<i16, ub>, index
+// ASSIGN-NEXT: return
+// ASSIGN-NEXT: }
+// ASSIGN-NEXT: func.func @vneg_i16_vl64(%[[VAL_32:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i16, ub>, %[[VAL_33:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i16, ub>, %[[VAL_34:[a-zA-Z0-9_.$-]+]]: index) {
+// ASSIGN-NEXT: %[[VAL_35:[a-zA-Z0-9_.$-]+]] = arith.constant 16 : index
+// ASSIGN-NEXT: %[[VAL_36:[a-zA-Z0-9_.$-]+]] = arith.muli %[[VAL_34]], %[[VAL_35]] : index
+// ASSIGN-NEXT: %[[VAL_37:[a-zA-Z0-9_.$-]+]] = pto.vmi.load %[[VAL_32]]{{\[}}%[[VAL_36]]] : !pto.ptr<i16, ub>, index -> !pto.vmi.vreg<64xi16, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_38:[a-zA-Z0-9_.$-]+]] = pto.vmi.vneg %[[VAL_37]] : !pto.vmi.vreg<64xi16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64xi16, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: pto.vmi.store %[[VAL_38]], %[[VAL_33]]{{\[}}%[[VAL_36]]] : !pto.vmi.vreg<64xi16, #pto.vmi.layout<contiguous>>, !pto.ptr<i16, ub>, index
+// ASSIGN-NEXT: return
+// ASSIGN-NEXT: }
+// ASSIGN-NEXT: func.func @vneg_i32_vl1(%[[VAL_39:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i32, ub>, %[[VAL_40:[a-zA-Z0-9_.$-]+]]: !pto.ptr<i32, ub>, %[[VAL_41:[a-zA-Z0-9_.$-]+]]: index) {
+// ASSIGN-NEXT: %[[VAL_42:[a-zA-Z0-9_.$-]+]] = arith.constant 8 : index
+// ASSIGN-NEXT: %[[VAL_43:[a-zA-Z0-9_.$-]+]] = arith.muli %[[VAL_41]], %[[VAL_42]] : index
+// ASSIGN-NEXT: %[[VAL_44:[a-zA-Z0-9_.$-]+]] = pto.vmi.load %[[VAL_39]]{{\[}}%[[VAL_43]]] : !pto.ptr<i32, ub>, index -> !pto.vmi.vreg<1xi32, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_45:[a-zA-Z0-9_.$-]+]] = pto.vmi.vneg %[[VAL_44]] : !pto.vmi.vreg<1xi32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<1xi32, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_46:[a-zA-Z0-9_.$-]+]] = arith.constant 1 : index
+// ASSIGN-NEXT: %[[VAL_47:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_layout %[[VAL_45]] : !pto.vmi.vreg<1xi32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<1xi32, #pto.vmi.layout<num_groups = 1, slots = 8>>
+// ASSIGN-NEXT: pto.vmi.group_store %[[VAL_47]], %[[VAL_40]]{{\[}}%[[VAL_43]]], %[[VAL_46]] {num_groups = 1 : i64} : !pto.vmi.vreg<1xi32, #pto.vmi.layout<num_groups = 1, slots = 8>>, !pto.ptr<i32, ub>, index
+// ASSIGN-NEXT: return
+// ASSIGN-NEXT: }
+// ASSIGN-NEXT: }

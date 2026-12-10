@@ -57,7 +57,9 @@ module {
         : !pto.vmi.vreg<8xf32>, !pto.ptr<f32, ub>, index
     pto.vmi.vstore %loaded, %ptr[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
 
-    %small = "pto.vmi.constant"() {value = dense<0.0> : tensor<4xf32>} : () -> !pto.vmi.vreg<4xf32>
+    %small = "pto.vmi.shuffle"(%broadcast) {
+      indices = array<i64: 0, 1, 2, 3>
+    } : (!pto.vmi.vreg<128xf32>) -> !pto.vmi.vreg<4xf32>
     %split0, %split1 = "pto.vmi.channel_split"(%small)
         : (!pto.vmi.vreg<4xf32>) -> (!pto.vmi.vreg<2xf32>, !pto.vmi.vreg<2xf32>)
     %merged = "pto.vmi.channel_merge"(%split0, %split1)

@@ -65,32 +65,6 @@ applies to the operation-specific precision keywords for `exp`, `log`, `sqrt`,
 
 ---
 
-#### `pto.tile.addc(src0: Tile, src1: Tile, src2: Tile, dst: Tile) -> None`
-#### `pto.tile.subc(src0: Tile, src1: Tile, src2: Tile, dst: Tile) -> None`
-
-**Description**: Fused ternary element-wise arithmetic:
-
-```text
-addc: dst[i,j] = src0[i,j] + src1[i,j] + src2[i,j]
-subc: dst[i,j] = src0[i,j] - src1[i,j] + src2[i,j]
-```
-
-Both are IR contract ops: the emitc side decomposes them into two
-TADD/TADDS (TSUB/TSUBS) executions.
-
-**Parameters**:
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `src0` | `Tile` | First source tile |
-| `src1` | `Tile` | Second source tile |
-| `src2` | `Tile` | Third source tile |
-| `dst` | `Tile` | Destination tile (same element type and valid shape as the sources) |
-
-**Returns**: None.
-
----
-
 ### Division algorithms
 
 `pto.tile.div`, `pto.tdivs`, `pto.trowexpanddiv`, `pto.tcolexpanddiv`, `pto.vdiv`
@@ -175,45 +149,6 @@ Element-wise operations between a tile and a scalar.
 
 ---
 
-#### `pto.tile.addsc(src0: Tile, scalar: ScalarType, src1: Tile, dst: Tile) -> None`
-#### `pto.tile.subsc(src0: Tile, scalar: ScalarType, src1: Tile, dst: Tile) -> None`
-
-**Description**: Fused tile-scalar-tile arithmetic:
-
-```text
-addsc: dst[i,j] = src0[i,j] + scalar + src1[i,j]
-subsc: dst[i,j] = src0[i,j] - scalar + src1[i,j]
-```
-
-**Parameters**:
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `src0` | `Tile` | First source tile |
-| `scalar` | `ScalarType` | Scalar operand (Python number or PTO scalar) |
-| `src1` | `Tile` | Second source tile |
-| `dst` | `Tile` | Destination tile (same element type and valid shape as the sources) |
-
-**Returns**: None.
-
----
-
-#### `pto.tile.axpy(src: Tile, scalar: ScalarType, dst: Tile) -> None`
-
-**Description**: Scaled accumulate: `dst[i,j] += src[i,j] * scalar`.
-
-**Parameters**:
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `src` | `Tile` | Source tile |
-| `scalar` | `ScalarType` | Scalar multiplier |
-| `dst` | `Tile` | Destination tile, read and written in place |
-
-**Returns**: None.
-
----
-
 #### `pto.tile.divs(src: Tile, scalar: ScalarType, dst: Tile, *, precision: Precision = Precision.Default) -> None`
 
 **Description**: Element-wise tile-scalar division:
@@ -252,40 +187,6 @@ p_mat = pto.alloc_tile(
     slayout="RowMajor",
 )
 pto.tile.mov(p_tile, p_mat)
-```
-
----
-
-#### `pto.tile.prefetch(src: PartitionTensorView, dst: Tile) -> None`
-
-**Description**: `pto.tprefetch ins(src) outs(dst)` – prefetches global data
-described by the partition view `src` into the local tile buffer `dst`.
-Unlike most PTO intrinsics, TPREFETCH does not carry implicit
-`TSYNC(wait_events...)` semantics, so pair it with an explicit
-`pto.tile.sync` when the consumer must wait.
-
-**Parameters**:
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `src` | `PartitionTensorView` | Global-memory partition view to prefetch from |
-| `dst` | `Tile` | Local tile buffer that receives the data (DPS destination) |
-
-**Returns**: None.
-
-```python
-view = pto.make_tensor_view(
-    src_ptr,
-    shape=[pto.const(16), pto.const(16)],
-    strides=[pto.const(16), pto.const(1)],
-)
-part = pto.partition_view(
-    view,
-    offsets=[pto.const(0), pto.const(0)],
-    sizes=[pto.const(16), pto.const(16)],
-)
-tile = pto.alloc_tile(shape=[16, 16], dtype=pto.f16, valid_shape=[16, 16])
-pto.tile.prefetch(part, tile)
 ```
 
 ---
@@ -387,33 +288,6 @@ Single-source element-wise math functions.
 
 ---
 
-#### `pto.tile.pow(base: Tile, exp: Tile, dst: Tile, *, tmp: Tile | None = None, precision: str = "default") -> None`
-#### `pto.tile.pows(src: Tile, scalar: ScalarType, dst: Tile, *, tmp: Tile | None = None, precision: str = "default") -> None`
-
-**Description**: Element-wise power with a tile exponent (`pow`) or a scalar
-exponent (`pows`): `dst[i,j] = pow(base[i,j], exp[i,j])` /
-`dst[i,j] = pow(src[i,j], scalar)`.
-
-`tmp` is the backend scratch tile used by the floating-point lowering path:
-it is **required** when the element type is floating-point or when
-`precision="high_precision"`, and must be omitted for the pure integer path.
-`precision` selects `"default"` or `"high_precision"`.
-
-**Parameters**:
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `base` / `src` | `Tile` | Base tile |
-| `exp` | `Tile` | Exponent tile (`pow` only) |
-| `scalar` | `ScalarType` | Scalar exponent (`pows` only) |
-| `dst` | `Tile` | Destination tile |
-| `tmp` | `Tile \| None` | Scratch tile for the floating-point lowering path |
-| `precision` | `str` | `"default"` or `"high_precision"` |
-
-**Returns**: None.
-
----
-
 ### 8.1.4 Activation
 
 #### `pto.tile.relu(src: Tile, dst: Tile) -> None`
@@ -499,30 +373,6 @@ For column arg reductions, index-only mode uses `i32` or `ui32` indices. Value-a
 Tile sort/gather ops expose the building blocks used by TopK-style pipelines.
 They are thin wrappers over the PTO tile operations and inherit the same shape
 and dtype constraints as the underlying IR.
-
-#### `pto.tile.interleave(src0: Tile, src1: Tile, dst0: Tile, dst1: Tile) -> None`
-
-**Description**: Interleaves `src0` and `src1` and splits the result into
-`dst0` and `dst1`. All four tiles use the same valid shape.
-
-#### `pto.tile.deinterleave(src: Tile, dst0: Tile, dst1: Tile, *, src1: Tile | None = None) -> None`
-
-**Description**: De-interleave into two destination tiles. The single-source
-form produces destinations whose valid column count is half the source count;
-the two-source form (`src1`) de-interleaves a matching pair of source tiles.
-
-#### `pto.tile.concatidx(src0: Tile, src1: Tile, src0_idx: Tile, src1_idx: Tile, dst: Tile) -> None`
-
-**Description**: Concatenates `src0` and `src1` along the column dimension
-with per-row index control: the `i32` index tiles (`[rows, 1]` valid shape)
-carry, per row, how many columns to copy from each source.
-
-```python
-# copy up to idx0/r and idx1/r columns per row r from a_tile and b_tile
-pto.tile.concatidx(a_tile, b_tile, idx0_tile, idx1_tile, out_tile)
-```
-
----
 
 #### `pto.tile.sort32(src: Tile, idx: Tile, dst: Tile, *, tmp: Tile | None = None) -> None`
 
@@ -668,68 +518,6 @@ The low-level alias `pto.tscatter` is also available when a kernel needs to bypa
 
 ---
 
-#### `pto.tile.mgather(mem, idx: Tile, dst: Tile, *, coalesce: str, scratch=None, gather_oob=None) -> None`
-
-**Description**: `pto.mgather ins(mem, idx) outs(dst)` – indexed gather-load
-from a global-memory table into a tile, driven by per-element indices held in
-the `idx` tile. `coalesce` selects the addressing mode:
-
-- `"row"`: one index per row (row-coalesced load).
-- `"elem"`: one index per element; the GM → L1 (MAT tile) form additionally
-  requires a contiguous GM `scratch` workspace used to stage the gathered
-  elements before the bulk copy.
-
-**Parameters**:
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `mem` | `PartitionTensorView` | Global-memory table to gather from |
-| `idx` | `Tile` | Per-element (or per-row) index tile |
-| `dst` | `Tile` | Destination tile (UB `vec` tile by default; an L1 `mat` tile in NZ layout selects the GM → L1 path) |
-| `coalesce` | `str` | `"row"` or `"elem"` addressing mode (required) |
-| `scratch` | `PartitionTensorView \| None` | Contiguous GM staging workspace, required by the GM → L1 `elem`-coalesced path |
-| `gather_oob` | `str \| None` | Out-of-bounds handling: `"undefined"` (default), `"clamp"`, `"wrap"`, or `"zero"` |
-
-**Returns**: None.
-
-```python
-view = pto.make_tensor_view(src_ptr, shape=[pto.const(32), pto.const(32)],
-                            strides=[pto.const(32), pto.const(1)])
-table = pto.partition_view(view, offsets=[pto.const(0), pto.const(0)],
-                           sizes=[pto.const(32), pto.const(32)])
-idx = pto.alloc_tile(shape=[32, 32], dtype=pto.i32, valid_shape=[32, 32])
-dst = pto.alloc_tile(shape=[32, 32], dtype=pto.f32, valid_shape=[32, 32])
-pto.tile.mgather(table, idx, dst, coalesce="row")
-```
-
----
-
-#### `pto.tile.mscatter(src: Tile, idx: Tile, mem, *, coalesce=None, atomic_op=None, oob=None, conflict=None) -> None`
-
-**Description**: `pto.mscatter ins(src, idx) outs(mem)` – indexed scatter-store
-from a tile into a global-memory table, using the per-element indices held in
-`idx`. The dual of `pto.tile.mgather`.
-
-**Parameters**:
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `src` | `Tile` | Source tile whose elements are stored |
-| `idx` | `Tile` | Per-element index tile |
-| `mem` | `PartitionTensorView` | Global-memory table to scatter into (DPS destination) |
-| `coalesce` | `str \| None` | `"row"` or `"elem"` addressing mode (inferred when omitted) |
-| `atomic_op` | `str \| None` | Atomic update: `"none"` (default), `"add"`, `"max"`, or `"min"` |
-| `oob` | `str \| None` | Out-of-bounds handling: `"undefined"` (default), `"skip"`, `"clamp"`, or `"wrap"` |
-| `conflict` | `str \| None` | Same-address conflict policy: `"default"` or `"last"` |
-
-**Returns**: None.
-
-```python
-pto.tile.mscatter(src, idx, table, coalesce="elem")
-```
-
----
-
 ### 8.1.7 Broadcast and expansion
 
 Expansion ops take a narrow source (scalar, row vector, or column vector) and broadcast it to a full tile shape. They are useful for applying per-row or per-column coefficients to a tile.
@@ -826,16 +614,6 @@ Same pattern as row-expand arithmetic, but `src1` is a per-column coefficient ti
 #### `pto.tile.sels(mask: Tile, src: Tile, scalar: ScalarType, dst: Tile, *, tmp: Tile | None = None) -> None`
 
 **Description**: Element-wise select with scalar fallback: `dst[i,j] = mask[i,j] ? src[i,j] : scalar`. As with `tile.sel`, `tmp` is optional and PTODSL synthesizes any required scratch tile automatically when it is omitted.
-
-#### `pto.tile.partsel(mask: Tile, src0: Tile, src1: Tile, dst: Tile, *, tmp: Tile | None = None) -> None`
-
-**Description**: Select between two tiles with differing physical views:
-`dst[i,j] = mask[i,j] ? src0[i,j] : src1[i,j]`. Unlike `tile.sel`, `dst`,
-`src0`, and `src1` may use different physical tile types (backing width /
-row stride / offset); they must share the element type, use row-major
-layout, and cover the destination valid region. No broadcasting, dtype
-conversion, or implicit copy. As with `tile.sel`, `tmp` is optional and
-PTODSL synthesizes any required scratch tile automatically when omitted.
 
 ---
 
@@ -991,28 +769,6 @@ Partial elementwise ops compute over the **intersection** of the valid regions o
 # The partial add only operates on the intersection: 64 columns × min(32, 64) = 32 columns
 pto.tile.partadd(a_tile, b_tile, result_tile)
 ```
-
----
-
-#### `pto.tile.partargmax(src0: Tile, src1: Tile, src0_idx: Tile, src1_idx: Tile, dst: Tile, dst_idx: Tile) -> None`
-#### `pto.tile.partargmin(src0: Tile, src1: Tile, src0_idx: Tile, src1_idx: Tile, dst: Tile, dst_idx: Tile) -> None`
-
-**Description**: Partial elementwise max/min over the intersection of the two
-valid regions that also propagates the winning source selector: for each
-element the value tile `dst` receives the winning `src0`/`src1` element while
-the index tile `dst_idx` receives the corresponding `src0_idx`/`src1_idx`
-element (`ui32` tiles of the same shape as the sources).
-
-**Parameters**:
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `src0`, `src1` | `Tile` | Source tiles (may have partial valid regions) |
-| `src0_idx`, `src1_idx` | `Tile` | Per-source selector tiles (`ui32`) |
-| `dst` | `Tile` | Winning-value destination tile |
-| `dst_idx` | `Tile` | Winning-selector destination tile (`ui32`) |
-
-**Returns**: None.
 
 ---
 
@@ -2027,42 +1783,29 @@ pto.tile.store(dst_tile, out_view)
 | Category | Operations |
 |----------|------------|
 | Binary tile-tile | `tile.add`, `tile.sub`, `tile.mul`, `tile.div`, `tile.max`, `tile.min`, `tile.addrelu` |
-| Ternary & fused arith | `tile.addc`, `tile.subc`, `tile.addsc`, `tile.subsc`, `tile.axpy` |
 | Tile-scalar | `tile.adds`, `tile.subs`, `tile.muls`, `tile.divs`, `tile.maxs`, `tile.mins` |
-| Unary math | `tile.exp`, `tile.log`, `tile.sqrt`, `tile.rsqrt`, `tile.recip`, `tile.pow`, `tile.pows`, `tile.abs`, `tile.neg` |
+| Unary math | `tile.exp`, `tile.log`, `tile.sqrt`, `tile.rsqrt`, `tile.recip`, `tile.abs`, `tile.neg` |
 | Activation | `tile.relu`, `tile.lrelu` |
 | Row reductions | `tile.rowsum`, `tile.rowmax`, `tile.rowmin`, `tile.rowprod`, `tile.rowargmax`, `tile.rowargmin` |
 | Column reductions | `tile.colsum`, `tile.colmax`, `tile.colmin`, `tile.colprod` |
-| Sort/gather/scatter | `tile.sort32`, `tile.mrgsort`, `tile.gather`, `tile.scatter`, `tile.mgather`, `tile.mscatter` |
+| Sort/gather/scatter | `tile.sort32`, `tile.mrgsort`, `tile.gather`, `tile.scatter` |
 | Broadcast | `tile.expands`, `tile.rowexpand`, `tile.colexpand` |
 | Row-expand arith | `tile.rowexpandadd`, `tile.rowexpandsub`, `tile.rowexpandmul`, `tile.rowexpanddiv`, `tile.rowexpandmax`, `tile.rowexpandmin`, `tile.rowexpandexpdif` |
 | Col-expand arith | `tile.colexpandadd`, `tile.colexpandsub`, `tile.colexpandmul`, `tile.colexpanddiv`, `tile.colexpandmax`, `tile.colexpandmin`, `tile.colexpandexpdif` |
-| Selection | `tile.sel`, `tile.sels`, `tile.partsel` |
+| Selection | `tile.sel`, `tile.sels` |
 | Type conversion | `tile.cvt` |
 | Bitwise | `tile.bit_not`, `tile.bit_and`, `tile.bit_or`, `tile.bit_xor`, `tile.bit_shl`, `tile.bit_shr`, `tile.bit_ands`, `tile.bit_ors`, `tile.bit_xors`, `tile.bit_shls`, `tile.bit_shrs` |
-| Partial elementwise | `tile.partadd`, `tile.partmul`, `tile.partmax`, `tile.partmin`, `tile.partargmax`, `tile.partargmin` |
+| Partial elementwise | `tile.partadd`, `tile.partmul`, `tile.partmax`, `tile.partmin` |
 | Fill/padding | `tile.fillpad`, `tile.fillpad_expand`, `tile.fillpad_inplace` |
 | Triangular mask | `tile.tri` |
 | Row-wise histogram | `tile.histogram` |
 | Contiguous integer sequence | `tile.ci` |
-| Interleave / indexed concat | `tile.interleave`, `tile.deinterleave`, `tile.concatidx` |
 | Windowing | `tile.extract`, `tile.insert` |
-| Tile movement | `tile.mov`, `tile.concat`, `tile.prefetch` |
+| Tile movement | `tile.mov`, `tile.concat` |
 | Dequantize | `tile.dequant` |
-| Quantize | `tile.quant`, `tile.quant_mx` |
-| Synchronization | `tile.sync` |
 | Debug print | `tile.print` |
 | Tile matmul | `tile.matmul`, `tile.matmul_acc`, `tile.matmul_mx`, `tile.matmul_mx_acc`, `tile.matmul_mx_bias` |
 | Tile gemv | `tile.gemv_mx`, `tile.gemv_mx_acc`, `tile.gemv_mx_bias` |
-
-**Exposure boundary (ConvTile / fixpipe configuration ops)**: the PTO IR
-conv-subface configuration ops — `pto.timg2col`, `pto.set_img2col_rpt`,
-`pto.set_img2col_padding`, `pto.set_fmatrix`, `pto.set_quant_scalar`, and
-`pto.set_quant_vector` — are defined at the IR layer but have **no PTODSL
-binding**: building them requires the `conv_tile_buf` / conv-layout type
-system, which PTODSL does not expose yet. These ops are therefore out of scope
-for `pto.tile.*` until that subsystem lands; IR-level testing can still reach
-them through the python binding (`ptoas.mlir.dialects.pto`) directly.
 
 ---
 
@@ -2105,95 +1848,7 @@ pto.tile.dequant(src_tile, scale_tile, offset_tile, dst_tile)
 
 ---
 
-#### `pto.tile.quant(src: Tile, fp: Tile, dst: Tile, quant_type: str, *, offset: Tile | None = None, tmp: Tile | None = None) -> None`
-
-**Description**: Quantizes `f32` source tile elements into a lower-precision
-integer format using the scaling parameters held in the `fp` tile
-(`[rows, 1]`, column-major). `quant_type` selects the mode:
-
-- `"INT8_SYM"`: symmetric quantization; `dst` element type must be `i8`; no
-  `offset` operand is allowed.
-- `"INT8_ASYM"`: asymmetric quantization; `dst` element type must be `ui8`;
-  the `offset` tile is required.
-
-`tmp` is the optional scratch tile used by the A2/A3 row-wise broadcast
-lowering; on A5 it is accepted as a placeholder.
-
-**Parameters**:
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `src` | `Tile` | f32 source tile |
-| `fp` | `Tile` | Scaling tile (`[rows, 1]`, column-major) |
-| `dst` | `Tile` | Quantized destination tile (`i8` / `ui8`) |
-| `quant_type` | `str` | `"INT8_SYM"` or `"INT8_ASYM"` |
-| `offset` | `Tile \| None` | Offset tile, required for `INT8_ASYM` |
-| `tmp` | `Tile \| None` | Optional scratch tile |
-
-**Returns**: None.
-
----
-
-#### `pto.tile.quant_mx(src: Tile, dst: Tile, exp: Tile, max_tile: Tile, scaling: Tile, quant_type: str, *, exp_zz: Tile | None = None, scale_alg: str | None = None, store_mode: str | None = None, group_axis: str | None = None, interleave: bool | None = None) -> None`
-
-**Description**: A5-only MX quantization. Groups `src` values along axis 0 or
-axis 1, quantizes them to MXFP8 or packed MXFP4 E2M1, and materializes the
-shared exponent (`exp`), per-group maximum, and reciprocal scaling
-(`scaling`) outputs. `quant_type` selects `"MXFP8"` or `"MXFP4_E2M1"`.  The
-per-group maximum parameter is spelled `max_tile` (the IR operand `max` is
-shadowed in Python to keep the built-in `max` visible); pass it positionally
-or as `max_tile=`.
-
-Optional controls: `scale_alg` (`"OCP"` default / `"NV"`), `store_mode`
-(`"nd"` / `"nz"`), `group_axis` (`"axis0"` / `"axis1"`, default groups along
-axis 1), and `interleave`.
-
-**Parameters**:
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `src` | `Tile` | Source tile |
-| `dst` | `Tile` | Quantized destination tile |
-| `exp` | `Tile` | Shared-exponent output tile (`ui8`) |
-| `max_tile` | `Tile` | Per-group maximum output tile (IR operand `max`) |
-| `scaling` | `Tile` | Reciprocal scaling output tile |
-| `quant_type` | `str` | `"MXFP8"` or `"MXFP4_E2M1"` |
-| `exp_zz` | `Tile \| None` | Optional exponent-layout conversion output |
-| `scale_alg` | `str \| None` | `"OCP"` or `"NV"` |
-| `store_mode` | `str \| None` | `"nd"` or `"nz"` |
-| `group_axis` | `str \| None` | `"axis0"` or `"axis1"` |
-| `interleave` | `bool \| None` | Interleave control |
-
-**Returns**: None.
-
----
-
-### 8.1.19 Tile synchronization
-
-#### `pto.tile.sync(*events: Tile) -> None`
-
-**Description**: `pto.tsync ins(events...)` – direct TSYNC mapping. A thin
-bridge for explicit synchronization over the given tile operands; lowers to a
-`TSYNC(...)` intrinsic call with the same operand list. Unlike other tile ops
-it has no DPS destination — pass at least one tile whose producers the
-consumer pipe must wait for.
-
-**Parameters**:
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `*events` | `Tile` | One or more tiles to synchronize on (at least one is required) |
-
-**Returns**: None.
-
-```python
-pto.tile.sync(ev_tile)
-pto.tile.sync(ev_tile, ev_tile2)
-```
-
----
-
-### 8.1.20 Debug Print
+### 8.1.19 Debug Print
 
 #### `pto.tile.print(src: Tile, tmp: PartitionTensorView | None = None, *, print_format: str | None = None) -> None`
 

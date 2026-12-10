@@ -1660,40 +1660,14 @@ PTOAnalysisResult<PTOLoopEvolution> PTOValueEvolutionAnalysis::buildAffineEvolut
         *step = -*step;
     }
 
-    // The queried value is observed from `initial` through `finalAccess`.
-    // `finalBackedge` extrapolates that value to the next iteration; it is not
-    // another observation of this value in the body. A positive step has an
-    // inclusive body range ending at the last executed iteration
-    // (`lower + ((upper - lower - 1) / step) * step`), not at the rounded
-    // exclusive endpoint.  Keep the backedge in the overflow proof: a wrapping
-    // induction update means the static trip count itself is not trustworthy.
-    __int128 backedgeDistance = 0;
-    __int128 finalBackedge = 0;
-    const bool backedgeComputed = checkedMul(*step, static_cast<__int128>(tripCount), backedgeDistance) &&
-                                  checkedAdd(*initial, backedgeDistance, finalBackedge);
-    __int128 finalAccess = *initial;
-    bool accessComputed = true;
-    if (tripCount != 0) {
-        __int128 accessDistance = 0;
-        accessComputed = checkedMul(*step, static_cast<__int128>(tripCount - 1), accessDistance) &&
-                         checkedAdd(*initial, accessDistance, finalAccess);
-    }
-    if (!backedgeComputed || !accessComputed) {
-        return PTOAnalysisResult<PTOLoopEvolution>::unknown(PTOAnalysisUnknownReason::PossibleWrap);
-    }
-    auto fits = [&](__int128 value) { return isUnsigned ? fitsUnsigned(value, width) : fitsSigned(value, width); };
-    const bool bodyFits = fits(*initial) && fits(finalAccess) && fits(finalBackedge);
-    if (!bodyFits) {
-        return PTOAnalysisResult<PTOLoopEvolution>::unknown(PTOAnalysisUnknownReason::PossibleWrap);
-    }
-    // Tighten the positive-step upper bound used by physical read proofs.
-    // Keep the existing conservative range for empty, zero-step and descending
-    // recurrences; their lower-bound precision is unchanged.
+    __int128 finalBackedge = *initial + *step * static_cast<__int128>(tripCount);
+    __int128 finalAccess = tripCount == 0 ? *initial : *initial + *step * static_cast<__int128>(tripCount - 1);
     __int128 minimum = std::min(*initial, std::min(finalAccess, finalBackedge));
     __int128 maximum = std::max(*initial, std::max(finalAccess, finalBackedge));
-    if (*step > 0 && tripCount != 0) {
-        minimum = std::min(*initial, finalAccess);
-        maximum = std::max(*initial, finalAccess);
+    bool noWrap = isUnsigned ? fitsUnsigned(minimum, width) && fitsUnsigned(maximum, width) :
+                               fitsSigned(minimum, width) && fitsSigned(maximum, width);
+    if (!noWrap) {
+        return PTOAnalysisResult<PTOLoopEvolution>::unknown(PTOAnalysisUnknownReason::PossibleWrap);
     }
 
     Type expressionType = value.getType();

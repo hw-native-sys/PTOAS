@@ -73,8 +73,9 @@ Value materializeBufferPointer(Value value, Type elementType,
   }
 
   Value memrefValue = materializeTileBufferView(value, rewriter, loc);
-  if (!memrefValue || !isa<MemRefType>(memrefValue.getType())) {
-      return {};
+  auto memrefType = dyn_cast_or_null<MemRefType>(memrefValue.getType());
+  if (!memrefValue || !memrefType) {
+    return {};
   }
   return rewriter.create<CastPtrOp>(loc, ptrType, memrefValue).getResult();
 }

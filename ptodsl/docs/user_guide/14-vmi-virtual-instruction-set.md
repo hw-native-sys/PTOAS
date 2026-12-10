@@ -897,20 +897,6 @@ mask is carried as the predicate of the emitted `pto.vmi.vcvt` and reaches
 For `vcvt`, signless integer types (`i8`/`i16`/`i32`) are treated as
 unsigned. Use `siN` types for signed conversion semantics.
 
-Integer-to-integer conversions are limited to the supported VCVTII pairs:
-
-- Widening: `ui8→ui16/ui32`, `si8→si16/si32`, `ui16→ui32`, and
-  `si16→si32/ui32`. The `si16→ui32` conversion maps negative inputs to zero.
-- Narrowing: `ui16→ui8`, `si16→ui8`, `ui32→ui8/ui16/si16`, and
-  `si32→ui8/ui16/si16`, with `saturate="SAT"` or `"NOSAT"`.
-- A signed 8-bit result from a 16/32-bit integer source is supported with
-  `saturate="NOSAT"` and keeps the low 8 result bits. `saturate="SAT"` is
-  rejected for these pairs.
-
-Other integer width/sign pairs are rejected, even when the destination is
-wider. A `vcvt` mask selects input lanes for both widening and narrowing; masked
-off results are zero.
-
 **Parameters**:
 
 | Parameter | Type | Description |
@@ -1374,11 +1360,6 @@ group_mask = pto.vmi.create_mask(
 - When `group` is present, `size` must be divisible by `group`.
 - In grouped form, `group_size` is inferred as `size / group`.
 - In grouped form, `active_lanes` must be ≤ inferred `group_size`.
-- On A5, a runtime grouped count supports b8, b16, and b32 consumers for
-  contiguous, deinterleaved, and block-deinterleaved masks with unit lane
-  stride and a power-of-two group size. A b32 consumer also supports
-  group-slot masks with unit lane stride. For other group sizes, supply a
-  compile-time constant count.
 
 ---
 

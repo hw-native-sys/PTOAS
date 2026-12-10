@@ -21,7 +21,5 @@ module {
 
 // CHECK-LABEL: func.func @vsstb
 // CHECK: %[[ZERO:.*]] = arith.constant 0 : i16
-// CHECK: %[[BASE:.*]] = pto.addptr %arg1, %arg3 : <f32, ub>, index -> <f32, ub>
-// CHECK: pto.vsstb %arg0, %[[BASE]], %arg4, %[[ZERO]], %arg2
-// CHECK: return
+// CHECK: pto.vsstb %arg0, %{{.*}}, %arg4, %[[ZERO]], %arg2
 // CHECK-NOT: pto.vmi.

@@ -890,9 +890,6 @@ result = alloc_tile(base_addr, valid_row, valid_col)   // operands are optional
   - The result tile type may use standard or PTO low-precision element types.
   - If result `v_row`/`v_col` are dynamic (`?`), the corresponding operands must be present
   - If result `v_row`/`v_col` are static, the corresponding operands must be absent
-  - The result tile satisfies the tile layout constraints:
-    - `slayout=none_box`: the major dimension covers whole 32-byte blocks, so `cols * sizeof(dtype)` for `blayout=row_major` or `rows * sizeof(dtype)` for `blayout=col_major` is a multiple of 32 bytes (16 bytes for the packed FP4 dtypes `!pto.f4E1M2x2` and `!pto.f4E2M1x2`).
-    - boxed `slayout` (`row_major` / `col_major`): `cols` is a multiple of the box width. `rows` is a multiple of the box height unless the tile is in `vec` storage, uses `fractal=32`, or has one row. The box is 16 x 16 elements for `fractal=1024`, 16 x 2 elements for `fractal=32`, and 16 x `32 / sizeof(dtype)` elements for `fractal=512` with `slayout=row_major` (`32 / sizeof(dtype)` x 16 with `slayout=col_major`).
 - If `base_addr` is omitted, the address is assigned by the compiler
 
 **Hardware Mapping:**
@@ -2776,12 +2773,6 @@ pto.tdiv ins(<src0>, <src1> : <src0_type>, <src1_type>)
   - Tile must use row-major layout (`blayout=row_major`).
   - Valid bounds: `valid row <= rows` and `valid column <= cols`.
   - Runtime: `src0`, `src1` and `dst` tiles should have the same `validRow/validCol`.
-  - `precisionType` supports `default`, `intrinsic`, `precision_1ulp_ftz_true`,
-    `diff_compensation`, `precision_0ulp_ftz_true`, and the frozen legacy
-    `high_precision` on f32; f16 additionally accepts
-    `precision_1ulp_ftz_false`.  f32 `precision_0ulp_ftz_false` /
-    `precision_1ulp_ftz_false` and f16 0-ULP selectors are rejected by the
-    verifier because the A5 tile template has no implementation for them.
 - **Division-by-zero**:
   - Behavior is target-defined.
 
@@ -3781,11 +3772,6 @@ pto.tdivs ins(<scalar>, <src> : <scalar_type>, <src_type>)
   - Tile must use `loc=vec`.
   - Valid bounds: `valid row <= rows` and `valid column <= cols`.
   - Runtime: `src valid row == dst valid row` and `src valid column == dst valid column`.
-  - `precisionType` follows the same A5 table as `pto.tdiv`: f32 supports
-    `default`, `intrinsic`, `precision_1ulp_ftz_true`, `diff_compensation`,
-    `precision_0ulp_ftz_true`, and legacy `high_precision`; f16 additionally
-    supports `precision_1ulp_ftz_false`.  The unimplemented f32 FTZ-false and
-    f16 0-ULP combinations are rejected by the verifier.
 - **Division-by-zero**:
   - Behavior is target-defined; on A5 the tile/scalar form maps to multiply-by-reciprocal and uses `1/0 -> +inf` for `scalar == 0`.
 
@@ -8347,8 +8333,7 @@ dst = reinterpret(src)
 - **Tile location must match**: `src.loc == dst.loc`.
 - **Total byte size must match**: `sizeof(srcElem) * drcNumel == sizeof(dstElem) * dstNumel`.
 - **No boxed/non-boxed conversion**:
-  - cannot reshape between `SLayout::NoneBox` and boxed layouts, except for
-    the A5 Vec E8M0 scale views below.
+  - cannot reshape between `SLayout::NoneBox` and boxed layouts.
 - **A5 MX scale transpose view**: exact `!pto.f8E8M0` to `!pto.f8E8M0`
   is supported in `mat` storage with `compact=0`, `fractal=32`, and dual
   `row_major`/`row_major` ↔ `col_major`/`col_major` layouts. Static physical
@@ -8358,19 +8343,6 @@ dst = reinterpret(src)
   operands. The view aliases the same bytes and preserves the E8M0 scale codes.
   This support does not extend to mixed dtypes, other low-precision types,
   bitcasts, or A2/A3.
-- **A5 Vec E8M0 scale views**: exact `!pto.f8E8M0` to `!pto.f8E8M0` in `vec`
-  storage is a byte-preserving alias: the source bytes are re-read under the
-  result shape and layout, and the E8M0 scale codes are preserved. The view
-  may stay on one side of the boxed/non-boxed boundary, for example
-  `[128, 32]` `none_box` → `[1, 4096]` `none_box`, or `[128, 2]`
-  `row_major`/`row_major` `fractal=32` → `[2, 128]` `col_major`/`col_major`
-  `fractal=32`. It may also cross the boundary, for example `[16, 2]`
-  `row_major`/`row_major` `fractal=32` → `[1, 32]` `none_box`. Both tiles
-  must satisfy the tile layout constraints, so a `none_box` tile still needs
-  whole 32-byte rows or columns; result valid extents must be positive and
-  static. Other dtype pairs are not scale views and follow only the generic
-  constraints above. The scale view is rejected for other storage locations
-  and for A2/A3.
 
 **Hardware Mapping:**
 

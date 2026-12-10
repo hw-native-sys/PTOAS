@@ -17,10 +17,8 @@ module {
       %mask: !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 2>>)
       -> (!pto.vmi.vreg<256xi32, #pto.vmi.layout<block_deinterleaved = 2>>,
           !pto.vmi.vreg<256xi32, #pto.vmi.layout<block_deinterleaved = 2>>) {
-    // VMULL layout/arity support is owned by the generated VMIPAT catalog.
-    // block_deinterleaved is outside that catalog, so the owned preflight
-    // reports the generic missing-graph diagnostic.
-    // CHECK: VMI-UNSUPPORTED{{:}} no generated VMIPAT graph matches the signature
+    // CHECK: VMI-UNSUPPORTED: pto.vmi.vmull
+    // CHECK-SAME: requires contiguous or deinterleaved factor 2/4 layout with lane_stride=1
     %low, %high = pto.vmi.vmull %a, %b, %mask
         : !pto.vmi.vreg<256xi32, #pto.vmi.layout<block_deinterleaved = 2>>,
           !pto.vmi.vreg<256xi32, #pto.vmi.layout<block_deinterleaved = 2>>,
@@ -42,10 +40,8 @@ module {
       %mask: !pto.vmi.mask<256xb32, #pto.vmi.layout<block_deinterleaved = 4>>)
       -> (!pto.vmi.vreg<256xui32, #pto.vmi.layout<block_deinterleaved = 4>>,
           !pto.vmi.vreg<256xui32, #pto.vmi.layout<block_deinterleaved = 4>>) {
-    // VMULL layout/arity support is owned by the generated VMIPAT catalog.
-    // block_deinterleaved is outside that catalog, so the owned preflight
-    // reports the generic missing-graph diagnostic.
-    // CHECK: VMI-UNSUPPORTED{{:}} no generated VMIPAT graph matches the signature
+    // CHECK: VMI-UNSUPPORTED: pto.vmi.vmull
+    // CHECK-SAME: requires contiguous or deinterleaved factor 2/4 layout with lane_stride=1
     %low, %high = pto.vmi.vmull %a, %b, %mask
         : !pto.vmi.vreg<256xui32, #pto.vmi.layout<block_deinterleaved = 4>>,
           !pto.vmi.vreg<256xui32, #pto.vmi.layout<block_deinterleaved = 4>>,

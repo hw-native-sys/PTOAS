@@ -22,11 +22,7 @@ mode="${6:-ir}"
 
 if [[ "${mode}" == "ptodsl" ]]; then
     mkdir -p "${directory}"
-    # Use this worktree's frontend and this optimizer's bindings. Ambient
-    # editable-install hooks can otherwise load a different checkout.
-    source_runner="$(dirname -- "${BASH_SOURCE[0]}")/../../../vmi_new/Inputs/run_source_ptodsl_test.py"
-    "${python_bin}" -S "${source_runner}" "${optimizer}" "${fixture}" \
-        > "${directory}/container.pto"
+    "${python_bin}" "${fixture}" > "${directory}/container.pto"
     pipeline='builtin.module(builtin.module(func.func(pto-lower-frontend-pipe-ops)),'
     pipeline+='pto-infer-validate-pipe-init,pto-plan-memory,pto-resolve-reserved-buffers)'
     "${optimizer}" "${directory}/container.pto" \

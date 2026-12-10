@@ -197,8 +197,13 @@ pto-vmi-normalize-signless-int-to-unsigned (func.func)
   -> vmi-legalize-arith-select
   -> pto-validate-vmi-ir
   -> vmi-mask-granularity-assignment
-  -> vmi-layout-rematerialize-weak-producers
   -> vmi-layout-assignment
+  -> canonicalize/cse
+  -> vmi-layout-rematerialize
+  -> canonicalize/cse
+  -> vmi-layout-fold
+  -> canonicalize/cse
+  -> vmi-layout-sink-materialization
   -> canonicalize/cse
   -> vmi-legalize-arith-select
   -> pto-validate-vmi-layout-ir
@@ -287,11 +292,6 @@ select:
 
 bitcast:
   L(source) = L(result)
-
-  该 op 的源和结果元素数各限于 1/2/4/8/64/128/256；等宽转换可使用
-  contiguous、deinterleaved=2/4、block_deinterleaved=2/4，以及
-  num_groups=1/2/4/8（与源元素数相等）且 slots=1/8 的相同布局。适用的 lane_stride 为
-  1/2/4；变宽转换只接受 lane_stride=1 的 contiguous 布局。
 
 structured control flow:
   scf.if result     = then/else yield operand
@@ -517,8 +517,9 @@ pto.vmi.store %y, %out0      // wants contiguous
 
 一个 SSA value 只能属于一个 data layout 等价类。若两个 use 不能共同满足，
 baseline assignment 保留一个等价类 layout，并在不匹配 use 前插
-`ensure_layout`。当前默认流水线不运行 assignment 后的 rematerialize/sink；
-优化方案由 VMIPAT 提供等价候选给 solver。`vmi-to-vpto` 不读取 sibling user。
+`ensure_layout`。后续 `vmi-layout-fold`、`vmi-layout-rematerialize`
+和 `vmi-layout-sink-materialization` 可以在显式 helper op 上做优化，但
+`vmi-to-vpto` 不读取隐藏 plan 或 sibling user。
 
 Mask 求解发生在 data type 改写之后。它同样维护 union-find 等价类，但节点记录
 两件事：
@@ -554,17 +555,35 @@ body，当前需要显式 ABI materialization 设计，因此 layout assignment 
 这个阶段之后，IR 不再依赖隐藏 plan；后续 pass 和 `vmi-to-vpto` 都只读取 type
 上的 layout 和显式 `ensure_*` helper。
 
-### 3.3 `ensure_layout` 的局部规范化
+### 3.3 `vmi-layout-fold`
 
-独立的 `vmi-layout-fold` pass 已删除。`ensure_layout` 的 op folder 只消除
-精确的往返转换 `A → B → A`，复用原始 SSA value；若中间的 `A → B`
-还有其他使用者，它会保留。目标类型不同的 `A → B → C` 不会被消除。
-该规则由普通 `canonicalize` 使用，不折叠 memory 操作，也不重新选择布局。
+当 consumer 可以直接保持同样的外部效果时，把显式 materialization 折进
+consumer。
 
-例如 D2 store 的直接发射属于 VMIPAT 的布局候选与 lowering，由 assignment
-统一选择；它不依赖一个 assignment 后的 fold pass。
+变换前：
 
-### 3.4 历史可选 `vmi-layout-rematerialize`（默认关闭）
+```mlir
+%dense = pto.vmi.ensure_layout %x
+  : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>
+    -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+pto.vmi.store %dense, %dst[%off]
+```
+
+变换后：
+
+```mlir
+pto.vmi.store %x, %dst[%off]
+  : !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>, !pto.ptr<f32, ub>
+```
+
+可能的 VPTO 形状：
+
+```text
+fold 前：vintlv + vsts + vsts
+fold 后：vstsx2，使用交错 store mode
+```
+
+### 3.4 `vmi-layout-rematerialize`
 
 通过 clone 低成本、layout-polymorphic 的 producer 来替换 `ensure_*`。
 
@@ -605,7 +624,7 @@ reduce / group_reduce
 control-flow results
 ```
 
-### 3.5 历史可选 `vmi-layout-sink-materialization`（默认关闭）
+### 3.5 `vmi-layout-sink-materialization`
 
 把匹配的 layout 转换跨过 layout-transparent elementwise op。
 

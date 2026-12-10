@@ -10,7 +10,8 @@
 
 // hw-native-sys/PTOAS#1380: a lane-count-changing vinterpret_cast requires a
 // contiguous operand, which a short vload now produces directly.  The i8 source
-// of 8 lanes also stays inside one VCG block.
+// of 16 lanes is included because it is not one of the four lane counts the old
+// alias enumerated: the bound is 16 bytes, well inside one VCG block.
 module {
   func.func @cast_f16_8_to_f32_4(%src: !pto.ptr<f16, ub>,
                                  %dst: !pto.ptr<f32, ub>) {
@@ -32,13 +33,13 @@ module {
     return
   }
 
-  func.func @cast_i8_8_to_i32_2(%src: !pto.ptr<i8, ub>,
+  func.func @cast_i8_16_to_i32_4(%src: !pto.ptr<i8, ub>,
                                  %dst: !pto.ptr<i32, ub>) {
     %c0 = arith.constant 0 : index
-    %v = pto.vmi.vload %src[%c0] : !pto.ptr<i8, ub>, index -> !pto.vmi.vreg<8xi8>
+    %v = pto.vmi.vload %src[%c0] : !pto.ptr<i8, ub>, index -> !pto.vmi.vreg<16xi8>
     %r = pto.vmi.vinterpret_cast %v
-        : !pto.vmi.vreg<8xi8> -> !pto.vmi.vreg<2xi32>
-    pto.vmi.vstore %r, %dst[%c0] : !pto.vmi.vreg<2xi32>, !pto.ptr<i32, ub>, index
+        : !pto.vmi.vreg<16xi8> -> !pto.vmi.vreg<4xi32>
+    pto.vmi.vstore %r, %dst[%c0] : !pto.vmi.vreg<4xi32>, !pto.ptr<i32, ub>, index
     return
   }
 }
@@ -53,7 +54,7 @@ module {
 // CHECK: pto.vbitcast
 // CHECK: pto.vsts
 
-// CHECK-LABEL: func.func @cast_i8_8_to_i32_2(
+// CHECK-LABEL: func.func @cast_i8_16_to_i32_4(
 // CHECK: pto.vsldb
 // CHECK: pto.vbitcast
 // CHECK: pto.vsts

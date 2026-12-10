@@ -41,19 +41,15 @@ module {
 // CHECK-NOT: pto.vcvt
 // CHECK-COUNT-2: pto.vintlv
 
-// Assignment keeps the d2 input and widens each channel using a shared zero.
+// The solver may convert an explicit d2 input to C when conversion + native
+// casts tie with separated widening. Verify that choice is lowerable as well.
 // PLAN-LABEL: func.func @split128_c
 // PLAN: pto.vcvt {{.*}} {part = "EVEN"}
 // PLAN: pto.vcvt {{.*}} {part = "ODD"}
 // PLAN-LABEL: func.func @split128_d2
-// PLAN: %[[ZERO:.*]] = arith.constant 0.000000e+00 : bf16
-// PLAN-NEXT: %[[MASK:.*]] = pto.pset_b16 "PAT_ALL"
-// PLAN-NEXT: %[[ZEROS:.*]] = pto.vdup %[[ZERO]], %[[MASK]]
-// PLAN-NEXT: %[[LOW0:[^ ,]+]], %{{[^ ]+}} = pto.vintlv %[[ZEROS]], %arg0
-// PLAN-NEXT: %[[EVEN:.*]] = pto.vbitcast %[[LOW0]]
-// PLAN-NEXT: %[[LOW1:[^ ,]+]], %{{[^ ]+}} = pto.vintlv %[[ZEROS]], %arg1
-// PLAN-NEXT: %[[ODD:.*]] = pto.vbitcast %[[LOW1]]
-// PLAN-NEXT: return %[[EVEN]], %[[ODD]]
+// PLAN: pto.vintlv
+// PLAN: pto.vcvt {{.*}} {part = "EVEN"}
+// PLAN: pto.vcvt {{.*}} {part = "ODD"}
 // PLAN-LABEL: func.func @split256_c
 // PLAN-COUNT-2: pto.vcvt {{.*}} {part = "EVEN"}
 // PLAN-COUNT-2: pto.vcvt {{.*}} {part = "ODD"}

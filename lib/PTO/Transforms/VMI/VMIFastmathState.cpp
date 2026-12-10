@@ -56,15 +56,10 @@ bool mlir::pto::getVMIFastmathState(Operation* scope)
     if (!owner) {
         return true;
     }
-    Attribute rawState = owner->getAttr(kVMIFastmathStateAttrName);
-    if (!rawState) {
-        return true;
-    }
-    if (auto state = dyn_cast<BoolAttr>(rawState)) {
+    if (auto state = owner->getAttrOfType<BoolAttr>(kVMIFastmathStateAttrName)) {
         return state.getValue();
     }
-    // A malformed explicit state must not enable NaN-relaxed lowering.
-    return false;
+    return true;
 }
 
 void mlir::pto::setVMIFastmathState(ModuleOp module, bool enable)
@@ -87,11 +82,14 @@ struct VMISetFastmathStatePass : public mlir::pto::impl::VMISetFastmathStateBase
     void runOnOperation() override
     {
         // The state is compilation-wide: record it where the readers look, on the
-        // owning (outermost) module.  A pass scheduled on a nested module therefore
-        // sets the state instead of silently no-op-ing.
+        // owning (outermost) module.  A pass scheduled on a nested module
+        // therefore sets the state instead of silently no-op-ing.
         setVMIFastmathState(getVMIFastmathOwner(getOperation()), enableVmiFastmath);
     }
 };
 } // namespace
 
-std::unique_ptr<Pass> mlir::pto::createVMISetFastmathStatePass() { return std::make_unique<VMISetFastmathStatePass>(); }
+std::unique_ptr<Pass> mlir::pto::createVMISetFastmathStatePass()
+{
+    return std::make_unique<VMISetFastmathStatePass>();
+}

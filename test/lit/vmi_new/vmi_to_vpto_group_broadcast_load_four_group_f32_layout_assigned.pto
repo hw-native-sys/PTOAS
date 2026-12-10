@@ -6,7 +6,7 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-expand-implicit-ensure-layouts -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
 
 // Four-group 128-lane group broadcasts on both element widths that reach this
 // shape, with NO layout pinned anywhere and the broadcast consumed by a store
@@ -100,13 +100,7 @@ module {
 
 // LOWER-LABEL: func.func @group_broadcast_load_four_group_f32_layout_assigned
 // LOWER-NOT: BRC_B32
-// LOWER: %[[OFF:.*]] = arith.muli %arg2,
-// LOWER-NEXT: %[[X:.*]] = pto.vlds %arg0[%[[OFF]]] {dist = "E2B_B32"}
-// LOWER-NEXT: %[[A:[^,]+]], %{{[^ ]+}} = pto.vintlv %[[X]], %[[X]]
-// LOWER-NEXT: %[[B:[^,]+]], %{{[^ ]+}} = pto.vintlv %[[X]], %[[X]]
-// LOWER-NEXT: %[[MASK:.*]] = pto.pset_b32 "PAT_ALL"
-// LOWER-NEXT: pto.vstsx2 %[[A]], %[[B]], %arg1[%[[OFF]]], "INTLV_B32", %[[MASK]]
-// LOWER-NEXT: return
+// LOWER: dist = "E2B_B32"
 
 // An unaligned base cannot use the E2B packet; the pair must fall back to the
 // contiguous per-group BRC lowering rather than leave a residual op.

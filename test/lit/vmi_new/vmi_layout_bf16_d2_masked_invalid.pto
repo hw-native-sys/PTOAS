@@ -8,8 +8,8 @@
 
 // Dense D2 matching-arity narrowing cannot use predicate-free vdintlv.
 // RUN: not pto-test-opt %s -vmi-set-fastmath=vmi-fastmath=true -vmi-to-vpto 2>&1 | FileCheck %s
-// CHECK: error: VMI-UNSUPPORTED{{:}} no generated VMIPAT graph matches the signature
-// CHECK: pto.vmi.truncf
+// CHECK: error:
+// CHECK-SAME: NaN-relaxed fastmath
 
 module {
   func.func @strict_d2(%x: !pto.vmi.vreg<128xf32, #pto.vmi.layout<deinterleaved = 2>>, %m: !pto.vmi.mask<128xb32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<128xbf16, #pto.vmi.layout<deinterleaved = 2>> {

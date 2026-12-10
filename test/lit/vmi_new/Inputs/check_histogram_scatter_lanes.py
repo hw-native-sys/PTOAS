@@ -33,7 +33,7 @@ def compile_ir(name, text, succeeds=True, load_safety=None):
     return result.stdout
 
 
-for n in LANES:
+for n in (*LANES, 96):  # Public whitelist must not constrain internal IR.
     for elem, index, bits in (("f32", "i32", 32), ("f16", "ui16", 16),
                               ("ui8", "ui16", 8), ("i8", "ui16", 8)):
         v = f"!pto.vmi.vreg<{n}x{elem}>"
@@ -81,6 +81,18 @@ for n in LANES:
             if n == 256:
                 assert "pto.vlds " in out and "pto.vsldb " not in out, out
 
+# 33 bytes is not a bounded contiguous load: it falls back to a full-carrier
+# read. Strict load safety rejects the unproven physical read; the default
+# policy accepts the same shape. This 33-lane shape covers IR robustness only;
+# PTODSL's public VMI lane whitelist excludes 33.
+compile_ir("unsafe_load_33_0", """module {
+  func.func @probe(%p: !pto.ptr<ui8, ub>) -> !pto.vmi.vreg<33xui8> {
+    %off = arith.constant 0 : index
+    %s = pto.vmi.vload %p[%off] : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<33xui8>
+    return %s : !pto.vmi.vreg<33xui8>
+  }
+}""", succeeds=False, load_safety="error")
+
 # PtrType sources with non-32-byte-aligned offsets now use the stateful
 # vldas+vldus fallback (introduced by 5eb87c2), so these succeed with the
 # default load-safety=warn policy.
@@ -95,4 +107,4 @@ for n, offset in ((64, "1"), (128, "16"), (64, None)):
   }}
 }}""")
 
-print("finite-domain histogram/scatter/load compilation cases passed")
+print("64 histogram/scatter/load compilation cases passed")

@@ -6,13 +6,10 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// The dual-form bitwise ops split onto the vreg interface
-// (`pto.vmi.andi/ori/xori/not`) and the mask interface
-// (`pto.vmi.mask_and/mask_not`).  The vreg interface keeps the governed
-// predicate mask, so the VPTO op stays predicated by that mask instead of
-// falling back to a freshly materialised all-true mask.  The generated VMIPAT
-// vreg and mask patterns then emit the physical VPTO ops, which the canonical
-// CLI lowers to the real LLVM HIVM intrinsics.
+// The dual-form bitwise ops split onto the vreg interface (`pto.vmi.andi/not`)
+// and the mask interface (`pto.vmi.mask_and`).  The vreg interface keeps the
+// governed predicate mask, so the VPTO op stays predicated by that mask instead
+// of falling back to a freshly materialised all-true mask.
 
 // RUN: pto-test-opt %s -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-lower-unified-to-legacy | FileCheck %s --check-prefix=SPLIT
 // RUN: pto-test-opt %s -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-lower-unified-to-legacy -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
@@ -30,16 +27,10 @@ module {
     %mask_and = pto.vmi.vand %tail, %all_off
         : !pto.vmi.mask<256xpred>, !pto.vmi.mask<256xpred>
         -> !pto.vmi.mask<256xpred>
-    %mask_not = pto.vmi.vnot %mask_and
-        : !pto.vmi.mask<256xpred> -> !pto.vmi.mask<256xpred>
     %and = pto.vmi.vand %lhs, %rhs, %tail {pmode = "zero"}
         : !pto.vmi.vreg<256xsi32>, !pto.vmi.vreg<256xsi32>,
           !pto.vmi.mask<256xpred> -> !pto.vmi.vreg<256xsi32>
-    %or = pto.vmi.vor %and, %rhs
-        : !pto.vmi.vreg<256xsi32>, !pto.vmi.vreg<256xsi32> -> !pto.vmi.vreg<256xsi32>
-    %xor = pto.vmi.vxor %or, %lhs
-        : !pto.vmi.vreg<256xsi32>, !pto.vmi.vreg<256xsi32> -> !pto.vmi.vreg<256xsi32>
-    %not = pto.vmi.vnot %xor, %mask_not
+    %not = pto.vmi.vnot %and, %mask_and
         : !pto.vmi.vreg<256xsi32>, !pto.vmi.mask<256xpred>
         -> !pto.vmi.vreg<256xsi32>
     pto.vmi.vstore %not, %dst[%off]
@@ -49,31 +40,17 @@ module {
 }
 
 // SPLIT-LABEL: func.func @vmi_bitwise_interface_split(
-// SPLIT: %[[ALL_OFF:.*]] = pto.vmi.create_mask %c0{{.*}} : index -> !pto.vmi.mask<256xb32
-// SPLIT: %[[TAIL:.*]] = pto.vmi.create_mask %c7{{.*}} : index -> !pto.vmi.mask<256xb32
-// SPLIT: %[[MASK_AND:.*]] = pto.vmi.mask_and %[[TAIL]], %[[ALL_OFF]]{{.*}} : !pto.vmi.mask<256xb32
-// SPLIT: %[[MASK_NOT:.*]] = pto.vmi.mask_not %[[MASK_AND]]
-// SPLIT: %[[AND:.*]] = pto.vmi.andi {{.*}}, {{.*}}, %[[TAIL]]{{.*}} {pmode = "zero"
-// SPLIT: %[[OR:.*]] = pto.vmi.ori %[[AND]], {{.*}}
-// SPLIT: %[[XOR:.*]] = pto.vmi.xori %[[OR]], {{.*}}
-// SPLIT: %[[NOT:.*]] = pto.vmi.not %[[XOR]], %[[MASK_NOT]]
+// SPLIT: %[[ALL_OFF:.*]] = pto.vmi.create_mask %c0 : index -> !pto.vmi.mask<256xb32
+// SPLIT: %[[TAIL:.*]] = pto.vmi.create_mask %c7 : index -> !pto.vmi.mask<256xb32
+// SPLIT: %[[MASK_AND:.*]] = pto.vmi.mask_and %[[TAIL]], %[[ALL_OFF]] : !pto.vmi.mask<256xb32
+// SPLIT: %[[AND:.*]] = pto.vmi.andi {{.*}}, {{.*}}, %[[TAIL]] {pmode = "zero"}
+// SPLIT: %[[NOT:.*]] = pto.vmi.not %[[AND]], %[[MASK_AND]]
 // SPLIT-NOT: pto.vmi.vand
-// SPLIT-NOT: pto.vmi.vor
-// SPLIT-NOT: pto.vmi.vxor
 // SPLIT-NOT: pto.vmi.vnot
 
+// LOWER-LABEL: func.func @vmi_bitwise_interface_split(
 // The partial (`plt`) mask governs the VPTO op: the vreg interface kept it
 // instead of falling back to an all-true mask.
-
-// LLVM-LABEL: define void @vmi_bitwise_interface_split(
-// The CLI folds tail AND all-off to all-off, then NOT to all-on.
-// Predicate operations are checked before optimization by LOWER above.
-// LLVM-DAG: call {{.*}} @llvm.hivm.vand.x.v64i32
-// LLVM-DAG: call {{.*}} @llvm.hivm.vor.x.v64i32
-// LLVM-DAG: call {{.*}} @llvm.hivm.vxor.x.v64i32
-// LLVM-DAG: call {{.*}} @llvm.hivm.vnot.x.v64i32
-// LLVM-NOT: !pto.
-// LOWER-LABEL: func.func @vmi_bitwise_interface_split(
 // LOWER: %[[TAIL_MASK:[^,]*]], %{{.*}} = pto.plt_b32
 // LOWER-DAG: pto.vand {{.*}}, %[[TAIL_MASK]] : !pto.vreg<64xsi32>, !pto.vreg<64xsi32>, !pto.mask<b32> -> !pto.vreg<64xsi32>
 // LOWER-DAG: pto.vnot {{.*}} : !pto.vreg<64xsi32>, !pto.mask<b32> -> !pto.vreg<64xsi32>

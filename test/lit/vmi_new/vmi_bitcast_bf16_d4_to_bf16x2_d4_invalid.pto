@@ -8,7 +8,10 @@
 
 // RUN: not pto-test-opt %s -vmi-lower-unified-to-legacy -pto-validate-vmi-layout-ir 2>&1 | FileCheck %s
 
-// A width-changing bf16 -> bf16x2 pairing requires contiguous layout.
+// N2: the bf16 <-> bf16x2 pairing bitcast is a width-changing bitcast whose
+// ONLY legal layout is contiguous. A deinterleaved=4 pairing must be rejected
+// by the layout-IR validation. This guards the phase-2 blocker: d4 pairing is
+// not unlocked until kWidthChangingBitcastLayoutPatterns gains a d(4) row.
 
 module {
   func.func @pair_d4_invalid(
@@ -20,4 +23,5 @@ module {
   }
 }
 
-// CHECK: VMIPAT-only root has no generated layout support
+// CHECK: VMI-LAYOUT-CONTRACT: pto.vmi.bitcast has no registered layout support
+// CHECK-SAME: width-changing bitcast layout does not match a bitcast layout table row

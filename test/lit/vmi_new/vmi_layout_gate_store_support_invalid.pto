@@ -12,7 +12,8 @@ module {
   func.func @vmi_layout_gate_store_deint_tail_invalid(
       %value: !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>,
       %dst: !pto.ptr<f32, ub>, %offset: index) {
-    // CHECK: error: VMI-LAYOUT-CONTRACT: {{(pto.vmi.store has no registered contiguous-memory layout support|VMIPAT-only root has no generated layout support)}}
+    // CHECK: VMI-LAYOUT-CONTRACT: pto.vmi.store has no registered contiguous-memory layout support
+    // CHECK-SAME: value layout does not match a supported dense store table row
     pto.vmi.vstore %value, %dst[%offset]
         : !pto.vmi.vreg<128xf32, #pto.vmi.layout<block_deinterleaved = 2>>,
           !pto.ptr<f32, ub>, index

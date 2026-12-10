@@ -609,16 +609,11 @@ scalar type must match the vector element type.
 
 ### `pto.vmi.vselr`
 
-- **layout contract:** Category C (contiguous-required) for the physical
-  instruction. The logical gather is layout-independent, so the VMI surface
-  accepts source, index, and result annotations independently. Compilation
-  materializes a contiguous representation of the source and index at this
-  boundary and, when the annotated result is not contiguous, restores the
-  annotated result encoding with an explicit `pto.vmi.ensure_layout`. A
-  non-contiguous result annotation is therefore a boundary contract, not a pin
-  on the physical `pto.vselr` result layout. The bridge requires the generic
-  `ensure_layout` catalog to contain the annotated layout pair; it does not
-  require a vselr graph for that layout.
+- **layout contract:** Category C (contiguous-required). Source, index, and
+  result use contiguous layout; an arbitrary input layout is not passed through
+  this operation. Compilation may materialize a contiguous representation at
+  this boundary. IR that reaches this operation with an assigned
+  non-contiguous layout is unsupported.
 
 - **semantics:** Dynamic lane permutation: `result[i] = source[index[i]]`.
 
@@ -647,16 +642,11 @@ scalar type must match the vector element type.
 - **datatypes:** 8-, 16-, and 32-bit integer or floating-point source/result
   elements; `index_T` must be an integer type with the same storage width as
   `T`.
-- **constraints:** Index and result have the same lane count `M`; the source
-  lane count `S` is independent. Both `S` and `M` are legal VMI lane counts:
-  `1`, `2`, `4`, `8`, `64`, `128`, or `256`. The index element storage width
-  must match the storage width of `T`. Every `index[i]` must identify a
-  logical source lane in `[0, S)`; behavior is unspecified for an out-of-range
-  index. The operation is contiguous-required (Category C). A source that
-  spans more than one 2048-bit physical part is lowered as one physical
-  `pto.vselr` per source part plus an index-part predicate merge. The
-  physical instruction itself supports 64/128/256 lanes for 8-bit,
-  64/128 lanes for 16-bit, and 64 lanes for 32-bit carriers.
+- **constraints:** Source, index, and result have the same lane count. The
+  supported lane counts are `N ∈ {64, 128, 256}` for 8-bit elements,
+  `N ∈ {64, 128}` for 16-bit elements, and `N = 64` for 32-bit elements.
+  Every `index[i]` must identify a valid logical source lane; behavior is
+  unspecified for an out-of-range index.
 
 - **notes:**
   - This is the permute/gather class — it is the register-resident realization

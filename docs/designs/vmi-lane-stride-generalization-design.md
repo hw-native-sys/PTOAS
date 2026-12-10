@@ -1,7 +1,5 @@
 # VMI Lane-Stride Layout Generalization Design
 
-> **已过期，仅保留为历史设计记录。** 文中的 `vmi-layout-fold` 及其 folding 方案不代表当前实现；该 pass 已删除。当前布局支持和 lowering 以 VMIPAT 为准，见 [VMIPAT 编写手册](vmipat-pattern-authoring-guide.md)。
-
 本文定义 `lane_stride` 从 group-slot 专用属性泛化为 VMI layout 的通用
 物理 lane 映射轴。目标不是只优化 `64xf16 -> 64xf32`，而是给 dense
 value、group-slot value、类型转换、broadcast materialization 和 load/store

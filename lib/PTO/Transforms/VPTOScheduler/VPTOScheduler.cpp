@@ -369,11 +369,8 @@ static bool isValueBefore(Value lhs, Value rhs, const VPTOSchedDAG &dag) {
   }
   auto lhsResult = dyn_cast<OpResult>(lhs);
   auto rhsResult = dyn_cast<OpResult>(rhs);
-  // Result numbers order values only within a scheduled defining operation.
-  // External definitions all have the sentinel index; their result numbers
-  // do not identify them and would preserve DenseSet pointer iteration order.
-  if (lhsIndex != std::numeric_limits<unsigned>::max() && lhsResult && rhsResult) {
-      return lhsResult.getResultNumber() < rhsResult.getResultNumber();
+  if (lhsResult && rhsResult) {
+    return lhsResult.getResultNumber() < rhsResult.getResultNumber();
   }
   return llvm::find(dag.getLiveIns(), lhs) < llvm::find(dag.getLiveIns(), rhs);
 }

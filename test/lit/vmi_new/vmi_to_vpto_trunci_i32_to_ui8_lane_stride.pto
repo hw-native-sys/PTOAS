@@ -36,7 +36,7 @@ module {
 }
 
 // ASSIGN-LABEL: func.func @trunci_ui32_d2_to_ui8_lane_stride(
-// ASSIGN: %[[PACKED:.*]] = pto.vmi.vcvt
+// ASSIGN: %[[PACKED:.*]] = pto.vmi.trunci
 // ASSIGN-SAME: !pto.vmi.vreg<128xui32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<128xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
 // ASSIGN: pto.vmi.store %[[PACKED]]
 

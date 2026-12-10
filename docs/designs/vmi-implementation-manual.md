@@ -1,10 +1,5 @@
 # VMI 实现手册
 
-> 当前接线：独立 `vmi-layout-fold` pass 已删除；精确 `ensure_layout A → B → A`
-> 消除由 `lib/PTO/IR/VMI/VMIArith.cpp` 的 op folder 和普通 canonicalize 完成。
-> assignment 后的 rematerialize/sink 不在默认流水线。下文保留的相关实现设计
-> 属于历史可选 pass，不代表默认优化路径；布局与 memory 优化候选由 VMIPAT 提供。
-
 本文配套 `docs/designs/vmi-introduction.md` 和当前 VMI lowering 设计，回答
 “按什么顺序改哪些文件、每一步做到什么程度才算完成”。
 
@@ -134,8 +129,13 @@ vmi-lower-unified-to-legacy
 vmi-legalize-arith-select
 pto-validate-vmi-ir
 vmi-mask-granularity-assignment
-vmi-layout-rematerialize-weak-producers
 vmi-layout-assignment
+canonicalize/cse
+vmi-layout-rematerialize
+canonicalize/cse
+vmi-layout-fold
+canonicalize/cse
+vmi-layout-sink-materialization
 canonicalize/cse
 vmi-legalize-arith-select
 pto-validate-vmi-layout-ir
@@ -195,7 +195,7 @@ vmi-layout-assignment:
   module-level per-SSA-value constraint solver。先收集等价类、producer natural layout 和 consumer request，
   再把结果写回 VMI type/helper op。它可以使用 IRRewriter 改 IR，但不以 TypeConverter 为主模型。
 
-历史可选优化（rematerialize / sink，不在当前默认流水线）:
+vmi-layout-fold / vmi-layout-rematerialize / vmi-layout-sink-materialization:
   legal-to-legal VMI optimization passes。它们只消费 layout-assigned VMI IR，并继续产出
   layout-assigned VMI IR；所有新选择必须体现在 current op、type 或 helper IR 中。
 
@@ -251,6 +251,7 @@ Layout support query layer:
   一个 lowering pattern 自己使用的分支应该留在该 pattern 内。
 
 Layout optimization layer:
+  lib/PTO/Transforms/VMILayoutFold.cpp
   lib/PTO/Transforms/VMILayoutRematerialize.cpp
   lib/PTO/Transforms/VMI/Layout/VMILayoutSinkMaterialization.cpp
   lib/PTO/Transforms/VMILegalizeArithSelect.cpp
@@ -383,10 +384,12 @@ lib/PTO/Transforms/VMI/Layout/VMILayoutAssignment.cpp
     hide chosen layout in a pass-private side table
     infer external VMI ABI
 
+lib/PTO/Transforms/VMILayoutFold.cpp
 lib/PTO/Transforms/VMILayoutRematerialize.cpp
 lib/PTO/Transforms/VMI/Layout/VMILayoutSinkMaterialization.cpp
 lib/PTO/Transforms/VMILegalizeArithSelect.cpp
   pass:
+    VMILayoutFoldPass
     VMILayoutRematerializePass
     VMILayoutSinkMaterializationPass
     VMILegalizeArithSelectPass
@@ -456,6 +459,8 @@ source file                                pass                         primary 
 lib/PTO/Transforms/Passes/PTOValidateVMIIR.cpp    pto-validate-vmi-ir          Operation::walk + recursive type/attr scan
 lib/PTO/Transforms/Passes/PTOValidateVMIIR.cpp    pto-validate-vmi-layout-ir   Operation::walk + recursive type/attr scan
 lib/PTO/Transforms/VMI/Layout/VMILayoutAssignment.cpp vmi-layout-assignment        module-level union-find solver + IRRewriter
+lib/PTO/Transforms/VMILayoutFold.cpp
+                                          vmi-layout-fold     Pattern-free local IR rewrite
 lib/PTO/Transforms/VMILayoutRematerialize.cpp
                                           vmi-layout-rematerialize      Pattern-free local IR rewrite
 lib/PTO/Transforms/VMI/Layout/VMILayoutSinkMaterialization.cpp
@@ -1203,6 +1208,12 @@ raw VMI producer
   -> pto-validate-vmi-ir
   -> vmi-layout-assignment
   -> canonicalize/cse
+  -> vmi-layout-fold
+  -> canonicalize/cse
+  -> vmi-layout-rematerialize
+  -> canonicalize/cse
+  -> vmi-layout-sink-materialization
+  -> canonicalize/cse
   -> vmi-legalize-arith-select
   -> pto-validate-vmi-layout-ir
   -> vmi-to-vpto
@@ -1606,7 +1617,7 @@ not allowed in the first implementation:
   load
   arithmetic result
   conversion result
-  channel_split/channel_merge result
+  shuffle/channel_split/channel_merge result
   value crossing a call boundary or block argument
 ```
 
@@ -2282,6 +2293,7 @@ must not fall through to residual-op diagnostics.
 Permutation：
 
 ```text
+pto.vmi.shuffle
 pto.vmi.channel_split
 pto.vmi.channel_merge
 ```
@@ -2361,6 +2373,15 @@ mask logical lane count must match source logical lane count N
 surface mask may be pred; after layout assignment it must be b8 contiguous
 source/result/acc must not carry layout before vmi-layout-assignment
 layout-assigned vdhist/vchist requires contiguous source, mask, acc, and result
+```
+
+`shuffle` verifier：
+
+```text
+static mask length == result lane count
+each mask index selects an existing source logical lane
+result element type == source element type
+no padding lane may be selected
 ```
 
 `channel_split` verifier：
@@ -2585,21 +2606,29 @@ store:
   contiguous physical chunks first, but only when every deinterleaved part has
   the same physical chunk count and therefore forms complete intlv groups.
 
-channel_split/channel_merge:
+shuffle/channel_split/channel_merge:
   default result layout contiguous unless the current op explicitly carries a
   supported layout-preserving contract
-  current implementation derives the channel count C from the op arity
-  (N = C * M, C >= 2) and supports every legal C, not only 2 or 4.
-  channel_split consumes a contiguous source (or, for C=2/4, a matching
-  deinterleaved=C source) and produces contiguous per-channel results.
-  channel_merge consumes contiguous per-channel inputs and produces a natural
-  result: deinterleaved=C for C=2/4, contiguous for C>=8. The direct channel
-  graphs cover contiguous C>=8 (generic vintlv/vdintlv parity tree) and the
-  C=2/4 dC identity paths. Other legal placements are represented by composing
-  the channel op with pto.vmi.ensure_layout: the channel op keeps its natural
-  layout and the generic ensure-layout relation materializes the requested
-  placement at the boundary. No verifier rule is widened or tightened for this
-  composition.
+  current implementation supports pto.vmi.shuffle when every result physical
+  chunk forwards one source physical chunk with identical lane positions for
+  all non-padding result lanes. Result padding lanes are ignored by the
+  forwarding proof and remain unobservable after physicalization. This allows
+  whole-chunk projection/reordering under contiguous or explicit deinterleaved
+  layouts, including tail-prefix projections such as `[0, 1, 2, 3] ->
+  !pto.vmi.vreg<4xf32>`. Arbitrary lane permutation remains unsupported unless
+  the vselr index-vector path below can materialize it.
+  current implementation supports channel_split/channel_merge for 2 or 4
+  channels. channel_split consumes a natural deinterleaved=C source and produces
+  contiguous per-channel results; channel_merge consumes contiguous per-channel
+  inputs and produces a natural deinterleaved=C result. The direct path also
+  accepts partial/tail channel groups when the virtual deinterleaved=C channel
+  layout has the same physical arity as the source/result representation, so
+  every physical group can be materialized with complete intlv/dintlv pairs.
+  Arity-changing partial groups such as splitting 4xf32 into two 2xf32 channels
+  remain unsupported. If a producer/consumer
+  requires dense contiguous layout, pto.vmi.ensure_layout materializes the
+  pto.vdintlv/pto.vintlv tree explicitly. Non-matching layouts and other channel
+  counts remain unsupported.
 ```
 
 ### 5.3 Solver Order
@@ -2630,12 +2659,12 @@ implemented:
   vmi.store data operand -> contiguous use-site request
   explicit VMI vreg layout is preserved as an initial solver constraint
   explicit concrete VMI mask layout/granularity is preserved as an initial solver constraint
+  channel_split source -> deinterleaved=C use-site request
   channel_split results -> contiguous natural layout
   channel_merge inputs -> contiguous use-site request
-  channel_merge result -> deinterleaved=C natural layout for C=2/4,
-  contiguous natural layout for C>=8
-  non-natural channel placements -> pto.vmi.ensure_layout composition at the
-  boundary through the generic relation, not a channel-specific layout rule
+  channel_merge result -> deinterleaved=C natural layout
+  shuffle without explicit layouts -> contiguous source use-site request and contiguous result natural layout
+  shuffle with explicit source/result layouts -> preserve explicit layouts and let vmi-to-vpto prove chunk forwarding
   pto.vmi.ensure_layout insertion for non-contiguous store operands
   pto.vmi.ensure_layout insertion for truncf source materialization
   pto.vmi.ensure_mask_layout / ensure_mask_granularity insertion for select mask operands
@@ -3249,17 +3278,9 @@ pto.vmi.group_broadcast:
     source must carry #pto.vmi.layout<num_groups = G, slots = K> with one
     logical lane per group
     result may be contiguous with full physical chunks
-    result may also be deinterleaved or block_deinterleaved with full physical
-    chunks when every physical result chunk stays inside one logical group, for
-    example N=512, G=2, S=256, L=64, deinterleaved=4
-    a small-group split result (S < L) is accepted as well.  A split with
-    factor f keeps N / f logical lanes in each L-lane physical chunk, so when
-    N / f is smaller than L the rest of that chunk is padding, for example
-    N=128, G=4, S=32, L=64, deinterleaved=4 (f=4) holds 32 logical lanes and
-    32 padding lanes per chunk.  Padding lanes are not logical lanes: the
-    per-chunk lowering skips them and verifies every mapped non-padding lane
-    against the chunk's group selector ramp, so partial/tail physical chunks
-    are accepted for these layouts.  If the source is
+    result may also be deinterleaved when S is large enough that every physical
+    result chunk stays inside one logical group, for example N=512, G=2, S=256,
+    L=64, deinterleaved=4.  If the source is
     #pto.vmi.layout<num_groups = G, slots = 1>, the source physical part is
     selected by group id rather than by source chunk id.
     derived group size S must divide or be a multiple of L for canonical
@@ -3268,17 +3289,13 @@ pto.vmi.group_broadcast:
     slots. Lower by
     creating an index vector [0...0, 1...1, ...] and applying pto.vselr to the
     corresponding source chunk.
-    if result is deinterleaved or block_deinterleaved, lower each physical
-    result chunk with pto.vselr over a group selector ramp.
     if S >= L and each result physical chunk belongs to one group, lower by
     duplicating the first lane of that group's source chunk with pto.vdup LOWEST.
   unsupported cases:
-    a contiguous result with partial/tail physical chunks: a dense result maps
-    one logical lane per physical lane, so its padding lanes have no selector
-    plan
+    partial/tail physical chunks
     derived group size S that neither divides nor is a multiple of L
     deinterleaved small-group broadcast where one physical result chunk needs
-    values from multiple source chunks; the per-chunk mapping check rejects it
+    values from multiple source chunks
 
 pto.vmi.reduce_maxf / reduce_minf / reduce_maxi / reduce_mini:
   semantic:
@@ -3378,44 +3395,85 @@ pto.vmi.bitcast:
   padding would become result logical data remains unsupported.
 
 pto.vmi.channel_split / pto.vmi.channel_merge:
-  support every legal channel count C = N / M derived from the VMI lane
-  domain. C is a derived count, not a VReg element count: C=16/32 are legal
-  even though 16/32 are not legal VReg lane counts. The natural result layout
-  is deinterleaved=C for C=2/4 and contiguous for C>=8, because the
-  deinterleaved factor only represents 2 and 4.
+  support 2-way and 4-way channel transforms for contiguous per-channel values
+  and matching deinterleaved=C merged values.
 
-  C=2/4 direct identity:
-    if the source/result layout is already the matching deinterleaved=C
-    placement, forward physical chunks directly to the contiguous channel
-    values. This is the zero-instruction fast path.
+  channel_split C=2:
+    if the source layout is already deinterleaved=2, forward physical chunks
+    directly to the two contiguous channel results.
+    if the source layout is contiguous, source logical vector must physicalize
+    as 2*N contiguous chunks. For each pair of dense chunks:
+      %ch0_i, %ch1_i = pto.vdintlv %dense_2i, %dense_2i_plus_1
+    Results are returned in per-channel order:
+      channel0 chunks..., channel1 chunks...
 
-  C=2/4 contiguous:
-    channel_split pairs dense source chunks and emits the pto.vdintlv tree;
-    channel_merge emits the reverse pto.vintlv tree. Results are returned in
-    partition-major, per-channel order.
+  channel_split C=4:
+    if the source layout is already deinterleaved=4, forward physical chunks
+    directly to the four contiguous channel results.
+    if the source layout is contiguous, source logical vector must physicalize
+    as 4*N contiguous chunks. The lowering is the same two-level pto.vdintlv
+    tree used by contiguous -> deinterleaved=4 materialization, but the
+    partition-major output is interpreted as four separate contiguous channel
+    results.
 
-  C>=8 contiguous:
-    the graph is the same parity tree, generalized over C. channel_merge emits
-    only the backward slice that feeds the result physical arity, so a short
-    result does not leave dead physical nodes. channel_split pads a short
-    source with the last real source part and shares repeated pure subproblems
-    as ordinary SSA values. A C=256 split with one source part therefore emits
-    at most C-1 nodes on the shared path instead of materializing C/2*log2(C)
-    copies; only the first M logical lanes of each channel are observed.
-    For each i-chunk the result part order is low, high, low, high...
-
-  Non-natural placements:
-    legal layout attributes still compose through pto.vmi.ensure_layout. The
-    channel graph stays natural and the generic ensure relation materializes
-    contiguous <-> d2/d4 (or another relation present in the generated
-    ensure_layout domain) at the boundary. Channel lowering does not gain a
-    layout-specific emitter.
+  channel_merge C=2/C=4:
+    inputs are consumed as per-channel contiguous chunks.
+    If the result layout is deinterleaved=C, the physical chunks are forwarded
+    directly in partition-major order.
+    If the result layout is contiguous, the lowering uses the reverse
+    pto.vintlv tree and returns dense contiguous chunks for the merged result.
 
   Unsupported:
-    a placement with no generic ensure_layout relation
-    structural signatures rejected by the op verifier (C < 2, N != C*M,
-    non-uniform channel M or element type)
+    channel counts other than 2 or 4
+    non-matching channel input/result layouts
+    arity-changing or uneven partial physical channel groups that cannot form
+    complete intlv/dintlv groups
 
+pto.vmi.shuffle:
+  first try whole physical chunk forwarding cases:
+    source/result layouts are assigned
+    every non-padding lane in a result physical chunk maps to the same source physical chunk
+    source lane number equals result lane number inside the physical chunk
+    result padding lanes are ignored and remain semantically unobservable
+
+  If forwarding fails, try vci-materializable vselr per physical chunk:
+    every result physical chunk has no padding lane
+    every lane in a result physical chunk maps to the same source physical chunk
+    source lane indices inside the chunk form one ASC or DESC consecutive sequence
+    materialize the index vector with pto.vci(base_lane, ASC|DESC)
+    emit pto.vselr(source_chunk, index_vector)
+
+  Examples:
+    identity 128xf32 -> 128xf32:
+      indices = [0, 1, ..., 127]
+      forward dense chunks 0 and 1
+
+    second physical chunk 128xf32 -> 64xf32:
+      indices = [64, 65, ..., 127]
+      forward dense chunk 1
+
+    tail prefix 128xf32 -> 4xf32:
+      indices = [0, 1, 2, 3]
+      forward dense chunk 0
+      lanes 4..63 of the physical result are padding lanes and are not part of
+      the logical vmi value
+
+    chunk swap 128xf32 -> 128xf32:
+      indices = [64, 65, ..., 127, 0, 1, ..., 63]
+      forward dense chunks in order 1, 0
+
+    reverse one 64xf32 chunk:
+      indices = [63, 62, ..., 0]
+      index = pto.vci 63 {order = DESC} : i32 -> !pto.vreg<64xi32>
+      result = pto.vselr source_chunk, index
+
+  Unsupported:
+    partial physical chunk projection whose observable result lanes are not
+    padding-safe forwarding, e.g. [1, 2, 3, 4] -> 4xf32 when it would require
+    shifting lanes rather than forwarding a whole physical chunk
+    broadcast, duplicate lanes, arbitrary non-affine permutation
+    current implementation emits VMI-UNSUPPORTED for these cases before
+    OneToN conversion, instead of leaving a generic residual VMI op.
 ```
 
 `func.return` 携带 VMI operand 时必须通过 OneToN func/return structural pattern 展开成 physical
@@ -3670,16 +3728,14 @@ Unsupported diagnostics:
     VMI-UNSUPPORTED: pto.vmi.bitcast requires matching source/result layouts with identical physical
     arity and matching per-chunk logical bit footprints (...)
 
-  unsupported pto.vmi.channel_split / pto.vmi.channel_merge direct layout annotation:
+  unsupported pto.vmi.channel_split / pto.vmi.channel_merge channel count:
+    VMI-UNSUPPORTED: pto.vmi.channel_split supports only 2 or 4 channels
+    VMI-UNSUPPORTED: pto.vmi.channel_merge supports only 2 or 4 channels
+  unsupported pto.vmi.channel_split / pto.vmi.channel_merge layout:
     VMI-UNSUPPORTED: pto.vmi.channel_split requires source layout to be contiguous or matching deinterleaved channel
     layout, and every result layout to be contiguous
     VMI-UNSUPPORTED: pto.vmi.channel_merge requires every input layout to be contiguous and result layout to be
     contiguous or matching deinterleaved channel layout
-    These checks apply only when the channel op itself carries a typed
-    non-natural layout. A non-natural placement is normally expressed by an
-    explicit pto.vmi.ensure_layout boundary, which keeps the channel op
-    natural. The retired channel-count rejection is intentionally absent:
-    counts are checked structurally by the op verifier, not by assignment.
 ```
 
 Width conversion lowering：
@@ -3731,40 +3787,27 @@ f32 <-> 8-bit fp-like, *spine-scoped composite* path (pure narrow round trip):
   and keeps the contiguous + lane-stride form.
 ```
 
-`group_broadcast_load` E2B candidates:
+`group_broadcast_load` E2B explicitization (`vmi-expand-implicit-ensure-layouts`):
 
-VMIPAT defines E2B and scalar BRC as alternative lowering graphs. The layout
-solver selects a graph and its result layout using the generated cost. The
-selected graph owns emission; no later E2B-specific pass changes that decision.
-E2B reads eight source elements. A four-group result may use it only within
-its physical read envelope; a statically out-of-bounds graph is excluded from
-layout candidates. Unknown envelopes remain subject to the lowering pass's
-`load-safety` policy. Layout conversions use ordinary `ensure_layout` candidates.
+This pass is opt-in and is not part of the default PTOAS semantic pipeline. The
+default pipeline preserves the layout selected by the solver so any
+materialization cost remains represented by the solver's cost graph. Callers
+that need the compatibility rewrite below can add the pass explicitly.
 
-### Generated-read policy consistency
-
-`vmi-layout-assignment` and `vmi-to-vpto` share one `load-safety` policy. Layout
-assignment enumerates only graphs that lowering may emit: `policy` and `warn`
-keep Proven and Unknown reads, while `error` keeps only Proven reads. A
-Disproven read (a statically known out-of-bounds envelope) is never a candidate
-under any policy.
-
-Direct users of the MLIR passes must set the same value on both passes:
-
-```text
-pto-test-opt input.pto \
-  -vmi-layout-assignment=load-safety=error \
-  -vmi-to-vpto=load-safety=error
-```
-
-Assignment records its policy on the module. Lowering rejects a mismatched
-policy before modifying IR, even when the selected graph happens to be safe
-under both policies; successful lowering removes the transient record. The `ptoas` driver exposes
-the policy as `--vmi-load-safety` and applies it to both passes. A recorded
-selection that is ineligible under the policy is a hard error; lowering never
-silently replaces it with another graph. Lowering a module without layout
-assignment filters ineligible graphs before cost selection, so an exact
-same-signature fallback remains reachable.
+The layout solver keeps the direct E2B layout as a lowering *preference*, so a
+`group_broadcast_load` result can still be materialized as contiguous, where
+vmi-to-vpto cannot lower a multi-part contiguous E2B form as one packet. The
+pass retypes the load result to the direct deinterleaved `d2`/`d4` layout and
+inserts an `ensure_layout` back to contiguous, so the broadcast lowers as one
+E2B packet per part. This is structurally cheaper than the `vsldb` fallback
+wherever E2B is available: a 2-carrier group broadcast is `1 E2B + 1 vintlv`
+(2 ops) against `1 vsldb + 2 vselr` (3 ops), and the `per_token` 12-config fp32
+scale is 10 ops on the `vsldb` route. On device, removing the pass cost up to
+9.7% on fp32 no-round 512x2048 (OFF/ON). ISA cycle counts for `vselr`/`vintlv`
+are not documented, so the argument rests on op counts plus device timing. The
+`compute_y1_to_fp8_fp16_vmi_opt` `CHECK-NOT: E2B_B16` / `vsldb` contract encoded
+the rejected heuristic and is corrected in the same change to assert the E2B
+route.
 
 Memory lowering：
 
@@ -3842,32 +3885,16 @@ vmi.stride_load:
     mask false lanes are inactive for the underlying block-strided load
   layout assignment:
     result natural layout is contiguous
-    generated relations also cover lane_stride 2/4, deinterleaved 2/4,
-    deinterleaved + lane_stride 2/4 and block_deinterleaved 2/4; the mask
-    use carries the same layout
-    group layouts are also generated for counts 1/2/4/8:
-    num_groups = count with slots absent/1 and 8 and lane_stride 1/2/4
-    (num_groups must equal the logical element count, so 64/128/256 keep
-    only their dense descriptors; no root attribute is added)
+    mask use is requested as contiguous with granularity derived from result element width
   current direct path:
-    the legacy contiguous path requires !pto.ptr<T, ub>
-    result and mask have matching contiguous physical parts
-    for each physical part p with carrier_lanes elements:
-      base = pto.addptr source, offset + stride_index * p * carrier_lanes
-      result[p] = pto.vsldb base, block_stride, repeat_stride=0, mask[p]
-    generated dense layouts read the contiguous logical block stream with
-    element-granularity gathers and then permute it to the assigned layout;
-    16-bit elements require aligned2 and 32-bit elements aligned4
-    generated group layouts first realign the root predicate to dense logical
-    masks (slots-absent predicates are contracted to compact data lanes),
-    gather the same contiguous logical stream, and permute it to the group
-    parts (slot p holds logical lanes p*slots..p*slots+slots-1 at lane
-    (i%slots)*lane_stride); only logically active elements are read
-    migration caveat: the retained C++ helper sign-extends block_stride,
-      while physical control packing zero-extends its raw i16 bits;
-      the VMIPAT graph corrects this and is the default generated path
+    source must be !pto.ptr<T, ub>
+    result and mask must be one contiguous physical chunk
+    base = pto.addptr source, offset
+    result = pto.vsldb base, block_stride, repeat_stride=0, mask
   unsupported cases:
-    gm source (identity vec memref is supported)
+    multi-chunk result or mask
+    non-contiguous layouts
+    memref/gm source
 
 vmi.stride_store:
   semantics:
@@ -3877,35 +3904,18 @@ vmi.stride_store:
     mask false lanes do not write memory
   layout assignment:
     value use is requested as contiguous
-    generated relations also cover lane_stride 2/4, deinterleaved 2/4,
-    deinterleaved + lane_stride 2/4 and block_deinterleaved 2/4; the mask
-    use carries the same layout
-    group layouts are also generated for counts 1/2/4/8:
-    num_groups = count with slots absent/1 and 8 and lane_stride 1/2/4
-    (num_groups must equal the logical element count; no root attribute
-    is added)
+    mask use is requested as contiguous with granularity derived from value element width
   current direct path:
-    the legacy contiguous path requires !pto.ptr<T, ub>
-    value and mask have matching contiguous physical parts
-    for each physical part p with carrier_lanes elements:
-      base = pto.addptr destination, offset + stride_index * p * carrier_lanes
-      pto.vsstb value[p], base, block_stride, repeat_stride=0, mask[p]
+    destination must be !pto.ptr<T, ub>
+    value and mask must be one contiguous physical chunk
+    base = pto.addptr destination, offset
+    pto.vsstb value, base, block_stride, repeat_stride=0, mask
       VMI lowering uses the ordinary resultless VPTO form. The fixed zero
       repeat stride preserves base-start addressing without post-update.
-    generated dense layouts invert the same permutation and scatter exactly
-    the active logical elements; no partial block is written
-    generated group layouts invert the group permutation to contiguous
-    logical order and then scatter exactly the active logical elements;
-    padding predicate lanes never write, and a partial tail writes only its
-    live elements
   unsupported cases:
-    gm destination (identity vec memref is supported)
-
-Migration status (VMIPAT): the dense and group stride layouts are generated
-graphs with explicit layout/cost/lowering relations. Loads are exact element
-gathers (no speculative block read) and stores scatter only active logical
-elements. Aligned contiguous graphs remain the direct `vsldb`/`vsstb` form;
-dense and group layouts use the explicit gather/permutation/scatter recipes.
+    multi-chunk value or mask
+    non-contiguous layouts
+    memref/gm destination
 
 vmi.gather:
   semantics:
@@ -4173,7 +4183,7 @@ Slice 4 完成条件：
    vmi_to_vpto_expand_load_all_active_negative_offset_invalid.pto, and multi-chunk load/store layout tests.
 4. Full-footprint load/store direct path lowers through pto.vlds/pto.vsts or deinterleaved=2 x2 dist
    instructions with offset 0.
-   Covered by the load/store direct-path and VMIPAT layout-candidate tests.
+   Covered by the load/store direct-path and layout-folding tests.
 5. Internal func.call boundaries expand callee signatures, call operands/results, and returned VMI values together.
    Covered by vmi_layout_assignment_call_boundary.pto, vmi_layout_assignment_indirect_call_invalid.pto,
    and vmi_to_vpto_call_boundary.pto.
@@ -4186,15 +4196,13 @@ Slice 4 完成条件：
    vmi_ptoas_cli_control_flow.pto.
 7. Final gate rejects residual VMI helper and unrealized casts.
    Covered by vmi_to_vpto_ensure_identity.pto,
+   vmi_to_vpto_ensure_layout_partial_invalid.pto,
    vmi_to_vpto_truncf_fp8_128_contiguous_invalid.pto,
    vmi_to_vpto_ensure_mask_layout_partial_invalid.pto,
    vmi_to_vpto_unsupported_op_invalid.pto,
    vmi_to_vpto_unrealized_cast_residual_invalid.pto,
    vmi_to_vpto_type_attr_residual_invalid.pto, and per-feature unsupported
    tests.
-   The supported partial N=128 f32 d4-to-contiguous conversion is checked by
-   vmi_to_vpto_ensure_layout_partial.pto: assignment and lowering return both
-   physical result chunks, with explicit checks on the interleave connections.
 8. Same-family indirect memory ops reject unsupported direct-lowering shapes consistently.
    Covered by vmi_to_vpto_gather_scatter_shape_invalid.pto together with the existing gather/scatter positive and
    per-feature negative tests.
@@ -4564,7 +4572,7 @@ VMILayoutSupport:
 
 VMIToVPTO preflight:
   在 rewrite 前拒绝当前 lowering 不支持但语义合法的 case。
-  典型例子是 partial physical chunk、non-prefix mask constant、dynamic create_mask。
+  典型例子是 partial physical chunk、non-prefix mask constant、dynamic create_mask、unsupported shuffle。
 
 OneToN pattern:
   从 adaptor 读取 physical parts，按已经确定的 layout 发 VPTO op。
@@ -4770,6 +4778,7 @@ use VMI-UNSUPPORTED in preflight:
   examples:
     partial/tail memory access
     pred-only constant mask without concrete b8/b16/b32 granularity
+    shuffle that requires vselr index-vector materialization
     bitcast with mismatched layouts or per-chunk logical bit footprints
 
 use VMI-RESIDUAL-OP:

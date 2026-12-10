@@ -23,29 +23,41 @@ module {
 // -----
 
 module {
-  func.func @vselr_f8e8m0(
-      %source: !pto.vmi.vreg<64x!pto.f8E8M0>,
-      %index: !pto.vmi.vreg<64xi8>) {
+  func.func @vselr_short_f16(
+      %source: !pto.vmi.vreg<4xf16>, %index: !pto.vmi.vreg<4xi16>) {
     %result = pto.vmi.vselr %source, %index
-        : !pto.vmi.vreg<64x!pto.f8E8M0>, !pto.vmi.vreg<64xi8>
-        -> !pto.vmi.vreg<64x!pto.f8E8M0>
+        : !pto.vmi.vreg<4xf16>, !pto.vmi.vreg<4xi16>
+        -> !pto.vmi.vreg<4xf16>
     return
   }
 }
 
-// CHECK: 'pto.vmi.vselr' op requires a vselr-executable source/result element type; f8E8M0 and bf16x2 are conversion-only payload types
+// CHECK: VMI{{-}}UNSUPPORTED{{:}} vselr requires contiguous layouts and supports N=64, 128, or 256 for 8-bit, N=64 or 128 for 16-bit, and N=64 for 32-bit elements
 
 // -----
 
 module {
-  func.func @vselr_bf16x2(
-      %source: !pto.vmi.vreg<64x!pto.bf16x2>,
-      %index: !pto.vmi.vreg<64xi32>) {
+  func.func @vselr_multichunk_source(
+      %source: !pto.vmi.vreg<128xf32>, %index: !pto.vmi.vreg<64xi32>) {
     %result = pto.vmi.vselr %source, %index
-        : !pto.vmi.vreg<64x!pto.bf16x2>, !pto.vmi.vreg<64xi32>
-        -> !pto.vmi.vreg<64x!pto.bf16x2>
+        : !pto.vmi.vreg<128xf32>, !pto.vmi.vreg<64xi32>
+        -> !pto.vmi.vreg<64xf32>
     return
   }
 }
 
-// CHECK: 'pto.vmi.vselr' op requires a vselr-executable source/result element type; f8E8M0 and bf16x2 are conversion-only payload types
+// CHECK: VMI{{-}}UNSUPPORTED{{:}} vselr requires contiguous layouts and supports N=64, 128, or 256 for 8-bit, N=64 or 128 for 16-bit, and N=64 for 32-bit elements
+
+// -----
+
+module {
+  func.func @vselr_all_multichunk(
+      %source: !pto.vmi.vreg<128xf32>, %index: !pto.vmi.vreg<128xi32>) {
+    %result = pto.vmi.vselr %source, %index
+        : !pto.vmi.vreg<128xf32>, !pto.vmi.vreg<128xi32>
+        -> !pto.vmi.vreg<128xf32>
+    return
+  }
+}
+
+// CHECK: VMI{{-}}UNSUPPORTED{{:}} vselr requires contiguous layouts and supports N=64, 128, or 256 for 8-bit, N=64 or 128 for 16-bit, and N=64 for 32-bit elements

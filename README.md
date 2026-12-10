@@ -183,6 +183,11 @@ from ptoas.mlir.dialects import pto as mlir_pto
 
 > 说明：
 > - `ptoas` wheel 会同时安装 PTODSL，并提供可直接调用的 `ptoas` CLI。
+> - VMI release 线仍然复用 `ptoas` CLI 名称；对应的 `ptoas --version` 会显示
+>   `ptoas vmi A.B.C`。
+> - `ptoas` 与 `ptoas-vmi` 两个 release wheel **互斥**：它们都会安装同名的顶层
+>   `ptoas` Python 包和 `ptoas` console script，**不要**在同一个 Python 环境里同时安装；
+>   混装会互相覆盖文件，卸载其中一个也可能破坏另一个。
 > - `ptoas-bin-*.tar.gz` 这类 compiler-only 二进制 tarball 只提供 CLI/toolchain，
 >   **不是** PTODSL-capable Python distribution；仅解压 tarball 不能保证
 >   `import ptodsl` 可用。
@@ -211,8 +216,12 @@ from ptoas.mlir.dialects import pto as mlir_pto
 >   注意：上面 3.2 的 `pybind11<3` 约束针对的是**从源码构建** LLVM/MLIR 与 PTOAS
 >   的构建机（该场景解释器固定，家族必须能编译）；此处是**目标机在线重编**的运行
 >   期约束，两者场景不同，不要混淆。
-> - release tag 约定：`ptoas-vX.Y` 发布主工具链；兼容旧格式 `vX.Y`。
->   wheel 直接从仓库源码构建，版本与顶层 `CMakeLists.txt` 一致。
+> - release tag 约定：`ptoas-vX.Y` 发布主工具链，`vmi-vA.B.C` 发布
+>   `ptoas-vmi` distribution。创建 VMI release tag 前，应通过发布 PR 将
+>   `packaging/ptoas-vmi/pyproject.toml.patch` 中的版本更新为相同的 `A.B.C`。
+>   VMI 发布流程会从当前 Git revision 导出完整源码快照，只在 staging tree
+>   中应用该 metadata patch，再直接从 staging tree 构建 wheel；不会修改工作区
+>   根目录的 `pyproject.toml`，也不会在普通门禁或 release 中生成、发布 sdist。
 
 ---
 
@@ -385,7 +394,7 @@ PyPTO persistent runtime）。导出符号命名规则：kernel entry 为
 
 `--vpto-scheduler-remat` 是 A5 VPTO Vector 优化，必须使用 `--pto-backend=vpto`，且只能与 `--vpto-scheduler=on` 配合。A5 driver 在用户没有显式指定时会随默认的 scheduler `on` 一起启用；可通过 `--vpto-scheduler-remat=false` 单独关闭。它会在首次调度后分析静态压力，但仅在某个调度区间的 vector 峰值严格超过模型上限 32 时，从循环携带值递归构造由目标模型认可的 cheap producer DAG，在前驱深度和代码膨胀预算内于消费点附近重建计算，再重新分析并调度一次；predicate 峰值超过模型上限 7 不会单独触发 vector remat。Planner 会把预算内的候选交给二次调度，即使估算尚未完全达到降压目标；第二次调度失败、没有降低静态 vector 峰值或任一有上限的寄存器压力集最终仍超限时，会回滚全部克隆、use 替换和首次调度顺序。
 
-`--vmi-fastmath` 默认开启。它同时选择可能改变 NaN 结果的 VMI 转换快速路径（例如 `f32` 到 `bf16` 的 `Z` 舍入且不饱和位级截断，`0x7F800001` 可被截断为正无穷 `0x7F80`）和布局分配中的 dense same-layout bf16 窄化候选；关闭后，移除该 NaN 放宽候选；保留普通 `vcvt` 候选，包括自然 lane_stride = 2 结果加 `ensure_layout`，以及适用长度的双输入配对候选。需要保留这类 NaN 转换结果时，可显式传入 `--vmi-fastmath=false`。详见[编译选项说明](docs/zh/tileop/user_guide/compile_options.md)。
+`--vmi-fastmath` 默认开启。它记录整条 VMI 流水线的转换状态（`vmi-layout-assignment` 与 `vmi-to-vpto` 读取同一个值），因此它不仅选择可能改变 NaN 结果的转换快速路径，也决定布局关系：单源分片（K=1）的 `f32` 到 `bf16` `Z` 舍入且不饱和窄化只有在开启时才允许使用稠密 `c -> c` 关系（例如 `0x7F800001` 可被截断为正无穷 `0x7F80`）；需要保留这类 NaN 转换结果时，可显式传入 `--vmi-fastmath=false`，此时该窄化使用 `lane_stride = 2` 关系并在稠密消费者前插入一次打包。详见[编译选项说明](docs/zh/tileop/user_guide/compile_options.md)。
 
 ### 5.2 Python 接口 (Python API)
 

@@ -13,13 +13,16 @@ module {
       %acc: !pto.vmi.vreg<128xi16, #pto.vmi.layout<contiguous>>,
       %source: !pto.vmi.vreg<256xi8, #pto.vmi.layout<contiguous>>,
       %mask: !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous>>)
-      -> !pto.vmi.vreg<128xi16, #pto.vmi.layout<contiguous>> {
+      -> !pto.vreg<128xi16> {
     %hist = pto.vmi.vdhist %acc, %source, %mask
         : !pto.vmi.vreg<128xi16, #pto.vmi.layout<contiguous>>,
           !pto.vmi.vreg<256xi8, #pto.vmi.layout<contiguous>>,
           !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous>>
         -> !pto.vmi.vreg<128xi16, #pto.vmi.layout<contiguous>>
-    return %hist : !pto.vmi.vreg<128xi16, #pto.vmi.layout<contiguous>>
+    %result = "pto.vmi.unpack"(%hist)
+        : (!pto.vmi.vreg<128xi16, #pto.vmi.layout<contiguous>>)
+        -> !pto.vreg<128xi16>
+    return %result : !pto.vreg<128xi16>
   }
 }
 

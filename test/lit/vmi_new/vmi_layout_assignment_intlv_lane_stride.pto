@@ -101,15 +101,15 @@ module {
 // ASSIGN-NEXT: %[[VAL_5:[a-zA-Z0-9_.$-]+]] = arith.constant 16 : index
 // ASSIGN-NEXT: %[[VAL_6:[a-zA-Z0-9_.$-]+]] = arith.constant 64 : index
 // ASSIGN-NEXT: %[[VAL_7:[a-zA-Z0-9_.$-]+]] = arith.muli %[[VAL_4]], %[[VAL_5]] : index
-// ASSIGN-NEXT: %[[VAL_8:[a-zA-Z0-9_.$-]+]] = pto.vmi.create_mask %[[VAL_6]]{{.*}} : index -> !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[VAL_9:[a-zA-Z0-9_.$-]+]] = pto.vmi.load %[[VAL_0]]{{\[}}%[[VAL_7]]]{{.*}} : !pto.ptr<f16, ub>, index -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[VAL_10:[a-zA-Z0-9_.$-]+]] = pto.vmi.load %[[VAL_1]]{{\[}}%[[VAL_7]]]{{.*}} : !pto.ptr<f16, ub>, index -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[VAL_11:[a-zA-Z0-9_.$-]+]] = pto.vmi.create_mask %[[VAL_6]]{{.*}} : index -> !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[VAL_12:[a-zA-Z0-9_.$-]+]], %[[VAL_13:[a-zA-Z0-9_.$-]+]] = pto.vmi.vdintlv %[[VAL_9]], %[[VAL_10]], %[[VAL_11]]{{.*}} : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[VAL_14:[a-zA-Z0-9_.$-]+]] = pto.vmi.create_mask %[[VAL_6]]{{.*}} : index -> !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[VAL_15:[a-zA-Z0-9_.$-]+]], %[[VAL_16:[a-zA-Z0-9_.$-]+]] = pto.vmi.vintlv %[[VAL_12]], %[[VAL_13]], %[[VAL_14]]{{.*}} : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: pto.vmi.store %[[VAL_15]], %[[VAL_2]]{{\[}}%[[VAL_7]]]{{.*}} : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>, !pto.ptr<f16, ub>, index
-// ASSIGN-NEXT: pto.vmi.store %[[VAL_16]], %[[VAL_3]]{{\[}}%[[VAL_7]]]{{.*}} : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>, !pto.ptr<f16, ub>, index
+// ASSIGN-NEXT: %[[VAL_8:[a-zA-Z0-9_.$-]+]] = pto.vmi.create_mask %[[VAL_6]] : index -> !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_9:[a-zA-Z0-9_.$-]+]] = pto.vmi.load %[[VAL_0]]{{\[}}%[[VAL_7]]] : !pto.ptr<f16, ub>, index -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_10:[a-zA-Z0-9_.$-]+]] = pto.vmi.load %[[VAL_1]]{{\[}}%[[VAL_7]]] : !pto.ptr<f16, ub>, index -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_11:[a-zA-Z0-9_.$-]+]] = pto.vmi.create_mask %[[VAL_6]] : index -> !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_12:[a-zA-Z0-9_.$-]+]], %[[VAL_13:[a-zA-Z0-9_.$-]+]] = pto.vmi.vdintlv %[[VAL_9]], %[[VAL_10]], %[[VAL_11]] : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_14:[a-zA-Z0-9_.$-]+]] = pto.vmi.create_mask %[[VAL_6]] : index -> !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_15:[a-zA-Z0-9_.$-]+]], %[[VAL_16:[a-zA-Z0-9_.$-]+]] = pto.vmi.vintlv %[[VAL_12]], %[[VAL_13]], %[[VAL_14]] : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<64xb16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: pto.vmi.store %[[VAL_15]], %[[VAL_2]]{{\[}}%[[VAL_7]]] : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>, !pto.ptr<f16, ub>, index
+// ASSIGN-NEXT: pto.vmi.store %[[VAL_16]], %[[VAL_3]]{{\[}}%[[VAL_7]]] : !pto.vmi.vreg<64xf16, #pto.vmi.layout<contiguous>>, !pto.ptr<f16, ub>, index
 // ASSIGN-NEXT: return
 // ASSIGN-NEXT: }
 // ASSIGN-LABEL: func.func @f8_ls2(
@@ -121,15 +121,15 @@ module {
 // ASSIGN-NEXT: %[[VAL_5:[a-zA-Z0-9_.$-]+]] = arith.constant 32 : index
 // ASSIGN-NEXT: %[[VAL_6:[a-zA-Z0-9_.$-]+]] = arith.constant 128 : index
 // ASSIGN-NEXT: %[[VAL_7:[a-zA-Z0-9_.$-]+]] = arith.muli %[[VAL_4]], %[[VAL_5]] : index
-// ASSIGN-NEXT: %[[VAL_8:[a-zA-Z0-9_.$-]+]] = pto.vmi.create_mask %[[VAL_6]]{{.*}} : index -> !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[VAL_9:[a-zA-Z0-9_.$-]+]] = pto.vmi.load %[[VAL_0]]{{\[}}%[[VAL_7]]]{{.*}} : !pto.ptr<f8E4M3FN, ub>, index -> !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[VAL_10:[a-zA-Z0-9_.$-]+]] = pto.vmi.load %[[VAL_1]]{{\[}}%[[VAL_7]]]{{.*}} : !pto.ptr<f8E4M3FN, ub>, index -> !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[VAL_11:[a-zA-Z0-9_.$-]+]] = pto.vmi.create_mask %[[VAL_6]]{{.*}} : index -> !pto.vmi.mask<128xb8, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[VAL_12:[a-zA-Z0-9_.$-]+]], %[[VAL_13:[a-zA-Z0-9_.$-]+]] = pto.vmi.vdintlv %[[VAL_9]], %[[VAL_10]], %[[VAL_11]]{{.*}} : !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<128xb8, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[VAL_14:[a-zA-Z0-9_.$-]+]] = pto.vmi.create_mask %[[VAL_6]]{{.*}} : index -> !pto.vmi.mask<128xb8, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[VAL_15:[a-zA-Z0-9_.$-]+]], %[[VAL_16:[a-zA-Z0-9_.$-]+]] = pto.vmi.vintlv %[[VAL_12]], %[[VAL_13]], %[[VAL_14]]{{.*}} : !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<128xb8, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: pto.vmi.store %[[VAL_15]], %[[VAL_2]]{{\[}}%[[VAL_7]]]{{.*}} : !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>, !pto.ptr<f8E4M3FN, ub>, index
-// ASSIGN-NEXT: pto.vmi.store %[[VAL_16]], %[[VAL_3]]{{\[}}%[[VAL_7]]]{{.*}} : !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>, !pto.ptr<f8E4M3FN, ub>, index
+// ASSIGN-NEXT: %[[VAL_8:[a-zA-Z0-9_.$-]+]] = pto.vmi.create_mask %[[VAL_6]] : index -> !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_9:[a-zA-Z0-9_.$-]+]] = pto.vmi.load %[[VAL_0]]{{\[}}%[[VAL_7]]] : !pto.ptr<f8E4M3FN, ub>, index -> !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_10:[a-zA-Z0-9_.$-]+]] = pto.vmi.load %[[VAL_1]]{{\[}}%[[VAL_7]]] : !pto.ptr<f8E4M3FN, ub>, index -> !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_11:[a-zA-Z0-9_.$-]+]] = pto.vmi.create_mask %[[VAL_6]] : index -> !pto.vmi.mask<128xb8, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_12:[a-zA-Z0-9_.$-]+]], %[[VAL_13:[a-zA-Z0-9_.$-]+]] = pto.vmi.vdintlv %[[VAL_9]], %[[VAL_10]], %[[VAL_11]] : !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<128xb8, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_14:[a-zA-Z0-9_.$-]+]] = pto.vmi.create_mask %[[VAL_6]] : index -> !pto.vmi.mask<128xb8, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_15:[a-zA-Z0-9_.$-]+]], %[[VAL_16:[a-zA-Z0-9_.$-]+]] = pto.vmi.vintlv %[[VAL_12]], %[[VAL_13]], %[[VAL_14]] : !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<128xb8, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: pto.vmi.store %[[VAL_15]], %[[VAL_2]]{{\[}}%[[VAL_7]]] : !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>, !pto.ptr<f8E4M3FN, ub>, index
+// ASSIGN-NEXT: pto.vmi.store %[[VAL_16]], %[[VAL_3]]{{\[}}%[[VAL_7]]] : !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>, !pto.ptr<f8E4M3FN, ub>, index
 // ASSIGN-NEXT: return
 // ASSIGN-NEXT: }
 // ASSIGN-LABEL: func.func @ui8_ls4(
@@ -141,15 +141,15 @@ module {
 // ASSIGN-NEXT: %[[VAL_5:[a-zA-Z0-9_.$-]+]] = arith.constant 32 : index
 // ASSIGN-NEXT: %[[VAL_6:[a-zA-Z0-9_.$-]+]] = arith.constant 64 : index
 // ASSIGN-NEXT: %[[VAL_7:[a-zA-Z0-9_.$-]+]] = arith.muli %[[VAL_4]], %[[VAL_5]] : index
-// ASSIGN-NEXT: %[[VAL_8:[a-zA-Z0-9_.$-]+]] = pto.vmi.create_mask %[[VAL_6]]{{.*}} : index -> !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[VAL_9:[a-zA-Z0-9_.$-]+]] = pto.vmi.load %[[VAL_0]]{{\[}}%[[VAL_7]]]{{.*}} : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[VAL_10:[a-zA-Z0-9_.$-]+]] = pto.vmi.load %[[VAL_1]]{{\[}}%[[VAL_7]]]{{.*}} : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[VAL_11:[a-zA-Z0-9_.$-]+]] = pto.vmi.create_mask %[[VAL_6]]{{.*}} : index -> !pto.vmi.mask<64xb8, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[VAL_12:[a-zA-Z0-9_.$-]+]], %[[VAL_13:[a-zA-Z0-9_.$-]+]] = pto.vmi.vdintlv %[[VAL_9]], %[[VAL_10]], %[[VAL_11]]{{.*}} : !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<64xb8, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[VAL_14:[a-zA-Z0-9_.$-]+]] = pto.vmi.create_mask %[[VAL_6]]{{.*}} : index -> !pto.vmi.mask<64xb8, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[VAL_15:[a-zA-Z0-9_.$-]+]], %[[VAL_16:[a-zA-Z0-9_.$-]+]] = pto.vmi.vintlv %[[VAL_12]], %[[VAL_13]], %[[VAL_14]]{{.*}} : !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<64xb8, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: pto.vmi.store %[[VAL_15]], %[[VAL_2]]{{\[}}%[[VAL_7]]]{{.*}} : !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>, !pto.ptr<ui8, ub>, index
-// ASSIGN-NEXT: pto.vmi.store %[[VAL_16]], %[[VAL_3]]{{\[}}%[[VAL_7]]]{{.*}} : !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>, !pto.ptr<ui8, ub>, index
+// ASSIGN-NEXT: %[[VAL_8:[a-zA-Z0-9_.$-]+]] = pto.vmi.create_mask %[[VAL_6]] : index -> !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_9:[a-zA-Z0-9_.$-]+]] = pto.vmi.load %[[VAL_0]]{{\[}}%[[VAL_7]]] : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_10:[a-zA-Z0-9_.$-]+]] = pto.vmi.load %[[VAL_1]]{{\[}}%[[VAL_7]]] : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_11:[a-zA-Z0-9_.$-]+]] = pto.vmi.create_mask %[[VAL_6]] : index -> !pto.vmi.mask<64xb8, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_12:[a-zA-Z0-9_.$-]+]], %[[VAL_13:[a-zA-Z0-9_.$-]+]] = pto.vmi.vdintlv %[[VAL_9]], %[[VAL_10]], %[[VAL_11]] : !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<64xb8, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_14:[a-zA-Z0-9_.$-]+]] = pto.vmi.create_mask %[[VAL_6]] : index -> !pto.vmi.mask<64xb8, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_15:[a-zA-Z0-9_.$-]+]], %[[VAL_16:[a-zA-Z0-9_.$-]+]] = pto.vmi.vintlv %[[VAL_12]], %[[VAL_13]], %[[VAL_14]] : !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<64xb8, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: pto.vmi.store %[[VAL_15]], %[[VAL_2]]{{\[}}%[[VAL_7]]] : !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>, !pto.ptr<ui8, ub>, index
+// ASSIGN-NEXT: pto.vmi.store %[[VAL_16]], %[[VAL_3]]{{\[}}%[[VAL_7]]] : !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous>>, !pto.ptr<ui8, ub>, index
 // ASSIGN-NEXT: return
 // ASSIGN-NEXT: }
 

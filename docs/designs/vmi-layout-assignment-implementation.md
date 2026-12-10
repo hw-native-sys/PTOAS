@@ -1,7 +1,5 @@
 # VMI Layout Assignment Implementation Plan
 
-> 本文记录历史方案。当前默认流水线由布局分配器选择 VMIPAT 候选，独立的 layout-fold pass 已删除。见 [VMI 介绍](vmi-introduction.md)。
-
 本文是 `vmi-layout-assignment` 和 `vmi-to-vpto` 的实现计划。它配套
 `vmi-layout-assignment-lowering-design.md`，并以
 `vmi-layout-lowering-cases.md` 为测试和验收来源。

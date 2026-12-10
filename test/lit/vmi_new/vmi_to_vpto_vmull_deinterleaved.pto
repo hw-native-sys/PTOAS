@@ -196,15 +196,21 @@ module {
 // CHECK: return
 
 // CHECK-LABEL: func.func @vmull_deint4_64_padding_mask(
-// CHECK: %[[PAD_L0:.*]], %[[PAD_H0:.*]] = pto.vmull %arg0, %arg4, %[[PAD0:.*]]
-// CHECK-NEXT: %[[PAD_L1:.*]], %[[PAD_H1:.*]] = pto.vmull %arg1, %arg5, %[[PAD1:.*]]
-// CHECK-NEXT: %[[PAD_L2:.*]], %[[PAD_H2:.*]] = pto.vmull %arg2, %arg6, %[[PAD2:.*]]
-// CHECK-NEXT: %[[PAD_L3:.*]], %[[PAD_H3:.*]] = pto.vmull %arg3, %arg7, %[[PAD3:.*]]
+// CHECK: %[[PAD0:.*]] = pto.pset_b32 "PAT_VL16"
+// CHECK-NEXT: %[[PAD1:.*]] = pto.pset_b32 "PAT_VL16"
+// CHECK-NEXT: %[[PAD2:.*]] = pto.pset_b32 "PAT_VL16"
+// CHECK-NEXT: %[[PAD3:.*]] = pto.pset_b32 "PAT_VL16"
+// CHECK-NEXT: %[[PAD_L0:.*]], %[[PAD_H0:.*]] = pto.vmull %arg0, %arg4, %[[PAD0]]
+// CHECK-NEXT: %[[PAD_L1:.*]], %[[PAD_H1:.*]] = pto.vmull %arg1, %arg5, %[[PAD1]]
+// CHECK-NEXT: %[[PAD_L2:.*]], %[[PAD_H2:.*]] = pto.vmull %arg2, %arg6, %[[PAD2]]
+// CHECK-NEXT: %[[PAD_L3:.*]], %[[PAD_H3:.*]] = pto.vmull %arg3, %arg7, %[[PAD3]]
 // CHECK-NEXT: return %[[PAD_L0]], %[[PAD_L1]], %[[PAD_L2]], %[[PAD_L3]], %[[PAD_H0]], %[[PAD_H1]], %[[PAD_H2]], %[[PAD_H3]]
 
 // CHECK-LABEL: func.func @vmull_deint2_64_padding_mask(
-// CHECK: %[[PAD2_L0:.*]], %[[PAD2_H0:.*]] = pto.vmull %arg0, %arg2, %[[PAD2_0:.*]]
-// CHECK-NEXT: %[[PAD2_L1:.*]], %[[PAD2_H1:.*]] = pto.vmull %arg1, %arg3, %[[PAD2_1:.*]]
+// CHECK: %[[PAD2_0:.*]] = pto.pset_b32 "PAT_VL32"
+// CHECK-NEXT: %[[PAD2_1:.*]] = pto.pset_b32 "PAT_VL32"
+// CHECK-NEXT: %[[PAD2_L0:.*]], %[[PAD2_H0:.*]] = pto.vmull %arg0, %arg2, %[[PAD2_0]]
+// CHECK-NEXT: %[[PAD2_L1:.*]], %[[PAD2_H1:.*]] = pto.vmull %arg1, %arg3, %[[PAD2_1]]
 // CHECK-NEXT: return %[[PAD2_L0]], %[[PAD2_L1]], %[[PAD2_H0]], %[[PAD2_H1]]
 // CHECK-NOT: pto.vmi.
 // CHECK-NOT: !pto.vmi.

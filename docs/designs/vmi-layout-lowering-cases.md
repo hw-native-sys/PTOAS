@@ -827,24 +827,17 @@ materialize:
 block_deinterleaved=2 -> contiguous
 ```
 
-This materialization cannot use `vstsx2 INTLV_B32`, because that instruction
-interleaves individual b32 elements, not 32B row halves. The generated
-ordinary-store family now covers every legal block-deinterleaved=2/4 signature:
+This materialization cannot be implemented with `vstsx2 INTLV_B32`, because
+that instruction interleaves individual b32 elements, not 32B row halves. Until
+a concrete block-interleave register materialization or store op is selected,
+row-major store of this layout must be rejected with:
 
 ```text
-proven 32B-aligned destination:
-  one pto.vsstb per physical part, block control F
-  (lane t*B + r -> offset + part*B + t*F*B + r)
-
-unaligned or unknown destination:
-  explicit vselr/vsel block-to-contiguous lane selection, then pto.vstus/vstas
+VMI-LAYOUT-CONTRACT:
+  pto.vmi.store requires materializing
+  #pto.vmi.layout<block_deinterleaved=2> to contiguous, but no
+  VPTO block-interleave materialization/store support exists.
 ```
-
-The unaligned variant is a real layout materialization in the physical graph,
-not a hidden C++ conversion, so its cost is visible to the planner. A masked
-store uses the same `vsstb` recurrence and intersects the root predicate with
-the part's live prefix; an unaligned arbitrary-predicate store remains rejected
-by the existing exact-write-footprint rule.
 
 #### 3.5.3 Reduce Result, Elementwise, Store
 

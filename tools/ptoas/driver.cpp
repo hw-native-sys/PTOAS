@@ -1732,23 +1732,6 @@ static void installCrashBacktraceHandlerOnce()
     });
 }
 
-// MLIR drops warnings when no diagnostic handler is installed. Keep pass
-// warnings visible to CLI users while leaving error formatting unchanged.
-static LogicalResult printPTOASWarningDiagnostic(Diagnostic& diagnostic)
-{
-    if (diagnostic.getSeverity() != DiagnosticSeverity::Warning) {
-        return failure();
-    }
-    llvm::raw_ostream& os = llvm::errs();
-    Location location = diagnostic.getLocation();
-    if (!isa<UnknownLoc>(location)) {
-        os << location << ": ";
-    }
-    os << "warning: " << diagnostic << '\n';
-    os.flush();
-    return success();
-}
-
 // Linx text compilation owns a separate context even when the CLI supplies a
 // Python-owned context. No Linx bindings are installed into that context.
 static int runLinxDriver()
@@ -1807,7 +1790,6 @@ static int runPTOASDriver(const std::vector<std::string>& args, MLIRContext* bor
         return runLinxDriver();
     }
     std::unique_ptr<PTOASContext> context = createDriverContext(registry, borrowedContext, *options);
-    ScopedDiagnosticHandler warningHandler(&context->getMLIRContext(), printPTOASWarningDiagnostic);
     OwningOpRef<ModuleOp> module = loadDriverModule(*context, options->cliArchSpecified);
     if (!module) {
         return 1;

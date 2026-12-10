@@ -11,7 +11,7 @@
 
 module {
  func.func @invalid(%x: !pto.vmi.vreg<256xsi32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<256xsi8, #pto.vmi.layout<deinterleaved = 2, lane_stride = 4>> {
-  // expected-error@+1 {{VMIPAT-only root has no generated layout relation}}
+  // expected-error@+1 {{no legal VMI layout relation is registered for pto.vmi.trunci}}
   %r = pto.vmi.trunci %x {saturate = "SAT"} : !pto.vmi.vreg<256xsi32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<256xsi8, #pto.vmi.layout<deinterleaved = 2, lane_stride = 4>>
   return %r : !pto.vmi.vreg<256xsi8, #pto.vmi.layout<deinterleaved = 2, lane_stride = 4>>
  }
@@ -19,7 +19,7 @@ module {
 // -----
 module {
  func.func @invalid(%x: !pto.vmi.vreg<256xsi32, #pto.vmi.layout<deinterleaved = 4>>) -> !pto.vmi.vreg<256xsi8, #pto.vmi.layout<deinterleaved = 4, lane_stride = 4>> {
-  // expected-error@+1 {{VMIPAT-only root has no generated layout relation}}
+  // expected-error@+1 {{no legal VMI layout relation is registered for pto.vmi.trunci}}
   %r = pto.vmi.trunci %x {saturate = "SAT"} : !pto.vmi.vreg<256xsi32, #pto.vmi.layout<deinterleaved = 4>> -> !pto.vmi.vreg<256xsi8, #pto.vmi.layout<deinterleaved = 4, lane_stride = 4>>
   return %r : !pto.vmi.vreg<256xsi8, #pto.vmi.layout<deinterleaved = 4, lane_stride = 4>>
  }
@@ -27,7 +27,7 @@ module {
 // -----
 module {
  func.func @invalid(%x: !pto.vmi.vreg<256xsi32, #pto.vmi.layout<deinterleaved = 2>>) -> !pto.vmi.vreg<256xsi16, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>> {
-  // expected-error@+1 {{VMIPAT-only root has no generated layout relation}}
+  // expected-error@+1 {{no legal VMI layout relation is registered for pto.vmi.trunci}}
   %r = pto.vmi.trunci %x {saturate = "SAT"} : !pto.vmi.vreg<256xsi32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<256xsi16, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>
   return %r : !pto.vmi.vreg<256xsi16, #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>>
  }
@@ -35,7 +35,7 @@ module {
 // -----
 module {
  func.func @invalid(%x: !pto.vmi.vreg<256xsi32, #pto.vmi.layout<deinterleaved = 4>>) -> !pto.vmi.vreg<256xsi16, #pto.vmi.layout<deinterleaved = 4, lane_stride = 2>> {
-  // expected-error@+1 {{VMIPAT-only root has no generated layout relation}}
+  // expected-error@+1 {{no legal VMI layout relation is registered for pto.vmi.trunci}}
   %r = pto.vmi.trunci %x {saturate = "SAT"} : !pto.vmi.vreg<256xsi32, #pto.vmi.layout<deinterleaved = 4>> -> !pto.vmi.vreg<256xsi16, #pto.vmi.layout<deinterleaved = 4, lane_stride = 2>>
   return %r : !pto.vmi.vreg<256xsi16, #pto.vmi.layout<deinterleaved = 4, lane_stride = 2>>
  }

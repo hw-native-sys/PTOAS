@@ -54,11 +54,6 @@ llvm_config.with_system_environment(
      'ASCEND_HOME_PATH', 'ASCEND_OPP_PATH', 'ASCEND_AICPU_PATH',
      'ASCEND_TOOLKIT_HOME', 'LD_LIBRARY_PATH', 'PYTHONPATH'])
 
-# Registration checks also run without a pto-test-opt command-line argument.
-# Always use this build's ODS schema, rather than an ambient checkout's schema.
-config.environment['VMIPAT_TEST_ODS_JSON'] = os.path.join(
-    config.ptoir_obj_root, 'vmipat', 'PTOOps.json')
-
 # Keep build-tree lit tests self-contained. The PTOAS build stages the complete
 # MLIR Python runtime together with generated PTO dialect modules and the PTO
 # extension under one build-tree Python root.

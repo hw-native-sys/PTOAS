@@ -8,7 +8,6 @@
 
 // RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
 // RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
-// RUN: pto-test-opt %s -canonicalize -cse | FileCheck %s --check-prefix=PURE
 
 module {
   func.func @vmi_deinterleave_load(
@@ -48,21 +47,6 @@ module {
         : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
     return
   }
-
-  func.func @vintlv_cse_and_dce(
-      %lhs: !pto.vmi.vreg<64xf32>, %rhs: !pto.vmi.vreg<64xf32>,
-      %mask: !pto.vmi.mask<64xpred>) -> (!pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>) {
-    %low, %high = pto.vmi.vintlv %lhs, %rhs, %mask
-        : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred>
-        -> !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
-    %other_low, %other_high = pto.vmi.vintlv %lhs, %rhs, %mask
-        : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred>
-        -> !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
-    %unused_low, %unused_high = pto.vmi.vintlv %rhs, %lhs, %mask
-        : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred>
-        -> !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
-    return %low, %other_high : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
-  }
 }
 
 // ASSIGN-LABEL: func.func @vmi_deinterleave_load(
@@ -90,8 +74,3 @@ module {
 // LOWER-NOT: pto.vmi.
 // LOWER-NOT: !pto.vmi.
 // LOWER-NOT: unrealized_conversion_cast
-// LOWER-LABEL: func.func @vintlv_cse_and_dce(
-
-// PURE-LABEL: func.func @vintlv_cse_and_dce(
-// PURE-NEXT: %[[LOW:[^,]+]], %[[HIGH:[^ ]+]] = pto.vmi.vintlv %arg0, %arg1, %arg2
-// PURE-NEXT: return %[[LOW]], %[[HIGH]]

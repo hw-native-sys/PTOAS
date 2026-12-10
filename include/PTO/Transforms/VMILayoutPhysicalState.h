@@ -22,11 +22,6 @@ namespace mlir::pto {
 
 struct VMILayoutScopeCost;
 
-struct VMILayoutFutureOperandRequest {
-    OpOperand* use = nullptr;
-    VMILayoutAttr targetLayout;
-};
-
 class VMILayoutPhysicalState {
 public:
     VMILayoutPhysicalState();
@@ -41,11 +36,10 @@ private:
     std::shared_ptr<Impl> impl;
 
     friend FailureOr<VMILayoutPhysicalState> appendVMILayoutPhysicalRelation(
-        const VMILayoutPhysicalState&, const VMILayoutOpRelation&, const VMILayoutPlan&);
-    friend FailureOr<std::string> getVMILayoutContinuationKey(const VMILayoutPhysicalState&, ArrayRef<Operation*>);
+        const VMILayoutPhysicalState& state, const VMILayoutOpRelation& relation, const VMILayoutPlan& partialPlan);
     friend FailureOr<std::string> getVMILayoutContinuationKey(
-        const VMILayoutPhysicalState&, ArrayRef<Operation*>, ArrayRef<VMILayoutFutureOperandRequest>);
-    friend VMILayoutScopeCost getVMILayoutPhysicalCost(const VMILayoutPhysicalState&);
+        const VMILayoutPhysicalState& state, ArrayRef<Operation*> remainingOps);
+    friend VMILayoutScopeCost getVMILayoutPhysicalCost(const VMILayoutPhysicalState& state);
 };
 
 } // namespace mlir::pto

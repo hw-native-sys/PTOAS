@@ -40,38 +40,26 @@
 
   return verifyTColExpandValidColumn(op, expandedTy, td);
 }
-
-// Defined later in the same PTO.cpp translation unit.  Column expand is
-// included before that definition, so declare the shared A5 division boundary
-// here instead of duplicating the selector table.
-static LogicalResult verifyA5TileDivPrecision(Operation* op, Type elem, mlir::pto::DivPrecision precision);
-
 LogicalResult pto::TColExpandMulOp::verify() {
   PTOArch arch = getTargetArch(getOperation());
   return verifyTColExpandBinaryLikeOp(getOperation(), getSrc0().getType(),
                                       getSrc1().getType(), getDst().getType(),
                                       arch, "tcolexpandmul",
-                                      true); // allowIntegerTypes = true
+                                      /*allowIntegerTypes=*/true);
 }
 LogicalResult pto::TColExpandAddOp::verify() {
   PTOArch arch = getTargetArch(getOperation());
   return verifyTColExpandBinaryLikeOp(getOperation(), getSrc0().getType(),
                                       getSrc1().getType(), getDst().getType(),
                                       arch, "tcolexpandadd",
-                                      true); // allowIntegerTypes = true
+                                      /*allowIntegerTypes=*/true);
 }
 LogicalResult pto::TColExpandDivOp::verify() {
     auto verifyByArch = [this](PTOArch targetArch) -> LogicalResult {
         bool allowIntegerTypes = (targetArch == PTOArch::A5);
-        if (failed(verifyTColExpandBinaryLikeOp(
-            getOperation(), getSrc0().getType(), getSrc1().getType(), getDst().getType(), targetArch,
-            "tcolexpanddiv", allowIntegerTypes))) {
-            return failure();
-        }
-        if (targetArch != PTOArch::A5) {
-            return success();
-        }
-        return verifyA5TileDivPrecision(getOperation(), getElemTy(getDst().getType()), getPrecisionType());
+        return verifyTColExpandBinaryLikeOp(
+            getOperation(), getSrc0().getType(), getSrc1().getType(), getDst().getType(), targetArch, "tcolexpanddiv",
+            /*allowIntegerTypes=*/allowIntegerTypes);
     };
     auto verifyA2A3 = [&verifyByArch]() -> LogicalResult { return verifyByArch(PTOArch::A3); };
     auto verifyA5 = [&verifyByArch]() -> LogicalResult { return verifyByArch(PTOArch::A5); };
@@ -82,28 +70,28 @@ LogicalResult pto::TColExpandSubOp::verify() {
   return verifyTColExpandBinaryLikeOp(getOperation(), getSrc0().getType(),
                                       getSrc1().getType(), getDst().getType(),
                                       arch, "tcolexpandsub",
-                                      true); // allowIntegerTypes = true
+                                      /*allowIntegerTypes=*/true);
 }
 LogicalResult pto::TColExpandExpdifOp::verify() {
   PTOArch arch = getTargetArch(getOperation());
   return verifyTColExpandBinaryLikeOp(getOperation(), getSrc0().getType(),
                                       getSrc1().getType(), getDst().getType(),
                                       arch, "tcolexpandexpdif",
-                                      false); // allowIntegerTypes = false
+                                      /*allowIntegerTypes=*/false);
 }
 LogicalResult pto::TColExpandMaxOp::verify() {
   PTOArch arch = getTargetArch(getOperation());
   return verifyTColExpandBinaryLikeOp(getOperation(), getSrc0().getType(),
                                       getSrc1().getType(), getDst().getType(),
                                       arch, "tcolexpandmax",
-                                      true); // allowIntegerTypes = true
+                                      /*allowIntegerTypes=*/true);
 }
 LogicalResult pto::TColExpandMinOp::verify() {
   PTOArch arch = getTargetArch(getOperation());
   return verifyTColExpandBinaryLikeOp(getOperation(), getSrc0().getType(),
                                       getSrc1().getType(), getDst().getType(),
                                       arch, "tcolexpandmin",
-                                      true); // allowIntegerTypes = true
+                                      /*allowIntegerTypes=*/true);
 }
 LogicalResult pto::TColMaxOp::verify() {
   return verifyTColReductionOpWithArchDispatch(

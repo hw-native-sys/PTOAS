@@ -316,16 +316,15 @@ for (int i = 0; i < 64; i++) {
   PTO surface does not expose the packed control word directly. If a block is
   masked off, the corresponding destination block is zeroed and MUST NOT raise
   an address overflow exception for that block.
-- **Block predicate:** any active predicate within a 32B block enables the
-  whole block. Other lanes in that block also receive the loaded values;
-  they are not individually zeroed. A block with no active predicates is
-  zeroed. A prefix of 2 B32 lanes enables one block, not two.
+- **Block predicate:** the predicate at the first element of each 32B block
+  enables that whole block. For B32 this is logical lane `blk * 8`; for B16
+  `blk * 16`; for B8 `blk * 32`. A prefix of 2 bits does not enable 2 blocks.
 - **Latency:** **9** cycles.
 
 ```c
 // Block-strided load on 32-bit elements: one 32B block = 8 lanes.
 for (int blk = 0; blk < 8; ++blk) {
-    if (any(pg_b32[blk * 8 : blk * 8 + 8]))
+    if (pg_b32[blk * 8])
         dst_block[blk] = UB_block[base + repeat_stride + blk * block_stride];
     else
         dst_block[blk] = 0;
@@ -525,26 +524,21 @@ for (int i = 0; i < 64; i++) {
 - **inputs:**
   `%value` is the source vector, `%dest` is the UB base pointer,
   `%block_stride` and `%repeat_stride` are the two 16-bit fields of the
-  hardware control word, and `%mask` enables individual elements within each block.
+  hardware control word, and `%mask` controls block participation.
 - **outputs:**
   The normal form writes UB memory and returns no SSA value. In the post-update
   form, `%updated_dest` is the destination pointer advanced according to the
   packed stride control word.
 - **constraints and limitations:**
-  PTO surface does not expose the packed control word directly. Each active
-  element writes exactly its element width; inactive elements preserve memory,
-  including inactive elements in a block containing active elements.
+  PTO surface does not expose the packed control word directly. Masked-off
+  blocks MUST NOT issue memory writes.
 - **Latency:** **9** cycles.
 
 ```c
-// Normal form with repeat_stride = 0; base indexes 32-bit elements.
-// block_stride is measured in 32-byte blocks (8 elements).
+// Block-strided store on 32-bit elements: one 32B block = 8 lanes.
 for (int blk = 0; blk < 8; ++blk) {
-    for (int j = 0; j < 8; ++j) {
-        int lane = blk * 8 + j;
-        if (pg_b32[lane])
-            UB[base + blk * block_stride * 8 + j] = src[lane];
-    }
+    if (pg_b32[blk])
+        UB_block[base + repeat_stride + blk * block_stride] = src_block[blk];
 }
 ```
 

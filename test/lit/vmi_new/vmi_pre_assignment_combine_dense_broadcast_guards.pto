@@ -94,11 +94,9 @@ module {
 // CHECK: pto.vmi.group_broadcast %{{.*}}
 // CHECK: return
 
-// Disjoint allocations make motion legal, but the fused operation only
-// supports pointer sources. Do not create an unlowerable memref broadcast load.
 // CHECK-LABEL: func.func @noalias_store
-// CHECK: %[[LOAD:.*]] = pto.vmi.load
+// CHECK-NOT: pto.vmi.load
 // CHECK: pto.store
-// CHECK-NOT: pto.vmi.group_broadcast_load
-// CHECK: %[[OUT:.*]] = pto.vmi.group_broadcast %[[LOAD]]
-// CHECK: return %[[OUT]]
+// CHECK: pto.vmi.group_broadcast_load
+// CHECK-NOT: pto.vmi.group_broadcast %{{.*}}
+// CHECK: return

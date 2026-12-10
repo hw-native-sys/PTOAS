@@ -23,7 +23,6 @@ module {
   }
 }
 
-// The user prefix already equals the logical bound; the intersection folds.
 // CHECK-LABEL: func.func @scatter_f32_vl4
 // CHECK: pto.plt_b32
 // CHECK: %[[VALID:.*]] = pto.pand

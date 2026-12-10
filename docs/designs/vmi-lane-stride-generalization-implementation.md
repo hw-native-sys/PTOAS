@@ -1,7 +1,5 @@
 # VMI Lane-Stride Layout Generalization Implementation Plan
 
-> 本文记录历史方案。当前 compact 和 lane-stride cast 都由 VMIPAT 注册为候选，由布局分配器按成本选择。见 [VMIPAT 编写手册](vmipat-pattern-authoring-guide.md)。
-
 本文给出 `lane_stride` 泛化的实现路径。设计目标是把 lane-strided dense
 layout 作为一等 layout fact 固化、传播、rematerialize 和 lower，而不是在
 `vmi-to-vpto` 中识别单个 `64xf16 -> 64xf32` pattern。

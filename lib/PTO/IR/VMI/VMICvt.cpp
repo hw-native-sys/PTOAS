@@ -10,7 +10,6 @@
 //===----------------------------------------------------------------------===//
 
 #include "VMIInternal.h"
-#include "PTO/IR/IntegerVcvtContract.h"
 
 using namespace mlir;
 using namespace mlir::pto;
@@ -542,15 +541,23 @@ static LogicalResult verifyCvtSaturateNarrow(
     if (satVal != "SAT" && satVal != "NOSAT") {
       return op.emitOpError("saturate must be 'SAT' or 'NOSAT'");
     }
+    bool signedSource = isa<IntegerType>(srcElem) &&
+                        cast<IntegerType>(srcElem).isSigned();
     bool signedResult = isa<IntegerType>(dstElem) &&
                         cast<IntegerType>(dstElem).isSigned();
-    // Signed 8-bit results from wider sources have no native form and can only
-    // preserve their low bits under NOSAT.
-    bool signedByteNarrow = signedResult && dstBits == mlir::pto::kValue8 &&
-                            (srcBits == mlir::pto::kValue16 || srcBits == mlir::pto::kValue32);
-    if (dir == CvtDirection::IntNarrow && satVal == "SAT" && signedByteNarrow) {
-        return op.emitOpError("integer narrowing to a signed 8-bit destination from a wider "
-                              "integer source only supports saturate=\"NOSAT\"");
+    // Only si32 -> si16 has a native signed int-narrow conversion.  The
+    // narrower signed destinations have no native hardware form, so the
+    // lowering aliases them through the unsigned conversion, which is
+    // bit-pattern equal ONLY under NOSAT (SAT would clamp to
+    // [0, 2^dstBits - 1] instead of the signed range).
+    bool nativeSignedNarrow =
+        srcBits == mlir::pto::kValue32 && dstBits == mlir::pto::kValue16;
+    if (dir == CvtDirection::IntNarrow && satVal == "SAT" &&
+        signedSource && signedResult && !nativeSignedNarrow) {
+      return op.emitOpError(
+          "signed int-narrow to a signed destination does not support "
+          "saturate=\"SAT\" (no native hardware form; only "
+          "saturate=\"NOSAT\" is allowed)");
     }
   } else if (satAttr && dir == CvtDirection::FpNarrow) {
     return op.emitOpError("'saturate' attribute is not valid for this fp-to-fp "
@@ -576,25 +583,6 @@ static LogicalResult verifyCvtSaturate(VMICvtOp op, CvtDirection dir,
   }
   return verifyCvtSaturateNarrow(op, dir, srcBits, dstBits, srcElem, dstElem,
                                  satAttr, fpContract);
-}
-
-static LogicalResult verifyIntegerVcvtPair(VMICvtOp op, Type srcElem, Type dstElem,
-                                           unsigned srcBits, unsigned dstBits,
-                                           bool srcInt, bool dstInt)
-{
-    if (!srcInt || !dstInt || srcBits > 32 || dstBits > 32) {
-        return success();
-    }
-    auto sourceInteger = dyn_cast<IntegerType>(srcElem);
-    auto resultInteger = dyn_cast<IntegerType>(dstElem);
-    bool sourceSigned = sourceInteger && sourceInteger.isSigned();
-    bool resultSigned = resultInteger && resultInteger.isSigned();
-    bool supportedPair = lookupIntegerVcvtContract(srcBits, sourceSigned, dstBits, resultSigned) ||
-                         isIntegerVcvtSignedByteAlias(srcBits, dstBits, resultSigned);
-    if (supportedPair) {
-        return success();
-    }
-    return op.emitOpError("unsupported integer vcvt source/result element type pair or saturate mode");
 }
 
 LogicalResult VMICvtOp::verify() {
@@ -623,9 +611,6 @@ bool srcInt = isVMIIntegerLikeType(srcElem), dstInt = isVMIIntegerLikeType(dstEl
                                   dir))) {
     return failure();
   }
-    if (failed(verifyIntegerVcvtPair(*this, srcElem, dstElem, srcBits, dstBits, srcInt, dstInt))) {
-        return failure();
-    }
   if (failed(verifyCvtRounding(*this, dir, fpContract))) {
     return failure();
   }

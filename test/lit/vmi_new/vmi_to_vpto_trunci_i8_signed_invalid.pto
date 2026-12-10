@@ -24,11 +24,4 @@ module {
   }
 }
 
-// The signless i32 -> i8 SAT narrowing at a deinterleaved=4 source has no
-// generated graph; bind the fail-closed rejection to the exact op and
-// signature.
-// CHECK: VMI{{-}}UNSUPPORTED{{:}} no generated VMIPAT graph matches the signature
-// CHECK: note: see current operation: %{{.*}} = "pto.vmi.vcvt"
-// CHECK-SAME: <{saturate = "SAT"}>
-// CHECK-SAME: !pto.vmi.vreg<256xi32, #pto.vmi.layout<deinterleaved = 4>>
-// CHECK-SAME: -> !pto.vmi.vreg<256xi8, #pto.vmi.layout<contiguous>>
+// CHECK: 'pto.vcvt' op unsupported vcvt source/result element type pair

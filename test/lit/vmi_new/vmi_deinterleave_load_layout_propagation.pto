@@ -82,16 +82,16 @@ module {
 // ASSIGN-NEXT: %[[VAL_6:[a-zA-Z0-9_.$-]+]] = arith.constant 256 : index
 // ASSIGN-NEXT: %[[VAL_7:[a-zA-Z0-9_.$-]+]] = arith.muli %[[VAL_1]], %[[VAL_5]] : index
 // ASSIGN-NEXT: %[[VAL_8:[a-zA-Z0-9_.$-]+]] = arith.addi %[[VAL_7]], %[[VAL_6]] : index
-// ASSIGN-NEXT: %[[VAL_9:[a-zA-Z0-9_.$-]+]], %[[VAL_10:[a-zA-Z0-9_.$-]+]] = pto.vmi.deinterleave_load %[[VAL_0]]{{\[}}%[[VAL_7]]]{{.*}} : !pto.ptr<ui32, ub>, index -> !pto.vmi.vreg<256xui32, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<256xui32, #pto.vmi.layout<contiguous>>
-// ASSIGN-DAG: %[[VAL_11:[a-zA-Z0-9_.$-]+]] = pto.vmi.broadcast %[[VAL_4]]{{.*}} : ui32 -> !pto.vmi.vreg<256xui32, #pto.vmi.layout<contiguous>>
-// ASSIGN-DAG: %[[VAL_12:[a-zA-Z0-9_.$-]+]] = pto.vmi.cmpi "ult", %[[VAL_9]], %[[VAL_11]]{{.*}} : !pto.vmi.vreg<256xui32, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<256xui32, #pto.vmi.layout<contiguous>> -> !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>
-// ASSIGN-DAG: %[[VAL_13:[a-zA-Z0-9_.$-]+]] = pto.vmi.mask_and %[[VAL_12]], %[[VAL_3]]{{.*}} : !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>
-// ASSIGN-DAG: %[[VAL_14:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_layout %[[VAL_9]]{{.*}} : !pto.vmi.vreg<256xui32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<256xui32, #pto.vmi.layout<deinterleaved = 2>>
-// ASSIGN-DAG: %[[VAL_15:[a-zA-Z0-9_.$-]+]] = pto.vmi.vcvt %[[VAL_14]] {{.*}}saturate = "SAT"{{.*}} : !pto.vmi.vreg<256xui32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
-// ASSIGN-DAG: %[[VAL_16:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_mask_layout %[[VAL_13]]{{.*}} : !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 4>>
-// ASSIGN-DAG: %[[VAL_17:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_mask_granularity %[[VAL_16]]{{.*}} : !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 4>> -> !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous>>
-// ASSIGN-DAG: %[[VAL_18:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_layout %[[VAL_15]]{{.*}} : !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous, lane_stride = 2>> -> !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>
-// ASSIGN-NEXT: %[[VAL_19:[a-zA-Z0-9_.$-]+]] = pto.vmi.vdhist %[[VAL_2]], %[[VAL_18]], %[[VAL_17]]{{.*}} : !pto.vmi.vreg<256xui16, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<256xui16, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_9:[a-zA-Z0-9_.$-]+]], %[[VAL_10:[a-zA-Z0-9_.$-]+]] = pto.vmi.deinterleave_load %[[VAL_0]]{{\[}}%[[VAL_7]]] : !pto.ptr<ui32, ub>, index -> !pto.vmi.vreg<256xui32, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<256xui32, #pto.vmi.layout<contiguous>>
+// ASSIGN: %[[VAL_11:[a-zA-Z0-9_.$-]+]] = pto.vmi.broadcast %[[VAL_4]] : ui32 -> !pto.vmi.vreg<256xui32, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_12:[a-zA-Z0-9_.$-]+]] = pto.vmi.cmpi "ult", %[[VAL_9]], %[[VAL_11]] : !pto.vmi.vreg<256xui32, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<256xui32, #pto.vmi.layout<contiguous>> -> !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_13:[a-zA-Z0-9_.$-]+]] = pto.vmi.mask_and %[[VAL_12]], %[[VAL_3]] : !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_14:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_layout %[[VAL_9]] : !pto.vmi.vreg<256xui32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<256xui32, #pto.vmi.layout<deinterleaved = 2>>
+// ASSIGN-NEXT: %[[VAL_15:[a-zA-Z0-9_.$-]+]] = pto.vmi.trunci %[[VAL_14]] {saturate = "SAT"} : !pto.vmi.vreg<256xui32, #pto.vmi.layout<deinterleaved = 2>> -> !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// ASSIGN-NEXT: %[[VAL_16:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_mask_layout %[[VAL_13]] : !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>> -> !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 4>>
+// ASSIGN-NEXT: %[[VAL_17:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_mask_granularity %[[VAL_16]] : !pto.vmi.mask<256xb32, #pto.vmi.layout<deinterleaved = 4>> -> !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_18:[a-zA-Z0-9_.$-]+]] = pto.vmi.ensure_layout %[[VAL_15]] : !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous, lane_stride = 2>> -> !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>
+// ASSIGN-NEXT: %[[VAL_19:[a-zA-Z0-9_.$-]+]] = pto.vmi.vdhist %[[VAL_2]], %[[VAL_18]], %[[VAL_17]] : !pto.vmi.vreg<256xui16, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<256xui16, #pto.vmi.layout<contiguous>>
 // ASSIGN-NEXT: return %[[VAL_19]] : !pto.vmi.vreg<256xui16, #pto.vmi.layout<contiguous>>
 // ASSIGN-NEXT: }
 // ASSIGN-LABEL: func.func @vmi_deinterleave_load_high_cast(
@@ -101,7 +101,7 @@ module {
 // ASSIGN-NEXT: %[[VAL_3:[a-zA-Z0-9_.$-]+]] = arith.constant 256 : index
 // ASSIGN-NEXT: %[[VAL_4:[a-zA-Z0-9_.$-]+]] = arith.muli %[[VAL_1]], %[[VAL_2]] : index
 // ASSIGN-NEXT: %[[VAL_5:[a-zA-Z0-9_.$-]+]] = arith.addi %[[VAL_4]], %[[VAL_3]] : index
-// ASSIGN-NEXT: %[[VAL_6:[a-zA-Z0-9_.$-]+]], %[[VAL_7:[a-zA-Z0-9_.$-]+]] = pto.vmi.deinterleave_load %[[VAL_0]]{{\[}}%[[VAL_4]]]{{.*}} : !pto.ptr<ui32, ub>, index -> !pto.vmi.vreg<256xui32, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<256xui32, #pto.vmi.layout<contiguous>>
-// ASSIGN-DAG: %[[VAL_8:[a-zA-Z0-9_.$-]+]] = pto.vmi.vcvt %[[VAL_7]] {{.*}}saturate = "SAT"{{.*}} : !pto.vmi.vreg<256xui32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous, lane_stride = 4>>
+// ASSIGN-NEXT: %[[VAL_6:[a-zA-Z0-9_.$-]+]], %[[VAL_7:[a-zA-Z0-9_.$-]+]] = pto.vmi.deinterleave_load %[[VAL_0]]{{\[}}%[[VAL_4]]] : !pto.ptr<ui32, ub>, index -> !pto.vmi.vreg<256xui32, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<256xui32, #pto.vmi.layout<contiguous>>
+// ASSIGN: %[[VAL_8:[a-zA-Z0-9_.$-]+]] = pto.vmi.trunci %[[VAL_7]] {saturate = "SAT"} : !pto.vmi.vreg<256xui32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous, lane_stride = 4>>
 // ASSIGN-NEXT: return %[[VAL_8]] : !pto.vmi.vreg<256xui8, #pto.vmi.layout<contiguous, lane_stride = 4>>
 // ASSIGN-NEXT: }

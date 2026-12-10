@@ -6,7 +6,25 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: not pto-test-opt %s -split-input-file -vmi-lower-unified-to-legacy -vmi-layout-assignment -vmi-to-vpto 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %s -split-input-file -vmi-lower-unified-to-legacy -vmi-to-vpto 2>&1 | FileCheck %s
+
+module {
+  func.func @vmi_to_vpto_reduce_addi_tail_invalid(
+      %source: !pto.vmi.vreg<32xi32, #pto.vmi.layout<contiguous>>,
+      %mask: !pto.vmi.mask<32xb32, #pto.vmi.layout<contiguous>>) {
+    %out = pto.vmi.vcadd %source, %mask
+        : !pto.vmi.vreg<32xi32, #pto.vmi.layout<contiguous>>,
+          !pto.vmi.mask<32xb32, #pto.vmi.layout<contiguous>>
+        -> !pto.vmi.vreg<1xi32, #pto.vmi.layout<contiguous>>
+    return
+  }
+}
+
+// CHECK: VMI{{-}}UNSUPPORTED{{:}} pto.vmi.reduce_addi lowers through pto.vcadd only
+// CHECK-SAME: requires full source physical chunks
+// CHECK-SAME: found padding lane in physical chunk
+
+// -----
 
 module {
   func.func @vmi_to_vpto_reduce_addf_deint_invalid(
@@ -20,8 +38,8 @@ module {
   }
 }
 
-// CHECK: VMI-{{UNSUPPORTED}}: VMIPAT-only root has no generated layout relation
-// CHECK: "pto.vmi.reduce_addf"
+// CHECK: VMI{{-}}UNSUPPORTED{{:}} pto.vmi.reduce_addf lowers through pto.vcadd only
+// CHECK-SAME: requires contiguous source, mask, and result layouts
 
 // -----
 
@@ -37,8 +55,9 @@ module {
   }
 }
 
-// CHECK: VMI-{{UNSUPPORTED}}: VMIPAT-only root has no generated layout relation
-// CHECK: "pto.vmi.reduce_minf"
+// CHECK: VMI{{-}}UNSUPPORTED{{:}} pto.vmi.reduce_minf lowers through pto.vcmin only
+// CHECK-SAME: requires full source physical chunks
+// CHECK-SAME: found padding lane in physical chunk
 
 // -----
 
@@ -54,5 +73,5 @@ module {
   }
 }
 
-// CHECK: VMI-{{UNSUPPORTED}}: VMIPAT-only root has no generated layout relation
-// CHECK: "pto.vmi.reduce_maxf"
+// CHECK: VMI{{-}}UNSUPPORTED{{:}} pto.vmi.reduce_maxf lowers through pto.vcmax only
+// CHECK-SAME: requires contiguous source, mask, and result layouts

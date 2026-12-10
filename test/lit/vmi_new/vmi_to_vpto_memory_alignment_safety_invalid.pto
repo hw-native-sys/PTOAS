@@ -6,21 +6,7 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// Read safety is checked during assignment as well as conversion.  The first
-// two splits are still illegal, but for different reasons:
-//   * a non-identity pointer has no provable read envelope at all;
-//   * in the memref<65xf32> split the 64 *logical* f32 elements at offset 1
-//     cover indices 1..64, i.e. bytes [4, 260), which is inside the 260-byte
-//     static extent [0, 260) and is NOT a logical overrun.  The rejection is
-//     for the *physical* read envelope: the 256-byte logical read at byte
-//     remainder 4 is expanded to a 32-byte-rounded 288-byte footprint covering
-//     byte range [0, 288), which exceeds the static extent [0, 260).  The
-//     diagnostic therefore distinguishes logical span from physical envelope.
-// Both keep their specific rejection reason.
-//
-// The last two masked stores lack proven 32B destination alignment and
-// must be rejected, matching the native masked-store contract.
-// RUN: not pto-test-opt %s -split-input-file -vmi-mask-granularity-assignment -vmi-layout-assignment=load-safety=error -vmi-lower-unified-to-legacy -vmi-to-vpto=load-safety=error 2>&1 | FileCheck %s
+// RUN: not pto-test-opt %s -split-input-file -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-lower-unified-to-legacy -vmi-to-vpto=load-safety=error 2>&1 | FileCheck %s
 
 module {
   func.func @full_chunk_unaligned_load_without_read_envelope(
@@ -82,15 +68,8 @@ module {
   }
 }
 
-// ASSIGN: VMI{{-}}UNSUPPORTED{{:}} VMI generated physical read is not proven safe: read envelope requires a static identity memref
-// ASSIGN: VMI{{-}}UNSUPPORTED{{:}} VMI generated physical read is not proven safe: physical read envelope exceeds static memref extent
-
-// ASSIGN-COUNT-2: VMI{{-}}UNSUPPORTED{{:}} generated operand constraint is not satisfied: 1,2=aligned32
-// DATA: VMI{{-}}UNSUPPORTED{{:}} VMI generated physical read is not proven safe: read envelope requires a static identity memref
-// DATA: VMI{{-}}UNSUPPORTED{{:}} VMI generated physical read is not proven safe: physical read envelope exceeds static memref extent
-// DATA-COUNT-2: VMI{{-}}UNSUPPORTED{{:}} generated operand constraint is not satisfied: 1,2=aligned32
-
-// CHECK: error: VMI generated physical read is not proven safe: read envelope requires a static identity memref
-// CHECK: error: VMI generated physical read is not proven safe: physical read envelope exceeds static memref extent
-// CHECK: error: VMI{{-}}UNSUPPORTED{{:}} no generated VMIPAT graph matches the signature
-// CHECK: error: VMI{{-}}UNSUPPORTED{{:}} generated operand constraint is not satisfied: 1,2=aligned32
+// Unaligned loads leave a residual VMI op under the strict load safety policy.
+// CHECK-COUNT-2: VMI-RESIDUAL-OP: failed to convert all VMI ops/types to VPTO
+// An unaligned masked store has no exact write form and is reported before
+// conversion: writes must never exceed the semantic footprint.
+// CHECK-COUNT-2: pto.vmi.masked_store requires a destination address with a proven store alignment

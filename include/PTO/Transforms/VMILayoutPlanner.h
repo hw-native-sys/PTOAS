@@ -16,14 +16,12 @@
 
 #include "PTO/IR/PTO.h"
 #include "PTO/Support/CodeConstants.h"
-#include "PTO/Transforms/VMILoadSafety.h"
 
 #include "mlir/IR/Operation.h"
 #include "mlir/Support/LLVM.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include <string>
-#include <cstdint>
 
 namespace mlir::pto {
 
@@ -70,20 +68,20 @@ struct VMILayoutOpRelation {
     Operation* op = nullptr;
     SmallVector<VMILayoutPortAssignment, mlir::pto::kValue4> ports;
     bool directProducer = false;
-    int64_t rearrangementCost = 0;
-    SmallVector<VMILayoutRelationEndpoint, mlir::pto::kValue4> endpoints;
-    SmallVector<VMILayoutEqualityConstraint, mlir::pto::kValue4> equalities;
-    uint32_t patternId = UINT32_MAX;
+    int64_t intrinsicRearrangementCost = 0;
+    // Used only after physical rearrangement cost and materialization count tie.
+    // A zero value means that the support model has no preference or that this
+    // relation is its preferred choice.
+    uint64_t preferencePenalty = 0;
+    SmallVector<VMILayoutRelationEndpoint, mlir::pto::kValue4> endpoints = {};
+    SmallVector<VMILayoutEqualityConstraint, mlir::pto::kValue4> equalities = {};
 };
 
 struct VMILayoutPlan {
-    // Re-enumeration at commit must use the same eligibility policy as planning.
-    VMILoadSafetyPolicy loadSafetyPolicy = VMILoadSafetyPolicy::Policy;
     DenseMap<Value, VMILayoutAttr> valueLayouts;
     DenseMap<OpOperand*, VMILayoutAttr> useLayouts;
     DenseMap<Operation*, unsigned> selectedRelations;
-    // Compilation-local candidate identity survives relation re-enumeration.
-    DenseMap<Operation*, uint32_t> selectedPatterns;
+    SmallVector<VMILayoutEqualityConstraint, mlir::pto::kValue4> structuralEqualities;
 };
 
 // Algorithm-independent incremental layout constraints.  A solver keeps a
@@ -98,6 +96,7 @@ public:
     LogicalResult accept(const VMILayoutOpRelation& relation, const VMILayoutPlan& plan);
     LogicalResult materialize(VMILayoutPlan& plan) const;
     FailureOr<std::string> fingerprint() const;
+    FailureOr<std::string> fingerprint(ArrayRef<Value> liveValues) const;
 
 private:
     Value find(Value value);
@@ -112,52 +111,22 @@ private:
 struct VMILayoutPlannerOptions {
     unsigned maxFrontierEntriesPerComponent = 288;
     unsigned maxTransitionsPerComponent = 16384;
-    // Read-safety policy used while enumerating VMIPAT relations.  It must match
-    // vmi-to-vpto's load-safety option so an Unknown-envelope graph is not
-    // selected before an Error-mode lowering rejects it.  The default keeps the
-    // historical policy: Unknown is eligible, Disproven is not.
-    VMILoadSafetyPolicy loadSafetyPolicy = VMILoadSafetyPolicy::Policy;
 };
 
 struct VMILayoutPlannerResult {
     SmallVector<VMILayoutPlan, mlir::pto::kValue4> plans;
 };
 
-/// Whether \p op's concrete layout is a pure representation of an
-/// already-computed logical value.  For these operations an explicit result
-/// layout is a boundary contract rather than a producer pin: the solver may
-/// keep the semantic relation's natural layout and materialize an independent
-/// ensure_layout back to the annotated form at the uses that observe it.
-/// An operation that declares the ODS representation-boundary marker is
-/// classified by generated VMIPAT metadata.  The Python generator reads the ODS
-/// marker and emits a sorted root-name table; `VMIPATRepresentationMetadata.h`
-/// exposes the generic lookup.  This is how a logical operation such as
-/// `pto.vmi.vselr` participates even though all 3381 of its generated rows use
-/// the single contiguous normalized layout and cannot witness the property by
-/// layout multiplicity alone. All eligible normalized roots use this generated
-/// table; aliases must pass through normalization before assignment.
-/// Memory, structural-transfer and explicit-materialization operations are
-/// deliberately excluded.  Their layout selects which addresses, lanes or
-/// physical parts are accessed (or *is* the conversion), so relaxing it would
-/// change the operation's physical contract rather than only its
-/// representation.  A non-plain mask layout is likewise a predicate physical
-/// contract and keeps the operation out of this class.
-bool isVMILayoutRepresentationOp(Operation* op);
+bool isVMISameLayoutOp(Operation* op);
+bool isVMILayoutCastOp(Operation* op);
 
 class VMILayoutRelationProvider {
 public:
-    explicit VMILayoutRelationProvider(VMILoadSafetyPolicy loadSafetyPolicy = VMILoadSafetyPolicy::Policy)
-        : loadSafetyPolicy(loadSafetyPolicy)
-    {}
-
     /// Enumerates the legal layout relations of one op.  When enumeration fails,
     /// p reason receives the support model's explanation of why no relation
     /// applies, so callers can report that instead of a generic sentence.
     FailureOr<SmallVector<VMILayoutOpRelation, mlir::pto::kValue4>> enumerateRelations(
-        Operation* op, std::string* reason = nullptr) const;
-
-private:
-    VMILoadSafetyPolicy loadSafetyPolicy;
+        Operation* op, ArrayRef<VMILayoutAttr> polymorphicLayouts = {}, std::string* reason = nullptr) const;
 };
 
 class VMILayoutStructuralEdgeProvider {

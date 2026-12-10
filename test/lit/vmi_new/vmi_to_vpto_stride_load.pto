@@ -8,35 +8,27 @@
 
 // RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-to-vpto | FileCheck %s
 
-// The fast vsldb block load is selected only for an aligned address and an
-// all-active mask.  The dynamic offset is multiplied by 32 b8 elements to prove
-// the 32B alignment, and the constant create_mask covers all 64 logical lanes.
-// No exact-gather peer is registered for unknown or partial masks.
-
 module {
   func.func @vmi_to_vpto_stride_load(
       %src: !pto.ptr<f8E4M3FN, ub>,
-      %offset: index)
-      -> !pto.vmi.vreg<64xf8E4M3FN, #pto.vmi.layout<contiguous>> {
+      %offset: index,
+      %mask: !pto.vmi.mask<64xb8, #pto.vmi.layout<contiguous>>)
+      -> !pto.vreg<256xf8E4M3FN> {
     %c1 = arith.constant 1 : i16
-    %c32 = arith.constant 32 : index
-    %aligned = arith.muli %offset, %c32 : index
-    %c64 = arith.constant 64 : index
-    %mask = pto.vmi.create_mask %c64 : index
-        -> !pto.vmi.mask<64xb8, #pto.vmi.layout<contiguous>>
-    %out = pto.vmi.stride_load %src[%aligned], %c1, %mask
+    %out = pto.vmi.stride_load %src[%offset], %c1, %mask
         : !pto.ptr<f8E4M3FN, ub>, index, i16,
           !pto.vmi.mask<64xb8, #pto.vmi.layout<contiguous>>
         -> !pto.vmi.vreg<64xf8E4M3FN, #pto.vmi.layout<contiguous>>
-    return %out : !pto.vmi.vreg<64xf8E4M3FN, #pto.vmi.layout<contiguous>>
+    %part = "pto.vmi.unpack"(%out)
+        : (!pto.vmi.vreg<64xf8E4M3FN, #pto.vmi.layout<contiguous>>)
+        -> !pto.vreg<256xf8E4M3FN>
+    return %part : !pto.vreg<256xf8E4M3FN>
   }
 }
 
 // CHECK-LABEL: func.func @vmi_to_vpto_stride_load(
-// CHECK: %[[OFFSET:.*]] = arith.muli %arg1, %c32 : index
-// CHECK: %[[MASK:.*]] = pto.pset_b8 "PAT_VL64"
-// CHECK: %[[BASE:.*]] = pto.addptr %arg0, %[[OFFSET]] : <f8E4M3FN, ub>, index -> <f8E4M3FN, ub>
-// CHECK: %[[LOAD:.*]] = pto.vsldb %[[BASE]], %c1{{[^,]*}}, %c0_i16, %[[MASK]] : !pto.ptr<f8E4M3FN, ub>, i16, i16, !pto.mask<b8> -> !pto.vreg<256xf8E4M3FN>
+// CHECK: %[[BASE:.*]] = pto.addptr %arg0, %arg1 : <f8E4M3FN, ub>, index -> <f8E4M3FN, ub>
+// CHECK: %[[LOAD:.*]] = pto.vsldb %[[BASE]], %c1{{[^,]*}}, %c0_i16, %arg2 : !pto.ptr<f8E4M3FN, ub>, i16, i16, !pto.mask<b8> -> !pto.vreg<256xf8E4M3FN>
 // CHECK: return %[[LOAD]] : !pto.vreg<256xf8E4M3FN>
 // CHECK-NOT: pto.vmi.
 // CHECK-NOT: !pto.vmi.

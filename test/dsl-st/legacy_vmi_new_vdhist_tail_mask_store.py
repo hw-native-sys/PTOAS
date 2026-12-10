@@ -19,71 +19,34 @@ import numpy as np
 from common import auto_main
 from ptodsl import pto
 
-KERNEL_SOURCE = """// Copyright (c) 2026 Huawei Technologies Co., Ltd.
-// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
-// CANN Open Software License Agreement Version 2.0 (the "License").
-// Please refer to the License for details. You may not use this file except in compliance with the License.
-// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
-// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
-// See LICENSE in the root of the software repository for the full text of the License.
-
-module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
-  func.func @vmi_vdhist_tail_mask_store_kernel(
-      %src_gm: !pto.ptr<ui8, gm>, %acc_gm: !pto.ptr<ui16, gm>,
-      %dst_gm: !pto.ptr<ui16, gm>) attributes {pto.kernel} {
-    %c0 = arith.constant 0 : index
-    %c300 = arith.constant 300 : index
-    %c0_i64 = arith.constant 0 : i64
-    %c1_i64 = arith.constant 1 : i64
-    %c512_i64 = arith.constant 512 : i64
-    %c1024_i64 = arith.constant 1024 : i64
-    %c2048_i64 = arith.constant 2048 : i64
-
-    %ub_src = pto.castptr %c0_i64 : i64 -> !pto.ptr<ui8, ub>
-    %ub_acc = pto.castptr %c1024_i64 : i64 -> !pto.ptr<ui16, ub>
-    %ub_dst = pto.castptr %c2048_i64 : i64 -> !pto.ptr<ui16, ub>
-
-    pto.mte_gm_ub %src_gm, %ub_src, %c0_i64, %c512_i64
-      nburst(%c1_i64, %c512_i64, %c512_i64)
-      : !pto.ptr<ui8, gm>, !pto.ptr<ui8, ub>, i64, i64, i64, i64, i64
-    pto.mte_gm_ub %acc_gm, %ub_acc, %c0_i64, %c512_i64
-      nburst(%c1_i64, %c512_i64, %c512_i64)
-      : !pto.ptr<ui16, gm>, !pto.ptr<ui16, ub>, i64, i64, i64, i64, i64
-
-    pto.set_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]
-    pto.wait_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]
-
-    %c256 = arith.constant 256 : index
-    %c44 = arith.constant 44 : index
-    pto.vecscope {
-      %source = pto.vmi.vload %ub_src[%c0]
-          : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<256xui8>
-      %acc = pto.vmi.vload %ub_acc[%c0]
-          : !pto.ptr<ui16, ub>, index -> !pto.vmi.vreg<256xui16>
-      %mask = pto.vmi.create_mask %c256 : index -> !pto.vmi.mask<256xpred>
-      %hist = pto.vmi.vdhist %acc, %source, %mask
-          : !pto.vmi.vreg<256xui16>, !pto.vmi.vreg<256xui8>,
-            !pto.vmi.mask<256xpred> -> !pto.vmi.vreg<256xui16>
-      %source_tail = pto.vmi.vload %ub_src[%c256]
-          : !pto.ptr<ui8, ub>, index -> !pto.vmi.vreg<256xui8>
-      %mask_tail = pto.vmi.create_mask %c44 : index -> !pto.vmi.mask<256xpred>
-      %hist_tail = pto.vmi.vdhist %hist, %source_tail, %mask_tail
-          : !pto.vmi.vreg<256xui16>, !pto.vmi.vreg<256xui8>,
-            !pto.vmi.mask<256xpred> -> !pto.vmi.vreg<256xui16>
-      pto.vmi.vstore %hist_tail, %ub_dst[%c0]
-          : !pto.vmi.vreg<256xui16>, !pto.ptr<ui16, ub>, index
-    }
-
-    pto.set_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]
-    pto.wait_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]
-    pto.mte_ub_gm %ub_dst, %dst_gm, %c512_i64
-      nburst(%c1_i64, %c512_i64, %c512_i64)
-      : !pto.ptr<ui16, ub>, !pto.ptr<ui16, gm>, i64, i64, i64, i64
-    pto.barrier #pto.pipe<PIPE_ALL>
-    return
-  }
-}
-"""
+KERNEL_SOURCE = (
+    '// Copyright (c) 2026 Huawei Technologies Co., Ltd.\n// This program is free software, you can redistribute '
+    'it and/or modify it under the terms and conditions of\n// CANN Open Software License Agreement Version 2.0 ('
+    'the "License").\n// Please refer to the License for details. You may not use this file except in compliance '
+    'with the License.\n// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER '
+    'EXPRESS OR IMPLIED,\n// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PAR'
+    'TICULAR PURPOSE.\n// See LICENSE in the root of the software repository for the full text of the License.\n'
+    '\nmodule attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {\n  func.func @vmi'
+    '_vdhist_tail_mask_store_kernel(\n      %src_gm: !pto.ptr<ui8, gm>, %acc_gm: !pto.ptr<ui16, gm>,\n      %dst_'
+    'gm: !pto.ptr<ui16, gm>) attributes {pto.kernel} {\n    %c0 = arith.constant 0 : index\n    %c300 = arith.con'
+    'stant 300 : index\n    %c0_i64 = arith.constant 0 : i64\n    %c1_i64 = arith.constant 1 : i64\n    %c512_i64'
+    ' = arith.constant 512 : i64\n    %c1024_i64 = arith.constant 1024 : i64\n    %c2048_i64 = arith.constant 204'
+    '8 : i64\n\n    %ub_src = pto.castptr %c0_i64 : i64 -> !pto.ptr<ui8, ub>\n    %ub_acc = pto.castptr %c1024_i6'
+    '4 : i64 -> !pto.ptr<ui16, ub>\n    %ub_dst = pto.castptr %c2048_i64 : i64 -> !pto.ptr<ui16, ub>\n\n    pto.m'
+    'te_gm_ub %src_gm, %ub_src, %c0_i64, %c512_i64\n      nburst(%c1_i64, %c512_i64, %c512_i64)\n      : !pto.ptr'
+    '<ui8, gm>, !pto.ptr<ui8, ub>, i64, i64, i64, i64, i64\n    pto.mte_gm_ub %acc_gm, %ub_acc, %c0_i64, %c512_i6'
+    '4\n      nburst(%c1_i64, %c512_i64, %c512_i64)\n      : !pto.ptr<ui16, gm>, !pto.ptr<ui16, ub>, i64, i64, i6'
+    '4, i64, i64\n\n    pto.set_flag["PIPE_MTE2", "PIPE_V", "EVENT_ID0"]\n    pto.wait_flag["PIPE_MTE2", "PIPE_V"'
+    ', "EVENT_ID0"]\n\n    pto.vecscope {\n      %source = pto.vmi.vload %ub_src[%c0]\n          : !pto.ptr<ui8, '
+    'ub>, index -> !pto.vmi.vreg<512xui8>\n      %acc = pto.vmi.vload %ub_acc[%c0]\n          : !pto.ptr<ui16, ub>, ind'
+    'ex -> !pto.vmi.vreg<256xui16>\n      %mask = pto.vmi.create_mask %c300 : index -> !pto.vmi.mask<512xpred>\n      %'
+    'hist = pto.vmi.vdhist %acc, %source, %mask\n          : !pto.vmi.vreg<256xui16>, !pto.vmi.vreg<512xui8>,\n    '
+    '        !pto.vmi.mask<512xpred> -> !pto.vmi.vreg<256xui16>\n      pto.vmi.vstore %hist, %ub_dst[%c0]\n      '
+    '    : !pto.vmi.vreg<256xui16>, !pto.ptr<ui16, ub>, index\n    }\n\n    pto.set_flag["PIPE_V", "PIPE_MTE3", "EVENT_'
+    'ID0"]\n    pto.wait_flag["PIPE_V", "PIPE_MTE3", "EVENT_ID0"]\n    pto.mte_ub_gm %ub_dst, %dst_gm, %c512_i64\n'
+    '      nburst(%c1_i64, %c512_i64, %c512_i64)\n      : !pto.ptr<ui16, ub>, !pto.ptr<ui16, gm>, i64, i64, i64, '
+    'i64\n    pto.barrier #pto.pipe<PIPE_ALL>\n    return\n  }\n}\n'
+)
 
 def _golden_scope():
     _files = {}

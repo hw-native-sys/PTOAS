@@ -113,44 +113,6 @@ def build_kernel(label, lanes, groups, name):
     if groups > 8:
         source = "\n".join(line for line in source.splitlines()
                            if "%total =" not in line and "vstore %total" not in line) + "\n"
-    if lanes > 256 or groups > 8:
-        chunks = max(lanes // 256, groups // 8)
-        chunk_lanes, chunk_groups = lanes // chunks, groups // chunks
-        begin = source.index("          %x =")
-        end = source.index("        }", begin)
-        body = source[begin:end]
-        # Keep every consumer and its original output region while processing
-        # complete groups in each legal vector chunk.
-        body = body.replace(f"<{lanes}x", f"<{chunk_lanes}x")
-        body = body.replace(f"<{groups}x", f"<{chunk_groups}x")
-        body = body.replace(f"group = {groups}", f"group = {chunk_groups}")
-        body = body.replace("%active_idx :", "%chunk_active :")
-        body = body.replace("create_mask %groups", "create_mask %chunk_groups")
-        body = body.replace("%s[%c0]", "%s[%chunk]").replace("%g[%c0]", "%g[%chunk]")
-        for base in (1, 3, 256, 1280, 1792, 1856):
-            body = body.replace(f"[%c{base}]", f"[%out{base}]")
-        body = body.replace("[%c512]", "[%vector_out]")
-        body = "\n".join(line for line in body.splitlines()
-                         if "%total =" not in line and "vstore %total" not in line)
-        prefix = f"""          %chunk_end = arith.constant {lanes} : index
-          %chunk_step = arith.constant {chunk_lanes} : index
-          %group_size = arith.constant {lanes // groups} : index
-          %chunk_groups = arith.constant {chunk_groups} : index
-          scf.for %chunk = %c0 to %chunk_end step %chunk_step {{
-            %chunk_active = arith.subi %active_idx, %chunk : index
-            %group_offset = arith.divui %chunk, %group_size : index
-            %vector_out = arith.addi %c512, %chunk : index
-"""
-        for base in (1, 3, 256, 1280, 1792, 1856):
-            prefix += f"            %out{base} = arith.addi %c{base}, %group_offset : index\n"
-        suffix = "\n          }\n"
-        if groups <= 8:
-            suffix += f"""          %saved_sum = pto.vmi.vload %o[%c256] : {label_ub}, index -> {packet}
-          %all_sum = pto.vmi.create_mask %groups : index -> {group_mask}
-          %total = pto.vmi.vcadd %saved_sum, %all_sum {{group = 1}} : {packet}, {group_mask} -> {one_packet}
-          pto.vmi.vstore %total, %o[%c1536] : {one_packet}, {label_ub}, index
-"""
-        source = source[:begin] + prefix + body + suffix + source[end:]
     for gm, ub, dtype in (("out", "o", label), ("wide", "w", wide), ("narrow", "n", "ui8")):
         source += f'''        pto.mte_ub_gm %{ub}, %{gm}, %bytes nburst(%one, %bytes, %bytes)
             : !pto.ptr<{dtype}, ub>, !pto.ptr<{dtype}, gm>, i64, i64, i64, i64

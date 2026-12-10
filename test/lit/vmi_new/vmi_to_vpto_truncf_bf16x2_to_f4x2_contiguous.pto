@@ -9,9 +9,10 @@
 // RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment | FileCheck %s --check-prefix=ASSIGN
 // RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=LOWER
 
-// BF16 pairs narrow through P0 into LS4. An explicit layout conversion packs
-// the valid bytes twice (32->16->8 storage bits) before the contiguous store.
-// Mainline embeds the same packing in its LS4 store; physical lowering agrees.
+// Phase-1 bf16x2 -> f4x2 narrowing, contiguous path:
+//   vinterpret_cast 128xbf16 -> 64xbf16x2 (physical noop pairing),
+//   vcvt 64xbf16x2 -> 64xf4E1M2x2 (32->8, c()->ls(4), single vcvt{P0}, no sat).
+// The physical pto.vcvt consumes the bf16x2 source viewed as raw bf16 lanes.
 
 module {
   func.func @bf16x2_to_f4x2_contiguous(
@@ -34,9 +35,6 @@ module {
 // ASSIGN-SAME: !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64x!pto.bf16x2, #pto.vmi.layout<contiguous>>
 // ASSIGN: %[[R:.*]] = pto.vmi.truncf %[[PAIR]]
 // ASSIGN-SAME: !pto.vmi.vreg<64x!pto.bf16x2, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<64x!pto.f4E1M2x2, #pto.vmi.layout<contiguous, lane_stride = 4>>
-// ASSIGN: %[[DENSE:.*]] = pto.vmi.ensure_layout %[[R]]
-// ASSIGN-SAME: !pto.vmi.vreg<64x!pto.f4E1M2x2, #pto.vmi.layout<contiguous, lane_stride = 4>> -> !pto.vmi.vreg<64x!pto.f4E1M2x2, #pto.vmi.layout<contiguous>>
-// ASSIGN: pto.vmi.store %[[DENSE]]
 
 // LOWER-LABEL: func.func @bf16x2_to_f4x2_contiguous(
 // LOWER: pto.vcvt {{.*}} {part = "P0", rnd = "R"} : !pto.vreg<128xbf16>, !pto.mask<b16> -> !pto.vreg<256x!pto.f4E1M2x2>

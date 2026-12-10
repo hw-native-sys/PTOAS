@@ -106,7 +106,7 @@ static bool flushImmediatelyAfter(scf::ForOp loop, VstasOp flush)
         return false;
     }
     for (Operation* op = loop->getNextNode(); op && op != flush; op = op->getNextNode()) {
-        if (!isa<arith::ConstantOp, pto::ConstantOp>(op)) {
+        if (!isa<arith::ConstantOp>(op)) {
             return false;
         }
     }

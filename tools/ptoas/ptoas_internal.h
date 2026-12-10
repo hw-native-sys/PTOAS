@@ -142,7 +142,6 @@ extern llvm::cl::opt<bool> deduplicateSlotEvents;
 extern llvm::cl::opt<bool> enableVmiFastmath;
 extern llvm::cl::opt<unsigned> vmiLayoutMaxFrontierEntries;
 extern llvm::cl::opt<unsigned> vmiLayoutMaxTransitions;
-extern llvm::cl::opt<std::string> vmiLoadSafety;
 extern llvm::cl::opt<bool> enableBufidSync;
 extern llvm::cl::opt<bool> enableBufidSyncDebug;
 extern llvm::cl::opt<bool> enableInjectBarrierAllSync;

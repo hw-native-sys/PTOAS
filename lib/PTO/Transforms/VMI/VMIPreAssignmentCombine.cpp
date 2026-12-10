@@ -11,12 +11,10 @@
 
 #include "PTO/IR/PTO.h"
 #include "PTO/IR/VMIUtils.h"
-#include "PTO/Transforms/VMILayoutPlanner.h"
-#include "VMIBroadcastGatherCombine.h"
+#include "PTO/Transforms/VMILayoutSupport.h"
 #include "VMIInternal.h"
 #include "VMIIndexUtils.h"
 #include "VMIPackedOutputCombine.h"
-#include "VMIStride2Combine.h"
 #include "PTO/Analysis/PTOScalarOps.h"
 #include "PTO/Transforms/Passes.h"
 #include "PTO/Transforms/VMIFastmathState.h"
@@ -30,7 +28,6 @@
 #include "mlir/Pass/Pass.h"
 #include "llvm/ADT/SmallVector.h"
 
-#include <limits>
 #include <optional>
 
 namespace mlir {
@@ -63,9 +60,11 @@ static void fuseMultiplyAdds(ModuleOp module)
 
         for (unsigned productIndex = 0; productIndex < kMultiplyOperandCount; ++productIndex) {
             auto multiply = add->getOperand(productIndex).getDefiningOp<VMIVmulOp>();
-            if (!multiply || !multiply.getResult().hasOneUse() || multiply.getResult().getType() != resultType ||
+            if (!multiply || !multiply.getResult().hasOneUse() ||
+                multiply.getResult().getType() != resultType ||
                 multiply.getLhs().getType() != resultType || multiply.getRhs().getType() != resultType ||
-                add->getOperand(1 - productIndex).getType() != resultType || multiply.getMask() != add.getMask()) {
+                add->getOperand(1 - productIndex).getType() != resultType ||
+                multiply.getMask() != add.getMask()) {
                 continue;
             }
             // Both operations must zero inactive lanes. A matching predicate
@@ -216,24 +215,6 @@ static std::optional<int64_t> getLoadBroadcastGroups(Operation* broadcast)
     return numGroups;
 }
 
-static bool hasBroadcastLayoutRelation(VMIGroupBroadcastLoadOp fused, OpBuilder& builder)
-{
-    auto resultType = cast<VMIVRegType>(fused.getResult().getType());
-    // Require a dense fallback when the result has no assigned layout. A table
-    // row for a strided carrier alone does not guarantee legal consumer edges.
-    if (!resultType.getLayoutAttr()) {
-        resultType = VMIVRegType::get(
-            builder.getContext(), resultType.getElementCount(), resultType.getElementType(),
-            VMILayoutAttr::getContiguous(builder.getContext()));
-    }
-    Type originalType = fused.getResult().getType();
-    fused.getResult().setType(resultType);
-    auto relations = VMILayoutRelationProvider().enumerateRelations(fused);
-    bool hasSupportedLayout = succeeded(relations) && !relations->empty();
-    fused.getResult().setType(originalType);
-    return hasSupportedLayout;
-}
-
 static void fuseVMILoadBroadcast(Operation* broadcast, int64_t numGroups)
 {
     auto load = broadcast->getOperand(0).getDefiningOp<VMILoadOp>();
@@ -245,7 +226,16 @@ static void fuseVMILoadBroadcast(Operation* broadcast, int64_t numGroups)
     auto fused = builder.create<VMIGroupBroadcastLoadOp>(
         broadcast->getLoc(), broadcast->getResult(0).getType(), load.getSource(), load.getOffset(), stride,
         builder.getI64IntegerAttr(numGroups));
-    bool hasSupportedLayout = hasBroadcastLayoutRelation(fused, builder);
+    VMILayoutSupport supports;
+    auto resultType = cast<VMIVRegType>(fused.getResult().getType());
+    // Require a dense fallback when the result has no assigned layout. A table
+    // row for a strided carrier alone does not guarantee legal consumer edges.
+    if (!resultType.getLayoutAttr()) {
+        resultType = VMIVRegType::get(
+            builder.getContext(), resultType.getElementCount(), resultType.getElementType(),
+            VMILayoutAttr::getContiguous(builder.getContext()));
+    }
+    bool hasSupportedLayout = succeeded(supports.getGroupBroadcastLoadLayoutFact(resultType, stride, numGroups));
     if (!hasSupportedLayout) {
         fused.erase();
         stride.erase();
@@ -278,90 +268,67 @@ static LogicalResult fuseVMILoadBroadcasts(ModuleOp module, AliasAnalysis& alias
     return success();
 }
 
-struct ScalarBroadcastMatch {
-    PTOLoadOp load;
-    Value result;
-    UnrealizedConversionCastOp scalarCast;
-    VMIBitcastOp vectorCast;
-};
-
-// A frontend can broadcast through a signless scalar and restore the original
-// element type on the vector. Match the complete bit-preserving round trip.
-static bool matchIntegerBroadcastCasts(VMIBroadcastOp broadcast, ScalarBroadcastMatch& match)
+static PTOLoadOp getFusablePTOScalarUBLoad(VMIBroadcastOp broadcast, AliasAnalysis& aliasAnalysis)
 {
-    auto scalarCast = broadcast.getValue().getDefiningOp<UnrealizedConversionCastOp>();
-    if (!scalarCast || scalarCast->getNumOperands() != 1 || scalarCast->getNumResults() != 1 ||
-        !broadcast.getValue().hasOneUse() || !broadcast.getResult().hasOneUse()) {
-        return false;
+    auto load = broadcast.getValue().getDefiningOp<PTOLoadOp>();
+    if (!load) {
+        return {};
     }
-    auto view = dyn_cast<VMIBitcastOp>(*broadcast.getResult().getUsers().begin());
-    auto input = dyn_cast<IntegerType>(scalarCast->getOperand(0).getType());
-    if (!view || !input || input.isSignless() || !broadcast.getValue().getType().isSignlessInteger(input.getWidth()) ||
-        scalarCast->getBlock() != broadcast->getBlock() || view->getBlock() != broadcast->getBlock()) {
-        return false;
-    }
-    auto source = cast<VMIVRegType>(broadcast.getResult().getType());
-    auto target = cast<VMIVRegType>(view.getResult().getType());
-    if (source.getElementType() != broadcast.getValue().getType() || target.getElementType() != input ||
-        source.getElementCount() != target.getElementCount() || source.getLayoutAttr() || target.getLayoutAttr()) {
-        return false;
-    }
-    match = {scalarCast->getOperand(0).getDefiningOp<PTOLoadOp>(), view.getResult(), scalarCast, view};
-    return true;
-}
 
-static std::optional<ScalarBroadcastMatch> matchScalarUBBroadcast(VMIBroadcastOp broadcast, AliasAnalysis& aliases)
-{
-    ScalarBroadcastMatch match{broadcast.getValue().getDefiningOp<PTOLoadOp>(), broadcast.getResult(), {}, {}};
-    if (!match.load && !matchIntegerBroadcastCasts(broadcast, match)) {
-        return std::nullopt;
+    bool hasSingleUse = load.getValue().hasOneUse();
+    bool canReorderLoad = canMoveLoadPastInterveningOps(load, broadcast, load.getPtr(), aliasAnalysis);
+    if (!hasSingleUse || !canReorderLoad) {
+        return {};
     }
-    auto load = match.load;
-    if (!load || !load.getValue().hasOneUse() ||
-        !canMoveLoadPastInterveningOps(load, broadcast, load.getPtr(), aliases)) {
-        return std::nullopt;
+
+    auto resultType = dyn_cast<VMIVRegType>(broadcast.getResult().getType());
+    if (!resultType) {
+        return {};
     }
-    Type ptrType = load.getPtr().getType();
-    Type element = cast<VMIVRegType>(match.result.getType()).getElementType();
-    unsigned bits = getVMIElementBitWidth(element);
-    if (!isa<PtrType>(ptrType) || !isUBBackedMemoryType(ptrType) || getMemoryElementType(ptrType) != element ||
-        load.getValue().getType() != element || (bits != kValue8 && bits != kValue16 && bits != kValue32)) {
-        return std::nullopt;
+
+    Type sourceType = load.getPtr().getType();
+    Type elementType = resultType.getElementType();
+    bool sourceIsUB = isUBBackedMemoryType(sourceType);
+    bool sourceElementMatches = getMemoryElementType(sourceType) == load.getValue().getType();
+    bool resultElementMatches = load.getValue().getType() == elementType;
+    if (!sourceIsUB || !sourceElementMatches || !resultElementMatches) {
+        return {};
     }
-    return match;
+
+    unsigned bitWidth = getVMIElementBitWidth(elementType);
+    if (bitWidth != kValue8 && bitWidth != kValue16 && bitWidth != kValue32) {
+        return {};
+    }
+    return load;
 }
 
 static LogicalResult fusePTOScalarUBLoadBroadcasts(ModuleOp module, AliasAnalysis& aliasAnalysis)
 {
     SmallVector<VMIBroadcastOp> broadcasts;
-    module.walk([&](VMIBroadcastOp broadcast) { broadcasts.push_back(broadcast); });
+    module.walk([&](VMIBroadcastOp broadcast) {
+        if (getFusablePTOScalarUBLoad(broadcast, aliasAnalysis)) {
+            broadcasts.push_back(broadcast);
+        }
+    });
+
     OpBuilder builder(module.getContext());
     for (VMIBroadcastOp broadcast : broadcasts) {
-        auto match = matchScalarUBBroadcast(broadcast, aliasAnalysis);
-        if (!match) {
+        auto load = getFusablePTOScalarUBLoad(broadcast, aliasAnalysis);
+        if (!load) {
             continue;
         }
+
         builder.setInsertionPoint(broadcast);
-        auto zeroStride =
+        Value zeroStride =
             builder.create<arith::ConstantOp>(broadcast.getLoc(), builder.getIndexType(), builder.getIndexAttr(0));
         auto fused = builder.create<VMIGroupBroadcastLoadOp>(
-            broadcast.getLoc(), match->result.getType(), match->load.getPtr(), match->load.getOffset(), zeroStride,
+            broadcast.getLoc(), broadcast.getResult().getType(), load.getPtr(), load.getOffset(), zeroStride,
             builder.getI64IntegerAttr(1));
-        bool hasSupportedLayout = hasBroadcastLayoutRelation(fused, builder);
-        if (!hasSupportedLayout) {
-            fused.erase();
-            zeroStride.erase();
-            continue;
-        }
-        match->result.replaceAllUsesWith(fused.getResult());
-        if (match->vectorCast) {
-            match->vectorCast.erase();
-        }
+        broadcast.getResult().replaceAllUsesWith(fused.getResult());
         broadcast.erase();
-        if (match->scalarCast) {
-            match->scalarCast.erase();
+        if (load->use_empty()) {
+            load.erase();
         }
-        match->load.erase();
     }
     return success();
 }
@@ -414,8 +381,7 @@ static std::optional<VMIDeinterleaveExtfOp> tryEmitDeinterleaveExtf(
 {
     OpBuilder builder(anchor);
     auto fused = builder.create<VMIDeinterleaveExtfOp>(anchor->getLoc(), TypeRange{evenType, oddType}, source);
-    auto relations = VMILayoutRelationProvider().enumerateRelations(fused);
-    if (failed(relations) || relations->empty()) {
+    if (VMILayoutSupport().getDeinterleaveExtfLayoutFacts(fused).empty()) {
         fused.erase();
         return std::nullopt;
     }
@@ -611,10 +577,6 @@ static std::optional<DeinterleaveExtfFromIntlvMatch> matchDeinterleaveExtfFromIn
     auto loadType = cast<VMIVRegType>(first.getResult().getType());
     auto resultType = cast<VMIVRegType>(even.getResult().getType());
     int64_t laneCount = loadType.getElementCount();
-    // Check the 2N-lane intermediate before constructing the fused load.
-    if (!isLegalVMILogicalLaneCount(laneCount * 2)) {
-        return std::nullopt;
-    }
     bool supportedTypes = loadType.getElementType().isBF16() && resultType.getElementType().isF32() &&
                           resultType == odd.getResult().getType() && resultType.getElementCount() == laneCount;
     if (!supportedTypes) {
@@ -781,9 +743,6 @@ struct VMIPreAssignmentCombinePass : pto::impl::VMIPreAssignmentCombineBase<VMIP
         fuseMultiplyAdds(getOperation());
         fuseDeinterleaveExtf(getOperation());
         fuseDeinterleaveExtfFromIntlv(getOperation());
-        combineStride2Gathers(getOperation());
-        combineBroadcastGatherIndices(getOperation());
-        combineStride2Scatters(getOperation());
         combineInterleavedMemoryOps(getOperation());
         fusePackedOutputStores(getOperation());
         AliasAnalysis& aliasAnalysis = getAnalysis<AliasAnalysis>();
