@@ -7,6 +7,7 @@
 // See LICENSE in the root of the software repository for the full text of the License.
 
 #include "PTO/IR/PTOLayoutUtils.h"
+#include "PTO/IR/PTOTypeUtils.h"
 
 #include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "mlir/IR/BuiltinTypes.h"
@@ -25,7 +26,6 @@ using namespace mlir::pto;
 namespace {
 
 constexpr int64_t kNZBlockBytes = 32;
-constexpr int64_t kNZInnerRows = 16;
 
 struct ShapeStride5D {
   SmallVector<int64_t, kPTOLayoutRank> shape;
@@ -174,12 +174,17 @@ bool mlir::pto::isMxLayout(Layout layout)
   }
 }
 
-static std::optional<int64_t>
-getNZC0StorageElems(unsigned storageElemBytes) {
-  if (storageElemBytes == 0 || kNZBlockBytes % storageElemBytes != 0) {
-    return std::nullopt;
-  }
-  return kNZBlockBytes / storageElemBytes;
+std::optional<int64_t> mlir::pto::getNZC0StorageElems(unsigned storageElemBytes)
+{
+    if (storageElemBytes == 0 || kNZBlockBytes % storageElemBytes != 0) {
+        return std::nullopt;
+    }
+    return kNZBlockBytes / storageElemBytes;
+}
+
+bool mlir::pto::supportsWideAccNZ(Type elemType)
+{
+    return elemType.isF32() || elemType.isSignlessInteger(kValue32) || elemType.isSignedInteger(kValue32);
 }
 
 static std::optional<std::string>
@@ -236,37 +241,64 @@ getNZOuterStrideError(ArrayRef<int64_t> shape5D,
   return std::nullopt;
 }
 
-std::optional<std::string>
-mlir::pto::getNZViewCompatibilityError(ArrayRef<int64_t> shape5D,
-                                       ArrayRef<int64_t> stride5D,
-                                       unsigned storageElemBytes) {
-  if (shape5D.size() != kPTOLayoutRank || stride5D.size() != kPTOLayoutRank) {
-    return "NZ layout requires rank-5 shape and stride";
-  }
-
-  auto c0 = getNZC0StorageElems(storageElemBytes);
-  if (!c0) {
-    return ("NZ layout requires a non-zero storage element byte size that "
-            "divides 32, got " +
-            Twine(storageElemBytes))
-        .str();
-  }
-
-  // The leading dimension is the outer batch/expert axis in the pto-isa
-  // canonical form [E, K/C0, N/16, 16, C0]. It is independent of the fractal.
-  if (auto error = getNZInnerStructureError(shape5D, stride5D, *c0)) {
-    return error;
-  }
-  if (auto error = getNZOuterStrideError(shape5D, stride5D, 1, *c0)) {
-    return error;
-  }
-  return getNZOuterStrideError(shape5D, stride5D, 0, *c0);
+static std::optional<std::string> getNZGeometryError(ArrayRef<int64_t> shape5D, ArrayRef<int64_t> stride5D, int64_t c0)
+{
+    // The leading dimension is the outer batch/expert axis in the canonical
+    // form [E, K/C0, N/16, 16, C0]. It is independent of the fractal.
+    if (auto error = getNZInnerStructureError(shape5D, stride5D, c0)) {
+        return error;
+    }
+    if (auto error = getNZOuterStrideError(shape5D, stride5D, 1, c0)) {
+        return error;
+    }
+    return getNZOuterStrideError(shape5D, stride5D, 0, c0);
 }
 
-static bool isNZViewCompatible5D(ArrayRef<int64_t> shape5D,
-                                 ArrayRef<int64_t> stride5D,
-                                 unsigned storageElemBytes) {
-  return !getNZViewCompatibilityError(shape5D, stride5D, storageElemBytes);
+std::optional<std::string> mlir::pto::getNZViewCompatibilityError(
+    ArrayRef<int64_t> shape5D, ArrayRef<int64_t> stride5D, Type elemType)
+{
+    const bool hasNZRank = shape5D.size() == kPTOLayoutRank && stride5D.size() == kPTOLayoutRank;
+    if (!hasNZRank) {
+        return "NZ layout requires rank-5 shape and stride";
+    }
+    unsigned storageElemBytes = getPTOStorageElemByteSize(elemType);
+    auto c0 = getNZC0StorageElems(storageElemBytes);
+    if (!c0) {
+        return ("NZ layout requires a non-zero storage element byte size that "
+                "divides 32, got " +
+                Twine(storageElemBytes))
+            .str();
+    }
+    if (!supportsWideAccNZ(elemType)) {
+        return getNZGeometryError(shape5D, stride5D, *c0);
+    }
+
+    // An explicit view may describe a 32-byte DMA block or a wider accumulator
+    // block. Select one width from the first known inner extent or stride.
+    auto checkC0 = [&](StringRef name, int64_t actual, int64_t scale) {
+        const int64_t dmaValue = *c0 * scale;
+        const int64_t wideValue = kNZAccC0 * scale;
+        if (actual == dmaValue || actual == wideValue) {
+            return getNZGeometryError(shape5D, stride5D, actual == dmaValue ? *c0 : kNZAccC0);
+        }
+        return std::optional<std::string>(("expected " + name + " to be " + Twine(dmaValue) + " or " +
+                                           Twine(wideValue) + " (got " + Twine(actual) + ")")
+                                              .str());
+    };
+    if (!isDynamic(shape5D[4])) {
+        return checkC0("shape[4]", shape5D[4], 1);
+    }
+    if (!isDynamic(stride5D[3])) {
+        return checkC0("stride[3]", stride5D[3], 1);
+    }
+    if (!isDynamic(stride5D[2])) {
+        return checkC0("stride[2]", stride5D[2], kNZInnerRows);
+    }
+    auto error = getNZGeometryError(shape5D, stride5D, *c0);
+    if (error && !getNZGeometryError(shape5D, stride5D, kNZAccC0)) {
+        return std::nullopt;
+    }
+    return error;
 }
 
 std::optional<std::string>
@@ -303,8 +335,9 @@ mlir::pto::getNZSubviewCompatibilityError(ArrayRef<int64_t> sourceShape5D,
 static bool isCanonicalNZRoot5D(ArrayRef<int64_t> shape5D,
                                 ArrayRef<int64_t> stride5D,
                                 unsigned storageElemBytes) {
-  if (!allStatic(shape5D) || !allStatic(stride5D) ||
-      !isNZViewCompatible5D(shape5D, stride5D, storageElemBytes)) {
+  auto c0 = getNZC0StorageElems(storageElemBytes);
+  const bool staticGeometry = allStatic(shape5D) && allStatic(stride5D);
+  if (!staticGeometry || !c0 || getNZGeometryError(shape5D, stride5D, *c0)) {
     return false;
   }
   auto stride1 = checkedMultiply(shape5D[2], stride5D[2]);
@@ -313,34 +346,33 @@ static bool isCanonicalNZRoot5D(ArrayRef<int64_t> shape5D,
          stride5D[0] == *stride0;
 }
 
-bool mlir::pto::isLayoutCompatible5D(Layout layout, ArrayRef<int64_t> shape,
-                                     ArrayRef<int64_t> stride,
-                                     unsigned storageElemBytes) {
-  switch (layout) {
-  case Layout::ND:
-  case Layout::DN:
-    // ND/DN are logical GlobalTensor interpretations, not compactness
-    // promises. Existing inputs legitimately use interleaved and padded
-    // outer views whose minor strides do not satisfy a dense 2-D recurrence.
-    // Their explicit layout remains authoritative.
-    return true;
-  case Layout::MX_A_ZZ:
-  case Layout::MX_B_NN:
-  case Layout::MX_A_ND:
-  case Layout::MX_A_DN:
-  case Layout::MX_B_ND:
-  case Layout::MX_B_DN:
-    return true;
-  case Layout::NZ: {
-    auto padded = rightAlignTo5D(shape, stride);
-    if (!padded || shape.size() != kPTOLayoutRank) {
-      return false;
+bool mlir::pto::isLayoutCompatible5D(Layout layout, ArrayRef<int64_t> shape, ArrayRef<int64_t> stride, Type elemType)
+{
+    switch (layout) {
+        case Layout::ND:
+        case Layout::DN:
+            // ND/DN are logical GlobalTensor interpretations, not compactness
+            // promises. Existing inputs legitimately use interleaved and padded
+            // outer views whose minor strides do not satisfy a dense 2-D recurrence.
+            // Their explicit layout remains authoritative.
+            return true;
+        case Layout::MX_A_ZZ:
+        case Layout::MX_B_NN:
+        case Layout::MX_A_ND:
+        case Layout::MX_A_DN:
+        case Layout::MX_B_ND:
+        case Layout::MX_B_DN:
+            return true;
+        case Layout::NZ: {
+            auto padded = rightAlignTo5D(shape, stride);
+            const bool hasNZRank = shape.size() == kPTOLayoutRank;
+            if (!padded || !hasNZRank) {
+                return false;
+            }
+            return !getNZViewCompatibilityError(padded->shape, padded->stride, elemType);
+        }
     }
-    return isNZViewCompatible5D(padded->shape, padded->stride,
-                                storageElemBytes);
-  }
-  }
-  return false;
+    return false;
 }
 
 std::optional<Layout>

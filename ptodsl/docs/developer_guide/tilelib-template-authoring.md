@@ -84,6 +84,17 @@ inserted into a 16-row f32 MAT with fractal size 512, the strides are 16 and
 128; the NZ layout uses channel split with C0 equal to 8. Check stride operands
 alongside layout flags when adding writeback regression coverage.
 
+For ACC-to-GM NZ writeback, the destination pitch in elements is the view's
+`strides[1]`. A row slice preserves its parent's column-block pitch. The
+template needs a static positive row-block count in `shape[2]`, an inner row
+extent of 16 in `shape[3]`, and a static C0 in `shape[4]`. A supplied
+`strides[1]` must be C0-aligned, at least `shape[2] * 16 * C0`, and fit in
+the 32-bit descriptor field. If stride metadata is absent or the view is a
+single column block with an unknown pitch, use the compact pitch
+`shape[2] * 16 * C0`. Emit `nz2nz` with a split operand only for
+FP32-to-FP32 with C0 equal to 8. Use bare `nz2nz` for C0 equal to 16.
+GM-to-Vec and Vec-to-GM NZ DMA templates use 32-byte column blocks.
+
 ## Constraint Predicates
 
 Constraint predicates are called by parameter-name matching. A predicate can

@@ -20,6 +20,12 @@
 namespace mlir::pto {
 
 inline constexpr unsigned kPTOLayoutRank = 5;
+inline constexpr int64_t kNZInnerRows = 16;
+inline constexpr int64_t kNZAccC0 = 16;
+inline constexpr int64_t kNZFP32SplitC0 = 8;
+
+std::optional<int64_t> getNZC0StorageElems(unsigned storageElemBytes);
+bool supportsWideAccNZ(Type elemType);
 
 bool isMxLayout(Layout layout);
 
@@ -34,7 +40,7 @@ std::optional<int64_t> getA2A3RemainderScratchCols(Value dst, Operation *at,
 std::optional<std::string>
 getNZViewCompatibilityError(ArrayRef<int64_t> shape5D,
                             ArrayRef<int64_t> stride5D,
-                            unsigned storageElemBytes);
+                            Type elemType);
 
 std::optional<std::string>
 getNZSubviewCompatibilityError(ArrayRef<int64_t> sourceShape5D,
@@ -42,7 +48,7 @@ getNZSubviewCompatibilityError(ArrayRef<int64_t> sourceShape5D,
                                ArrayRef<int64_t> sizes5D);
 
 bool isLayoutCompatible5D(Layout layout, ArrayRef<int64_t> shape,
-                          ArrayRef<int64_t> stride, unsigned storageElemBytes);
+                          ArrayRef<int64_t> stride, Type elemType);
 
 std::optional<Layout>
 inferLayout5D(ArrayRef<int64_t> shape, ArrayRef<int64_t> stride,

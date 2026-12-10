@@ -581,12 +581,13 @@ _TLOAD_VERSION_CASES = (
         "template_tload_nz2nz",
         {
             "src": ViewSpec(
-                shape=(1, 1, 8, 1, 64),
+                shape=(1, 8, 1, 16, 8),
                 dtype=ScalarType("f32"),
-                strides=(512, 512, 64, 64, 1),
+                strides=(1024, 128, 128, 8, 1),
+                layout="nz",
             ),
             "dst": TileSpec(
-                shape=(8, 64),
+                shape=(16, 64),
                 dtype=ScalarType("f32"),
                 b_layout="col_major",
                 s_layout="row_major",
@@ -661,15 +662,16 @@ _TSTORE_VERSION_CASES = (
         "template_tstore_nz",
         {
             "src": TileSpec(
-                shape=(8, 64),
+                shape=(16, 64),
                 dtype=ScalarType("f32"),
                 b_layout="col_major",
                 s_layout="row_major",
             ),
             "dst": ViewSpec(
-                shape=(1, 1, 8, 1, 64),
+                shape=(1, 8, 1, 16, 8),
                 dtype=ScalarType("f32"),
-                strides=(512, 512, 64, 64, 1),
+                strides=(1024, 128, 128, 8, 1),
+                layout="nz",
             ),
         },
         "pto.mte_ub_gm",
@@ -730,12 +732,12 @@ _TSTORE_VERSION_CASES = (
         "template_tstore_acc_to_gm_nz2nz",
         {
             "src": TileSpec(
-                shape=(8, 64),
+                shape=(16, 64),
                 dtype=ScalarType("f32"),
                 memory_space="acc",
             ),
             "dst": ViewSpec(
-                shape=(1, 1, 1, 8, 64),
+                shape=(1, 4, 1, 16, 16),
                 dtype=ScalarType("f32"),
                 layout="nz",
             ),

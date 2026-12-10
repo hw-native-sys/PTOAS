@@ -166,8 +166,8 @@ static LogicalResult verifyMakeTensorViewLayout(
             return failure();
         }
     }
-    unsigned storageElemBytes = getElemByteSize(resultType.getElementType());
-    if (pto::isLayoutCompatible5D(layout, shape, strides, storageElemBytes)) {
+    Type elemType = resultType.getElementType();
+    if (pto::isLayoutCompatible5D(layout, shape, strides, elemType)) {
         return success();
     }
     if (layout != Layout::NZ) {
@@ -179,7 +179,7 @@ static LogicalResult verifyMakeTensorViewLayout(
                                 << resultType.getRank();
     }
 
-    auto error = pto::getNZViewCompatibilityError(shape, strides, storageElemBytes);
+    auto error = pto::getNZViewCompatibilityError(shape, strides, elemType);
     return op.emitOpError() << "user-specified layout=nz is incompatible with shape/stride: "
                             << error.value_or("unknown NZ layout mismatch");
 }

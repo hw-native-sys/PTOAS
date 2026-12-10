@@ -9,13 +9,18 @@
 
 """PTODSL TileLib templates for ``pto.tstore``."""
 
+from ptoas.mlir.dialects import pto as _pto
+
 from ptodsl import pto
 from ptodsl._ast_rewrite import rewrite_jit_function
 import ptodsl.tilelib as tilelib
 
 from ._load_store import (
+    ACC_NZ_STORE_DTYPES,
     ACC_STORE_DTYPES,
     LOAD_STORE_DTYPES,
+    _is_valid_acc_nz_geometry,
+    _resolve_acc_nz_dst_stride,
     tstore_acc_nz2dn_constraint,
     tstore_acc_nz2nd_constraint,
     tstore_acc_nz2nz_constraint,
@@ -249,34 +254,11 @@ def template_tstore_acc_to_gm_nz2dn(src: pto.Tile, dst: pto.PartitionTensorView)
     )
 
 
-def _nz_dst_stride(src, dst):
-    """Return the NZ column-block pitch in element units.
-
-    Mirrors the stride PTO-ISA TStoreAccNZ derives internally:
-    align16(validRow) * C0, where validRow equals the destination NZ view's
-    row count (shape[2] * shape[3]) and C0 is 16, or 8 for an f32 view whose
-    last dimension is 8 (channel split). The pitch is a GM-side property of
-    the view, so prefer the view's own row tiles and fall back to the
-    aligned valid rows of the store. Never use the ACC tile's physical rows:
-    a padded ACC tile (physical rows > valid rows) must not widen the
-    destination pitch.
-    """
-    name = str(src.dtype)
-    c0 = 16
-    shape = dst.shape
-    if name == "f32" and len(shape) == 5 and shape[4] == 8:
-        c0 = 8
-    if len(shape) == 5:
-        return shape[2] * shape[3] * c0
-    rows = src.valid_shape[0]
-    return ((rows + 15) // 16) * 16 * c0
-
-
 @tilelib.tile_template(
     op="pto.tstore",
     target="a5",
     name="template_tstore_acc_to_gm_nz2nz",
-    dtypes=ACC_STORE_DTYPES,
+    dtypes=ACC_NZ_STORE_DTYPES,
     iteration_axis="none",
     op_engine="other",
     op_class="movement",
@@ -290,18 +272,39 @@ def _nz_dst_stride(src, dst):
 def template_tstore_acc_to_gm_nz2nz(src: pto.Tile, dst: pto.PartitionTensorView):
     m, n = src.valid_shape
     src_stride = _acc_src_stride(src)
-    dst_stride = _nz_dst_stride(src, dst)
+    dst_ptr = dst.as_ptr()
+    src_dtype = str(src.dtype)
+    dst_dtype = str(_pto.PtrType(dst_ptr.type).element_type)
+    if not _is_valid_acc_nz_geometry(dst.shape, src_dtype, dst_dtype):
+        raise ValueError(
+            "Acc-to-GM NZ TSTORE requires static shape[2] > 0, shape[3] == 16, "
+            "and a supported shape[4] (C0)"
+        )
+    c0 = dst.shape[4]
+    dst_stride = _resolve_acc_nz_dst_stride(dst.shape, dst.strides)
+    if dst_stride is None:
+        raise ValueError(
+            "Acc-to-GM NZ TSTORE requires a static, C0-aligned dst stride[1] "
+            "between shape[2] * 16 * C0 and 2**32 - 1"
+        )
+    layout = ("nz2nz", 1) if src_dtype == dst_dtype == "f32" and c0 == 8 else "nz2nz"
+    pre_quant = None
+    if src_dtype == "f32" and dst_dtype == "f16":
+        pre_quant = (pto.f16(1.0), "f32_f16")
+    elif src_dtype == "f32" and dst_dtype == "bf16":
+        pre_quant = (pto.bf16(1.0), "f32_bf16")
 
     pto.mte_l0c_gm(
         src.as_ptr(),
-        dst.as_ptr(),
+        dst_ptr,
         m,
         n,
         src_stride,
         dst_stride,
         0,
         0,
-        layout=("nz2nz", 1),
+        pre_quant=pre_quant,
+        layout=layout,
     )
 
 

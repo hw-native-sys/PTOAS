@@ -10,8 +10,10 @@
 // Preserve the existing overload arguments, prepending an optional A5 hint.
 // Hinted FP stores use TSTORE: TSTORE_FP has no hint-first ISA overload.
 
-#include "../PTOToEmitCEmitters.h"
 #include "LoadStoreInternal.h"
+#include "PTO/IR/PTOLayoutUtils.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/Support/MathExtras.h"
 
 using namespace mlir;
 using namespace mlir::pto;
@@ -23,6 +25,64 @@ namespace pto {
 
 constexpr unsigned kTStoreMaxTemplateArgumentCount = mlir::pto::kValue5;
 constexpr unsigned kTStoreMaxOperandCount = mlir::pto::kValue3;
+
+static std::optional<int64_t> getStaticNZColumnBlockStride(Value dst, Value convertedDst)
+{
+    Value root = dst;
+    while (auto partition = root.getDefiningOp<pto::PartitionViewOp>()) {
+        root = partition.getSource();
+    }
+    if (auto view = root.getDefiningOp<pto::MakeTensorViewOp>(); view && view.getStrides().size() == kPTOLayoutRank) {
+        if (auto stride = getStaticIndexLikeValue(view.getStrides()[1])) {
+            return stride;
+        }
+    }
+    SmallVector<int64_t, kPTOLayoutRank> strides;
+    const bool hasStrides = succeeded(getStaticTensorViewStrides(dst, convertedDst, kPTOLayoutRank, strides));
+    const bool hasExpectedRank = strides.size() == kPTOLayoutRank;
+    if (hasStrides && hasExpectedRank && strides[1] >= 0) {
+        return strides[1];
+    }
+    return std::nullopt;
+}
+
+static LogicalResult verifyAccNZColumnBlockStride(
+    TStoreOp op, TileBufType srcType, PartitionTensorViewType dstType, Value convertedDst)
+{
+    const auto space = dyn_cast_or_null<AddressSpaceAttr>(srcType.getMemorySpace());
+    const bool isAcc = space && space.getAddressSpace() == AddressSpace::ACC;
+    const bool isAccNZ = isAcc && resolveLayoutForGlobalTensor(op, op.getDst()) == Layout::NZ;
+    if (!isAccNZ) {
+        return success();
+    }
+    const auto shape = dstType.getShape();
+    const bool hasExpectedRank = shape.size() == kPTOLayoutRank;
+    if (!hasExpectedRank) {
+        return success();
+    }
+    const bool singleColumnBlock = shape[0] == 1 && shape[1] == 1;
+    const bool hasDynamicPitch = llvm::any_of(shape.drop_front(2), ShapedType::isDynamic);
+    if (singleColumnBlock || hasDynamicPitch) {
+        return success();
+    }
+    const auto stride = getStaticNZColumnBlockStride(op.getDst(), convertedDst);
+    if (!stride) {
+        return success();
+    }
+    int64_t rowStride = 0;
+    int64_t compactStride = 0;
+    const bool overflow =
+        llvm::MulOverflow(shape[3], shape[4], rowStride) || llvm::MulOverflow(shape[2], rowStride, compactStride);
+    if (overflow) {
+        return op.emitOpError("EmitC Acc-to-GM NZ tstore compact column-block stride exceeds int64 range");
+    }
+    if (*stride != compactStride) {
+        return op.emitOpError() << "EmitC Acc-to-GM NZ tstore requires compact column-block stride[1] == "
+                                << compactStride << " (got " << *stride
+                                << ") because PTO-ISA derives NZ dstStride from the partition shape";
+    }
+    return success();
+}
 
 static StringRef storeL2HintToken(StoreL2Hint hint) {
   switch (hint) {
@@ -105,6 +165,9 @@ struct PTOTStoreToTSTORE : public OpConversionPattern<pto::TStoreOp> {
     if (auto dstType =
             dyn_cast<pto::PartitionTensorViewType>(op.getDst().getType())) {
       if (auto srcType = dyn_cast<pto::TileBufType>(op.getSrc().getType())) {
+        if (failed(verifyAccNZColumnBlockStride(op, srcType, dstType, dst))) {
+          return failure();
+        }
         auto transferDst = buildPackedFp4TransferGlobalTensor(
             rewriter, op, dst, op.getDst(), dstType, srcType);
         if (failed(transferDst)) {

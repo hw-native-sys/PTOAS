@@ -519,6 +519,23 @@ stride = [n1*m1*16*C0, m1*16*C0, 16*C0, C0, 1]
 An unannotated single-fractal `[1,1,1,16,C0]` view remains ND. Use an explicit
 `#pto.layout<nz>` when its logical meaning is NZ.
 
+An explicit NZ view of `f32`, `i32`, or `si32` also accepts `C0 = 16` for
+accumulator writeback. The inner strides follow the selected C0 in elements.
+NZ loads, prefetches, and stores from Vec or Mat use `C0 = 32 / sizeof(T)`,
+where packed sub-byte types count their storage elements.
+
+For Acc-to-GM NZ `pto.tstore` on A2/A3 and A5, FP32-to-FP32 accepts C0 equal to
+8 with channel split enabled or 16 with channel split disabled. INT32-to-INT32
+requires C0 equal to 16. Supported one- and two-byte destination elements use
+32-byte blocks. The NZ partition type must declare static `shape[3]` and
+`shape[4]` at these operations.
+
+For multi-column-block NZ accumulator stores, EmitC rejects a statically
+known `stride[1]` that differs from `shape[2] * shape[3] * shape[4]`,
+because PTO-ISA derives the destination pitch from the partition shape.
+The A5 VPTO TileLib path accepts a larger, C0-aligned static pitch in
+`stride[1]`, including the pitch inherited by a row slice.
+
 A resolved layout remains part of the view contract across structured control
 flow, control-flow block arguments, and direct internal function calls and
 returns. All incoming values at a merge must agree: NZ merged with NZ remains

@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --pto-level=level3 --emit-vpto %s -o - | FileCheck %s
+
+!acc = !pto.tile_buf<acc, 16x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!f16_nz = !pto.tensor_view<1x2x1x16x16xf16>
+!bf16_nz = !pto.tensor_view<1x2x1x16x16xbf16>
+!f16_part = !pto.partition_tensor_view<1x2x1x16x16xf16>
+!bf16_part = !pto.partition_tensor_view<1x2x1x16x16xbf16>
+
+module attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @tstore_acc_nz_convert(%f16_out: !pto.ptr<f16>, %bf16_out: !pto.ptr<bf16>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c16 = arith.constant 16 : index
+    %c256 = arith.constant 256 : index
+    %c512 = arith.constant 512 : index
+    %addr = arith.constant 0 : i64
+    %tile = pto.alloc_tile addr = %addr : !acc
+
+    %f16_view = pto.make_tensor_view %f16_out, shape = [%c1, %c2, %c1, %c16, %c16],
+        strides = [%c512, %c256, %c256, %c16, %c1] {layout = #pto.layout<nz>} : !f16_nz
+    %f16_dst = pto.partition_view %f16_view, offsets = [%c0, %c0, %c0, %c0, %c0],
+        sizes = [%c1, %c2, %c1, %c16, %c16] : !f16_nz -> !f16_part
+    pto.tstore ins(%tile : !acc) outs(%f16_dst : !f16_part)
+
+    %bf16_view = pto.make_tensor_view %bf16_out, shape = [%c1, %c2, %c1, %c16, %c16],
+        strides = [%c512, %c256, %c256, %c16, %c1] {layout = #pto.layout<nz>} : !bf16_nz
+    %bf16_dst = pto.partition_view %bf16_view, offsets = [%c0, %c0, %c0, %c0, %c0],
+        sizes = [%c1, %c2, %c1, %c16, %c16] : !bf16_nz -> !bf16_part
+    pto.tstore ins(%tile : !acc) outs(%bf16_dst : !bf16_part)
+    return
+  }
+}
+
+// X_t carries the source stride (16) and the conversion mode in bits 38:34.
+// F322F16 is 1, and F322BF16 is 16. Bit 42 (channel split) is clear for both.
+// CHECK-LABEL: func.func @tstore_acc_nz_convert(
+// CHECK-DAG: %[[F16_XT:.*]] = arith.constant 17179869200 : i64
+// CHECK-DAG: %[[BF16_XT:.*]] = arith.constant 274877906960 : i64
+// CHECK: pto.copy_matrix_cc_to_gm %{{.*}}, %{{.*}}, %{{.*}}, %[[F16_XT]] : {{.*}}!pto.ptr<f16, gm>
+// CHECK: pto.copy_matrix_cc_to_gm %{{.*}}, %{{.*}}, %{{.*}}, %[[BF16_XT]] : {{.*}}!pto.ptr<bf16, gm>

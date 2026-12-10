@@ -194,6 +194,45 @@ static bool getLogicalViewShape(Value value, SmallVectorImpl<int64_t>& shape)
     return false;
 }
 
+static FailureOr<int64_t> getStaticNZPartitionC0(
+    Operation* op, pto::PartitionTensorViewType type, StringRef operandName)
+{
+    // The inner dimensions become compile-time parameters of the NZ descriptor.
+    ArrayRef<int64_t> shape = type.getShape();
+    const bool hasStaticFractal =
+        shape.size() == pto::kPTOLayoutRank && shape[3] == pto::kNZInnerRows && !ShapedType::isDynamic(shape[4]);
+    if (!hasStaticFractal) {
+        op->emitOpError() << "expects NZ " << operandName
+                          << " to have rank 5, shape[3] == 16, and a static shape[4] in its partition tensor view type";
+        return failure();
+    }
+    return shape[4];
+}
+
+static LogicalResult verifyStandardDmaNZC0(
+    Operation* op, Value view, pto::PartitionTensorViewType type, StringRef operandName)
+{
+    auto layout = getLogicalViewLayout(view);
+    if (layout != pto::Layout::NZ) {
+        return success();
+    }
+    auto c0 = getStaticNZPartitionC0(op, type, operandName);
+    if (failed(c0)) {
+        return failure();
+    }
+    auto expected = pto::getNZC0StorageElems(getElemByteSize(type.getElementType()));
+    if (!expected) {
+        return op->emitOpError() << "expects NZ " << operandName
+                                 << " storage element byte size to divide 32";
+    }
+    if (*c0 != *expected) {
+        return op->emitOpError() << "expects NZ " << operandName
+                                 << " shape[4] == " << *expected
+                                 << " for a 32-byte DMA block (got " << *c0 << ")";
+    }
+    return success();
+}
+
 static std::optional<pto::Layout> getTileBufLogicalLayout(pto::TileBufType type)
 {
     if (!type) {

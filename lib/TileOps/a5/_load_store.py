@@ -53,6 +53,14 @@ ACC_STORE_DTYPES = (
 )
 
 
+INT32_ACC_DTYPES = {"i32", "si32"}
+ACC_NZ_STORE_DTYPES = ACC_STORE_DTYPES + (
+    ("i32", "si32"),
+    ("si32", "i32"),
+    ("si32", "si32"),
+)
+
+
 def _known_eq(lhs, rhs) -> bool:
     return _is_unknown_dim(lhs) or _is_unknown_dim(rhs) or lhs == rhs
 
@@ -289,7 +297,7 @@ def tload_nz2nz_constraint(
     c0 = _nz_c0(src_dtype)
     if _view_rank(src_shape) != 5 or _conflicting_nz_view_layout(src_layout, src_shape, src_strides, c0):
         return False
-    if not _is_nz_dma_tile(dst_config, c0):
+    if c0 is None or not _known_eq(src_shape[4], c0) or not _is_nz_dma_tile(dst_config, c0):
         return False
     # A 5D NZ view [g0, g1, g2, g3, g4] covers g2 * g3 logical rows and
     # g0 * g1 * g4 logical columns.  The template iterates g0 burst groups of
@@ -372,7 +380,7 @@ def tstore_nz_constraint(
     c0 = _nz_c0(dst_dtype)
     if _view_rank(dst_shape) != 5 or _conflicting_nz_view_layout(dst_layout, dst_shape, dst_strides, c0):
         return False
-    if not _is_nz_dma_tile(src_config, c0):
+    if c0 is None or not _known_eq(dst_shape[4], c0) or not _is_nz_dma_tile(src_config, c0):
         return False
     # The store iterates g0 burst groups of g1 C0 column blocks stepping by
     # s0/s1, so the column extents and strides must be statically known.  The
@@ -454,7 +462,7 @@ def tstore_acc_base(src_kind, src_memory_space, src_dtype, dst_kind, dst_memory_
         and dst_kind == "view"
         and src_memory_space == "acc"
         and dst_memory_space == "gm"
-        and src_dtype in {"f32", "i32", "si32"}
+        and (src_dtype == "f32" or src_dtype in INT32_ACC_DTYPES)
     )
 
 
@@ -470,10 +478,48 @@ def tstore_acc_nz2dn_constraint(dst_shape, dst_layout, **context):
     return dst_layout in {"dn", "col_major"}
 
 
-def tstore_acc_nz2nz_constraint(dst_shape, dst_layout, **context):
-    if not tstore_acc_base(**context):
+def _is_valid_acc_nz_geometry(shape, src_dtype, dst_dtype):
+    if _view_rank(shape) != 5:
         return False
-    return dst_layout in {"nz", "fractal"}
+    row_blocks, inner_rows, c0 = shape[2:]
+    if _is_unknown_dim(row_blocks) or row_blocks <= 0 or inner_rows != 16:
+        return False
+    if src_dtype == dst_dtype == "f32":
+        return c0 in {8, 16}
+    if src_dtype in INT32_ACC_DTYPES and dst_dtype in INT32_ACC_DTYPES:
+        return c0 == 16
+    expected_c0 = _nz_c0(dst_dtype)
+    return expected_c0 is not None and c0 == expected_c0
+
+
+def _resolve_acc_nz_dst_stride(shape, strides):
+    """Return the column-block pitch in elements after validating NZ geometry."""
+    row_blocks, inner_rows, c0 = shape[2:]
+    compact_stride = row_blocks * inner_rows * c0
+    # The destination pitch occupies the upper 32 bits of the GM descriptor.
+    max_stride = (1 << 32) - 1
+    if compact_stride > max_stride:
+        return None
+    if strides is None:
+        return compact_stride
+    if len(strides) != 5:
+        return None
+    stride = strides[1]
+    if _is_unknown_dim(stride):
+        # A single column block never steps by this stride.
+        return compact_stride if shape[:2] == (1, 1) else None
+    if not compact_stride <= stride <= max_stride or stride % c0 != 0:
+        return None
+    return stride
+
+
+def tstore_acc_nz2nz_constraint(dst_shape, dst_layout, dst_dtype, dst_strides=None, **context):
+    return (
+        tstore_acc_base(**context)
+        and dst_layout in {"nz", "fractal"}
+        and _is_valid_acc_nz_geometry(dst_shape, context["src_dtype"], dst_dtype)
+        and _resolve_acc_nz_dst_stride(dst_shape, dst_strides) is not None
+    )
 
 
 def tstore_fp_constraint(src_kind, src_memory_space, src_dtype, fp_kind, fp_memory_space, dst_kind, dst_memory_space, **_):

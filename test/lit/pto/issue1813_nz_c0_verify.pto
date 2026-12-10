@@ -1,0 +1,175 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s --split-input-file --verify-diagnostics
+
+!acc = !pto.tile_buf<acc, 32x32xi32, blayout=col_major, slayout=row_major, fractal=1024>
+!nz = !pto.partition_tensor_view<1x4x2x16x8xi32, #pto.layout<nz>>
+
+func.func @i32_acc_c0_8(%src: !acc, %dst: !nz) {
+  // expected-error@+1 {{expects Acc-to-GM NZ dst shape[4] == 16 (got 8)}}
+  pto.tstore ins(%src : !acc) outs(%dst : !nz)
+  return
+}
+
+// -----
+
+!vec = !pto.tile_buf<vec, 32x32xf32, blayout=col_major, slayout=row_major>
+!nz = !pto.partition_tensor_view<1x2x2x16x16xf32, #pto.layout<nz>>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @vec_store_c0_16(%src: !vec, %dst: !nz) {
+    // expected-error@+1 {{expects NZ dst shape[4] == 8 for a 32-byte DMA block (got 16)}}
+    pto.tstore ins(%src : !vec) outs(%dst : !nz)
+    return
+  }
+}
+
+// -----
+
+!mat = !pto.tile_buf<mat, 32x32xi32, blayout=col_major, slayout=row_major>
+!nz = !pto.partition_tensor_view<1x2x2x16x16xi32, #pto.layout<nz>>
+
+func.func @mat_store_c0_16(%src: !mat, %dst: !nz) {
+  // expected-error@+1 {{expects NZ dst shape[4] == 8 for a 32-byte DMA block (got 16)}}
+  pto.tstore ins(%src : !mat) outs(%dst : !nz)
+  return
+}
+
+// -----
+
+!vec = !pto.tile_buf<vec, 32x32xf32, blayout=col_major, slayout=row_major>
+!nz = !pto.partition_tensor_view<1x2x2x16x16xf32, #pto.layout<nz>>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @vec_load_c0_16(%src: !nz, %dst: !vec) {
+    // expected-error@+1 {{expects NZ src shape[4] == 8 for a 32-byte DMA block (got 16)}}
+    pto.tload ins(%src : !nz) outs(%dst : !vec)
+    return
+  }
+}
+
+// -----
+
+!mat = !pto.tile_buf<mat, 32x32xi32, blayout=col_major, slayout=row_major>
+!nz = !pto.partition_tensor_view<1x2x2x16x16xi32, #pto.layout<nz>>
+
+func.func @mat_load_c0_16(%src: !nz, %dst: !mat) {
+  // expected-error@+1 {{expects NZ src shape[4] == 8 for a 32-byte DMA block (got 16)}}
+  pto.tload ins(%src : !nz) outs(%dst : !mat)
+  return
+}
+
+// -----
+
+!vec = !pto.tile_buf<vec, 32x32xf32, blayout=col_major, slayout=row_major>
+!nz = !pto.partition_tensor_view<1x2x2x16x16xf32, #pto.layout<nz>>
+
+func.func @prefetch_c0_16(%src: !nz, %dst: !vec) {
+  // expected-error@+1 {{expects NZ src shape[4] == 8 for a 32-byte DMA block (got 16)}}
+  pto.tprefetch ins(%src : !nz) outs(%dst : !vec)
+  return
+}
+
+// -----
+
+!acc = !pto.tile_buf<acc, 32x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!nz = !pto.partition_tensor_view<1x2x2x16x?xf32, #pto.layout<nz>>
+
+func.func @dynamic_c0(%src: !acc, %dst: !nz) {
+  // expected-error@+1 {{expects NZ dst to have rank 5, shape[3] == 16, and a static shape[4]}}
+  pto.tstore ins(%src : !acc) outs(%dst : !nz)
+  return
+}
+
+// -----
+
+!acc = !pto.tile_buf<acc, 32x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!view = !pto.tensor_view<1x?x2x16x16xf32, #pto.layout<nz>>
+!part = !pto.partition_tensor_view<1x?x2x?x?xf32>
+
+func.func @constant_sizes_with_dynamic_fractal_type(%src: !acc, %view: !view, %blocks: index) {
+  %z = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %two = arith.constant 2 : index
+  %c16 = arith.constant 16 : index
+  %part = pto.partition_view %view, offsets = [%z, %z, %z, %z, %z],
+      sizes = [%one, %blocks, %two, %c16, %c16] : !view -> !part
+  // expected-error@+1 {{expects NZ dst to have rank 5, shape[3] == 16, and a static shape[4]}}
+  pto.tstore ins(%src : !acc) outs(%part : !part)
+  return
+}
+
+// -----
+
+func.func @ui32_c0_16(%ptr: !pto.ptr<ui32>) {
+  %one = arith.constant 1 : index
+  %two = arith.constant 2 : index
+  %c16 = arith.constant 16 : index
+  %c256 = arith.constant 256 : index
+  %c512 = arith.constant 512 : index
+  %c1024 = arith.constant 1024 : index
+  // expected-error@+1 {{expected shape[4]==8 (got 16)}}
+  %view = pto.make_tensor_view %ptr, shape = [%one, %two, %two, %c16, %c16],
+      strides = [%c1024, %c512, %c256, %c16, %one] {layout = #pto.layout<nz>}
+      : !pto.tensor_view<1x2x2x16x16xui32>
+  return
+}
+
+// -----
+
+func.func @wrong_inner_stride(%ptr: !pto.ptr<f32>) {
+  %one = arith.constant 1 : index
+  %two = arith.constant 2 : index
+  %c16 = arith.constant 16 : index
+  %c128 = arith.constant 128 : index
+  %c512 = arith.constant 512 : index
+  %c1024 = arith.constant 1024 : index
+  // expected-error@+1 {{expected stride[2]==256 (got 128)}}
+  %view = pto.make_tensor_view %ptr, shape = [%one, %two, %two, %c16, %c16],
+      strides = [%c1024, %c512, %c128, %c16, %one] {layout = #pto.layout<nz>}
+      : !pto.tensor_view<1x2x2x16x16xf32>
+  return
+}
+
+// -----
+
+func.func @part_inside_c0(%ptr: !pto.ptr<f32>) {
+  %z = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %two = arith.constant 2 : index
+  %c8 = arith.constant 8 : index
+  %c16 = arith.constant 16 : index
+  %c256 = arith.constant 256 : index
+  %c512 = arith.constant 512 : index
+  %c1024 = arith.constant 1024 : index
+  %view = pto.make_tensor_view %ptr, shape = [%one, %two, %two, %c16, %c16],
+      strides = [%c1024, %c512, %c256, %c16, %one] {layout = #pto.layout<nz>}
+      : !pto.tensor_view<1x2x2x16x16xf32>
+  // expected-error@+1 {{NZ view cannot be partitioned inside a fractal: d4 must keep offset=0 and size=16}}
+  %part = pto.partition_view %view, offsets = [%z, %z, %z, %z, %z],
+      sizes = [%one, %two, %two, %c16, %c8]
+      : !pto.tensor_view<1x2x2x16x16xf32> -> !pto.partition_tensor_view<1x2x2x16x8xf32>
+  return
+}
+
+// -----
+
+// The dynamic C0 is consistent with the known stride[2] of the wide view.
+func.func @dynamic_view_c0(%ptr: !pto.ptr<f32>, %c0: index, %s3: index) {
+  %one = arith.constant 1 : index
+  %two = arith.constant 2 : index
+  %c16 = arith.constant 16 : index
+  %c256 = arith.constant 256 : index
+  %c512 = arith.constant 512 : index
+  %c1024 = arith.constant 1024 : index
+  %view = pto.make_tensor_view %ptr, shape = [%one, %two, %two, %c16, %c0],
+      strides = [%c1024, %c512, %c256, %s3, %one] {layout = #pto.layout<nz>}
+      : !pto.tensor_view<1x2x2x16x?xf32>
+  return
+}

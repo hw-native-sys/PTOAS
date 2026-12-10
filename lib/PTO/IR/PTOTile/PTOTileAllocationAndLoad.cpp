@@ -507,6 +507,10 @@ static FailureOr<TLoadOperandTypes> verifyTLoadOperandTypes(TLoadOp op, bool all
             return failure();
         }
     }
+    const bool isTileBuf = isa<pto::TileBufType>(dstTy);
+    if (isTileBuf && failed(verifyStandardDmaNZC0(op, op.getSrc(), srcPart, "src"))) {
+        return failure();
+    }
     return TLoadOperandTypes(srcPart, dstTy);
 }
 

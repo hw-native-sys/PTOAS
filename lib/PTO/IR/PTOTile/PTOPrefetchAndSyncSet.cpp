@@ -56,7 +56,7 @@ static LogicalResult verifyTPrefetchImpl(TPrefetchOp op,
          !isA5TLoadStoreTransferElemType(dstElem))) {
       return op.emitOpError("expects A5 tprefetch element types to be i8/i16/i32/i64/f16/bf16/f32/f8/hif8/fp4");
     }
-    return success();
+    return verifyStandardDmaNZC0(op, op.getSrc(), srcPart, "src");
 }
 
 LogicalResult TPrefetchOp::verify() {

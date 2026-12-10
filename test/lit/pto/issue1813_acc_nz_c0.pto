@@ -1,0 +1,234 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 %t/store.pto | FileCheck %s --check-prefix=STORE
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 %t/store.pto | FileCheck %s --check-prefix=STORE
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 %t/dynamic-outer.pto | FileCheck %s --check-prefix=DYNAMIC
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 %t/dynamic-outer.pto | FileCheck %s --check-prefix=DYNAMIC
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 %t/quant.pto | FileCheck %s --check-prefix=QUANT
+// RUN: not ptoas --pto-arch=a3 --pto-level=level3 %t/row-slice.pto 2>&1 | FileCheck %s --check-prefix=ROW-SLICE
+// RUN: not ptoas --pto-arch=a5 --pto-level=level3 %t/row-slice.pto 2>&1 | FileCheck %s --check-prefix=ROW-SLICE
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --pto-backend=vpto --emit-vpto %t/row-slice.pto -o - | FileCheck %s --check-prefix=VPTO
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --emit-pto-ir --mlir-print-ir-after=pto-infer-layout %t/infer.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=INFER
+// RUN: not ptoas --pto-arch=a3 --pto-level=level3 %t/flow.pto 2>&1 | FileCheck %s --check-prefix=FLOW
+// RUN: not ptoas --pto-arch=a5 --pto-level=level3 %t/flow.pto 2>&1 | FileCheck %s --check-prefix=FLOW
+
+// STORE-LABEL: AICORE void f32_c0_16(
+// STORE: GlobalTensor<float, pto::Shape<1, 2, 2, 16, 16>, pto::Stride<2048, 512, 256, 16, 1>, pto::Layout::NZ>
+// STORE: TSTORE(
+// STORE-LABEL: AICORE void f32_c0_8(
+// STORE: GlobalTensor<float, pto::Shape<1, 4, 2, 16, 8>, pto::Stride<1024, 256, 128, 8, 1>, pto::Layout::NZ>
+// STORE: TSTORE(
+// STORE-LABEL: AICORE void i32_c0_16(
+// STORE: GlobalTensor<int32_t, pto::Shape<1, 2, 2, 16, 16>, pto::Stride<1024, 512, 256, 16, 1>, pto::Layout::NZ>
+// STORE: TSTORE(
+
+// DYNAMIC-LABEL: AICORE void dynamic_outer(
+// DYNAMIC: GlobalTensor<float, pto::Shape<1, -1, 2, 16, 16>, pto::Stride<{{.*}}>, pto::Layout::NZ>
+// DYNAMIC: TSTORE(
+
+// QUANT-LABEL: quantized(
+// QUANT-SAME: GlobalTensor<float, pto::Shape<1, 2, 2, 16, 16>,
+// QUANT-SAME: pto::Layout::NZ>
+// QUANT: TSTORE<
+// QUANT: TSTORE_FP(
+
+// ROW-SLICE: error: 'pto.tstore' op EmitC Acc-to-GM NZ tstore requires compact column-block stride[1] == 512 (got 1024)
+
+// X_m[63:32] holds the inherited column-block stride of 1024 elements.
+// VPTO-LABEL: func.func @row_slice(
+// VPTO: %[[XM:.*]] = arith.constant 4398048608768 : i64
+// VPTO: pto.copy_matrix_cc_to_gm %{{.*}}, %{{.*}}, %[[XM]],
+
+// INFER-LABEL: func.func @unannotated(
+// INFER: pto.make_tensor_view
+// INFER-SAME: {layout = #pto.layout<nd>, pto.inferred_layout = true}
+
+// FLOW: error: 'pto.tstore' op expects NZ dst shape[4] == 8 for a 32-byte DMA block (got 16)
+
+//--- store.pto
+!acc_f32 = !pto.tile_buf<acc, 32x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!acc_i32 = !pto.tile_buf<acc, 32x32xi32, blayout=col_major, slayout=row_major, fractal=1024>
+
+module attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @f32_c0_16(%out: !pto.ptr<f32>) {
+    %z = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %two = arith.constant 2 : index
+    %four = arith.constant 4 : index
+    %c16 = arith.constant 16 : index
+    %c256 = arith.constant 256 : index
+    %c512 = arith.constant 512 : index
+    %c2048 = arith.constant 2048 : index
+    %addr = arith.constant 0 : i64
+    %view = pto.make_tensor_view %out, shape = [%one, %four, %two, %c16, %c16],
+        strides = [%c2048, %c512, %c256, %c16, %one] {layout = #pto.layout<nz>}
+        : !pto.tensor_view<?x?x?x?x?xf32>
+    %dst = pto.partition_view %view, offsets = [%z, %one, %z, %z, %z],
+        sizes = [%one, %two, %two, %c16, %c16]
+        : !pto.tensor_view<?x?x?x?x?xf32> -> !pto.partition_tensor_view<1x2x2x16x16xf32>
+    %tile = pto.alloc_tile addr = %addr : !acc_f32
+    pto.tstore ins(%tile : !acc_f32) outs(%dst : !pto.partition_tensor_view<1x2x2x16x16xf32>)
+    return
+  }
+
+  func.func @f32_c0_8(%out: !pto.ptr<f32>) {
+    %z = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %two = arith.constant 2 : index
+    %four = arith.constant 4 : index
+    %c8 = arith.constant 8 : index
+    %c16 = arith.constant 16 : index
+    %c128 = arith.constant 128 : index
+    %c256 = arith.constant 256 : index
+    %c1024 = arith.constant 1024 : index
+    %addr = arith.constant 0 : i64
+    %view = pto.make_tensor_view %out, shape = [%one, %four, %two, %c16, %c8],
+        strides = [%c1024, %c256, %c128, %c8, %one] {layout = #pto.layout<nz>}
+        : !pto.tensor_view<1x4x2x16x8xf32>
+    %dst = pto.partition_view %view, offsets = [%z, %z, %z, %z, %z],
+        sizes = [%one, %four, %two, %c16, %c8]
+        : !pto.tensor_view<1x4x2x16x8xf32> -> !pto.partition_tensor_view<1x4x2x16x8xf32>
+    %tile = pto.alloc_tile addr = %addr : !acc_f32
+    pto.tstore ins(%tile : !acc_f32) outs(%dst : !pto.partition_tensor_view<1x4x2x16x8xf32>)
+    return
+  }
+
+  func.func @i32_c0_16(%out: !pto.ptr<i32>) {
+    %z = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %two = arith.constant 2 : index
+    %c16 = arith.constant 16 : index
+    %c256 = arith.constant 256 : index
+    %c512 = arith.constant 512 : index
+    %c1024 = arith.constant 1024 : index
+    %addr = arith.constant 0 : i64
+    %view = pto.make_tensor_view %out, shape = [%one, %two, %two, %c16, %c16],
+        strides = [%c1024, %c512, %c256, %c16, %one] {layout = #pto.layout<nz>}
+        : !pto.tensor_view<1x2x2x16x16xi32>
+    %dst = pto.partition_view %view, offsets = [%z, %z, %z, %z, %z],
+        sizes = [%one, %two, %two, %c16, %c16]
+        : !pto.tensor_view<1x2x2x16x16xi32> -> !pto.partition_tensor_view<1x2x2x16x16xi32>
+    %tile = pto.alloc_tile addr = %addr : !acc_i32
+    pto.tstore ins(%tile : !acc_i32) outs(%dst : !pto.partition_tensor_view<1x2x2x16x16xi32>)
+    return
+  }
+}
+
+//--- dynamic-outer.pto
+!acc = !pto.tile_buf<acc, 32x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!view = !pto.tensor_view<1x?x2x16x16xf32>
+!part = !pto.partition_tensor_view<1x?x2x16x16xf32>
+
+module attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @dynamic_outer(%out: !pto.ptr<f32>, %blocks: index) {
+    %z = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %two = arith.constant 2 : index
+    %c16 = arith.constant 16 : index
+    %c256 = arith.constant 256 : index
+    %c512 = arith.constant 512 : index
+    %addr = arith.constant 0 : i64
+    %batch_stride = arith.muli %blocks, %c512 : index
+    %view = pto.make_tensor_view %out, shape = [%one, %blocks, %two, %c16, %c16],
+        strides = [%batch_stride, %c512, %c256, %c16, %one] {layout = #pto.layout<nz>} : !view
+    %dst = pto.partition_view %view, offsets = [%z, %z, %z, %z, %z],
+        sizes = [%one, %blocks, %two, %c16, %c16] : !view -> !part
+    %tile = pto.alloc_tile addr = %addr : !acc
+    pto.tstore ins(%tile : !acc) outs(%dst : !part)
+    return
+  }
+}
+
+//--- quant.pto
+!acc = !pto.tile_buf<acc, 32x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!fp = !pto.tile_buf<scaling, 1x32xf32>
+!nz = !pto.partition_tensor_view<1x2x2x16x16xf32, #pto.layout<nz>>
+
+module attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func private @quantized(%src: !acc, %fp: !fp, %dst: !nz, %scale: i64) {
+    pto.tstore ins(%src : !acc, %scale : i64) outs(%dst : !nz)
+    pto.tstore ins(%src : !acc fp %fp : !fp) outs(%dst : !nz)
+    return
+  }
+}
+
+//--- row-slice.pto
+!acc = !pto.tile_buf<acc, 32x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!view = !pto.tensor_view<1x2x4x16x16xf32>
+!part = !pto.partition_tensor_view<1x2x2x16x16xf32>
+
+module attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @row_slice(%out: !pto.ptr<f32>) {
+    %z = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %two = arith.constant 2 : index
+    %four = arith.constant 4 : index
+    %c16 = arith.constant 16 : index
+    %c256 = arith.constant 256 : index
+    %c1024 = arith.constant 1024 : index
+    %c2048 = arith.constant 2048 : index
+    %addr = arith.constant 0 : i64
+    %view = pto.make_tensor_view %out, shape = [%one, %two, %four, %c16, %c16],
+        strides = [%c2048, %c1024, %c256, %c16, %one] {layout = #pto.layout<nz>} : !view
+    %dst = pto.partition_view %view, offsets = [%z, %z, %one, %z, %z],
+        sizes = [%one, %two, %two, %c16, %c16] : !view -> !part
+    %tile = pto.alloc_tile addr = %addr : !acc
+    pto.tstore ins(%tile : !acc) outs(%dst : !part)
+    return
+  }
+}
+
+//--- infer.pto
+func.func @unannotated(%out: !pto.ptr<f32>) -> !pto.tensor_view<1x2x2x16x16xf32> {
+  %one = arith.constant 1 : index
+  %two = arith.constant 2 : index
+  %c16 = arith.constant 16 : index
+  %c256 = arith.constant 256 : index
+  %c512 = arith.constant 512 : index
+  %c1024 = arith.constant 1024 : index
+  %view = pto.make_tensor_view %out, shape = [%one, %two, %two, %c16, %c16],
+      strides = [%c1024, %c512, %c256, %c16, %one] : !pto.tensor_view<1x2x2x16x16xf32>
+  return %view : !pto.tensor_view<1x2x2x16x16xf32>
+}
+
+//--- flow.pto
+!view = !pto.tensor_view<1x2x2x16x16xf32>
+!part = !pto.partition_tensor_view<1x2x2x16x16xf32>
+!vec = !pto.tile_buf<vec, 32x32xf32, blayout=col_major, slayout=row_major>
+
+module attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func private @write_vec(%tile: !vec, %dst: !part) {
+    pto.tstore ins(%tile : !vec) outs(%dst : !part)
+    return
+  }
+
+  func.func @propagate(%out: !pto.ptr<f32>, %cond: i1) {
+    %z = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %two = arith.constant 2 : index
+    %c16 = arith.constant 16 : index
+    %c256 = arith.constant 256 : index
+    %c512 = arith.constant 512 : index
+    %c1024 = arith.constant 1024 : index
+    %addr = arith.constant 0 : i64
+    %view = pto.make_tensor_view %out, shape = [%one, %two, %two, %c16, %c16],
+        strides = [%c1024, %c512, %c256, %c16, %one] {layout = #pto.layout<nz>} : !view
+    %dst = pto.partition_view %view, offsets = [%z, %z, %z, %z, %z],
+        sizes = [%one, %two, %two, %c16, %c16] : !view -> !part
+    %selected = scf.if %cond -> (!part) {
+      scf.yield %dst : !part
+    } else {
+      scf.yield %dst : !part
+    }
+    %tile = pto.alloc_tile addr = %addr : !vec
+    func.call @write_vec(%tile, %selected) : (!vec, !part) -> ()
+    return
+  }
+}

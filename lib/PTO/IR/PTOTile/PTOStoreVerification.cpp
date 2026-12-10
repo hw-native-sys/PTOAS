@@ -109,21 +109,71 @@ static LogicalResult verifyTStoreA5(TStoreOp op) {
                            dstPart.getElementType());
 }
 
-LogicalResult TStoreOp::verify() {
-  if (getL2HintAttr() &&
-      failed(verifyTransferL2HintTarget(getOperation()))) {
-    return failure();
-  }
-  bool hasFp = static_cast<bool>(getFp());
-  bool hasPreQuant = static_cast<bool>(getPreQuantScalar());
-  if (hasFp && hasPreQuant)
-    return emitOpError(
-        "expects fp and preQuantScalar to be mutually exclusive");
-  if (hasFp && getStPhase() != pto::STPhase::Unspecified)
-    return emitOpError("expects fp form to use the default stPhase");
-  auto verifyA2A3 = [this]() { return verifyTStoreA2A3(*this); };
-  auto verifyA5 = [this]() { return verifyTStoreA5(*this); };
-  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
+static LogicalResult verifyTStoreNZC0(TStoreOp op)
+{
+    Value dst = op.getDst();
+    auto layout = getLogicalViewLayout(dst);
+    if (layout != pto::Layout::NZ) {
+        return success();
+    }
+    auto dstPart = cast<pto::PartitionTensorViewType>(dst.getType());
+    Type srcType = op.getSrc().getType();
+    auto srcSpace = getPTOMemorySpaceEnum(srcType);
+    if (srcSpace != pto::AddressSpace::ACC) {
+        return verifyStandardDmaNZC0(op, dst, dstPart, "dst");
+    }
+
+    auto c0 = getStaticNZPartitionC0(op, dstPart, "dst");
+    if (failed(c0)) {
+        return failure();
+    }
+    Type srcElem = cast<pto::TileBufType>(srcType).getElementType();
+    Type dstElem = dstPart.getElementType();
+    const bool unsignedInt32 =
+        srcElem.isUnsignedInteger(kI32ElemBitWidth) || dstElem.isUnsignedInteger(kI32ElemBitWidth);
+    if (unsignedInt32) {
+        return op.emitOpError("expects signed or signless integers for 32-bit integer Acc-to-GM NZ tstore");
+    }
+    const bool canSplit = srcElem.isF32() && dstElem.isF32();
+    if (canSplit && *c0 == pto::kNZFP32SplitC0) {
+        return success();
+    }
+    if (pto::supportsWideAccNZ(dstElem)) {
+        if (*c0 != pto::kNZAccC0) {
+            return op.emitOpError() << "expects Acc-to-GM NZ dst shape[4] == " << pto::kNZAccC0 << " (got " << *c0
+                                    << "). Channel split requires f32 src and dst";
+        }
+        return success();
+    }
+    auto expected = pto::getNZC0StorageElems(getElemByteSize(dstElem));
+    if (!expected || *c0 != *expected) {
+        return op.emitOpError(
+            "expects Acc-to-GM NZ dst shape[4] to describe a 32-byte block for the destination element type");
+    }
+    return success();
+}
+
+LogicalResult TStoreOp::verify()
+{
+    auto l2Hint = getL2HintAttr();
+    if (l2Hint && failed(verifyTransferL2HintTarget(getOperation()))) {
+        return failure();
+    }
+    bool hasFp = static_cast<bool>(getFp());
+    bool hasPreQuant = static_cast<bool>(getPreQuantScalar());
+    if (hasFp && hasPreQuant) {
+        return emitOpError("expects fp and preQuantScalar to be mutually exclusive");
+    }
+    const bool hasFpWithNonDefaultPhase = hasFp && getStPhase() != pto::STPhase::Unspecified;
+    if (hasFpWithNonDefaultPhase) {
+        return emitOpError("expects fp form to use the default stPhase");
+    }
+    auto verifyA2A3 = [this]() { return verifyTStoreA2A3(*this); };
+    auto verifyA5 = [this]() { return verifyTStoreA5(*this); };
+    if (failed(dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5))) {
+        return failure();
+    }
+    return verifyTStoreNZC0(*this);
 }
 
 static LogicalResult verifyTensorDumpElemType(TensorDumpOp op,

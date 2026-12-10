@@ -210,7 +210,7 @@ static void setLayoutAttr(Operation *op, Layout layout, bool inferred) {
 template <typename SignalFailureFn>
 static bool verifyExistingLayoutAttr(Operation *op, ArrayRef<int64_t> shape,
                                      ArrayRef<int64_t> strides,
-                                     unsigned storageElemBytes,
+                                     Type elemType,
                                      SignalFailureFn signalFailure) {
   auto existing = op->getAttrOfType<LayoutAttr>(kLayoutAttrName);
   if (!existing) {
@@ -218,11 +218,11 @@ static bool verifyExistingLayoutAttr(Operation *op, ArrayRef<int64_t> shape,
   }
 
   Layout layout = existing.getLayout();
-  if (!isLayoutCompatible5D(layout, shape, strides, storageElemBytes)) {
+  if (!isLayoutCompatible5D(layout, shape, strides, elemType)) {
     if (layout == Layout::NZ) {
       if (shape.size() == kPTOLayoutRank && strides.size() == kPTOLayoutRank) {
         auto error =
-            getNZViewCompatibilityError(shape, strides, storageElemBytes);
+            getNZViewCompatibilityError(shape, strides, elemType);
         op->emitError() << "user-specified layout=nz is incompatible with "
                            "shape/stride: "
                         << error.value_or("unknown NZ layout mismatch");
@@ -248,11 +248,11 @@ static bool verifyExistingLayoutAttr(Operation *op, ArrayRef<int64_t> shape,
 template <typename SignalFailureFn>
 static void resolveOrInferLayoutAttr(Operation *op, ArrayRef<int64_t> shape,
                                      ArrayRef<int64_t> strides,
-                                     unsigned storageElemBytes,
+                                     Type elemType,
                                      std::optional<Layout> inferred,
                                      SignalFailureFn signalFailure) {
   if (op->getAttrOfType<LayoutAttr>(kLayoutAttrName)) {
-    (void)verifyExistingLayoutAttr(op, shape, strides, storageElemBytes,
+    (void)verifyExistingLayoutAttr(op, shape, strides, elemType,
                                    signalFailure);
     return;
   }
@@ -792,8 +792,7 @@ static void inferMakeTensorViewLayoutAttr(MakeTensorViewOp op,
   }
   resolveOrInferLayoutAttr(
       op.getOperation(), shape, strides,
-      elemByteSize(
-          cast<TensorViewType>(op.getResult().getType()).getElementType()),
+      cast<TensorViewType>(op.getResult().getType()).getElementType(),
       inferred, signalFailure);
   if (allStatic && isAmbiguous &&
       op->getAttrOfType<BoolAttr>(kInferredLayoutAttrName)) {
@@ -828,7 +827,7 @@ static void inferReinterpretCastLayoutAttr(memref::ReinterpretCastOp op,
                       std::nullopt, &isMinor2DAmbiguous);
   }
   resolveOrInferLayoutAttr(op.getOperation(), shape, strides,
-                           elemByteSize(mrTy.getElementType()), inferred,
+                           mrTy.getElementType(), inferred,
                            signalFailure);
 }
 

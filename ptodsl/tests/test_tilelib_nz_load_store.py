@@ -95,6 +95,13 @@ class NzLoadStoreTest(unittest.TestCase):
                         "template_tstore_nz",
                     )
 
+    def test_vec_dma_rejects_wide_nz_blocks(self):
+        shape, strides, tile_shape = NZ_F16_GEOMETRY
+        for dtype in ("f32", "i32"):
+            for op, make_specs in (("pto.tload", nz_load_specs), ("pto.tstore", nz_store_specs)):
+                with self.subTest(dtype=dtype, op=op), self.assertRaises(NoMatchingTemplate):
+                    select(op, "a5", make_specs(shape=shape, strides=strides, dtype=dtype, tile_shape=tile_shape))
+
     def test_multi_dtype_canonical_nz_geometry(self):
         for dtype, (shape, strides, tile_shape) in (
             ("f16", NZ_F16_GEOMETRY),
