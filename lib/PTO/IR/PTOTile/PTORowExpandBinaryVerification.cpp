@@ -64,6 +64,56 @@ static LogicalResult verifyTRowExpandImplicitTmpContract(
   return success();
 }
 
+static LogicalResult verifyTRowExpandBinaryValidShapes(
+    Operation *op, Type src0Ty, Type src1Ty, Type dstTy, Type elem) {
+  // Either operand may be full-sized; the one whose valid shape matches dst must be
+  // row-major, and the other operand is row-expanded.
+  bool src0Full = rowExpandSrc0IsFullSized(src0Ty, dstTy);
+  Type fullTy = src0Full ? src0Ty : src1Ty;
+  Type expandedTy = src0Full ? src1Ty : src0Ty;
+  if (failed(verifyTileBufSameValidShape(op, fullTy, dstTy,
+                                         src0Full ? "src0" : "src1", "dst"))) {
+    return failure();
+  }
+  if (!isRowMajorTileBuf(fullTy)) {
+    return op->emitOpError(
+        "expects the operand matching dst to use row-major layout");
+  }
+  auto expandedValid = getValidShapeVec(expandedTy);
+  auto dstValid = getValidShapeVec(dstTy);
+  if (expandedValid.size() != mlir::pto::kValue2 ||
+      dstValid.size() != mlir::pto::kValue2) {
+    return op->emitOpError(
+        "expects the expanded operand and dst to have rank-2 valid_shape");
+  }
+  if (expandedValid[0] != ShapedType::kDynamic &&
+      dstValid[0] != ShapedType::kDynamic &&
+      expandedValid[0] != dstValid[0]) {
+    return op->emitOpError(
+        "expects the expanded operand's valid_shape[0] to equal dst valid_shape[0]");
+  }
+  bool expandedIsRowMajor = isRowMajorTileBuf(expandedTy);
+  int64_t expectedCol =
+      elem.isInteger(mlir::pto::kValue8)
+          ? 32
+          : ((elem.isF16() || elem.isBF16() || elem.isInteger(mlir::pto::kValue16))
+                 ? 16
+                 : 8);
+  int64_t expandedCol = expandedValid[1];
+  if (expandedIsRowMajor) {
+    if (expandedCol != ShapedType::kDynamic && expandedCol != expectedCol) {
+      return op->emitOpError(
+          "expects a row-major expanded operand valid_shape[1] to be 32/sizeof(dtype)");
+    }
+  } else {
+    if (expandedCol != ShapedType::kDynamic && expandedCol != 1) {
+      return op->emitOpError(
+          "expects a non-row-major expanded operand valid_shape[1] to be 1");
+    }
+  }
+  return success();
+}
+
 mlir::LogicalResult mlir::pto::TRowExpandDivOp::verify() {
   auto verifyByArch = [this](PTOArch targetArch) -> LogicalResult {
     Type src0Ty = getSrc0().getType();
@@ -88,6 +138,10 @@ mlir::LogicalResult mlir::pto::TRowExpandDivOp::verify() {
             "expects A5 trowexpanddiv element type to be ui8/ui16/ui32/f16/bf16/f32");
       }
       return emitOpError("expects element type to be f16 or f32");
+    }
+    if (failed(verifyTRowExpandBinaryValidShapes(getOperation(), src0Ty, src1Ty,
+                                                 dstTy, elem))) {
+      return failure();
     }
     if (failed(verifyTRowExpandImplicitTmpContract(
             getOperation(), src0Ty, src1Ty, dstTy,
@@ -123,6 +177,8 @@ static LogicalResult verifyTRowExpandMulSub(
            << (targetArch == PTOArch::A5
                    ? " element type to be i8/i16/i32/f16/f32"
                    : " element type to be i16/i32/f16/f32");
+  if (failed(verifyTRowExpandBinaryValidShapes(op, src0Ty, src1Ty, dstTy, *elem)))
+    return failure();
   return verifyTRowExpandImplicitTmpContract(
       op, src0Ty, src1Ty, dstTy, tmpTy, static_cast<bool>(tmp), targetArch);
 }
@@ -161,16 +217,6 @@ static FailureOr<Type> verifyTRowExpandAddCore(TRowExpandAddOp op,
   if (failed(elemOr)) {
     return failure();
   }
-  // Either operand may be full-sized; the one whose valid shape matches dst must be
-  // row-major, and the other operand is row-expanded.
-  Type fullTy = rowExpandSrc0IsFullSized(src0Ty, dstTy) ? src0Ty : src1Ty;
-  if (failed(verifyTileBufSameValidShape(op, fullTy, dstTy,
-                                         fullTy == src0Ty ? "src0" : "src1", "dst"))) {
-    return failure();
-  }
-  if (!isRowMajorTileBuf(fullTy)) {
-    return op.emitOpError("expects the operand matching dst to use row-major layout");
-  }
   Type elem = *elemOr;
   bool supported = elem.isF16() || elem.isF32() ||
                    (targetArch == PTOArch::A5 && elem.isBF16()) ||
@@ -185,48 +231,11 @@ static FailureOr<Type> verifyTRowExpandAddCore(TRowExpandAddOp op,
     return op.emitOpError(
         "expects A2/A3 trowexpandadd element type to be i16/i32/f16/f32");
   }
-  return elem;
-}
-
-static LogicalResult verifyTRowExpandAddExpandedOperand(TRowExpandAddOp op, Type elem,
-                                                        PTOArch targetArch) {
-  Type src0Ty = op.getSrc0().getType();
-  Type src1Ty = op.getSrc1().getType();
-  Type dstTy = op.getDst().getType();
-  Type expandedTy = rowExpandSrc0IsFullSized(src0Ty, dstTy) ? src1Ty : src0Ty;
-  auto expandedValid = getValidShapeVec(expandedTy);
-  auto dstValid = getValidShapeVec(dstTy);
-  if (expandedValid.size() != mlir::pto::kValue2 || dstValid.size() != mlir::pto::kValue2) {
-      return op.emitOpError("expects the expanded operand and dst to have rank-2 valid_shape");
-  }
-  if (expandedValid[0] != ShapedType::kDynamic && dstValid[0] != ShapedType::kDynamic &&
-      expandedValid[0] != dstValid[0]) {
-    return op.emitOpError(
-        "expects the expanded operand's valid_shape[0] to equal dst valid_shape[0]");
-  }
-  bool expandedIsRowMajor = isRowMajorTileBuf(expandedTy);
-  int64_t expectedCol = elem.isInteger(mlir::pto::kValue8)
-                            ? 32
-                            : ((elem.isF16() || elem.isInteger(mlir::pto::kValue16)) ? 16 : 8);
-  int64_t expandedCol = expandedValid[1];
-  if (expandedIsRowMajor) {
-    if (expandedCol != ShapedType::kDynamic && expandedCol != expectedCol) {
-      return op.emitOpError(
-          "expects a row-major expanded operand valid_shape[1] to be 32/sizeof(dtype)");
-    }
-  } else {
-    if (expandedCol != ShapedType::kDynamic && expandedCol != 1) {
-      return op.emitOpError(
-          "expects a non-row-major expanded operand valid_shape[1] to be 1");
-    }
-  }
-  if (failed(verifyTRowExpandImplicitTmpContract(
-          op.getOperation(), src0Ty, src1Ty, dstTy,
-          op.getTmp() ? op.getTmp().getType() : Type{},
-          static_cast<bool>(op.getTmp()), targetArch))) {
+  if (failed(verifyTRowExpandBinaryValidShapes(op.getOperation(), src0Ty, src1Ty,
+                                               dstTy, elem))) {
     return failure();
   }
-  return mlir::success();
+  return elem;
 }
 
 static LogicalResult verifyTRowExpandAddByArch(TRowExpandAddOp op,
@@ -235,7 +244,10 @@ static LogicalResult verifyTRowExpandAddByArch(TRowExpandAddOp op,
   if (failed(elemOr)) {
     return failure();
   }
-  return verifyTRowExpandAddExpandedOperand(op, *elemOr, targetArch);
+  return verifyTRowExpandImplicitTmpContract(
+      op.getOperation(), op.getSrc0().getType(), op.getSrc1().getType(),
+      op.getDst().getType(), op.getTmp() ? op.getTmp().getType() : Type{},
+      static_cast<bool>(op.getTmp()), targetArch);
 }
 
 mlir::LogicalResult mlir::pto::TRowExpandAddOp::verify() {
