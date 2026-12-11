@@ -65,7 +65,8 @@ static LogicalResult verifyTRowExpandImplicitTmpContract(
 }
 
 static LogicalResult verifyTRowExpandBinaryValidShapes(
-    Operation *op, Type src0Ty, Type src1Ty, Type dstTy, Type elem) {
+    Operation *op, Type src0Ty, Type src1Ty, Type dstTy, Type elem,
+    bool strictRowMajorExpandedCol) {
   // Either operand may be full-sized; the one whose valid shape matches dst must be
   // row-major, and the other operand is row-expanded.
   bool src0Full = rowExpandSrc0IsFullSized(src0Ty, dstTy);
@@ -101,9 +102,16 @@ static LogicalResult verifyTRowExpandBinaryValidShapes(
                  : 8);
   int64_t expandedCol = expandedValid[1];
   if (expandedIsRowMajor) {
-    if (expandedCol != ShapedType::kDynamic && expandedCol != expectedCol) {
+    // Level-2 IR (e.g., tile_fusion tests) may spell a 1-column expanded operand
+    // with the default row_major layout (!pto.tile_buf<vec, Mx1xT>). Preserve
+    // trowexpandadd's strict 32/sizeof(dtype) rule while allowing valid_shape[1]==1
+    // for mul/sub/div.
+    if (expandedCol != ShapedType::kDynamic && expandedCol != expectedCol &&
+        (strictRowMajorExpandedCol || expandedCol != 1)) {
       return op->emitOpError(
-          "expects a row-major expanded operand valid_shape[1] to be 32/sizeof(dtype)");
+          strictRowMajorExpandedCol
+              ? "expects a row-major expanded operand valid_shape[1] to be 32/sizeof(dtype)"
+              : "expects a row-major expanded operand valid_shape[1] to be 1 or 32/sizeof(dtype)");
     }
   } else {
     if (expandedCol != ShapedType::kDynamic && expandedCol != 1) {
@@ -139,8 +147,9 @@ mlir::LogicalResult mlir::pto::TRowExpandDivOp::verify() {
       }
       return emitOpError("expects element type to be f16 or f32");
     }
-    if (failed(verifyTRowExpandBinaryValidShapes(getOperation(), src0Ty, src1Ty,
-                                                 dstTy, elem))) {
+    if (failed(verifyTRowExpandBinaryValidShapes(
+            getOperation(), src0Ty, src1Ty, dstTy, elem,
+            /*strictRowMajorExpandedCol=*/false))) {
       return failure();
     }
     if (failed(verifyTRowExpandImplicitTmpContract(
@@ -177,7 +186,9 @@ static LogicalResult verifyTRowExpandMulSub(
            << (targetArch == PTOArch::A5
                    ? " element type to be i8/i16/i32/f16/f32"
                    : " element type to be i16/i32/f16/f32");
-  if (failed(verifyTRowExpandBinaryValidShapes(op, src0Ty, src1Ty, dstTy, *elem)))
+  if (failed(verifyTRowExpandBinaryValidShapes(
+          op, src0Ty, src1Ty, dstTy, *elem,
+          /*strictRowMajorExpandedCol=*/false)))
     return failure();
   return verifyTRowExpandImplicitTmpContract(
       op, src0Ty, src1Ty, dstTy, tmpTy, static_cast<bool>(tmp), targetArch);
@@ -231,8 +242,9 @@ static FailureOr<Type> verifyTRowExpandAddCore(TRowExpandAddOp op,
     return op.emitOpError(
         "expects A2/A3 trowexpandadd element type to be i16/i32/f16/f32");
   }
-  if (failed(verifyTRowExpandBinaryValidShapes(op.getOperation(), src0Ty, src1Ty,
-                                               dstTy, elem))) {
+  if (failed(verifyTRowExpandBinaryValidShapes(
+          op.getOperation(), src0Ty, src1Ty, dstTy, elem,
+          /*strictRowMajorExpandedCol=*/true))) {
     return failure();
   }
   return elem;
