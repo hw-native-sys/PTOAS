@@ -30,5 +30,5 @@ module {
   }
 }
 
-// CHECK: error: VMI-{{UNSUPPORTED}}: generated operand constraint is not satisfied: 2=range:8:524280:8
+// CHECK: error: VMI-{{UNSUPPORTED}}: generated operand constraint is not satisfied: operands 2: constant in [8, 524280], multiple of 8
 // CHECK: note: see current operation: {{.*}}"pto.vmi.group_load"

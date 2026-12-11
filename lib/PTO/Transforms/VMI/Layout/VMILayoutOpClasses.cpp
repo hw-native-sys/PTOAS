@@ -18,7 +18,6 @@
 #include "PTO/IR/IntegerVcvtContract.h"
 #include "PTO/Transforms/VMILayoutPlanner.h"
 #include "PTO/Transforms/VMIPATRepresentationMetadata.h"
-#include "PTO/Transforms/VMIPATPatterns.h"
 
 using namespace mlir;
 
@@ -27,7 +26,7 @@ bool mlir::pto::isVMILayoutRepresentationOp(Operation* op)
     if (!op) {
         return false;
     }
-    bool representationOnly = isVMIPATRepresentationBoundaryRoot(getVMIPATSemanticRoot(op));
+    bool representationOnly = isVMIPATRepresentationBoundaryRoot(op->getName().getStringRef());
     if (!representationOnly) {
         return false;
     }

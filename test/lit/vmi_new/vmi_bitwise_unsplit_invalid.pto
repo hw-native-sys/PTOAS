@@ -15,7 +15,7 @@
 
 func.func @unsplit_mask_vand(%lhs: !pto.vmi.mask<256xpred>,
                              %rhs: !pto.vmi.mask<256xpred>) {
-  // expected-error@+1 {{VMI-RESIDUAL-OP: dual-form bitwise op must be split by -vmi-lower-unified-to-legacy before VMI-to-VPTO conversion}}
+  // expected-error@+1 {{unified VMI spellings must first be normalized with -vmi-lower-unified-to-legacy}}
   %and = pto.vmi.vand %lhs, %rhs
       : !pto.vmi.mask<256xpred>, !pto.vmi.mask<256xpred> -> !pto.vmi.mask<256xpred>
   return
@@ -24,7 +24,7 @@ func.func @unsplit_mask_vand(%lhs: !pto.vmi.mask<256xpred>,
 // -----
 
 func.func @unsplit_mask_vnot(%value: !pto.vmi.mask<256xpred>) {
-  // expected-error@+1 {{VMI-RESIDUAL-OP: dual-form bitwise op must be split by -vmi-lower-unified-to-legacy before VMI-to-VPTO conversion}}
+  // expected-error@+1 {{unified VMI spellings must first be normalized with -vmi-lower-unified-to-legacy}}
   %not = pto.vmi.vnot %value
       : !pto.vmi.mask<256xpred> -> !pto.vmi.mask<256xpred>
   return
@@ -36,7 +36,7 @@ func.func @unsplit_vreg_vand(%lhs: !pto.vmi.vreg<256xsi32>,
                              %rhs: !pto.vmi.vreg<256xsi32>) {
   %c7 = arith.constant 7 : index
   %tail = pto.vmi.create_mask %c7 : index -> !pto.vmi.mask<256xpred>
-  // expected-error@+1 {{VMI-RESIDUAL-OP: dual-form bitwise op must be split by -vmi-lower-unified-to-legacy before VMI-to-VPTO conversion}}
+  // expected-error@+1 {{unified VMI spellings must first be normalized with -vmi-lower-unified-to-legacy}}
   %and = pto.vmi.vand %lhs, %rhs, %tail {pmode = "zero"}
       : !pto.vmi.vreg<256xsi32>, !pto.vmi.vreg<256xsi32>,
         !pto.vmi.mask<256xpred> -> !pto.vmi.vreg<256xsi32>
@@ -48,7 +48,7 @@ func.func @unsplit_vreg_vand(%lhs: !pto.vmi.vreg<256xsi32>,
 func.func @unsplit_vreg_vnot(%value: !pto.vmi.vreg<256xsi32>) {
   %c7 = arith.constant 7 : index
   %tail = pto.vmi.create_mask %c7 : index -> !pto.vmi.mask<256xpred>
-  // expected-error@+1 {{VMI-RESIDUAL-OP: dual-form bitwise op must be split by -vmi-lower-unified-to-legacy before VMI-to-VPTO conversion}}
+  // expected-error@+1 {{unified VMI spellings must first be normalized with -vmi-lower-unified-to-legacy}}
   %not = pto.vmi.vnot %value, %tail
       : !pto.vmi.vreg<256xsi32>, !pto.vmi.mask<256xpred> -> !pto.vmi.vreg<256xsi32>
   return

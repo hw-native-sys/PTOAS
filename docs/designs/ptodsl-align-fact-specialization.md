@@ -29,8 +29,8 @@ the value the caller actually passes at launch.
 ### 1. One fixed modulus
 
 The fact is stated at one fixed modulus M, currently **32** (the masked-store
-boundary: the generated VMIPAT `aligned32` address predicate, authored in
-`tools/vmipat-gen/patterns/memory_basic.py` and rendered as `0,1=aligned32`). We
+boundary: the generated VMIPAT `AlignedAddress` constraint, authored in
+`tools/vmipat-gen/definitions/patterns/memory/memory_basic.py` and reported as `operands 0,1: 32-byte address alignment required`). We
 do not derive M from the kernel's accesses and we do not use a ladder of classes:
 Triton uses one threshold (16), XLA uses two constants (16 for host-provided
 arguments, 256 for XLA-owned buffers). M can be raised later if a lowering needs

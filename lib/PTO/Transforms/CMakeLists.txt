@@ -38,6 +38,7 @@ add_mlir_dialect_library(PTOTransforms
   ENABLE_AGGREGATION
 
   VMI/VMIPATPatterns.cpp
+  VMI/VMIPATConstraints.cpp
   VMI/VMIPATNativeLowering.cpp
   VMI/VMIPATCatalog.cpp
   VMI/VMIPATRepresentationMetadata.cpp

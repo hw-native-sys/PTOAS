@@ -18,7 +18,7 @@
 // RUN: not pto-test-opt %t/case4.pto -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each -pto-erase-assume-divisible  2>&1 | FileCheck %s --check-prefix=CASE4
 // CASE0: VMI-UNSUPPORTED{{:}} {{.*}}would rewrite a hard-pinned memory result layout
 // CASE1: VMI-UNSUPPORTED{{:}} {{.*}}would rewrite a hard-pinned memory result layout
-// CASE2: VMI-UNSUPPORTED{{:}} generated operand constraint is not satisfied: 0,1=static_read_extent:64
+// CASE2: VMI-UNSUPPORTED{{:}} generated operand constraint is not satisfied: operands 0,1: static read extent of 64 elements required
 // CASE3: VMI-UNSUPPORTED{{:}} {{.*}}would rewrite a hard-pinned memory result layout
 // CASE4: VMI-UNSUPPORTED{{:}} {{.*}}requires an operand layout conversion with no generated ensure_layout / ensure_mask_layout row
 

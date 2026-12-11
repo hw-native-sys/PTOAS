@@ -16,7 +16,7 @@
 
 // CASE0: error: VMI-UNSUPPORTED{{:}} VMIPAT-only root has no generated layout relation
 // CASE1: error: VMI-UNSUPPORTED{{:}} VMIPAT-only root has no generated layout relation
-// CASE2: error: VMI-UNSUPPORTED{{:}} generated operand constraint is not satisfied: 2=all_active_mask
+// CASE2: error: VMI-UNSUPPORTED{{:}} generated operand constraint is not satisfied: operands 2: all active mask
 
 //--- case0.pto
 module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {

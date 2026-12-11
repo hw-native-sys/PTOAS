@@ -92,7 +92,7 @@ def _extract_tensor_data_handle(tensor):
 #: 32 is the byte boundary the VPTO lowering demands before it will select a
 #: direct memory form: the generated VMIPAT address-alignment predicate
 #: "aligned32" (the masked-store pattern in
-#: tools/vmipat-gen/patterns/memory_basic.py asks for a 32-byte aligned
+#: tools/vmipat-gen/definitions/patterns/memory_basic.py asks for a 32-byte aligned
 #: destination; the generated condition renders as "0,1=aligned32" in
 #: build/vmipat/VMIPATConditions.gen.inc) gates the pto.vmi.masked_store ->
 #: pto.vsts selection.  The design deliberately uses a single fixed modulus

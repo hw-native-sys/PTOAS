@@ -16,6 +16,11 @@
 #include "llvm/Support/MathExtras.h"
 #include <algorithm>
 #include <limits>
+#include "mlir/IR/Builders.h"
+
+namespace {
+#include "PTOStorageMetadata.gen.inc"
+} // namespace
 
 using namespace mlir;
 using namespace mlir::pto;
@@ -210,22 +215,14 @@ bool mlir::pto::isPTOFloat4PackedType(Type t) {
 
 unsigned mlir::pto::packedOf(Type t)
 {
-    if (isPTOBF16x2Type(t) || isPTOHiFloat8x2Type(t) || isPTOFloat4PackedType(t)) {
-        return 2;
-    }
-    return 1;
+    auto metadata = getODSStorageMetadata(t);
+    return metadata ? metadata->packed : 1;
 }
 
 std::optional<Type> mlir::pto::elementOf(Type t)
 {
-    if (isPTOBF16x2Type(t)) {
-        return BFloat16Type::get(t.getContext());
-    }
-    if (isPTOHiFloat8x2Type(t)) {
-        return HiF8Type::get(t.getContext());
-    }
-    // FP4 is only ever a packed pair: there is no scalar element to name.
-    return std::nullopt;
+    auto metadata = getODSStorageMetadata(t);
+    return metadata ? metadata->element : std::nullopt;
 }
 
 unsigned mlir::pto::storageBits(Type t) { return getPTOStorageElemBitWidth(t); }
@@ -319,17 +316,9 @@ bool mlir::pto::isSupportedPTOPointerElementType(Type t) {
 }
 
 unsigned mlir::pto::getPTOStorageElemBitWidth(Type t) {
-  if (isPTOHiFloat8x2Type(t)) {
-    return mlir::pto::kValue16;
-  }
-  // bf16x2 is a 4-byte packed pair; special-case it before the generic
-  // low-precision branch (which would otherwise report 8 bits).
-  if (isPTOBF16x2Type(t)) {
-    return mlir::pto::kValue32;
-  }
-  if (isPTOLowPrecisionType(t)) {
-    return kBitsPerByte;
-}
+    if (auto metadata = getODSStorageMetadata(t)) {
+        return metadata->bits;
+    }
   if (auto floatTy = dyn_cast<FloatType>(t)) {
     return floatTy.getWidth();
 }

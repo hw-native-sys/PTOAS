@@ -57,7 +57,7 @@
 
 这 25 个路径现为：12 个已恢复、5 个 N 退役、8 个接口退役。已恢复仅指表内列明的合法子场景（含三个仍拒绝的 reduction 输入），不表示全部 126 个路径均已建立等价覆盖。
 
-此次审计实测：GCC Release/Werror 完整构建通过；全量 lit 2806 项中 2805 通过、1 项 unsupported、0 失败，89.64 秒。复现命令为 `llvm-lit -v "$PTOAS_BUILD_DIR/test/lit"`，其中 `PTOAS_BUILD_DIR` 指向已完成构建的目录，LLVM 工具目录需位于 PATH 中。这些数字记录审计时结果，不代表之后提交的测试状态。bf16 deint4 转换见 tools/vmipat-gen/patterns/cast.py 中 D2→contiguous 的 EVEN/ODD 规则；测试显式绑定 P0/P2、P1/P3 的交错输入，不将不同指令序列描述成旧 IR 完全相同。
+此次审计实测：GCC Release/Werror 完整构建通过；全量 lit 2806 项中 2805 通过、1 项 unsupported、0 失败，89.64 秒。复现命令为 `llvm-lit -v "$PTOAS_BUILD_DIR/test/lit"`，其中 `PTOAS_BUILD_DIR` 指向已完成构建的目录，LLVM 工具目录需位于 PATH 中。这些数字记录审计时结果，不代表之后提交的测试状态。bf16 deint4 转换见 tools/vmipat-gen/definitions/patterns/cast.py 中 D2→contiguous 的 EVEN/ODD 规则；测试显式绑定 P0/P2、P1/P3 的交错输入，不将不同指令序列描述成旧 IR 完全相同。
 
 ## 逐文件证据
 

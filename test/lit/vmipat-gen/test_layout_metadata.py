@@ -24,7 +24,10 @@ import unittest
 from types import SimpleNamespace
 from pathlib import Path
 
-from layout_metadata import (
+from framework.model.spec_layouts import layouts as layout_types, LayoutKind
+from framework.model.spec_types import builtin
+
+from framework.codegen.layout_metadata import (
     REPRESENTATION_BOUNDARY_TRAIT, classify_representation_boundary_roots,
     render_representation_metadata, representation_boundary_roots,
     schema_has_representation_boundary,
@@ -52,8 +55,8 @@ def schema(name, *, marked=False, pure=True):
 
 def rule(root, pattern, count=4):
     return Rule(pattern=pattern, op=root, count=count,
-                sources=(VRegSpec(N, "f32", "contiguous"),),
-                results=(VRegSpec(N, "f32", "contiguous"),),
+                sources=(VRegSpec(N, builtin.f32, layout_types.contiguous()),),
+                results=(VRegSpec(N, builtin.f32, layout_types.contiguous()),),
                 lowering=None)
 
 
@@ -144,6 +147,29 @@ class CurrentOdsCatalogTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.schemas = load_schemas(ODS_JSON) if ODS_JSON else None
+
+    def test_implicit_register_effects_do_not_imply_purity(self):
+        if self.schemas is None:
+            self.skipTest("no --ods-json supplied")
+        stateful = self.schemas["pto.vsqz"]
+        self.assertTrue(stateful.has_only_implicit_register_effects)
+        self.assertFalse(stateful.is_pure)
+        self.assertFalse(self.schemas["pto.vsts"].has_only_implicit_register_effects)
+
+    def test_exact_read_footprint_is_declared_in_ods(self):
+        if self.schemas is None:
+            self.skipTest("no --ods-json supplied")
+        for root in ("pto.vgather2", "pto.vgather2_bc"):
+            self.assertTrue(self.schemas[root].has_exact_masked_element_reads)
+        self.assertFalse(self.schemas["pto.vlds"].has_exact_masked_element_reads)
+        self.assertFalse(self.schemas["pto.vsqz"].has_exact_masked_element_reads)
+
+    def test_storage_views_are_declared_in_ods(self):
+        if self.schemas is None:
+            self.skipTest("no --ods-json supplied")
+        for root in ("pto.vbitcast", "pto.pbitcast"):
+            self.assertTrue(self.schemas[root].is_register_storage_view)
+        self.assertFalse(self.schemas["pto.vcvt"].is_register_storage_view)
 
     def test_declared_boundaries_and_memory_guard(self):
         if self.schemas is None:

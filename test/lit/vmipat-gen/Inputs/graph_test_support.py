@@ -10,11 +10,11 @@
 
 from itertools import chain
 
-from patterns.ensure_masks import _block_mask_parts as block_mask_parts
-from patterns.reductions import _native_group_windows as native_group_windows
-from patterns.reductions import _register_group as register_group
+from definitions.patterns.ensure_masks import _block_mask_parts as block_mask_parts
+from definitions.patterns.reductions import _native_group_windows as native_group_windows
+from definitions.patterns.reductions import _register_group as register_group
 from vmipat_framework import Field, Graph, OpSchema
-from vmipat_gen import physical_part_types, physical_source_groups
+from framework.model.representation import physical_part_types, physical_source_groups
 
 
 def schema(name, operands, attrs=(), results=("result",)):

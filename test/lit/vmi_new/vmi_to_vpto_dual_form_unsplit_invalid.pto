@@ -25,4 +25,4 @@ module {
   }
 }
 
-// CHECK: dual-form bitwise op must be split by -vmi-lower-unified-to-legacy before VMI-to-VPTO conversion
+// CHECK: no generated layout relation for pto.vmi.vand; unified VMI spellings must first be normalized with -vmi-lower-unified-to-legacy

@@ -320,7 +320,7 @@ target_include_directories(PTOIR PRIVATE
 )
 
 add_subdirectory(Linx)
-# Generate both VMI artifacts from Python before compiling PTOIR or Transforms.
+# Generate arity before PTOIR; validate patterns against PTOIR before Transforms.
 # ODS exports op signatures; the Python arity expression supplies all ports.
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(_ptoas_vmipat_dir ${PROJECT_SOURCE_DIR}/tools/vmipat-gen)
@@ -330,25 +330,51 @@ set(_ptoas_vmi_arity_inc ${_ptoas_vmipat_output_dir}/VMIPhysicalArity.gen.inc)
 set(_ptoas_vmipat_representation_metadata
   ${_ptoas_vmipat_output_dir}/VMIPATRepresentationMetadata.gen.inc)
 set(_ptoas_vmipat_sources
-  ${_ptoas_vmipat_dir}/vmipat_gen.py
-  ${_ptoas_vmipat_dir}/read_contract.py
-  ${_ptoas_vmipat_dir}/native_catalog.py
-  ${_ptoas_vmipat_dir}/native_conditions.py
-  ${_ptoas_vmipat_dir}/native_cost.py
-  ${_ptoas_vmipat_dir}/native_lowering.py
-  ${_ptoas_vmipat_dir}/native_lowering_metadata.py
-  ${_ptoas_vmipat_dir}/native_lowering_render.py
-  ${_ptoas_vmipat_dir}/native_lowering_types.py
-  ${_ptoas_vmipat_dir}/native_query.py
-  ${_ptoas_vmipat_dir}/catalog_schema.py
-  ${_ptoas_vmipat_dir}/port_metadata.py
-  ${_ptoas_vmipat_dir}/layout_metadata.py
+  ${_ptoas_vmipat_dir}/definitions/__init__.py
+  ${_ptoas_vmipat_dir}/definitions/representations/__init__.py
+  ${_ptoas_vmipat_dir}/definitions/constraints/__init__.py
+  ${_ptoas_vmipat_dir}/framework/__init__.py
+  ${_ptoas_vmipat_dir}/framework/model/__init__.py
+  ${_ptoas_vmipat_dir}/framework/ods/__init__.py
+  ${_ptoas_vmipat_dir}/framework/validation/__init__.py
+  ${_ptoas_vmipat_dir}/framework/codegen/__init__.py
+  ${_ptoas_vmipat_dir}/framework/ods/ods_api.py
+  ${_ptoas_vmipat_dir}/framework/model/graph_model.py
+  ${_ptoas_vmipat_dir}/framework/model/pattern_model.py
+  ${_ptoas_vmipat_dir}/definitions/constraints/constraint_definitions.py
+  ${_ptoas_vmipat_dir}/framework/codegen/artifact_output.py
+  ${_ptoas_vmipat_dir}/framework/codegen/catalog_projection.py
+  ${_ptoas_vmipat_dir}/framework/validation/pattern_validation.py
+  ${_ptoas_vmipat_dir}/framework/validation/graph_building.py
+  ${_ptoas_vmipat_dir}/framework/model/representation.py
+  ${_ptoas_vmipat_dir}/framework/codegen/native_representation.py
+  ${_ptoas_vmipat_dir}/driver.py
+  ${_ptoas_vmipat_dir}/framework/validation/read_contract.py
+  ${_ptoas_vmipat_dir}/definitions/constraints/lane_proof.py
+  ${_ptoas_vmipat_dir}/framework/model/lane_proof.py
+  ${_ptoas_vmipat_dir}/framework/codegen/native_catalog.py
+  ${_ptoas_vmipat_dir}/framework/codegen/native_conditions.py
+  ${_ptoas_vmipat_dir}/framework/model/native_calls.py
+  ${_ptoas_vmipat_dir}/definitions/constraints/native_api.py
+  ${_ptoas_vmipat_dir}/framework/codegen/native_cost.py
+  ${_ptoas_vmipat_dir}/framework/codegen/native_lowering.py
+  ${_ptoas_vmipat_dir}/framework/codegen/native_lowering_metadata.py
+  ${_ptoas_vmipat_dir}/framework/codegen/native_dense_lowering.py
+  ${_ptoas_vmipat_dir}/framework/codegen/native_lowering_render.py
+  ${_ptoas_vmipat_dir}/framework/codegen/native_lowering_types.py
+  ${_ptoas_vmipat_dir}/framework/codegen/native_query.py
+  ${_ptoas_vmipat_dir}/framework/model/catalog_schema.py
+  ${_ptoas_vmipat_dir}/framework/codegen/port_metadata.py
+  ${_ptoas_vmipat_dir}/framework/model/spec_types.py
+  ${_ptoas_vmipat_dir}/framework/model/spec_layouts.py
+  ${_ptoas_vmipat_dir}/framework/validation/ods_type_constraints.py
+  ${_ptoas_vmipat_dir}/framework/codegen/layout_metadata.py
   ${_ptoas_vmipat_dir}/vmipat_framework.py
-  ${_ptoas_vmipat_dir}/pattern_registration.py
-  ${_ptoas_vmipat_dir}/arity_contract.py
-  ${_ptoas_vmipat_dir}/type_expansion.py)
+  ${_ptoas_vmipat_dir}/framework/model/pattern_registration.py
+  ${_ptoas_vmipat_dir}/definitions/representations/arity_contract.py
+  ${_ptoas_vmipat_dir}/definitions/representations/type_expansion.py)
 file(GLOB_RECURSE _ptoas_vmipat_patterns CONFIGURE_DEPENDS
-  "${_ptoas_vmipat_dir}/patterns/*.py")
+  "${_ptoas_vmipat_dir}/definitions/patterns/*.py")
 list(APPEND _ptoas_vmipat_sources ${_ptoas_vmipat_patterns})
 file(GLOB_RECURSE _ptoas_vmipat_ods_sources CONFIGURE_DEPENDS
   ${PROJECT_SOURCE_DIR}/include/PTO/IR/*.td)
@@ -366,10 +392,21 @@ add_custom_command(
   OUTPUT ${_ptoas_vmipat_ods_json}
   COMMAND ${LLVM_TOOLS_BINARY_DIR}/llvm-tblgen --dump-json
           ${_ptoas_vmipat_ods_includes}
-          ${_ptoas_vmipat_dir}/VMIPATEmissionOps.td
+          ${_ptoas_vmipat_dir}/framework/ods/VMIPATEmissionOps.td
           -o ${_ptoas_vmipat_ods_json}
-  DEPENDS ${_ptoas_vmipat_ods_sources} ${_ptoas_vmipat_dir}/VMIPATEmissionOps.td
+  DEPENDS ${_ptoas_vmipat_ods_sources} ${_ptoas_vmipat_dir}/framework/ods/VMIPATEmissionOps.td
   COMMENT "Exporting PTO and builtin ODS records for vmipat"
+  VERBATIM)
+set(_ptoas_vmipat_op_identities ${_ptoas_vmipat_output_dir}/VMIPATOpIdentities.json)
+add_custom_command(
+  OUTPUT ${_ptoas_vmipat_op_identities}
+  COMMAND pto-vmipat-ods-gen --emit-op-identities
+          ${_ptoas_vmipat_ods_includes}
+          ${_ptoas_vmipat_dir}/framework/ods/VMIPATEmissionOps.td
+          -o ${_ptoas_vmipat_op_identities}
+  DEPENDS pto-vmipat-ods-gen ${_ptoas_vmipat_ods_sources}
+          ${_ptoas_vmipat_dir}/framework/ods/VMIPATEmissionOps.td
+  COMMENT "Exporting MLIR TableGen operation identities for VMIPAT"
   VERBATIM)
 set(PTOAS_VMIPAT_JOBS "1" CACHE STRING "Number of VMIPAT graph generation workers")
 if(NOT PTOAS_VMIPAT_JOBS MATCHES "^[1-9][0-9]*$")
@@ -381,21 +418,51 @@ set(_ptoas_vmipat_generated
   VMIPATBuilders.gen.inc VMIPATBuilderParams.gen.inc VMIPATBuilderMetadata.gen.inc)
 list(TRANSFORM _ptoas_vmipat_generated PREPEND "${_ptoas_vmipat_output_dir}/")
 add_custom_command(
-  OUTPUT ${_ptoas_vmi_arity_inc} ${_ptoas_vmipat_generated} ${_ptoas_vmipat_representation_metadata}
+  OUTPUT ${_ptoas_vmipat_generated} ${_ptoas_vmipat_representation_metadata}
   COMMAND ${Python3_EXECUTABLE} -S
-          ${_ptoas_vmipat_dir}/vmipat_gen.py
+          ${_ptoas_vmipat_dir}/driver.py
           --ods-json ${_ptoas_vmipat_ods_json}
+          --op-identities ${_ptoas_vmipat_op_identities}
           --jobs ${PTOAS_VMIPAT_JOBS}
-          --arity-output ${_ptoas_vmi_arity_inc}
+          --type-checker $<TARGET_FILE:pto-vmipat-type-check>
           --output-dir ${_ptoas_vmipat_output_dir}
           --representation-metadata-output
             ${_ptoas_vmipat_representation_metadata}
-  DEPENDS ${_ptoas_vmipat_ods_json} ${_ptoas_vmipat_sources}
-  COMMENT "Generating VMI arity, pattern, and representation metadata from Python"
+  DEPENDS pto-vmipat-type-check ${_ptoas_vmipat_ods_json} ${_ptoas_vmipat_op_identities} ${_ptoas_vmipat_sources}
+  COMMENT "Validating ODS types and generating VMIPAT artifacts"
   VERBATIM)
 add_custom_target(PTO_VMIArtifactsGen
   DEPENDS ${_ptoas_vmi_arity_inc} ${_ptoas_vmipat_generated} ${_ptoas_vmipat_representation_metadata})
-add_dependencies(PTOIR PTO_VMIArtifactsGen)
+add_dependencies(PTOIR PTO_VMIArityGen)
 target_include_directories(PTOIR PRIVATE ${_ptoas_vmipat_output_dir})
 set_source_files_properties(VMI/VMI.cpp
   PROPERTIES OBJECT_DEPENDS ${_ptoas_vmi_arity_inc})
+
+# Arity has no dependency on pattern registration or native type checking.
+add_custom_command(
+  OUTPUT ${_ptoas_vmi_arity_inc}
+  WORKING_DIRECTORY ${_ptoas_vmipat_dir}
+  COMMAND ${Python3_EXECUTABLE} -S -m framework.codegen.native_representation
+          --output ${_ptoas_vmi_arity_inc}
+  DEPENDS ${_ptoas_vmipat_dir}/framework/codegen/native_representation.py
+          ${_ptoas_vmipat_dir}/definitions/representations/arity_contract.py
+          ${_ptoas_vmipat_dir}/definitions/representations/type_expansion.py
+          ${_ptoas_vmipat_dir}/framework/model/spec_types.py
+          ${_ptoas_vmipat_dir}/framework/model/spec_layouts.py
+  VERBATIM)
+add_custom_target(PTO_VMIArityGen DEPENDS ${_ptoas_vmi_arity_inc})
+
+# TypeDef owns storage and packing; this generator links TableGen only.
+set(_ptoas_storage_metadata ${_ptoas_vmipat_output_dir}/PTOStorageMetadata.gen.inc)
+add_custom_command(
+  OUTPUT ${_ptoas_storage_metadata}
+  COMMAND pto-vmipat-ods-gen --emit-storage-metadata
+          ${_ptoas_vmipat_ods_includes}
+          ${_ptoas_vmipat_dir}/framework/ods/VMIPATEmissionOps.td -o ${_ptoas_storage_metadata}
+  DEPENDS pto-vmipat-ods-gen ${_ptoas_vmipat_ods_sources}
+          ${_ptoas_vmipat_dir}/framework/ods/VMIPATEmissionOps.td
+  VERBATIM)
+add_custom_target(PTOStorageMetadataGen DEPENDS ${_ptoas_storage_metadata})
+add_dependencies(PTOIR PTOStorageMetadataGen)
+set_source_files_properties(PTOTypeUtils.cpp
+  PROPERTIES OBJECT_DEPENDS ${_ptoas_storage_metadata})

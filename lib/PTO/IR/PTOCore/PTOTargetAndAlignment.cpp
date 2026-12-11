@@ -255,5 +255,3 @@ mlir::pto::getLoadStoreVecAlignmentSize(Operation *op) {
   }
   return std::nullopt;
 }
-
-static llvm::TypeSize getOneByteTypeSize() { return llvm::TypeSize::getFixed(mlir::pto::kValue8); }

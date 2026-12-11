@@ -480,8 +480,19 @@ def PrefetchAsyncContextType
   let summary = "Opaque PTO prefetch async context handle type";
 }
 
+// Storage width is shared by native DataLayout methods and VMIPAT generation.
+class PTO_StorageType<string name, int width, list<Trait> typeTraits>
+    : TypeDef<PTO_Dialect, name, typeTraits> {
+  int storageBits = width;
+  int packedElements = 1;
+  Type packedElementType = ?;
+  let extraClassDeclaration = [{
+    static constexpr unsigned getStorageBitWidth() { return }] # width # [{; }
+  }];
+}
+
 // ---- !pto.hif8 ---- Corresponding type name: hifloat8_t (1 byte)
-def HiF8Type : TypeDef<PTO_Dialect, "HiF8", [
+def HiF8Type : PTO_StorageType<"HiF8", 8, [
     MemRefElementTypeInterface,
     DeclareTypeInterfaceMethods<DataLayoutTypeInterface,
       ["getTypeSizeInBits", "getABIAlignment", "getPreferredAlignment"]>
@@ -491,7 +502,7 @@ def HiF8Type : TypeDef<PTO_Dialect, "HiF8", [
 }
 
 // ---- !pto.f8E8M0 ---- Corresponding type name: float8_e8m0_t (1 byte)
-def F8E8M0Type : TypeDef<PTO_Dialect, "F8E8M0", [
+def F8E8M0Type : PTO_StorageType<"F8E8M0", 8, [
     MemRefElementTypeInterface,
     DeclareTypeInterfaceMethods<DataLayoutTypeInterface,
       ["getTypeSizeInBits", "getABIAlignment", "getPreferredAlignment"]>
@@ -501,20 +512,23 @@ def F8E8M0Type : TypeDef<PTO_Dialect, "F8E8M0", [
 }
 
 // ---- !pto.hif8x2 ---- Corresponding type name: hifloat8x2_t (2 bytes)
-def HiF8x2Type : TypeDef<PTO_Dialect, "HiF8x2", [
+def HiF8x2Type : PTO_StorageType<"HiF8x2", 16, [
     DeclareTypeInterfaceMethods<DataLayoutTypeInterface,
       ["getTypeSizeInBits", "getABIAlignment", "getPreferredAlignment"]>
 ]> {
+  let packedElements = 2;
+  let packedElementType = HiF8Type;
   let mnemonic = "hif8x2";
   let summary = "Packed pair of Ascend A5 HiFloat8 values (2 bytes).";
 }
 
 // ---- !pto.f4E1M2x2 ---- Corresponding type name: float4_e1m2x2_t (1 byte = 2 FP4 packed)
-def F4E1M2x2Type : TypeDef<PTO_Dialect, "F4E1M2x2", [
+def F4E1M2x2Type : PTO_StorageType<"F4E1M2x2", 8, [
     MemRefElementTypeInterface,
     DeclareTypeInterfaceMethods<DataLayoutTypeInterface,
       ["getTypeSizeInBits", "getABIAlignment", "getPreferredAlignment"]>
 ]> {
+  let packedElements = 2;
   let mnemonic = "f4E1M2x2";
   let summary =
       "Packed pair of FP4 values (E1M2 format, 2-per-byte). "
@@ -522,11 +536,12 @@ def F4E1M2x2Type : TypeDef<PTO_Dialect, "F4E1M2x2", [
 }
 
 // ---- !pto.f4E2M1x2 ---- Corresponding type name: float4_e2m1x2_t (1 byte = 2 FP4 packed)
-def F4E2M1x2Type : TypeDef<PTO_Dialect, "F4E2M1x2", [
+def F4E2M1x2Type : PTO_StorageType<"F4E2M1x2", 8, [
     MemRefElementTypeInterface,
     DeclareTypeInterfaceMethods<DataLayoutTypeInterface,
       ["getTypeSizeInBits", "getABIAlignment", "getPreferredAlignment"]>
 ]> {
+  let packedElements = 2;
   let mnemonic = "f4E2M1x2";
   let summary =
       "Packed pair of FP4 values (E2M1 format, 2-per-byte). "
@@ -534,10 +549,12 @@ def F4E2M1x2Type : TypeDef<PTO_Dialect, "F4E2M1x2", [
 }
 
 // ---- !pto.bf16x2 ---- Corresponding type name: bf16x2_t (4 bytes)
-def BF16x2Type : TypeDef<PTO_Dialect, "BF16x2", [
+def BF16x2Type : PTO_StorageType<"BF16x2", 32, [
     DeclareTypeInterfaceMethods<DataLayoutTypeInterface,
       ["getTypeSizeInBits", "getABIAlignment", "getPreferredAlignment"]>
 ]> {
+  let packedElements = 2;
+  let packedElementType = BF16;
   let mnemonic = "bf16x2";
   let summary = "Packed pair of BF16 values (4 bytes).";
 }

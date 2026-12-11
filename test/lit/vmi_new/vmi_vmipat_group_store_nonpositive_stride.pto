@@ -18,7 +18,7 @@ module {
   }
 }
 // CHECK: error: VMI-UNSUPPORTED:
-// CHECK-SAME: {{positive row_stride|positive_if_constant}}
+// CHECK-SAME: operands 3: positive
 // CHECK: pto.vmi.group_store %value, %dst[%off], %stride
 
 // -----
@@ -32,5 +32,5 @@ module {
   }
 }
 // CHECK: error: VMI-UNSUPPORTED:
-// CHECK-SAME: {{positive row_stride|positive_if_constant}}
+// CHECK-SAME: operands 3: positive
 // CHECK: pto.vmi.group_store %value, %dst[%off], %stride

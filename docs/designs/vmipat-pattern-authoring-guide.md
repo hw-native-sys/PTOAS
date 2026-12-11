@@ -7,9 +7,30 @@
 
 # VMIPAT pattern 编写手册
 
+## 编写入口与实现归属
+
+Pattern 继续从 `vmipat_framework` 导入公共接口。它是声明式导入入口，
+不实现注册、校验或生成逻辑。框架内部直接依赖所属模块：
+
+| 模块 | 职责 |
+| --- | --- |
+| `framework/ods/ods_api.py` | ODS schema 和可调用的 op 接口 |
+| `framework/model/graph_model.py` | SSA 数据流及已有图检查 |
+| `framework/model/pattern_model.py` | 类型规格、规则模型、展开上下文和注册容器 |
+| `definitions/constraints/constraint_definitions.py` | 可编写的具体约束及其参数检查 |
+| `framework/model/native_calls.py` | 有类型的 C++ 函数声明与调用 |
+| `definitions/patterns/__init__.py` | 以稳定顺序装配具体 pattern 模块 |
+| `framework/validation/pattern_validation.py` / `framework/validation/graph_building.py` | 现有 root、候选、SSA 校验及构图 |
+| `framework/model/representation.py` / `framework/codegen/native_representation.py` | 从共享物理规则展开端口、生成 C++ |
+| `framework/codegen/native_dense_lowering.py` | dense 模板与代码共享；副作用元数据另由 metadata writer 负责 |
+| `framework/codegen/artifact_output.py` | 生成文件的原子发布与内容不变时保留时间戳 |
+
+标量、地址、属性和状态谓词使用同一套类型化调用；读取安全保留其多状态证明合同。
+完整重组范围和进度见 [框架重组计划](vmipat-framework-reorganization-plan.md)。
+
 ## Mask 物理位置：使用共享合同
 
-`arity_contract.py` 的 `mask_carrier`、`physical_parts_mask` 和 `mask_windows`
+`definitions/representations/arity_contract.py` 的 `mask_carrier`、`physical_parts_mask` 和 `mask_windows`
 共同定义物理类型、分片数和逻辑点位。不要在 pattern 中再次假设
 `physicalBits = granularityBits * lane_stride`：物理 mask 只有 b8/b16/b32。
 例如 b32、stride4 的 carrier 是 b32，每个 carrier 放 16 个有效逻辑点，
@@ -26,6 +47,72 @@
 `test_read_contract.py`、动态 create-mask 分支检查，以及真实
 layout assignment → lowering 的 typed SSA/副作用比较。独立图验证通过
 不代表已接通默认 pipeline；必须分别验证生成图与端到端流程。
+
+## 自定义 C++ 分析函数
+
+公共约束库在 `definitions/constraints/native_api.py` 声明函数符号、参数和返回类型，也可以在自己的约束模块声明，由 `framework/model/native_calls.py`
+统一校验实参并生成直接 C++ 调用。声明是人工维护的 C++ 接口描述，不来自 ODS；
+root operand 名字及位置仍从 ODS 校验和获取。
+
+例如现有零值分析的声明是：
+
+```python
+ZERO_SPLAT = NativeFunction("isZeroPassthru", BOOL, (
+    Parameter("value", VALUE, VRegSpec),
+))
+```
+
+Pattern 可以继续写 `where={"passthru": ZeroSplat()}`，也可以直接写：
+
+```python
+where={"passthru": ZERO_SPLAT(Operand(0))}
+```
+
+`Operand(0)` 指本次 `where` 绑定中的第一个参数，不是 root 的第零个 operand。
+多参数时写 `where={("source", "offset"): function(Operand(0), Operand(1), ...)}`。
+生成器从 root ODS 获取对应位置，生成普通的 C++ 函数调用。
+`Parameter` 的第三项约束 logical operand 类型；此处要求 VReg，不能将 mask 混入。
+`~call` 仅支持 bool 返回，表示“没有证明成立”，不能将它理解成相反事实已被证明。
+
+常量当前支持严格的 bool、int64 和显式声明的 C++ enum；不接受 C++ 表达式字符串。
+`Context` 显式声明所需上下文，例如 `KNOWN_ALL_ACTIVE`。消费者没有提供该上下文时
+生成失败，不自动绑定全部分析状态。新的上下文供应机制需显式接入消费者。
+三态 `READ_PROOF` 交给读取安全消费者，保留 Unknown/Disproven、诊断和 policy；
+`ExactMaskedRead` 等生成期图合同不属于原生函数调用。
+
+新增受支持签名的函数只需声明、C++ 实现和 pattern 调用，不加核心白名单。
+生成产物对实际 C++ 函数指针类型做 `static_assert`；签名不符直接编译失败。
+这里采用检查既有声明，而非再次生成一份分析 API 的声明头，避免重复维护分析接口。
+现阶段函数必须是可见、无歧义的非重载签名；重载/模板可提供普通 C++ adapter。
+同一调用路径也用于标量、地址、属性和模块状态。属性条件绑定 `ACTUAL_ATTRIBUTE`，
+模块状态可绑定 `ROOT`；有特殊参数检查的规则通过 `AttributePredicate` 或 `ModuleState`
+包装 `native_call()`。`OperandIndex` 用于已有 C++ API 需要 ODS operand 下标的情况。
+
+短谓词不必另外维护 C++ 函数文件：
+
+```python
+from vmipat_framework import CppPredicate, Parameter, VALUE, Operand
+
+is_positive = CppPredicate(
+    parameters=(Parameter("value", VALUE),),
+    body="""
+        auto constant = getScalarConstant(value);
+        return constant && *constant > 0;
+    """,
+)
+# 在 @pattern 中使用：where={"stride": is_positive(Operand(0))}
+```
+
+函数体是受信任的源码，由 C++ 编译器编译；框架不翻译 Python、不解析 C++ 语义。
+同签名同函数体只生成一份定义。现有 `ConstantRange` 等包装保留参数检查、
+`allow_dynamic` 和诊断表示。外部函数或短函数均无须加入注册器和生成器的具体规则白名单。
+读取 footprint 合同仍由 `framework/validation/read_contract.py` 检查原有图条件，运行时三态证明仍由读取安全消费者处理。
+
+每个 pattern 模块统一使用 `register(pattern, pto)`。`VReg`、`Mask`、`Scalar`、`N`
+直接从公共入口导入，物理类型 helper 也直接导入；不再由 driver 逐项注入。
+在 `definitions/patterns/__init__.py` 的模块列表装配新模块，保留候选顺序。共享表示规则写在
+`definitions/representations/arity_contract.py`，其生成器是 `framework/codegen/native_representation.py`，不依赖 pattern 库或 native checker。
+C++ 约束实现与生成条件位于 `VMIPATConstraints.cpp`，匹配接入保留在 `VMIPATPatterns.cpp`。
 
 ## 自动测试入口
 
@@ -50,7 +137,7 @@ load-safety 策略一致、策略不一致诊断、独立 lowering 和属性清�
 有些生成关系依赖整个 pipeline 的状态，而不是 IR 属性。当前唯一实现的状态是
 `vmi_fastmath`：它记录在**最外层 module** 的 `pto.vmi_fastmath` 上，缺席表示
 开启（历史默认）。一个 Rule 需要状态限定时，显式传
-`state=(ModuleState("vmi_fastmath", True),)`，不要把条件写进 lowering 的
+`state=(FastMath(True),)`，不要把条件写进 lowering 的
 Python 分支，也不要在 C++ 里按 root 名判断。
 
 状态谓词由 Rule 生成 C++ 条件函数，以 `stateConditions` 的编号引用，并由
@@ -66,12 +153,49 @@ Python 分支，也不要在 C++ 里按 root 名判断。
 
 ## 一条 pattern 要写什么
 
-在 `tools/vmipat-gen/patterns/` 中，作者分别写 **合法组合** 和 **物理数据流**。
+在 `tools/vmipat-gen/definitions/patterns/` 中，作者分别写 **合法组合** 和 **物理数据流**。
 合法组合列出 VMI root、元素类型、layout、元素个数 `N`、是否有显式 mask；
 数据流函数接收已按 `N/T/layout` 展开的物理 SSA value 组，返回结果组。
-`vmipat_gen.py` 将有限组合逐项实例化，同时生成 layout/cost/lowering catalog；
-`arity_contract.py` 决定每组的物理分片数量。生成器从 ODS JSON 校验 op 名、
-operand、result 和 attribute 签名，所以 pattern 不重复声明 PTO op 接口。
+`driver.py` 将有限组合逐项实例化，同时生成 layout/cost/lowering catalog；
+`definitions/representations/arity_contract.py` 决定每组的物理分片数量。生成器从 ODS JSON 校验 op 名、
+operand、result、attribute 签名和每个逻辑端口的 ODS 类型约束。端口类型在注册时
+规范化，再生成供 C++ 结构化匹配的描述符；不要靠类型文本空格或别名决定是否命中。
+
+类型身份来自同一份 ODS JSON 的 TypeDef：mnemonic、C++ 类和参数名由框架读取，
+不在 Python 另列 PTO 类型名到 C++ 类的映射。无参数 PTO 类型的 matcher 和 builder
+自动派生。pattern 可以用结构化对象表达标量类型：`builtin.f16`、
+`builtin.i32`、`builtin.si16`；dialect 无参数类型通过 `pto.hif8`
+这类 ODS 导出对象传给 `Scalar[...]` 或 `VReg[N, element, layout]`。指针使用
+`pto.ptr(elementType=builtin.f32, memorySpace=pto.attrs.address_space.vec)`，元素类型和地址空间是独立字段。
+类型参数只接受结构化类型对象；`Scalar["f32"]`、`VReg[N, "f32", layout]` 和字符串指针声明会立即报错。类型文本只在 MLIR/C++ 输出边界生成。
+带自定义 assembly 的参数化类型需要显式结构化构造规则，不能仅凭 ODS 参数名猜语法。
+
+Builtin 类型名采用显式一一声明，如 `builtin.i32`、`builtin.si16`、`builtin.ui8`；
+不按属性名字解析位宽，也不提供 `builtin.i(32)` 构造入口。批量展开可使用只读的
+`builtin.signless[bits]`、`builtin.signed[bits]`、`builtin.unsigned[bits]` 显式映射表；
+未声明的名字或位宽直接报错。新增类型必须先补充明确的映射。
+
+root 端口约束由 `pto-vmipat-ods-gen` 调用 MLIRTableGen 编译为 C++ 谓词，
+`pto-vmipat-type-check` 使用真实 MLIR/PTO parser 批量检查去重后的端口类型。
+Python 不解析 C++ predicate。此校验只覆盖 ODS 单端口类型约束；op 的跨端口关系、
+属性语义和 custom verifier 仍由实际 IR 验证。memref family 用其元素类型的 rank-one
+代表检查一般 memref 约束；具体 stride/offset 条件仍由 pattern 的结构化合同约束。
+
+构建顺序为 Python arity → PTOIR → 原生类型校验工具 → Python pattern 产物 →
+PTOTransforms/ptoas。校验工具不链接 transforms，不依赖 pattern 产物，不参与编译
+用户 `.pto` 的运行过程。存储位宽和 packing 的既有合同不从类型名字推断；新增语义
+需要明确补充，新增类型接口不等于自动新增合法 lowering。
+
+`PTO_StorageType` 的 `storageBits`、`packedElements` 和 `packedElementType`
+是自定义存储类型的唯一事实源。C++ 的存储位宽、`packedOf`、`elementOf` 查询由
+MLIRTableGen 生成；Python 读取同一份 ODS。FP4 pair 没有可命名的标量元素，
+因此只声明 packing 数量，不虚构 element 类型。
+
+root 整数属性使用 `NumericAttr(value, builtin.i64)` 等结构化值；字符串表示真正的
+`StringAttr`，不会把 `"32 : i64"` 解析为整数。读范围合同的 stride 解释使用
+`StrideInterpretation.SIGNED` 或 `StrideInterpretation.UNSIGNED`，不接受文字 tag。
+
+pattern 不重复声明 PTO op 接口。
 
 `@pattern(root, N=...)` 默认用函数名作 ID 前缀，并自动追加属性条件和具体 `N`。
 循环中反复定义同名函数时，可以在 decorator 上写 `name=`，例如：
@@ -124,10 +248,10 @@ lowering 仍由生成器统一产生。不要在 pattern 中按 C 写 C++、执�
 ```python
 VADD_COMMON_CASES = ((ALL_TYPES, COMMON_LAYOUTS, True),)
 VADD_LANE_CASES = (
-    ((("i8", 8), ("si8", 8), ("ui8", 8)), LANE_LAYOUTS, True),
-    ((("f16", 16),), (("contiguous, lane_stride = 2", LEGAL_COUNTS),), True),
-    ((("f16", 16),), (("contiguous, lane_stride = 4", LEGAL_COUNTS),), False),
-    ((("f32", 32),), LANE_LAYOUTS, False),
+    (((builtin.i8, 8), (builtin.si8, 8), (builtin.ui8, 8)), LANE_LAYOUTS, True),
+    (((builtin.f16, 16),), ((layout_types.contiguous(lane_stride=2), LEGAL_COUNTS),), True),
+    (((builtin.f16, 16),), ((layout_types.contiguous(lane_stride=4), LEGAL_COUNTS),), False),
+    (((builtin.f32, 32),), LANE_LAYOUTS, False),
 )
 ```
 
@@ -152,14 +276,14 @@ Solver 统一比较图的物理工作量：`instructionTotal` 加尚未迁完的
 `AttrElement`，不为每个值注册 pattern，也不在 C++ 中按 root 编写映射：
 
 ```python
-value = pto.constant(value=AttrElement("value", logical_lane, "i32"),
-                     result="i32", role="scalar")
+value = pto.constant(value=AttrElement("value", logical_lane, builtin.i32),
+                     result=builtin.i32, role="scalar")
 ```
 
 这里读取 root 的 `value` 属性第 `logical_lane` 项。生成图保存类型正确的
 占位值与绑定信息；通用 lowering 在克隆图前完成绑定，并检查属性、索引与类型。
 整数可以零扩展到更宽载体；浮点转整数载体保留相同位宽的原始位，不做数值转换。
-`DenseI64ArrayAttr` 也可用同一机制读取，例如 `AttrElement("indices", lane, "i64")`；
+`DenseI64ArrayAttr` 也可用同一机制读取，例如 `AttrElement("indices", lane, builtin.i64)`；
 每项保留 64 位，较窄载体会被拒绝，需要在图中显式转换。
 它不隐含 packing 或多个元素合并。常量的分片放置、mask 与组合仍须在 pattern
 中显式编写。参见 `patterns/constants.py`。缺失属性或不合法绑定必须失败。
@@ -203,17 +327,17 @@ layout；该枚举器是 opt-in 的共享 helper，其他家族在自己的 mask
 
 ## 访存 root 与标量输入
 
-标量 operand 可用有限类型域，例如 `Scalar[("index", "i32", "i64")]`。
+标量 operand 可用有限类型域，例如 `Scalar[(builtin.index, builtin.i32, builtin.i64)]`。
 注册器展开具体签名，lowering 通过输入的 `Value.type` 获取实际类型；固定
-`Scalar["index"]` 的长度或控制端口不随之改变。多个类型域独立做笛卡尔积。
+`Scalar[builtin.index]` 的长度或控制端口不随之改变。多个类型域独立做笛卡尔积。
 地址常量、加法和乘法必须与 offset 同型，stride 转换必须保留符号语义；
 参见 `memory_basic.py` 的 `add_element_offset` / `cast_element_offset`。
 类型域的首项沿用原 pattern 名，其余由框架补唯一类型后缀；无需手写 ID。
 当前结果端口要求具体类型，不能直接声明一个待绑定的类型域。
 
 
-`group_slot_load.py` 展示了非向量输入的写法：`Scalar["index"]` 和
-`Scalar["!pto.ptr<f32, ub>"]` 各对应一个物理 SSA value，不占布局 port。
+`group_slot_load.py` 展示了非向量输入的写法：`Scalar[builtin.index]` 和
+`Scalar[pto.ptr(elementType=builtin.f32, memorySpace=pto.attrs.address_space.vec)]` 各对应一个物理 SSA value，不占布局 port。
 `attrs={"num_groups": groups}` 匹配整数属性；
 `where={"source_group_stride": 1}` 匹配 ODS 具名操作数上的整型常量，
 `where={"source_group_stride": "positive"}` 匹配正的整型常量。
@@ -225,7 +349,7 @@ ODS 校验会拒绝不存在的操作数或属性。合法内存域仍由 VMI ve
 layout support gate 验证；新增 pattern 时需核对二者，不能只凭类型宽度放行。
 
 `from vmipat_framework import AllActiveMask` 后可用
-`where={"mask": AllActiveMask(), "source,offset": ReadEnvelope(32, 8)}`，
+`where={"mask": AllActiveMask(), ("source", "offset"): ReadEnvelope(32, 8)}`，
 其中 `AllActiveMask()` 只接受一个逻辑 mask 操作数，要求全部逻辑 lane 可证明为真。
 证明来源限于全真的 `constant_mask`，或常量 `active_lanes >= N` 的 `create_mask`；
 可穿过最多 32 层保持逻辑 lane 数的合法 `ensure_mask_layout` / `ensure_mask_granularity`。
@@ -275,7 +399,7 @@ ODS 的目的指针和元素偏移调用同一地址分析，选择直接 `vsts`
 PK_B64 的 b32 predicate 每个逻辑输出占两个位；组数 G 对应 PAT_VL(2*G)。
 
 读取图可以显式声明物理访问范围：
-`where={"source,offset": ("aligned32", ReadEnvelope(128, 8))}` 表示
+`where={("source", "offset"): (AlignedAddress("source", "offset", bytes=32), ReadEnvelope(128, 8))}` 表示
 32B 对齐、物理读取 128B、语义输入只有 8B。相同 operand 对的 tuple 是条件并列，
 不会隐藏图中的地址递推。`ReadEnvelope(P, L, 32)` 另外计入流式读取的 32B
 前缀及尾部取整。P/L 都由 Python pattern 的类型和展开数推导。
@@ -287,7 +411,7 @@ PK_B64 的 b32 predicate 每个逻辑输出占两个位；组数 G 对应 PAT_VL
 若主线的某条物理路线只允许特定读安全策略，可从 `vmipat_framework` 导入
 `LoadPolicy`，在同一地址条件中加入 `LoadPolicy("non_error")`（policy/warn）
 或 `LoadPolicy("error")`。例如短向量的完整寄存器读取声明
-`where={"source,offset": ("aligned32", ReadEnvelope(256, 128), LoadPolicy("non_error"))}`。
+`where={("source", "offset"): (AlignedAddress("source", "offset", bytes=32), ReadEnvelope(256, 128), LoadPolicy("non_error"))}`。
 布局分配与 lowering 均使用各自的同名 load-safety 选项检查此条件；直接调用两个
 pass 时必须传入相同选项；布局分配会记录策略，lowering 在改写前检查一致性，
 不一致时报错，成功后删除记录。这个条件只限制路线可用性，不改变成本或读取边界证明。
@@ -330,7 +454,7 @@ op 会保守处理，**缺少声明不表示无副作用**。通用 lowering 检
 逐行读取要逐行描述地址，不能用连续范围替代动态行步长：
 
 ```python
-where={"source,offset,row_stride": tuple(
+where={("source", "offset", "row_stride"): tuple(
     ReadEnvelope(row_bytes, row_bytes, 32, stride_multiplier=group)
     for group in range(groups))}
 ```
@@ -381,9 +505,10 @@ lane masked、lane unmasked。同一 row 的两条函数依次注册；调用顺
 
 ```bash
 BUILD=/path/to/ptoas-build
-python3 -S tools/vmipat-gen/vmipat_gen.py \
+python3 -S tools/vmipat-gen/driver.py \
   --ods-json "$BUILD/vmipat/PTOOps.json" \
-  --arity-output "$BUILD/vmipat-scratch/arity.inc" \
+  --op-identities "$BUILD/vmipat/VMIPATOpIdentities.json" \
+  --type-checker "$BUILD/tools/vmipat-gen/pto-vmipat-type-check" \
   --output-dir "$BUILD/vmipat-scratch" \
   --summary "$BUILD/vmipat-scratch/summary.json"
 cmake --build "$BUILD" --target pto-test-opt -j4
@@ -404,9 +529,10 @@ op、类型、属性、pattern ID、生成顺序、物理图与 arity 均应保�
 ```python
 cases = (
     ("pto.vmi.vneg", "vneg", pto.vneg,
-     ("i8", "si8", "ui8", "i16", "si16", "ui16", "i32", "si32",
-      "ui32", "f16", "f32")),
-    ("pto.vmi.vrelu", "vrelu", pto.vrelu, ("si32", "f16", "f32")),
+     (builtin.i8, builtin.si8, builtin.ui8,
+      builtin.i16, builtin.si16, builtin.ui16,
+      builtin.i32, builtin.si32, builtin.ui32, builtin.f16, builtin.f32)),
+    ("pto.vmi.vrelu", "vrelu", pto.vrelu, (builtin.si32, builtin.f16, builtin.f32)),
 )
 ```
 
@@ -586,7 +712,7 @@ matcher 检查实际字符串，重复签名检测也包含 `order`。缺省与�
 整数 iota 的非零 chunk offset 也先在 scalar 上计算，再传给 VCI/ramp。
 显式 `si*`/`ui*` 通过 MLIR 标准 `builtin.unrealized_conversion_cast` 桥接
 到同位宽 signless integer；加减后恢复原类型，不增加向量 `vadds`。
-`VMIPATEmissionOps.td` 只聚合 PTO 与 MLIR builtin 的原始 ODS，接口仍由
+`framework/ods/VMIPATEmissionOps.td` 只聚合 PTO、MLIR builtin 与 Arith 的原始 ODS，接口仍由
 `ODSOps` 生成；这些桥接沿用主线类型转换的消除路径，不新增运行时映射。
 
 浮点 iota 迁移必须保留主线的逐指令舍入顺序。普通连续/交错布局先调整
@@ -600,9 +726,8 @@ assignment→lowering；理想实数公式不能替代既有浮点指令序列�
 
 ## Memory 家族注册与验证
 
-memory 家族的正式注册直接提供 layout 和 lowering。`memory_*defaults.py`
-等历史分类 helper 目前只供测试核对家族范围，不再参与生产生成或启用。
-新增 memory pattern 不需要扩展这些历史名单；应验证实际地址、mask 和读取安全条件。
+memory 家族的正式注册直接提供 layout 和 lowering。
+新增 memory pattern 应验证实际地址、mask 和读取安全条件。
 
 批量注册 packed storage 时必须检查 memref 元素合法性：
 `!pto.hif8x2` 与 `!pto.bf16x2` 不是合法 memref 元素类型，identity-memref
@@ -652,7 +777,7 @@ C++ 对这些角色统一累计：主成本按 enclosing scf.for 次数加权，
 
 ### Grouped read 的内存输入边界
 
-`pto.vmi.group_slot_load` 和 `pto.vmi.group_broadcast_load`（BRC/E2B）沿用主线的 pointer-only 合同，source 写为 `Scalar["!pto.ptr<T, ub>"]`。不要为这两个 root 自动注册 `IdentityMemRef` 或 `ContiguousMemRef` 的对应项；这会扩大主线可执行域。普通 load 或 expand_load 的支持条件另行核对，不能套用该结论。
+`pto.vmi.group_slot_load` 和 `pto.vmi.group_broadcast_load`（BRC/E2B）沿用主线的 pointer-only 合同，source 写为 `Scalar[pto.ptr(elementType=T, memorySpace=pto.attrs.address_space.vec)]`。不要为这两个 root 自动注册 `IdentityMemRef` 或 `ContiguousMemRef` 的对应项；这会扩大主线可执行域。普通 load 或 expand_load 的支持条件另行核对，不能套用该结论。
 
 ### 仅用于已有 layout 的 lowering
 
@@ -661,3 +786,113 @@ C++ 对这些角色统一累计：主成本按 enclosing scf.for 次数加权，
 例如 group reduction 的 dense fallback：主线在同一 source layout 已有原生表项时，
 不向分配器提供 fallback，但允许已分配为该布局的 IR 直接 lowering。Python 家族展开
 根据整个 source-layout 表项集合决定此标记，C++ planner 只读取生成字段，不判断具体 op。
+
+### ODS dialect 类型命名空间
+
+`from framework.model.spec_types import builtin, pto`：builtin 名称使用显式映射，
+ODS 中的每个 dialect 都能直接通过 `<dialect>.<mnemonic>` 引用类型，例如 `pto.hif8`。
+Dialect 入口由 Python 模块按需提供，不维护 dialect/type 白名单；类型引用保存 dialect 和
+mnemonic，加载 ODS 后按这两个字段查找 TypeDef，取得实际拼写和 C++ 类。未知类型或无参数
+入口引用带参数 TypeDef 会在生成时失败。允许在模块顶层声明这些引用，无需先加载 ODS。
+`pto.ptr(elementType=T, memorySpace=pto.attrs.address_space.vec)` 通过统一 ODS 类型入口构造；参数名由 TypeDef 校验，物理角色由 ODS 声明。
+C++ 构造使用 ODS 参数顺序和类名；自定义 assembly 的文本表示仍需要对应构造规则。
+参数化 ODS 类型的原生 matcher 比较完整类型（包含参数），不只检查 C++ 类名。
+通用文本输出尚未接入参数化 TypeDef 的 assembly printer；遇到这种类型会明确报错，
+不会丢弃参数后用裸 mnemonic 继续校验。已有物理指针、vreg、mask 构造器的文本输出不变。
+
+pattern 函数的 `pto` 参数既提供 ODS op 调用，也提供 PTO dialect 的 ODS 类型引用；
+因此函数体内外都可以写 `pto.hif8`。其他 dialect 可从 `framework.model.spec_types` 直接导入，例如
+`from framework.model.spec_types import arith` 后写 `arith.<mnemonic>`。
+
+
+### 隐式寄存器副作用与 dense mask 模板
+
+物理 op 的 Pure 等 trait 从 ODS 读取。vsqz 的隐式寄存器副作用由 VMIPAT
+框架显式识别；这不表示 Pure，也不允许 CSE 或推测执行。
+
+dense mask 的固定前缀模板使用 DensePrefix(count)，组合模板使用
+DenseCombine.INTERVAL / DenseCombine.UNION。后端读取结构化选择器，
+不再从 prefix64 等模板名字中提取长度。普通 pattern 无需编写这些内部模板。
+
+
+精确 masked-read 的物理访存语义由 VMIPAT 框架显式维护，
+目前绑定 vgather2 与 vgather2_bc。root mask 传递、分片边界和 lane 投影仍需图证明。
+带 predicate 的整块 load 不因此具有逐元素读取合同。
+
+### 结构化 layout 声明
+
+layout 使用不可变对象；生成器不接受 layout 文本，也不重新解析输出的 MLIR。
+例如：
+
+```python
+from framework.model.spec_layouts import layouts
+
+source = VReg[N, builtin.f16, layouts.deinterleaved(2)]
+result = VReg[N, builtin.f32, layouts.group(4, slots=8, lane_stride=2)]
+```
+
+批量展开直接传整数参数；已有布局的变体使用 layout.with_stride(2)。
+layout.kind、factor、stride、slots 供 arity 和布局查询读取，不从字符串提取字段。
+未指定 slots 与显式 slots=0 保持区别，后者在候选注册时拒绝；
+显式 lane_stride=1 仍保留作者的声明。文本仅用于 MLIR 输出、诊断和候选名称。
+
+构建时 ODS 校验同时检查 root 端口类型和显式属性。整数属性必须用
+NumericAttr(8, builtin.i64)；Python 字符串 "8 : i64" 是 StringAttr，
+不能冒充整数。原始 ODS predicate 由 MLIRTableGen 编译执行，不在 Python 中复制类型白名单。
+
+### 物理 lane 证明语义
+
+lane_proof.py 显式维护物理 ODS record 与 LaneProof 的对应关系；这是证明器的
+数学语义，不是 ODS 原生字段。SSA 节点携带该语义，证明器检查操作数、属性与边界。
+未知指令不提供证明，新增运算需实现和测试对应算法。
+
+MaskGranularity.B8/B16/B32 的位宽和拼写由 spec_types.py 明确维护，
+不再为它们新增 TD records。
+原生 `StrAttr` 参数直接使用字符串，例如 `pattern="PAT_ALL"`、
+`pattern=f"PAT_VL{active}"`、`part="LOWER"`、`cmp_mode="eq"`。
+不为这些字符串新增 VMIPAT 控制域或包装类，IR 发射仍调用 `getStringAttr`。
+读安全证明在 `framework/validation/read_contract.py` 中解释其支持的指令属性值；未知值不提供证明。
+该分析规则不是 pattern 可用字符串的注册表，具体指令合法性仍由原有 verifier 检查。
+MLIR builtin 类型没有 PTO TypeDef，继续保留经明确审定的一一映射；这与重复维护 dialect
+类型信息不同。字符串属性沿用原始合同；类型信息不从打印文本反向猜测。
+
+物理 carrier 的 pointer/vreg/mask 适配在 spec_types.py 中显式维护，
+并核对绑定的参数名与原生 TypeDef 一致。其他 dialect 类型接口仍自动读取 ODS。
+`storage_bits(element)` 查询类型元数据；`STORAGE_BITS` 仅枚举已支持的 pattern 类型域，
+两者不应混用来判断新类型是否具有合法存储信息。
+
+参数化物理类型统一写为 `pto.ptr(elementType=T, memorySpace=pto.attrs.address_space.vec)`、
+`pto.vreg(elementCount=64, elementType=builtin.f32)`、
+`pto.mask(granularity=MaskGranularity.B16)`。参数化构造在 ODS 加载后、规则注册或图构造时执行，
+不要在模块加载时构造。参数名来自 TypeDef；mask 粒度来自框架的物理表示合同。
+内部 pointer/vreg/mask 表示及其打印算法仍属于框架，不宣称从自定义 assembly 自动推导。
+
+
+## 源码目录与扩展位置
+
+以下路径相对于 `tools/vmipat-gen/`：
+
+```text
+definitions/                 可编写的规则库
+  representations/           VMI 类型到物理类型的展开规则
+  patterns/                  @pattern 数据流与约束引用
+    __init__.py              pattern 库保序装配入口
+  constraints/               具体谓词和自定义 C++ 接口声明
+framework/                   通用框架
+  ods/                       ODS schema 与接口
+  model/                     类型、图、规则和调用模型
+  validation/                现有规则及数据流检查
+  codegen/                   C++ 生成与产物写入
+vmipat_framework.py          pattern 编写公共入口
+driver.py                    命令行入口及生成流程装配
+```
+
+新增 pattern 放入 `definitions/patterns/`，从 `vmipat_framework` 导入编写 API；
+新增物理表示规则放入 `definitions/representations/`，新增具体约束放入
+`definitions/constraints/`。公共入口不执行生成流程，框架内部从职责所属模块导入。
+ODS 导出工具及 TD 输入位于 `framework/ods/`，原生类型检查工具位于
+`framework/validation/`；根目录 `CMakeLists.txt` 负责构建接线。运行时约束实现在
+`lib/PTO/Transforms/`，不搬入 Python 包。
+
+目录划分没有改变现有依赖语义：物理表示消费者仍使用共享表示规则，约束消费者
+仍使用约束库；它们并非运行时插件。框架不导入具体的 pattern 模块。

@@ -59,6 +59,9 @@ llvm_config.with_system_environment(
 config.environment['VMIPAT_TEST_ODS_JSON'] = os.path.join(
     config.ptoir_obj_root, 'vmipat', 'PTOOps.json')
 
+config.environment['VMIPAT_TEST_TYPE_CHECKER'] = os.path.join(
+    config.ptoir_obj_root, 'tools', 'vmipat-gen', 'pto-vmipat-type-check')
+
 # Keep build-tree lit tests self-contained. The PTOAS build stages the complete
 # MLIR Python runtime together with generated PTO dialect modules and the PTO
 # extension under one build-tree Python root.

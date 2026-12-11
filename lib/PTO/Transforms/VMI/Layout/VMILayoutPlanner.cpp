@@ -1081,7 +1081,7 @@ FailureOr<SmallVector<VMILayoutOpRelation, mlir::pto::kValue4>> VMILayoutRelatio
     }
 
     SmallVector<VMILayoutOpRelation, mlir::pto::kValue4> relations;
-    bool generatedOnly = isVMIPATOwnedRoot(getVMIPATSemanticRoot(op));
+    bool generatedOnly = isVMIPATOwnedRoot(op->getName().getStringRef());
     if (generatedOnly) {
         return enumerateGeneratedRelations(op, loadSafetyPolicy, reason);
     }

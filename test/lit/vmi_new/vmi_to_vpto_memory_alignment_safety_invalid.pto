@@ -91,12 +91,12 @@ module {
 // ASSIGN: VMI{{-}}UNSUPPORTED{{:}} VMI generated physical read is not proven safe: read envelope requires a static identity memref
 // ASSIGN: VMI{{-}}UNSUPPORTED{{:}} VMI generated physical read is not proven safe: physical read envelope exceeds static memref extent
 
-// ASSIGN-COUNT-2: VMI{{-}}UNSUPPORTED{{:}} generated operand constraint is not satisfied: 1,2=aligned32
+// ASSIGN-COUNT-2: VMI{{-}}UNSUPPORTED{{:}} generated operand constraint is not satisfied: operands 1,2: 32-byte address alignment required
 // DATA: VMI{{-}}UNSUPPORTED{{:}} VMI generated physical read is not proven safe: read envelope requires a static identity memref
 // DATA: VMI{{-}}UNSUPPORTED{{:}} VMI generated physical read is not proven safe: physical read envelope exceeds static memref extent
-// DATA-COUNT-2: VMI{{-}}UNSUPPORTED{{:}} generated operand constraint is not satisfied: 1,2=aligned32
+// DATA-COUNT-2: VMI{{-}}UNSUPPORTED{{:}} generated operand constraint is not satisfied: operands 1,2: 32-byte address alignment required
 
 // CHECK: error: VMI generated physical read is not proven safe: read envelope requires a static identity memref
 // CHECK: error: VMI generated physical read is not proven safe: physical read envelope exceeds static memref extent
 // CHECK: error: VMI{{-}}UNSUPPORTED{{:}} no generated VMIPAT graph matches the signature
-// CHECK: error: VMI{{-}}UNSUPPORTED{{:}} generated operand constraint is not satisfied: 1,2=aligned32
+// CHECK: error: VMI{{-}}UNSUPPORTED{{:}} generated operand constraint is not satisfied: operands 1,2: 32-byte address alignment required

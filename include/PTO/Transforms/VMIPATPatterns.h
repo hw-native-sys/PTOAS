@@ -56,9 +56,6 @@ struct VMIPATPattern {
     llvm::ArrayRef<uint32_t> sourceTypes;
     llvm::ArrayRef<uint32_t> resultTypes;
     unsigned resultCount;
-    NativeConditionSet rounding;
-    NativeConditionSet saturate;
-    NativeConditionSet pmode;
     int64_t instructionTotal;
     int64_t semantic;
     int64_t predicateSetup;
@@ -67,14 +64,10 @@ struct VMIPATPattern {
     int64_t unpack;
     int64_t pack;
     int64_t merge;
-    NativeConditionSet predicate = {};
     NativeConditionSet operandConditions = {};
     int64_t memoryReads = 0;
     int64_t memoryWrites = 0;
-    int64_t numGroups = -1;
     int64_t memorySetups = 0;
-    NativeConditionSet order = {};
-    int64_t group = -1;
     // Generated exact ODS attribute predicates.
     NativeConditionSet attributeConstraints = {};
     // Generated semantic root-attribute predicates.  `dense_splat` requires a true DenseElementsAttr::isSplat(); an
@@ -127,11 +120,7 @@ bool isVMIPATMemoryBoundaryComposition(Operation* op, const VMIPATPattern& patte
 // Neither contract proves base/index address equivalence.
 bool hasVMIPATMaskedReadContract(const VMIPATPattern& pattern);
 
-// Catalog identity for operand-preserving unified spellings. This query does
-// not rewrite IR or bypass normalization; assignment and cost use the same
-// semantic rows that lowering consumes after normalization.
-StringRef getVMIPATSemanticRoot(Operation* op);
-
+// Match actual IR roots; unified operations must be normalized before layout assignment.
 ArrayRef<const VMIPATPattern*> getVMIPATPatternsForRoot(StringRef root);
 // Narrow by known logical N/T, retaining catalog order and every legal layout.
 SmallVector<const VMIPATPattern*> getVMIPATCandidates(Operation* op, StringRef root);
@@ -201,6 +190,9 @@ bool isVMIPATOwnedRoot(llvm::StringRef opName);
 // Preserves the previous lexical tie order using generated numeric ranks.
 uint32_t getVMIPATPatternOrder(uint32_t id);
 bool useVMIPATPatterns(Operation* op);
+
+bool matchesVMIPATState(Operation* op, NativeConditionSet conditions);
+bool matchesVMIPATAttributes(Operation* op, const VMIPATPattern& pattern);
 
 } // namespace mlir::pto
 

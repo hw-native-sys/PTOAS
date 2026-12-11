@@ -11,18 +11,26 @@
 
 """Unsupported constant storage contracts never enter production registration."""
 
+import os
 import unittest
+from pathlib import Path
 
-from patterns import constants
-from type_expansion import LEGAL_ELEMENT_COUNTS, STORAGE_BITS
-from vmipat_framework import Mask, N, Registry, VReg
+
+from framework.model.spec_types import pto
+from definitions.patterns import constants
+from definitions.representations.type_expansion import LEGAL_ELEMENT_COUNTS, STORAGE_BITS
+from vmipat_framework import Mask, N, Registry, VReg, load_schemas
 
 
 class ConstantContractTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        ods_path = os.environ.get("VMIPAT_TEST_ODS_JSON")
+        if not ods_path:
+            raise unittest.SkipTest("requires the build ODS export")
+        load_schemas(Path(ods_path))
         registry = Registry(LEGAL_ELEMENT_COUNTS)
-        constants.register(registry.pattern, VReg, Mask, N, None)
+        constants.register(registry.pattern, pto)
         cls.rules = [rule for rule in registry.rules if rule.op == "pto.vmi.constant"]
 
     def test_element_partition(self):

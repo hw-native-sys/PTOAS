@@ -11,13 +11,13 @@
 llvm::TypeSize mlir::pto::HiF8Type::getTypeSizeInBits(
     [[maybe_unused]] const DataLayout& dataLayout, [[maybe_unused]] DataLayoutEntryListRef params) const
 {
-    return getOneByteTypeSize();
+    return llvm::TypeSize::getFixed(getStorageBitWidth());
 }
 
 llvm::TypeSize mlir::pto::F8E8M0Type::getTypeSizeInBits(
     [[maybe_unused]] const DataLayout& dataLayout, [[maybe_unused]] DataLayoutEntryListRef params) const
 {
-    return getOneByteTypeSize();
+    return llvm::TypeSize::getFixed(getStorageBitWidth());
 }
 
 uint64_t mlir::pto::HiF8Type::getABIAlignment(
@@ -44,12 +44,11 @@ uint64_t mlir::pto::F8E8M0Type::getPreferredAlignment(
     return 1;
 }
 
-static llvm::TypeSize getTwoByteTypeSize() { return llvm::TypeSize::getFixed(mlir::pto::kValue16); }
 
 llvm::TypeSize mlir::pto::HiF8x2Type::getTypeSizeInBits(
     [[maybe_unused]] const DataLayout& dataLayout, [[maybe_unused]] DataLayoutEntryListRef params) const
 {
-    return getTwoByteTypeSize();
+    return llvm::TypeSize::getFixed(getStorageBitWidth());
 }
 
 uint64_t mlir::pto::HiF8x2Type::getABIAlignment(
@@ -67,7 +66,7 @@ uint64_t mlir::pto::HiF8x2Type::getPreferredAlignment(
 llvm::TypeSize mlir::pto::F4E1M2x2Type::getTypeSizeInBits(
     [[maybe_unused]] const DataLayout& dataLayout, [[maybe_unused]] DataLayoutEntryListRef params) const
 {
-    return getOneByteTypeSize();
+    return llvm::TypeSize::getFixed(getStorageBitWidth());
 }
 
 uint64_t mlir::pto::F4E1M2x2Type::getABIAlignment(
@@ -85,7 +84,7 @@ uint64_t mlir::pto::F4E1M2x2Type::getPreferredAlignment(
 llvm::TypeSize mlir::pto::F4E2M1x2Type::getTypeSizeInBits(
     [[maybe_unused]] const DataLayout& dataLayout, [[maybe_unused]] DataLayoutEntryListRef params) const
 {
-    return getOneByteTypeSize();
+    return llvm::TypeSize::getFixed(getStorageBitWidth());
 }
 
 uint64_t mlir::pto::F4E2M1x2Type::getABIAlignment(
@@ -100,12 +99,10 @@ uint64_t mlir::pto::F4E2M1x2Type::getPreferredAlignment(
     return 1;
 }
 
-static llvm::TypeSize getFourByteTypeSize() { return llvm::TypeSize::getFixed(mlir::pto::kValue32); }
-
 llvm::TypeSize mlir::pto::BF16x2Type::getTypeSizeInBits(
     [[maybe_unused]] const DataLayout& dataLayout, [[maybe_unused]] DataLayoutEntryListRef params) const
 {
-    return getFourByteTypeSize();
+    return llvm::TypeSize::getFixed(getStorageBitWidth());
 }
 
 uint64_t mlir::pto::BF16x2Type::getABIAlignment(

@@ -22,7 +22,7 @@
 
 // Ordinary loads report the read envelope; masked loads reject the same
 // insufficient extent through their generated operand constraint.
-// EXTENT: error: VMI-UNSUPPORTED{{:}} {{(VMI generated physical read is not proven safe: physical read envelope exceeds static memref extent|generated operand constraint is not satisfied: 0,1=static_read_extent:64)}}
+// EXTENT: error: VMI-UNSUPPORTED{{:}} {{(VMI generated physical read is not proven safe: physical read envelope exceeds static memref extent|generated operand constraint is not satisfied: operands 0,1: static read extent of 64 elements required)}}
 // PIN: error: VMI-UNSUPPORTED{{:}} {{.*}}would rewrite a hard-pinned memory result layout
 // PIN: pto.vmi.load
 // SAFETY: error: VMI-UNSUPPORTED{{:}} VMI generated physical read is not proven safe: read envelope requires a static identity memref
