@@ -32,13 +32,12 @@ static bool isStoreAlignProducer(Operation *op) {
          isVstusStoreRoot(op) || isVsturStoreRoot(op);
 }
 
-static bool isStoreAlignSink(Operation *op) {
-  return isVstasStoreSink(op) || isVstarStoreSink(op);
+static bool isStoreAlignSink(Operation* op)
+{
+    return isVstasStoreSink(op) || isVstarStoreSink(op) || isa<AlignNextOp>(op);
 }
 
-static bool isLoadAlignProducer(Operation *op) {
-  return isVldasLoadRoot(op) || isVldusLoadRoot(op);
-}
+static bool isLoadAlignProducer(Operation* op) { return isVldasLoadRoot(op) || isVldusLoadRoot(op); }
 
 static std::optional<Value> getStoreAlignStateOpIn(Operation *def) {
   if (auto alignIn = pstuStoreStateIn(def)) {

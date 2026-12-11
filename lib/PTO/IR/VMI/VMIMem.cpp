@@ -66,20 +66,30 @@ static LogicalResult verifyVMIGroupLoadMemory(OpTy op, VMIVRegType resultType) {
   return success();
 }
 
-
-LogicalResult VMICompressStoreOp::verify() {
-  VMIVRegType valueType;
-  VMIMaskType maskType;
-  if (failed(verifyVMIStoreDataMask(*this, valueType, maskType))) {
-    return failure();
-  }
-  return verifyMaskMatchesData(getOperation(), maskType, valueType);
+LogicalResult VMICompressStoreOp::verify()
+{
+    VMIVRegType valueType;
+    VMIMaskType maskType;
+    if (failed(verifyVMIStoreDataMask(*this, valueType, maskType))) {
+        return failure();
+    }
+    if (failed(verifyMaskMatchesData(getOperation(), maskType, valueType))) {
+        return failure();
+    }
+    // The result is the write position right after the stored elements, i.e.
+    // addptr(destination, offset + popcount(mask)), so it is a pointer into the
+    // same memory as the destination and must have exactly the destination type.
+    if (getNext().getType() != getDestination().getType()) {
+        return emitOpError() << "requires the next-position result type to match the destination "
+                                "type, got "
+                             << getNext().getType() << " and " << getDestination().getType();
+    }
+    return success();
 }
 
-void VMICompressStoreOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
-        &effects) {
-  effects.emplace_back(MemoryEffects::Write::get(), &getDestinationMutable());
+void VMICompressStoreOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>& effects)
+{
+    effects.emplace_back(MemoryEffects::Write::get(), &getDestinationMutable());
 }
 
 LogicalResult VMILoadOp::verify() {

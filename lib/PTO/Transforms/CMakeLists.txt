@@ -149,6 +149,7 @@ add_mlir_dialect_library(PTOTransforms
   VMI/Layout/VMILayoutPlanner.cpp
   VMIToVPTO/VMIToVPTO.cpp
   ${_ptoas_vmi_split_units}
+  VPTO/VPTOCompressStreamFusion.cpp
   VPTO/VPTOStatefulStreamFusion.cpp
   Lowering/PTOExpandSoftLib.cpp
   Passes/SIMTPersistentFragmentAnalysis.cpp

@@ -6,23 +6,28 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// Direct lowering requires one full contiguous physical carrier.
 // RUN: not pto-test-opt %s -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
-// CHECK: error: VMI-UNSUPPORTED:
-// CHECK: "pto.vmi.compress_store"
 
+// NOTE: multi-physical-part compress_store is deferred. The VMIPAT generator
+// emits one pattern per full contiguous carrier (64 f32 lanes), so a 128-lane
+// value has no generated graph. Multi-part support is tracked as a follow-up to
+// issue #1785.
 module {
-  func.func @vmi_to_vpto_compress_store_multichunk(
+  func.func @compress_store_multichunk_chain(
       %value: !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
       %dst: !pto.ptr<f32, ub>,
       %offset: index,
       %mask: !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>) {
     pto.vecscope {
-      pto.vmi.compress_store %value, %dst[%offset], %mask
+      %next = pto.vmi.compress_store %value, %dst[%offset], %mask
           : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
             !pto.ptr<f32, ub>, index,
-            !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
+            !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>,
+            !pto.ptr<f32, ub>
     }
     return
   }
 }
+
+// CHECK: no generated VMIPAT graph matches the signature
+// CHECK: pto.vmi.compress_store

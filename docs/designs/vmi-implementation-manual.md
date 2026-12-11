@@ -3025,28 +3025,90 @@ pto.vmi.compress_store:
         if mask[lane]:
           base[offset + k] = value[lane]
           k += 1
+    result is the write position right after the stored elements:
+      next = addptr(destination, offset + popcount(mask))
   layout assignment:
     value use is requested as contiguous
     mask use is requested as contiguous with granularity derived from value element width
+  frontend:
+    pto.vmi.vstore_sqz(value, destination, offset, mask) is the PTODSL entry and
+    emits this op; it returns the advanced destination so a caller can chain the
+    next vstore_sqz on offset 0.
+  stateful store streams:
+    feeding the result back as the destination of the next compress_store with a
+    zero offset states one stream; a continuation must use offset 0 because the
+    hardware AR state, not a per-store offset, advances the write position. The
+    resulting lowering shares one store alignment state:
+      head: sprclr "AR", init_align
+      per store: vsqz, vstur POST_UPDATE on the shared stream base
+      tail: vstar
+    every physical part is emitted as its own vsqz + vstur pair against the same
+    base, in logical lane order: VSTUR reads SPR SQZN, so two VSQZ in a row
+    would drop a stored squeeze (issue #1779).
+    when the result is carried through scf.for iter_args and yielded back
+    unchanged, the stream spans the loop: sprclr "AR" + init_align go in front of
+    the loop, the loop carries the alignment state as an extra iter_arg, and one
+    vstar follows the loop. A zero-trip loop therefore writes nothing.
+    the loop-carried form requires the loop's carried position result to be dead
+    after the loop, the head offset to be loop invariant, and the carried
+    position to feed only stream members. A live loop result observes the running
+    position every iteration, so it falls back to the per-iteration form, which
+    needs a static active-lane count.
+  known limitations and premises:
+    a guard around the append (an scf.if inside the loop whose region consumes
+    the position) breaks the loop-carried shape: the position is no longer the
+    value the loop yields directly, so the store falls back to materialization
+    and a dynamic mask is rejected by the "non-store consumer" diagnostic. A
+    loop-carried dynamic-mask stream therefore requires the store to execute
+    unconditionally on every iteration.
+    a position produced before the loop and used as the scf.for iter_arg initial
+    value, then appended inside the loop, is a fork: the initial value and the
+    in-loop store consume the same position. It needs materialization, so a
+    dynamic mask is rejected there as well.
+    every unaligned store stream starts by clearing AR: vstar only clears the
+    UST flag bit (visa.txt L3227-3235) and does not touch AR, while sprclr clears
+    an SPR value to zero (visa.txt L3303-3307). An AR residue from an earlier
+    stream would offset the first vstur address (dst_addr = base + AR), so the
+    mechanical lowering and the fusion both emit sprclr "AR" in front of every
+    stream start: the dead single store, a fork's new head, the per-iteration
+    form inside a loop, two independent consecutive stores, and the chain / loop
+    -carried heads (where it is hoisted together with init_align).
   current direct lowering:
     value and mask must be contiguous
-    value and mask must each materialize to one physical chunk
-    the value chunk must be full, with no padding logical lanes
+    value and mask must materialize to the same non-zero number of full physical
+    parts, with no padding logical lanes; one vsqz + vstur pair is emitted per
+    part against the shared stream base
     destination must be a UB !pto.ptr because pto.vstur is pointer-only and UB-only
-    lower as:
+    a single store with a dead result lowers as:
       store_base = pto.addptr destination, offset
       squeezed = pto.vsqz(value, mask)
+      pto.sprclr "AR"
       align0 = pto.init_align
       align1 = pto.vstur align0, squeezed, store_base, "POST_UPDATE"
       pto.vstar align1, store_base
     The pto.vstur user is the required consumer that lets the VPTO LLVM emitter
     set VSQZ #st=1. A plain register pto.vsqz must not be assumed to enqueue
     SQZN for store.
+  position consumers:
+    dead and stream-internal consumers never materialize the position.
+    a non-store consumer (or a fork where the result feeds both the next store
+    and a non-store consumer) is materialized as addptr(stream_base, total
+    active lanes of every physical part) and flushed with an immediate vstar;
+    a fork starts a new stream at the next store.
+    VPTO currently has no vector-register-to-scalar materialization, so the
+    active-lane count must be statically known (constant_mask, constant
+    create_mask, or a fixed PAT_VL pattern). A dynamic mask with a non-store
+    consumer reports VMI-UNSUPPORTED; chain the store or compute the running
+    position in the VMI caller instead.
   unsupported cases:
     memref or GM destination until an explicit pointer/materialization plan exists
     partial/tail physical chunks, because padding mask lanes could be squeezed into memory
-    multi-chunk values, because they need cross-chunk active-count compaction and SQZN/VSTUR state planning
+    mismatched value/mask physical part counts
     deinterleaved layouts, because compaction must be in logical lane order
+  note:
+    pto.vmi.compress (register compaction) still supports one physical part only:
+    concatenating variable-length per-chunk results needs a variable-length
+    register, which the ISA does not provide.
 
 pto.vmi.reduce_addi:
   semantic:

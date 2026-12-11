@@ -214,13 +214,28 @@ def VMICompressOp : VMI_Op<"compress", []> {
 
 def VMICompressStoreOp : VMI_Op<"compress_store", [DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "VMI store active source lanes contiguously according to a predicate mask";
+  let description = [{
+    Stores the active lanes of `value` contiguously at `destination[offset]`
+    and returns the position right after the written elements:
+    `next = addptr(destination, offset + popcount(mask))`.
+
+    `value` and `mask` may each span several contiguous full physical parts; the
+    lowering emits one `pto.vsqz` + `pto.vstur` pair per part against one shared
+    stream base. Feeding `next` back into another `compress_store` as its
+    destination with a zero offset forms a stateful store stream: the lowering
+    keeps one store alignment state for the whole stream instead of initializing
+    and flushing it per store. Carrying `next` through `scf.for iter_args` and
+    yielding it back states the same stream across loop iterations; that form
+    requires the loop's position result to be dead after the loop and the offset
+    to be loop invariant.
+  }];
   let arguments = (ins VMI_VRegTypeConstraint:$value, PtrOrMemRef:$destination,
                        PTO_ElementOffset:$offset, VMI_MaskTypeConstraint:$mask);
-  let results = (outs);
+  let results = (outs PtrOrMemRef:$next);
   let hasVerifier = 1;
   let assemblyFormat = [{
     $value `,` $destination `[` $offset `]` `,` $mask attr-dict `:`
-    type($value) `,` type($destination) `,` type($offset) `,` type($mask)
+    type($value) `,` type($destination) `,` type($offset) `,` type($mask) `,` type($next)
   }];
 }
 

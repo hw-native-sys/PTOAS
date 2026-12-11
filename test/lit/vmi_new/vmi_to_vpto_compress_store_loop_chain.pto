@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-to-vpto -vpto-stateful-stream-fusion -canonicalize -cse -pto-validate-vpto-ir | FileCheck %s
+
+// A compress_store whose position is carried through scf.for iter_args states a
+// store stream across loop iterations: SPR AR is cleared and the alignment
+// state is initialized once in front of the loop, every iteration squeezes and
+// stores without re-initializing or flushing, and the pending tail is flushed
+// once after the loop.
+module {
+  func.func @compress_store_loop_chain(
+      %value: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+      %dst: !pto.ptr<f32, ub>,
+      %iterations: index,
+      %offset: index,
+      %mask: !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    pto.vecscope {
+      %last = scf.for %i = %c0 to %iterations step %c1
+          iter_args(%position = %dst) -> (!pto.ptr<f32, ub>) {
+        %next = pto.vmi.compress_store %value, %position[%offset], %mask
+            : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+              !pto.ptr<f32, ub>, index,
+              !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>,
+              !pto.ptr<f32, ub>
+        scf.yield %next : !pto.ptr<f32, ub>
+      }
+    }
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @compress_store_loop_chain(
+// CHECK: %[[BASE:.*]] = pto.addptr %arg1, %arg3
+// CHECK: pto.sprclr "AR"
+// CHECK: %[[ALIGN0:.*]] = pto.init_align : !pto.align
+// CHECK: scf.for {{.*}} iter_args(%[[BASEARG:.*]] = %[[BASE]], %[[ALIGN:.*]] = %[[ALIGN0]])
+// CHECK-NOT: pto.sprclr
+// CHECK: %[[SQZ:.*]] = pto.vsqz %arg0, %arg4
+// CHECK: %[[ALIGN_NEXT:.*]] = pto.vstur %[[ALIGN]], %[[SQZ]], %[[BASEARG]], "POST_UPDATE"
+// CHECK: scf.yield %[[BASE]], %[[ALIGN_NEXT]]
+// CHECK-NOT: pto.sprclr
+// CHECK: pto.vstar {{.*}}, %[[BASE]] : !pto.align, !pto.ptr<f32, ub>
+// CHECK-NOT: pto.init_align
+// CHECK-NOT: pto.vstar
+// CHECK-NOT: pto.vmi.

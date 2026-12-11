@@ -1195,6 +1195,9 @@ static void appendVMISemanticPipeline(OpPassManager& pm, pto::VMILoadSafetyPolic
     pm.addPass(createCSEPass());
     pm.addPass(pto::createVMILegalizeArithSelectPass());
     pm.addPass(pto::createPTOValidateVMILayoutIRPass());
+    // Keep the stream fusion pass adjacent to VMIToVPTO: compress_store
+    // positions are Pure pto.align_next pseudo ops that the fusion resolves, so
+    // a canonicalize/DCE in between would drop or merge unresolved instances.
     pto::VMIToVPTOOptions vmiToVPTOOptions;
     vmiToVPTOOptions.loadSafety = loadSafetyOption;
     pm.addPass(pto::createVMIToVPTOPass(vmiToVPTOOptions));

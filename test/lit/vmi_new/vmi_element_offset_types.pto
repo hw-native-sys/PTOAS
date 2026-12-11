@@ -75,9 +75,9 @@ module {
         : !pto.ptr<f32, ub>, i32,
           !pto.vmi.mask<64xpred>,
           !pto.vmi.vreg<64xf32> -> !pto.vmi.vreg<64xf32>
-    pto.vmi.compress_store %y, %dst[%off], %mask
+    %next = pto.vmi.compress_store %y, %dst[%off], %mask
         : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, i32,
-          !pto.vmi.mask<64xpred>
+          !pto.vmi.mask<64xpred>, !pto.ptr<f32, ub>
     return
   }
 
@@ -153,7 +153,7 @@ module {
 // CHECK: pto.vmi.masked_load %{{.*}}[%{{.*}}], %{{.*}}, %{{.*}} : !pto.ptr<f32, ub>, i32, !pto.vmi.mask<64xpred>, !pto.vmi.vreg<64xf32> -> !pto.vmi.vreg<64xf32>
 // CHECK: pto.vmi.masked_store %{{.*}}, %{{.*}}[%{{.*}}], %{{.*}} : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, i32, !pto.vmi.mask<64xpred>
 // CHECK: pto.vmi.expand_load %{{.*}}[%{{.*}}], %{{.*}}, %{{.*}} : !pto.ptr<f32, ub>, i32, !pto.vmi.mask<64xpred>, !pto.vmi.vreg<64xf32> -> !pto.vmi.vreg<64xf32>
-// CHECK: pto.vmi.compress_store %{{.*}}, %{{.*}}[%{{.*}}], %{{.*}} : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, i32, !pto.vmi.mask<64xpred>
+// CHECK: pto.vmi.compress_store %{{.*}}, %{{.*}}[%{{.*}}], %{{.*}} : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, i32, !pto.vmi.mask<64xpred>, !pto.ptr<f32, ub>
 // CHECK-LABEL: func.func @interleave_i32
 // CHECK: pto.vmi.interleave_store %{{.*}}, %{{.*}}, %{{.*}}[%{{.*}}] : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, i32
 // CHECK-LABEL: func.func @deinterleave_i32

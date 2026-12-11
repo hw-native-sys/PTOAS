@@ -9,11 +9,13 @@
 // Parsing a detached fragment must not exempt the inserted operations from scope checks.
 // Use a full physical i8 chunk so compress_store is legal before scope checking.
 // RUN: not pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s
+
 // CHECK: 'pto.sprclr' op must be nested under pto.vecscope/pto.strict_vecscope
 
 module {
   func.func @unscoped_store(%value: !pto.vmi.vreg<256xi8, #pto.vmi.layout<contiguous>>, %dst: !pto.ptr<i8, ub>, %offset: index, %mask: !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous>>) {
-      pto.vmi.compress_store %value, %dst[%offset], %mask : !pto.vmi.vreg<256xi8, #pto.vmi.layout<contiguous>>, !pto.ptr<i8, ub>, index, !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous>>
+      pto.vmi.compress_store %value, %dst[%offset], %mask : !pto.vmi.vreg<256xi8, #pto.vmi.layout<contiguous>>, !pto.ptr<i8, ub>, index, !pto.vmi.mask<256xb8, #pto.vmi.layout<contiguous>>,
+!pto.ptr<i8, ub>
     return
   }
 }

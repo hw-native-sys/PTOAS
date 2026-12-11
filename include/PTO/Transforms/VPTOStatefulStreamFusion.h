@@ -13,6 +13,9 @@
 
 namespace mlir::pto {
 
+/// Resolves the pto.align_next positions of VMI compress store streams.
+LogicalResult runVPTOCompressStreamFusion(Operation* scope);
+
 void runVPTOStatefulStreamFusion(Operation* scope);
 
 } // namespace mlir::pto

@@ -943,6 +943,62 @@ class _VMINamespace:
         )
 
     @staticmethod
+    def vstore_sqz(value, destination, offset, mask, *, loc=None, ip=None):
+        """``pto.vmi.compress_store`` – compress the mask-selected lanes and store them contiguously.
+
+        Logical fused compress+store: lowers to one pto.vsqz + pto.vstur(POST_UPDATE) pair
+        per physical part. Returns the destination advanced by ``offset`` and by the mask
+        active lanes; feed the result to the next vstore_sqz with offset 0 to keep one
+        unaligned store sequence open across iterations. A dynamic mask is supported while
+        the result stays inside the store stream (dead, chained, or loop-carried); a
+        non-store consumer needs a statically known active-lane count and otherwise reports
+        VMI-UNSUPPORTED. A loop-carried result must be dead after the loop, and its offset
+        must be loop invariant.
+        """
+        context = "pto.vmi.vstore_sqz(...)"
+        raw_value = _raw(value)
+        value_type = _as_vmi_vreg_type(raw_value.type, context=context)
+        raw_mask = _raw(mask)
+        mask_type = _as_vmi_mask_type(raw_mask.type, context=context)
+        value_lanes = _vmi_vreg_element_count(value_type, context=context)
+        mask_lanes = _vmi_mask_element_count(mask_type, context=context)
+        if mask_lanes != value_lanes:
+            raise ValueError(
+                f"{context} requires the mask lane count to match the value lane "
+                f"count; got mask={mask_lanes}, value={value_lanes}"
+            )
+        raw_destination = _raw(destination)
+        try:
+            destination_type = _pto.PtrType(raw_destination.type)
+        except Exception as exc:
+            raise TypeError(
+                f"{context} requires a UB pointer destination, got "
+                f"{raw_destination.type}"
+            ) from exc
+        ub_space = _pto.AddressSpaceAttr.get(_pto.AddressSpace.VEC)
+        if destination_type.memory_space != ub_space:
+            raise TypeError(
+                f"{context} requires a UB pointer destination, got "
+                f"{raw_destination.type}"
+            )
+        if destination_type.element_type != value_type.element_type:
+            raise TypeError(
+                f"{context} requires the destination element type to match the "
+                f"value element type; got destination="
+                f"{destination_type.element_type}, value={value_type.element_type}"
+            )
+        return _call_value(
+            "compress_store",
+            destination_type,
+            raw_value,
+            raw_destination,
+            _coerce_index_value(offset),
+            raw_mask,
+            loc=loc,
+            ip=ip,
+        )
+
+    @staticmethod
     def vci(base, *, size, order=None, group=None, loc=None, ip=None):
         context = "pto.vmi.vci(...)"
         if group is not None:

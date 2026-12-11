@@ -788,32 +788,39 @@ LogicalResult Vmrgsort4Op::verify() {
   return success();
 }
 
-LogicalResult InitAlignOp::verify() {
-  return verifyAlignTypeLike(*this, getResult().getType(), "result type");
+LogicalResult InitAlignOp::verify() { return verifyAlignTypeLike(*this, getResult().getType(), "result type"); }
+
+LogicalResult AlignNextOp::verify()
+{
+    if (failed(verifyAlignTypeLike(*this, getAlign().getType(), "align type"))) {
+        return failure();
+    }
+    if (getNext().getType() != getBase().getType()) {
+        return emitOpError("requires the next position type to match the base type");
+    }
+    return success();
 }
 
 ParseResult normalizeNamedStringAttr(
-    OpAsmParser &parser, NamedAttrList &attrs, StringRef sourceName,
-    StringRef canonicalName,
-    std::optional<StringRef> (*normalizeFn)(StringRef)) {
-  Attribute rawAttr = attrs.get(sourceName);
-  if (!rawAttr) {
+    OpAsmParser& parser, NamedAttrList& attrs, StringRef sourceName, StringRef canonicalName,
+    std::optional<StringRef> (*normalizeFn)(StringRef))
+{
+    Attribute rawAttr = attrs.get(sourceName);
+    if (!rawAttr) {
+        return success();
+    }
+    auto strAttr = dyn_cast<StringAttr>(rawAttr);
+    if (!strAttr) {
+        return parser.emitError(parser.getCurrentLocation()) << sourceName << " must be a string literal";
+    }
+    auto normalized = normalizeFn(strAttr.getValue());
+    if (!normalized) {
+        return parser.emitError(parser.getCurrentLocation())
+               << sourceName << " has unsupported value '" << strAttr.getValue() << "'";
+    }
+    attrs.erase(sourceName);
+    attrs.set(canonicalName, parser.getBuilder().getStringAttr(*normalized));
     return success();
-  }
-  auto strAttr = dyn_cast<StringAttr>(rawAttr);
-  if (!strAttr) {
-    return parser.emitError(parser.getCurrentLocation())
-           << sourceName << " must be a string literal";
-  }
-  auto normalized = normalizeFn(strAttr.getValue());
-  if (!normalized) {
-    return parser.emitError(parser.getCurrentLocation())
-           << sourceName << " has unsupported value '" << strAttr.getValue()
-           << "'";
-  }
-  attrs.erase(sourceName);
-  attrs.set(canonicalName, parser.getBuilder().getStringAttr(*normalized));
-  return success();
 }
 
 StringRef getAddressSpaceDiagnosticName(pto::AddressSpace space) {

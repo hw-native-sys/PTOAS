@@ -23,144 +23,136 @@ include "mlir/Interfaces/SideEffectInterfaces.td"
 include "mlir/Interfaces/InferIntRangeInterface.td"
 include "PTO/IR/VPTOInterfaces.td"
 
-def PTO_VectorType : Type<CPred<"::llvm::isa<::mlir::pto::VRegType>($_self)">,
-                           "PTO low-level vector type">;
-def PTO_MaskTypeConstraint : Type<CPred<"::llvm::isa<::mlir::pto::MaskType>($_self)">,
-                                   "PTO low-level mask type">;
-def PTO_B8MaskTypeConstraint : Type<
-  CPred<"::llvm::isa<::mlir::pto::MaskType>($_self) && ::llvm::cast<::mlir::pto::MaskType>($_self).isB8()">,
-  "PTO low-level b8 mask type">;
-def PTO_B16MaskTypeConstraint : Type<
-  CPred<"::llvm::isa<::mlir::pto::MaskType>($_self) && ::llvm::cast<::mlir::pto::MaskType>($_self).isB16()">,
-  "PTO low-level b16 mask type">;
-def PTO_B32MaskTypeConstraint : Type<
-  CPred<"::llvm::isa<::mlir::pto::MaskType>($_self) && ::llvm::cast<::mlir::pto::MaskType>($_self).isB32()">,
-  "PTO low-level b32 mask type">;
-def PTO_PhysicalValueTypeConstraint : AnyTypeOf<
-  [PTO_VectorType, PTO_MaskTypeConstraint],
-  "PTO physical vector or mask type">;
+def PTO_VectorType : Type<CPred<"::llvm::isa<::mlir::pto::VRegType>($_self)">, "PTO low-level vector type">;
+def PTO_MaskTypeConstraint : Type<CPred<"::llvm::isa<::mlir::pto::MaskType>($_self)">, "PTO low-level mask type">;
+def PTO_B8MaskTypeConstraint
+    : Type<
+          CPred<"::llvm::isa<::mlir::pto::MaskType>($_self) && ::llvm::cast<::mlir::pto::MaskType>($_self).isB8()">,
+          "PTO low-level b8 mask type">;
+def PTO_B16MaskTypeConstraint
+    : Type<
+          CPred<"::llvm::isa<::mlir::pto::MaskType>($_self) && ::llvm::cast<::mlir::pto::MaskType>($_self).isB16()">,
+          "PTO low-level b16 mask type">;
+def PTO_B32MaskTypeConstraint
+    : Type<
+          CPred<"::llvm::isa<::mlir::pto::MaskType>($_self) && ::llvm::cast<::mlir::pto::MaskType>($_self).isB32()">,
+          "PTO low-level b32 mask type">;
+def PTO_PhysicalValueTypeConstraint
+    : AnyTypeOf<[PTO_VectorType, PTO_MaskTypeConstraint], "PTO physical vector or mask type">;
 def PTO_UnspecifiedValueTypeConstraint : AnyTypeOf<
-  [PTO_PhysicalValueTypeConstraint, VMI_ValueTypeConstraint],
-  "VMI logical or PTO physical vector or mask type">;
-def PTO_AlignTypeConstraint : Type<CPred<"::llvm::isa<::mlir::pto::AlignType>($_self)">,
-                                    "PTO low-level align type">;
+                                             [PTO_PhysicalValueTypeConstraint, VMI_ValueTypeConstraint],
+                                             "VMI logical or PTO physical vector or mask type">;
+def PTO_AlignTypeConstraint : Type<CPred<"::llvm::isa<::mlir::pto::AlignType>($_self)">, "PTO low-level align type">;
 
-def PTO_BufferType : Type<
-  CPred<"::llvm::isa<::mlir::pto::PtrType>($_self)">,
-  "pointer-like buffer type">;
+def PTO_BufferType : Type<CPred<"::llvm::isa<::mlir::pto::PtrType>($_self)">, "pointer-like buffer type">;
 def PTO_ScalingPtrType : Type<
-  CPred<"::llvm::isa<::mlir::pto::PtrType>($_self) && "
-        "::llvm::cast<::mlir::pto::PtrType>($_self).getMemorySpace().getAddressSpace() == ::mlir::pto::AddressSpace::SCALING">,
-  "scaling pointer type">;
-def PTO_BufferLikeType : AnyTypeOf<[AnyMemRef, PTO_BufferType],
-                                    "memref or pointer-like buffer type">;
+                             CPred<"::llvm::isa<::mlir::pto::PtrType>($_self) && "
+                                   "::llvm::cast<::mlir::pto::PtrType>($_self).getMemorySpace().getAddressSpace() == "
+                                   "::mlir::pto::AddressSpace::SCALING">,
+                             "scaling pointer type">;
+def PTO_BufferLikeType : AnyTypeOf<[AnyMemRef, PTO_BufferType], "memref or pointer-like buffer type">;
 // A session whose engine parameter is SDMA. Stating the engine in the operand
 // constraint is what keeps another engine's session out of an SDMA kick without
 // a verifier reading the engine back out of a field.
 def PTO_SdmaSessionType : Type<
-  CPred<"::llvm::isa<::mlir::pto::DmaSessionType>($_self) && "
-        "::llvm::cast<::mlir::pto::DmaSessionType>($_self).getEngine() == "
-        "::mlir::pto::DmaEngine::Sdma">,
-  "SDMA async session type">;
-def PTO_AccStorePayloadType : AnyTypeOf<[AnySignlessInteger, AnyFloat, PTO_ScalingPtrType],
-                                        "signless integer, float scalar, or scaling pointer">;
-def PTO_AccStoreClipPayloadType : AnyTypeOf<[AnyInteger, AnyFloat],
-                                            "integer or float clip scalar">;
+                              CPred<"::llvm::isa<::mlir::pto::DmaSessionType>($_self) && "
+                                    "::llvm::cast<::mlir::pto::DmaSessionType>($_self).getEngine() == "
+                                    "::mlir::pto::DmaEngine::Sdma">,
+                              "SDMA async session type">;
+def PTO_AccStorePayloadType
+    : AnyTypeOf<
+          [AnySignlessInteger, AnyFloat, PTO_ScalingPtrType], "signless integer, float scalar, or scaling pointer">;
+def PTO_AccStoreClipPayloadType : AnyTypeOf<[AnyInteger, AnyFloat], "integer or float clip scalar">;
 def PTO_V2F16Type : Type<
-  CPred<"::llvm::isa<::mlir::VectorType>($_self) && "
-        "::llvm::cast<::mlir::VectorType>($_self).getRank() == 1 && "
-        "::llvm::cast<::mlir::VectorType>($_self).getDimSize(0) == 2 && "
-        "::llvm::cast<::mlir::VectorType>($_self).getElementType().isF16()">,
-  "vector<2xf16>">;
+                        CPred<"::llvm::isa<::mlir::VectorType>($_self) && "
+                              "::llvm::cast<::mlir::VectorType>($_self).getRank() == 1 && "
+                              "::llvm::cast<::mlir::VectorType>($_self).getDimSize(0) == 2 && "
+                              "::llvm::cast<::mlir::VectorType>($_self).getElementType().isF16()">,
+                        "vector<2xf16>">;
 def PTO_V2BF16Type : Type<
-  CPred<"::llvm::isa<::mlir::VectorType>($_self) && "
-        "::llvm::cast<::mlir::VectorType>($_self).getRank() == 1 && "
-        "::llvm::cast<::mlir::VectorType>($_self).getDimSize(0) == 2 && "
-        "::llvm::cast<::mlir::VectorType>($_self).getElementType().isBF16()">,
-  "vector<2xbf16>">;
+                         CPred<"::llvm::isa<::mlir::VectorType>($_self) && "
+                               "::llvm::cast<::mlir::VectorType>($_self).getRank() == 1 && "
+                               "::llvm::cast<::mlir::VectorType>($_self).getDimSize(0) == 2 && "
+                               "::llvm::cast<::mlir::VectorType>($_self).getElementType().isBF16()">,
+                         "vector<2xbf16>">;
 def PTO_V2F32Type : Type<
-  CPred<"::llvm::isa<::mlir::VectorType>($_self) && "
-        "::llvm::cast<::mlir::VectorType>($_self).getRank() == 1 && "
-        "::llvm::cast<::mlir::VectorType>($_self).getDimSize(0) == 2 && "
-        "::llvm::cast<::mlir::VectorType>($_self).getElementType().isF32()">,
-  "vector<2xf32>">;
-def PTO_V2F8E4M3FNType : Type<
-  CPred<"::llvm::isa<::mlir::VectorType>($_self) && "
-        "::llvm::cast<::mlir::VectorType>($_self).getRank() == 1 && "
-        "::llvm::cast<::mlir::VectorType>($_self).getDimSize(0) == 2 && "
-        "::llvm::isa<::mlir::Float8E4M3FNType>(::llvm::cast<::mlir::VectorType>($_self).getElementType())">,
-  "vector<2xf8E4M3FN>">;
-def PTO_V4F8E4M3FNType : Type<
-  CPred<"::llvm::isa<::mlir::VectorType>($_self) && "
-        "::llvm::cast<::mlir::VectorType>($_self).getRank() == 1 && "
-        "::llvm::cast<::mlir::VectorType>($_self).getDimSize(0) == 4 && "
-        "::llvm::isa<::mlir::Float8E4M3FNType>(::llvm::cast<::mlir::VectorType>($_self).getElementType())">,
-  "vector<4xf8E4M3FN>">;
-def PTO_V8F8E4M3FNType : Type<
-  CPred<"::llvm::isa<::mlir::VectorType>($_self) && "
-        "::llvm::cast<::mlir::VectorType>($_self).getRank() == 1 && "
-        "::llvm::cast<::mlir::VectorType>($_self).getDimSize(0) == 8 && "
-        "::llvm::isa<::mlir::Float8E4M3FNType>(::llvm::cast<::mlir::VectorType>($_self).getElementType())">,
-  "vector<8xf8E4M3FN>">;
-def PTO_V2F8E5M2Type : Type<
-  CPred<"::llvm::isa<::mlir::VectorType>($_self) && "
-        "::llvm::cast<::mlir::VectorType>($_self).getRank() == 1 && "
-        "::llvm::cast<::mlir::VectorType>($_self).getDimSize(0) == 2 && "
-        "::llvm::isa<::mlir::Float8E5M2Type>(::llvm::cast<::mlir::VectorType>($_self).getElementType())">,
-  "vector<2xf8E5M2>">;
-def PTO_V4F8E5M2Type : Type<
-  CPred<"::llvm::isa<::mlir::VectorType>($_self) && "
-        "::llvm::cast<::mlir::VectorType>($_self).getRank() == 1 && "
-        "::llvm::cast<::mlir::VectorType>($_self).getDimSize(0) == 4 && "
-        "::llvm::isa<::mlir::Float8E5M2Type>(::llvm::cast<::mlir::VectorType>($_self).getElementType())">,
-  "vector<4xf8E5M2>">;
-def PTO_V8F8E5M2Type : Type<
-  CPred<"::llvm::isa<::mlir::VectorType>($_self) && "
-        "::llvm::cast<::mlir::VectorType>($_self).getRank() == 1 && "
-        "::llvm::cast<::mlir::VectorType>($_self).getDimSize(0) == 8 && "
-        "::llvm::isa<::mlir::Float8E5M2Type>(::llvm::cast<::mlir::VectorType>($_self).getElementType())">,
-  "vector<8xf8E5M2>">;
-def PTO_V2HiF8Type : Type<
-  CPred<"::llvm::isa<::mlir::pto::HiF8x2Type>($_self)">,
-  "!pto.hif8x2">;
-def PTO_LowPrecisionPackedType : AnyTypeOf<[PTO_V2F8E4M3FNType,
-                                            PTO_V4F8E4M3FNType,
-                                            PTO_V8F8E4M3FNType,
-                                            PTO_V2F8E5M2Type,
-                                            PTO_V4F8E5M2Type,
-                                            PTO_V8F8E5M2Type,
-                                            PTO_V2HiF8Type],
-                                           "supported FP8/HiF8 packed type">;
+                        CPred<"::llvm::isa<::mlir::VectorType>($_self) && "
+                              "::llvm::cast<::mlir::VectorType>($_self).getRank() == 1 && "
+                              "::llvm::cast<::mlir::VectorType>($_self).getDimSize(0) == 2 && "
+                              "::llvm::cast<::mlir::VectorType>($_self).getElementType().isF32()">,
+                        "vector<2xf32>">;
+def PTO_V2F8E4M3FNType
+    : Type<
+          CPred<"::llvm::isa<::mlir::VectorType>($_self) && "
+                "::llvm::cast<::mlir::VectorType>($_self).getRank() == 1 && "
+                "::llvm::cast<::mlir::VectorType>($_self).getDimSize(0) == 2 && "
+                "::llvm::isa<::mlir::Float8E4M3FNType>(::llvm::cast<::mlir::VectorType>($_self).getElementType())">,
+          "vector<2xf8E4M3FN>">;
+def PTO_V4F8E4M3FNType
+    : Type<
+          CPred<"::llvm::isa<::mlir::VectorType>($_self) && "
+                "::llvm::cast<::mlir::VectorType>($_self).getRank() == 1 && "
+                "::llvm::cast<::mlir::VectorType>($_self).getDimSize(0) == 4 && "
+                "::llvm::isa<::mlir::Float8E4M3FNType>(::llvm::cast<::mlir::VectorType>($_self).getElementType())">,
+          "vector<4xf8E4M3FN>">;
+def PTO_V8F8E4M3FNType
+    : Type<
+          CPred<"::llvm::isa<::mlir::VectorType>($_self) && "
+                "::llvm::cast<::mlir::VectorType>($_self).getRank() == 1 && "
+                "::llvm::cast<::mlir::VectorType>($_self).getDimSize(0) == 8 && "
+                "::llvm::isa<::mlir::Float8E4M3FNType>(::llvm::cast<::mlir::VectorType>($_self).getElementType())">,
+          "vector<8xf8E4M3FN>">;
+def PTO_V2F8E5M2Type
+    : Type<
+          CPred<"::llvm::isa<::mlir::VectorType>($_self) && "
+                "::llvm::cast<::mlir::VectorType>($_self).getRank() == 1 && "
+                "::llvm::cast<::mlir::VectorType>($_self).getDimSize(0) == 2 && "
+                "::llvm::isa<::mlir::Float8E5M2Type>(::llvm::cast<::mlir::VectorType>($_self).getElementType())">,
+          "vector<2xf8E5M2>">;
+def PTO_V4F8E5M2Type
+    : Type<
+          CPred<"::llvm::isa<::mlir::VectorType>($_self) && "
+                "::llvm::cast<::mlir::VectorType>($_self).getRank() == 1 && "
+                "::llvm::cast<::mlir::VectorType>($_self).getDimSize(0) == 4 && "
+                "::llvm::isa<::mlir::Float8E5M2Type>(::llvm::cast<::mlir::VectorType>($_self).getElementType())">,
+          "vector<4xf8E5M2>">;
+def PTO_V8F8E5M2Type
+    : Type<
+          CPred<"::llvm::isa<::mlir::VectorType>($_self) && "
+                "::llvm::cast<::mlir::VectorType>($_self).getRank() == 1 && "
+                "::llvm::cast<::mlir::VectorType>($_self).getDimSize(0) == 8 && "
+                "::llvm::isa<::mlir::Float8E5M2Type>(::llvm::cast<::mlir::VectorType>($_self).getElementType())">,
+          "vector<8xf8E5M2>">;
+def PTO_V2HiF8Type : Type<CPred<"::llvm::isa<::mlir::pto::HiF8x2Type>($_self)">, "!pto.hif8x2">;
+def PTO_LowPrecisionPackedType : AnyTypeOf<
+                                     [
+                                         PTO_V2F8E4M3FNType, PTO_V4F8E4M3FNType, PTO_V8F8E4M3FNType, PTO_V2F8E5M2Type,
+                                         PTO_V4F8E5M2Type, PTO_V8F8E5M2Type, PTO_V2HiF8Type
+                                     ],
+                                     "supported FP8/HiF8 packed type">;
 def PTO_SimtF4ValueType : Type<
-  CPred<"::llvm::isa<::mlir::pto::F4E1M2x2Type, ::mlir::pto::F4E2M1x2Type>($_self)">,
-  "!pto.f4E1M2x2 or !pto.f4E2M1x2">;
-def PTO_SimtShuffleValueType : AnyTypeOf<[I32, I64, F16, F32, PTO_V2F16Type],
-                                         "i32, i64, f16, f32 or vector<2xf16>">;
-def PTO_SimtUnaryFloatValueType : AnyTypeOf<[F16, F32, BF16, PTO_V2F16Type, PTO_V2BF16Type],
-                                           "f16, f32, bf16, vector<2xf16> or vector<2xbf16>">;
-def PTO_SimtUnaryF16F32ValueType : AnyTypeOf<[F16, F32, PTO_V2F16Type],
-                                            "f16, f32 or vector<2xf16>">;
-def PTO_SimtBinaryFloatValueType : AnyTypeOf<
-  [F16, F32, BF16, PTO_V2F16Type, PTO_V2BF16Type],
-  "f16, f32, bf16, vector<2xf16> or vector<2xbf16>">;
-def PTO_SimtBinaryF16F32ValueType : AnyTypeOf<[F16, F32, PTO_V2F16Type],
-                                             "f16, f32 or vector<2xf16>">;
-def PTO_AtomicValueType : AnyTypeOf<[I32, I64, F16, BF16, F32, PTO_V2F16Type, PTO_V2BF16Type],
-                                    "i32, i64, f16, bf16, f32, vector<2xf16> or vector<2xbf16>">;
-def PTO_DevScalarValueType : AnyTypeOf<[I8, I16, I32, I64],
-                                       "i8, i16, i32 or i64">;
+                              CPred<"::llvm::isa<::mlir::pto::F4E1M2x2Type, ::mlir::pto::F4E2M1x2Type>($_self)">,
+                              "!pto.f4E1M2x2 or !pto.f4E2M1x2">;
+def PTO_SimtShuffleValueType : AnyTypeOf<[I32, I64, F16, F32, PTO_V2F16Type], "i32, i64, f16, f32 or vector<2xf16>">;
+def PTO_SimtUnaryFloatValueType
+    : AnyTypeOf<[F16, F32, BF16, PTO_V2F16Type, PTO_V2BF16Type], "f16, f32, bf16, vector<2xf16> or vector<2xbf16>">;
+def PTO_SimtUnaryF16F32ValueType : AnyTypeOf<[F16, F32, PTO_V2F16Type], "f16, f32 or vector<2xf16>">;
+def PTO_SimtBinaryFloatValueType
+    : AnyTypeOf<[F16, F32, BF16, PTO_V2F16Type, PTO_V2BF16Type], "f16, f32, bf16, vector<2xf16> or vector<2xbf16>">;
+def PTO_SimtBinaryF16F32ValueType : AnyTypeOf<[F16, F32, PTO_V2F16Type], "f16, f32 or vector<2xf16>">;
+def PTO_AtomicValueType : AnyTypeOf<
+                              [I32, I64, F16, BF16, F32, PTO_V2F16Type, PTO_V2BF16Type],
+                              "i32, i64, f16, bf16, f32, vector<2xf16> or vector<2xbf16>">;
+def PTO_DevScalarValueType : AnyTypeOf<[I8, I16, I32, I64], "i8, i16, i32 or i64">;
 
 class PTO_MicroOp<string mnemonic, list<Trait> traits = []>
-    : PTO_Op<mnemonic, !listconcat(traits, [MicroOpInterface,
-                                            VPTOSchedulingOpInterface])>;
+    : PTO_Op<mnemonic, !listconcat(traits, [MicroOpInterface, VPTOSchedulingOpInterface])>;
 
 class PTO_VectorMicroOp<string mnemonic, list<Trait> traits = []>
-    : PTO_MicroOp<mnemonic,
-                  !listconcat(traits, [VectorMicroOpInterface])>;
+    : PTO_MicroOp<mnemonic, !listconcat(traits, [VectorMicroOpInterface])>;
 
 class PTO_CubeMicroOp<string mnemonic, list<Trait> traits = []>
-    : PTO_MicroOp<mnemonic,
-                  !listconcat(traits, [CubeMicroOpInterface])>;
+    : PTO_MicroOp<mnemonic, !listconcat(traits, [CubeMicroOpInterface])>;
 
 class PTO_MteOp<string mnemonic, list<Trait> traits = []>
     : PTO_MicroOp<mnemonic, !listconcat(traits, [MteOpInterface])>;
@@ -171,15 +163,15 @@ class PTO_SimtOp<string mnemonic, list<Trait> traits = []>
 // Scalar-value operations are execution-domain independent.  Keep this class
 // separate from PTO_SimtOp so pure value semantics and ordinary PTO-pointer
 // accesses do not affect SIMT legality or section-kind inference.
-class PTO_ScalarOp<string mnemonic, list<Trait> traits = []>
-    : PTO_MicroOp<mnemonic, traits>;
+class PTO_ScalarOp<string mnemonic, list<Trait> traits = []> : PTO_MicroOp<mnemonic, traits>;
 
 // Typed SSA value with unspecified contents at either the VMI or VPTO stage.
 // After type conversion, the LLVM emitter replaces physical values with a
 // backend-supported arbitrary value.
-def PTOUnspecifiedValueOp : PTO_Op<"unspecified_value", [Pure]> {
-  let summary = "Create a typed vector or mask SSA value with unspecified contents";
-  let description = [{
+def PTOUnspecifiedValueOp : PTO_Op<"unspecified_value", [Pure]>
+{
+    let summary = "Create a typed vector or mask SSA value with unspecified contents";
+    let description = [{
     Creates a vector or mask SSA value whose initial contents are unspecified.
     The result type may be a logical VMI type or a physical VPTO type. A
     program must define each lane or predicate bit before observing it.
@@ -502,13 +494,11 @@ def DcciOp : PTO_Op<"dcci", [MicroOpInterface]> {
 }
 
 
-class PTO_BinaryI64ConfigOp<string mnemonic> : PTO_Op<mnemonic> {
-  let arguments = (ins
-    I64:$first,
-    I64:$second
-  );
+class PTO_BinaryI64ConfigOp<string mnemonic> : PTO_Op<mnemonic>
+    {
+        let arguments = (ins I64 : $first, I64 : $second);
 
-  let results = (outs);
+        let results = (outs);
 
   let assemblyFormat = [{
     $first `,` $second attr-dict `:` type($first) `,` type($second)
@@ -1088,7 +1078,7 @@ def PTO_FmaOp
     PTO_GenericFloatType:$rhs,
     PTO_GenericFloatType:$acc
   );
-  let results = (outs PTO_GenericFloatType:$result);
+  let results = (outs PTO_GenericFloatType : $result);
 
   let assemblyFormat = [{
     $lhs `,` $rhs `,` $acc attr-dict `:` type($lhs) `,` type($rhs) `,` type($acc) `->` type($result)
@@ -1731,6 +1721,35 @@ def PTO_InitAlignOp : PTO_VectorMicroOp<"init_align", []> {
 
   let assemblyFormat = [{
     attr-dict `:` type($result)
+  }];
+}
+
+def PTO_AlignNextOp : PTO_VectorMicroOp<"align_next", [Pure]> {
+  let summary = "Position after a stateful store";
+  let description = [{
+    Pseudo operation that records where a stateful store left the write
+    position. `$align` is the alignment state the store produced and `$base`
+    is the stream base it stored to; the hardware advances the position by the
+    bytes actually written (SQZN), which SSA cannot see.
+
+    The stateful stream fusion pass resolves every align_next into a shared
+    stream base, an explicit pto.addptr, or nothing at all, so it must not
+    survive to emission.
+
+    The stateful stream fusion pass must run in the same pipeline, right after
+    the VMI compress_store lowering.
+  }];
+  let arguments = (ins
+    PTO_AlignTypeConstraint:$align,
+    PTO_BufferType:$base
+  );
+
+  let results = (outs PTO_BufferType:$next);
+
+  let hasVerifier = 1;
+
+  let assemblyFormat = [{
+    $align `,` $base attr-dict `:` type($align) `,` type($base) `->` type($next)
   }];
 }
 

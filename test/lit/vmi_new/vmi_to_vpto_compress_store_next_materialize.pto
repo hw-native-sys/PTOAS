@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-to-vpto -vpto-stateful-stream-fusion -canonicalize -cse -pto-validate-vpto-ir | FileCheck %s
+
+// A position result that reaches a non-store consumer is materialized from a
+// statically known active-lane count: the store flushes immediately and the
+// consumer receives pto.addptr(stream_base, popcount(mask)).
+module {
+  func.func @compress_store_position_materialized(
+      %value: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+      %dst: !pto.ptr<f32, ub>,
+      %sink: !pto.ptr<f32, ub>,
+      %offset: index) {
+    %c0 = arith.constant 0 : index
+    %c3 = arith.constant 3 : index
+    pto.vecscope {
+      %mask = pto.vmi.create_mask %c3
+          : index -> !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
+      %next = pto.vmi.compress_store %value, %dst[%offset], %mask
+          : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+            !pto.ptr<f32, ub>, index,
+            !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>,
+            !pto.ptr<f32, ub>
+      %loaded = pto.vmi.load %next[%c0]
+          : !pto.ptr<f32, ub>, index
+            -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+      pto.vmi.store %loaded, %sink[%c0]
+          : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+            !pto.ptr<f32, ub>, index
+    }
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @compress_store_position_materialized(
+// CHECK: %[[COUNT:.*]] = arith.constant 3 : index
+// CHECK: %[[BASE:.*]] = pto.addptr %arg1, %arg3
+// CHECK: %[[SQZ:.*]] = pto.vsqz %arg0, %{{.*}}
+// CHECK: %[[ALIGN0:.*]] = pto.init_align : !pto.align
+// CHECK: %[[ALIGN1:.*]] = pto.vstur %[[ALIGN0]], %[[SQZ]], %[[BASE]], "POST_UPDATE"
+// CHECK: pto.vstar %[[ALIGN1]], %[[BASE]] : !pto.align, !pto.ptr<f32, ub>
+// CHECK: %[[NEXT:.*]] = pto.addptr %[[BASE]], %[[COUNT]]
+// CHECK: pto.vldas
+// CHECK: pto.vldus
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK-NOT: pto.vmi.

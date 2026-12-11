@@ -291,7 +291,14 @@ bool getVMIPATPortTypes(
     resultTypes.clear();
     llvm::append_range(sourceTypes, pattern.sourceTypes);
     llvm::append_range(resultTypes, pattern.resultTypes);
-    return sourceTypes.size() == op->getNumOperands() && resultTypes.size() == op->getNumResults();
+    // Results that carry no VMI layout (for example the pointer write position
+    // of pto.vmi.compress_store) have no physical port in the generated
+    // fragment. Accept either a full result list or a layout-only one.
+    unsigned layoutResultCount =
+        llvm::count_if(op->getResultTypes(), [](Type type) { return isa<VMIVRegType, VMIMaskType>(type); });
+    bool resultCountMatches =
+        resultTypes.size() == op->getNumResults() || resultTypes.size() == layoutResultCount;
+    return sourceTypes.size() == op->getNumOperands() && resultCountMatches;
 }
 
 bool matchesVMIPATPattern(

@@ -1,0 +1,34 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: not pto-test-opt %s -canonicalize -pto-validate-vpto-ir 2>&1 | FileCheck %s
+
+// pto.align_next is a stateful-store-stream pseudo op: the fusion pass must
+// resolve every one of them, so a residual op fails the VPTO legality check.
+// The position is consumed by a store, so it is not trivially dead and the
+// diagnostic stays stable under canonicalization.
+module {
+  func.func @residual_align_next(
+      %value: !pto.vreg<64xf32>,
+      %mask: !pto.mask<b32>,
+      %align: !pto.align,
+      %base: !pto.ptr<f32, ub>) {
+    %c0 = arith.constant 0 : index
+    pto.vecscope {
+      %next = pto.align_next %align, %base
+          : !pto.align, !pto.ptr<f32, ub> -> !pto.ptr<f32, ub>
+      pto.vsts %value, %next[%c0], %mask
+          : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+    }
+    return
+  }
+}
+
+// CHECK: pto.align_next
+// CHECK-SAME: is an internal stateful-store-stream construct and must be resolved by
+// CHECK-SAME: the stateful stream fusion pass before VPTO validation

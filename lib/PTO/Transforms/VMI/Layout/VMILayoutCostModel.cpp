@@ -933,6 +933,16 @@ private:
         Operation* root = relation.op;
         unsigned offset = 0;
         for (unsigned index = 0; index < root->getNumResults(); ++index) {
+            // A result without a VMI layout (for example the pointer write
+            // position of pto.vmi.compress_store) has no Result port and no
+            // layout to bind. Its generated physical value still occupies one
+            // fragment output, so consume that slot without recording a layout.
+            if (!isa<VMIVRegType, VMIMaskType>(root->getResult(index).getType())) {
+                if (offset < outputs.size()) {
+                    ++offset;
+                }
+                continue;
+            }
             auto portIt = llvm::find_if(relation.ports, [index](const VMILayoutPortAssignment& port) {
                 return port.kind == VMILayoutPortKind::Result && port.index == index;
             });
@@ -981,7 +991,12 @@ private:
         }
         unsigned layoutOperandCount =
             llvm::count_if(root->getOperandTypes(), [](Type type) { return isa<VMIVRegType, VMIMaskType>(type); });
-        bool missingPorts = operandPorts.size() != layoutOperandCount || resultPorts.size() != root->getNumResults();
+        // Only vector and mask values carry a VMI layout. A pointer result (for
+        // example the write position of pto.vmi.compress_store) has no layout
+        // port, so it must not be required to have one.
+        unsigned layoutResultCount =
+            llvm::count_if(root->getResultTypes(), [](Type type) { return isa<VMIVRegType, VMIMaskType>(type); });
+        bool missingPorts = operandPorts.size() != layoutOperandCount || resultPorts.size() != layoutResultCount;
         if (missingPorts) {
             return failure();
         }

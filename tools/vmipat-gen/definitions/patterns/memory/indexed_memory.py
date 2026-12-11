@@ -607,7 +607,8 @@ def register(pattern, pto):
         @pattern("pto.vmi.compress_store", N=(count,),
                  name=f"indexed_compress_store_{_tag(element)}")
         def compress_store(value: vector, dst: destination,
-                           offset: scalar_type[(builtin.index, builtin.i32, builtin.i64)], mask: predicate) -> ():
+                           offset: scalar_type[(builtin.index, builtin.i32, builtin.i64)],
+                           mask: predicate) -> pointer(element):
             base = pto.addptr(dst[0], offset[0], result=dst[0].type, role="scalar")
             _reset_ar(pto)
             squeezed = _squeeze(pto, value[0], mask[0], count, physical,
@@ -615,8 +616,10 @@ def register(pattern, pto):
             align = pto.init_align(result=pto.align, role="memorySetup")
             align = pto.vstur(align, squeezed, base, mode="POST_UPDATE",
                               align_out=pto.align, role="memoryWrite")
-            pto.vstar(align, base, role="memoryWrite")
-            return ()
+            # The position after the store is only known at runtime (SQZN). Keep
+            # it as a pto.align_next pseudo op: the stateful stream fusion pass
+            # resolves it into a chain link, a materialized addptr, or a flush.
+            return (pto.align_next(align, base, next=dst[0].type, role="scalar"),)
 
     # The native contract is one full contiguous carrier. Custom storage
     # views are supported for register compression, not for pointer stores.

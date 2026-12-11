@@ -9,7 +9,7 @@
 // Native compress and compress_store support only one full physical chunk.
 // Keep the original multi-chunk inputs as independent rejection tests.
 // RUN: split-file %s %t
-// RUN: pto-test-opt %t/positive.pto -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --check-prefix=PIPELINE --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
+// RUN: pto-test-opt %t/positive.pto -vmi-layout-assignment -vmi-to-vpto -vpto-stateful-stream-fusion -verify-each | FileCheck %s --check-prefix=PIPELINE --implicit-check-not=pto.vmi. --implicit-check-not=unrealized_conversion_cast
 // RUN: not pto-test-opt %t/compress_f32_128.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=REJECT
 // RUN: not pto-test-opt %t/compress_store_f32_128.pto -vmi-layout-assignment -vmi-to-vpto -verify-each 2>&1 | FileCheck %s --check-prefix=REJECT
 
@@ -103,9 +103,8 @@ module {
       %mask: !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>>) {
     pto.vecscope {
     pto.vmi.compress_store %value, %dst[%offset], %mask
-        : !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>,
-          !pto.ptr<f16, ub>, index,
-          !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>>
+        : !pto.vmi.vreg<128xf16, #pto.vmi.layout<contiguous>>, !pto.ptr<f16, ub>, index, !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>>,
+          !pto.ptr<f16, ub>
     }
     return
   }
@@ -134,9 +133,8 @@ module {
       %mask: !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>) {
     pto.vecscope {
     pto.vmi.compress_store %value, %dst[%offset], %mask
-        : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>,
-          !pto.ptr<f32, ub>, index,
-          !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>
+        : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<128xb32, #pto.vmi.layout<contiguous>>,
+          !pto.ptr<f32, ub>
     }
     return
   }

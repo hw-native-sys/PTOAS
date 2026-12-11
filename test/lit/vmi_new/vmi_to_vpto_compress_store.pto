@@ -6,7 +6,7 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: pto-test-opt %s -vmi-to-vpto -pto-validate-vpto-ir | FileCheck %s
+// RUN: pto-test-opt %s -vmi-to-vpto -vpto-stateful-stream-fusion -canonicalize -cse -pto-validate-vpto-ir | FileCheck %s
 
 // The compress_store lowering emits vsqz + init_align + vstur + vstar.  The
 // vsqz must stay in front of the vstur: VSTUR reads its store length from SPR
@@ -22,8 +22,9 @@ module {
     pto.vecscope {
       pto.vmi.compress_store %value, %dst[%offset], %mask
           : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
-            !pto.ptr<f32, ub>, index,
-            !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
+            !pto.ptr<f32, ub>,
+            index, !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>,
+            !pto.ptr<f32, ub>
     }
     return
   }
@@ -31,8 +32,8 @@ module {
 
 // CHECK-LABEL: func.func @vmi_to_vpto_compress_store(
 // CHECK: %[[BASE:.*]] = pto.addptr %arg1, %arg2
-// CHECK-NEXT: pto.sprclr "AR"
-// CHECK-NEXT: %[[SQZ:.*]] = pto.vsqz %arg0, %arg3 : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>
+// CHECK: pto.sprclr "AR"
+// CHECK: %[[SQZ:.*]] = pto.vsqz %arg0, %arg3 : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>
 // CHECK: %[[ALIGN0:.*]] = pto.init_align : !pto.align
 // CHECK: %[[ALIGN1:.*]] = pto.vstur %[[ALIGN0]], %[[SQZ]], %[[BASE]], "POST_UPDATE" : !pto.align, !pto.vreg<64xf32>, !pto.ptr<f32, ub> -> !pto.align
 // CHECK: pto.vstar %[[ALIGN1]], %[[BASE]] : !pto.align, !pto.ptr<f32, ub>

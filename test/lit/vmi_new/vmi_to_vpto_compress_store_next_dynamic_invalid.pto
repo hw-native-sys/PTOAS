@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: not pto-test-opt %s -vmi-to-vpto -vpto-stateful-stream-fusion 2>&1 | FileCheck %s
+
+// A dynamic mask cannot supply the active-lane count that materializes the
+// write position of a non-store consumer. Two stores consume the position, so
+// the stream forks and the fusion pass has to materialize it.
+module {
+  func.func @compress_store_dynamic_position_invalid(
+      %value: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+      %other: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+      %third: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+      %dst: !pto.ptr<f32, ub>,
+      %offset: index,
+      %mask: !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>) {
+    %c0 = arith.constant 0 : index
+    pto.vecscope {
+      %next = pto.vmi.compress_store %value, %dst[%offset], %mask
+            : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+              !pto.ptr<f32, ub>, index,
+              !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>,
+              !pto.ptr<f32, ub>
+      %second = pto.vmi.compress_store %other, %next[%c0], %mask
+            : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+              !pto.ptr<f32, ub>, index,
+              !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>,
+              !pto.ptr<f32, ub>
+      %thirdStore = pto.vmi.compress_store %third, %next[%c0], %mask
+            : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+              !pto.ptr<f32, ub>, index,
+              !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>,
+              !pto.ptr<f32, ub>
+    }
+    return
+  }
+}
+
+// CHECK: requires a statically known active-lane count to materialize the write position of a non-store consumer

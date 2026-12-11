@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-to-vpto -vpto-stateful-stream-fusion -canonicalize -cse -pto-validate-vpto-ir | FileCheck %s
+// RUN: pto-test-opt %s -vmi-to-vpto -vpto-stateful-stream-fusion -cse -canonicalize -pto-validate-vpto-ir | FileCheck %s
+
+// Two compress_store operations linked by the returned write position form one
+// stateful store stream. The stream clears SPR AR and initializes the store
+// alignment state once at its head, squeezes and stores each chunk, and flushes
+// the pending tail once at its end. There is no per-store init_align/vstar.
+module {
+  func.func @compress_store_chain(
+      %first: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+      %second: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+      %dst: !pto.ptr<f32, ub>,
+      %offset: index,
+      %mask: !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>) {
+    %c0 = arith.constant 0 : index
+    pto.vecscope {
+      %next = pto.vmi.compress_store %first, %dst[%offset], %mask
+          : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+            !pto.ptr<f32, ub>, index,
+            !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>,
+            !pto.ptr<f32, ub>
+      %last = pto.vmi.compress_store %second, %next[%c0], %mask
+          : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+            !pto.ptr<f32, ub>, index,
+            !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>,
+            !pto.ptr<f32, ub>
+    }
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @compress_store_chain(
+// CHECK: %[[BASE:.*]] = pto.addptr %arg2, %arg3
+// CHECK: pto.sprclr "AR"
+// CHECK: %[[SQZ0:.*]] = pto.vsqz %arg0, %arg4
+// CHECK: %[[ALIGN0:.*]] = pto.init_align : !pto.align
+// CHECK: %[[ALIGN1:.*]] = pto.vstur %[[ALIGN0]], %[[SQZ0]], %[[BASE]], "POST_UPDATE" : !pto.align, !pto.vreg<64xf32>, !pto.ptr<f32, ub> -> !pto.align
+// CHECK: %[[SQZ1:.*]] = pto.vsqz %arg1, %arg4
+// CHECK: %[[ALIGN2:.*]] = pto.vstur %[[ALIGN1]], %[[SQZ1]], %[[BASE]], "POST_UPDATE" : !pto.align, !pto.vreg<64xf32>, !pto.ptr<f32, ub> -> !pto.align
+// CHECK: pto.vstar %[[ALIGN2]], %[[BASE]] : !pto.align, !pto.ptr<f32, ub>
+// CHECK-NOT: pto.init_align
+// CHECK-NOT: pto.vstar
+// CHECK-NOT: pto.sprclr
+// CHECK-NOT: pto.vmi.

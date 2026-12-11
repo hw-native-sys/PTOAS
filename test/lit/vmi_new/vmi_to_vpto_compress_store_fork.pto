@@ -1,0 +1,70 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-to-vpto -vpto-stateful-stream-fusion -canonicalize -cse -pto-validate-vpto-ir | FileCheck %s
+
+// A position result that both feeds the next compress_store and a non-store
+// consumer is a fork: the stream flushes at the fork point, the position is
+// materialized, and the next store starts a new stream (its own init/flush).
+module {
+  func.func @compress_store_fork(
+      %first: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+      %second: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+      %dst: !pto.ptr<f32, ub>,
+      %sink: !pto.ptr<f32, ub>,
+      %offset: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    pto.vecscope {
+      %mask1 = pto.vmi.create_mask %c1
+          : index -> !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
+      %mask2 = pto.vmi.create_mask %c2
+          : index -> !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
+      %next = pto.vmi.compress_store %first, %dst[%offset], %mask1
+          : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+            !pto.ptr<f32, ub>, index,
+            !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>,
+            !pto.ptr<f32, ub>
+      %last = pto.vmi.compress_store %second, %next[%c0], %mask2
+          : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+            !pto.ptr<f32, ub>, index,
+            !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>,
+            !pto.ptr<f32, ub>
+      %loaded = pto.vmi.load %next[%c0]
+          : !pto.ptr<f32, ub>, index
+            -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+      pto.vmi.store %loaded, %sink[%c0]
+          : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+            !pto.ptr<f32, ub>, index
+    }
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @compress_store_fork(
+// CHECK: %[[COUNT:.*]] = arith.constant 1 : index
+// The fork point flushes and materializes the position of the first stream.
+// CHECK: %[[BASE0:.*]] = pto.addptr %arg2, %arg4
+// CHECK: pto.sprclr "AR"
+// CHECK: %[[SQZ0:.*]] = pto.vsqz %arg0, %{{.*}}
+// CHECK: %[[ALIGN0:.*]] = pto.init_align : !pto.align
+// CHECK: %[[ALIGN1:.*]] = pto.vstur %[[ALIGN0]], %[[SQZ0]], %[[BASE0]], "POST_UPDATE"
+// CHECK: pto.vstar %[[ALIGN1]], %[[BASE0]] : !pto.align, !pto.ptr<f32, ub>
+// CHECK: %[[FORK:.*]] = pto.addptr %[[BASE0]], %[[COUNT]]
+// The next store is a new stream head on the materialized position.
+// CHECK: pto.sprclr "AR"
+// CHECK: %[[SQZ1:.*]] = pto.vsqz %arg1, %{{.*}}
+// CHECK: %[[ALIGN2:.*]] = pto.init_align : !pto.align
+// CHECK: %[[ALIGN3:.*]] = pto.vstur %[[ALIGN2]], %[[SQZ1]], %[[FORK]], "POST_UPDATE"
+// CHECK: pto.vstar %[[ALIGN3]], %[[FORK]] : !pto.align, !pto.ptr<f32, ub>
+// CHECK: pto.vldas
+// CHECK: pto.vldus
+// CHECK: pto.vstus
+// CHECK: pto.vstas
+// CHECK-NOT: pto.vmi.

@@ -1,0 +1,61 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-to-vpto -vpto-stateful-stream-fusion -canonicalize -cse -pto-validate-vpto-ir | FileCheck %s
+
+// A loop-carried chain whose second member consumes the first member's position
+// through a zero-offset pto.addptr, and whose position is yielded back directly.
+// The normalization must not break the chain link or the loop-carried match.
+module {
+  func.func @compress_store_loop_chain_wrapped_member(
+      %first: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+      %second: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+      %dst: !pto.ptr<f32, ub>,
+      %iterations: index,
+      %offset: index,
+      %mask: !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    pto.vecscope {
+      %last = scf.for %i = %c0 to %iterations step %c1
+          iter_args(%position = %dst) -> (!pto.ptr<f32, ub>) {
+        %a = pto.vmi.compress_store %first, %position[%offset], %mask
+            : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+              !pto.ptr<f32, ub>, index,
+              !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>,
+              !pto.ptr<f32, ub>
+        %wrapped = pto.addptr %a, %c0
+            : !pto.ptr<f32, ub>, index -> !pto.ptr<f32, ub>
+        %b = pto.vmi.compress_store %second, %wrapped[%c0], %mask
+            : !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>,
+              !pto.ptr<f32, ub>, index,
+              !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>,
+              !pto.ptr<f32, ub>
+        scf.yield %b : !pto.ptr<f32, ub>
+      }
+    }
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @compress_store_loop_chain_wrapped_member(
+// CHECK: %[[BASE:.*]] = pto.addptr %{{.*}}, %{{.*}}
+// CHECK: pto.sprclr "AR"
+// CHECK: %[[ALIGN0:.*]] = pto.init_align : !pto.align
+// CHECK: scf.for {{.*}} iter_args(%[[BASEARG:.*]] = %[[BASE]], %[[ALIGN:.*]] = %[[ALIGN0]])
+// CHECK: %[[SQZ0:.*]] = pto.vsqz %{{.*}}, %{{.*}}
+// CHECK: %[[ALIGN1:.*]] = pto.vstur %[[ALIGN]], %[[SQZ0]], %[[BASEARG]], "POST_UPDATE"
+// CHECK: %[[SQZ1:.*]] = pto.vsqz %{{.*}}, %{{.*}}
+// CHECK: %[[ALIGN2:.*]] = pto.vstur %[[ALIGN1]], %[[SQZ1]], %[[BASEARG]], "POST_UPDATE"
+// CHECK: scf.yield %[[BASE]], %[[ALIGN2]]
+// CHECK-NOT: pto.sprclr
+// CHECK: pto.vstar {{.*}}, %[[BASE]] : !pto.align, !pto.ptr<f32, ub>
+// CHECK-NOT: pto.init_align
+// CHECK-NOT: pto.vstar
+// CHECK-NOT: pto.addptr
+// CHECK-NOT: pto.vmi.

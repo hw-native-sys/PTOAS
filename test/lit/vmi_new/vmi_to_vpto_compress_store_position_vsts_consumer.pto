@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vpto-stateful-stream-fusion -canonicalize -pto-validate-vpto-ir | FileCheck %s
+
+// A store without a result is still a real consumer of the stream position. The
+// position must be materialized, the store consumer must survive, and the two
+// stores must not be linked into one stream.
+module {
+  func.func @compress_store_position_vsts_consumer(
+      %value: !pto.vreg<64xf32>,
+      %dst: !pto.ptr<f32, ub>) {
+    %c0 = arith.constant 0 : index
+    %c2 = arith.constant 2 : index
+    %c0i32 = arith.constant 0 : i32
+    pto.vecscope {
+      %mask = pto.pset_b32 "PAT_VL2" : !pto.mask<b32>
+      %sqz0 = pto.vsqz %value, %mask : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>
+      %init0 = pto.init_align : !pto.align
+      %st0 = pto.vstur %init0, %sqz0, %dst, "POST_UPDATE"
+          : !pto.align, !pto.vreg<64xf32>, !pto.ptr<f32, ub> -> !pto.align
+      %pos = pto.align_next %st0, %dst
+          : !pto.align, !pto.ptr<f32, ub> -> !pto.ptr<f32, ub>
+      %sqz1 = pto.vsqz %value, %mask : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>
+      %init1 = pto.init_align : !pto.align
+      %st1 = pto.vstur %init1, %sqz1, %pos, "POST_UPDATE"
+          : !pto.align, !pto.vreg<64xf32>, !pto.ptr<f32, ub> -> !pto.align
+      pto.vstar %st1, %pos : !pto.align, !pto.ptr<f32, ub>
+      pto.vsts %value, %pos[%c0], %mask
+          : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+    }
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @compress_store_position_vsts_consumer(
+// CHECK: %[[COUNT:.*]] = arith.constant 2 : index
+// CHECK: %[[SQZ0:.*]] = pto.vsqz
+// CHECK: pto.sprclr "AR"
+// CHECK: %[[INIT0:.*]] = pto.init_align : !pto.align
+// CHECK: %[[ST0:.*]] = pto.vstur %[[INIT0]], %[[SQZ0]], %{{.*}}, "POST_UPDATE"
+// CHECK: pto.vstar %[[ST0]], %{{.*}} : !pto.align, !pto.ptr<f32, ub>
+// CHECK: %[[NEXT:.*]] = pto.addptr %{{.*}}, %[[COUNT]]
+// The second store starts its own stream at the materialized position.
+// CHECK: %[[SQZ1:.*]] = pto.vsqz
+// CHECK: pto.sprclr "AR"
+// CHECK: %[[INIT1:.*]] = pto.init_align : !pto.align
+// CHECK: %[[ST1:.*]] = pto.vstur %[[INIT1]], %[[SQZ1]], %[[NEXT]], "POST_UPDATE"
+// CHECK: pto.vstar %[[ST1]], %[[NEXT]] : !pto.align, !pto.ptr<f32, ub>
+// CHECK: pto.vsts %{{.*}}, %[[NEXT]][%c0], %{{.*}}
+// CHECK-NOT: pto.align_next

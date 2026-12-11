@@ -1043,30 +1043,33 @@ private:
       return failure();
     }
 
-    WalkResult opWalkResult = module.walk([this](Operation *op) {
-      (void)VPTOLegalityHelper::inferMaskGranularityFromFamily(op);
-      (void)VPTOLegalityHelper::classifyBufferAddressFamily(op);
+    WalkResult opWalkResult = module.walk([this](Operation* op) {
+        (void)VPTOLegalityHelper::inferMaskGranularityFromFamily(op);
+        (void)VPTOLegalityHelper::classifyBufferAddressFamily(op);
 
-      if (!VPTOLegalityHelper::requiresVecScope(op)) {
-        return WalkResult::advance();
-      }
-
-      if (VPTOLegalityHelper::getEnclosingVectorScopeCarrier(op)) {
-        if (failed(validateFamilySuffixMaskContracts(op)) ||
-            failed(validateUnaryElementTypeContracts(op)) ||
-            failed(validateMaskGranularityContracts(op))) {
-          return WalkResult::interrupt();
+        if (isa<pto::AlignNextOp>(op)) {
+            op->emitOpError() << "is an internal stateful-store-stream construct and must be resolved by "
+                                 "the stateful stream fusion pass before VPTO validation";
+            return WalkResult::interrupt();
         }
-        emitHardwareSupportWarnings(op);
-        return WalkResult::advance();
-      }
 
-      op->emitOpError()
-          << "requires enclosing scf.for with '"
-          << kAIVectorScopeAttrName
-          << "' or dedicated pto.vecscope/pto.strict_vecscope"
-          << "' because it consumes or produces !pto.vreg/!pto.mask/!pto.align";
-      return WalkResult::interrupt();
+        if (!VPTOLegalityHelper::requiresVecScope(op)) {
+            return WalkResult::advance();
+        }
+
+        if (VPTOLegalityHelper::getEnclosingVectorScopeCarrier(op)) {
+            if (failed(validateFamilySuffixMaskContracts(op)) || failed(validateUnaryElementTypeContracts(op)) ||
+                failed(validateMaskGranularityContracts(op))) {
+                return WalkResult::interrupt();
+            }
+            emitHardwareSupportWarnings(op);
+            return WalkResult::advance();
+        }
+
+        op->emitOpError() << "requires enclosing scf.for with '" << kAIVectorScopeAttrName
+                          << "' or dedicated pto.vecscope/pto.strict_vecscope"
+                          << "' because it consumes or produces !pto.vreg/!pto.mask/!pto.align";
+        return WalkResult::interrupt();
     });
     return opWalkResult.wasInterrupted() ? failure() : success();
   }

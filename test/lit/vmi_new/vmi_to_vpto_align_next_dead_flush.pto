@@ -1,0 +1,38 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vpto-stateful-stream-fusion -canonicalize -pto-validate-vpto-ir | FileCheck %s
+
+// A hand-written position with a dead normalization still ends a stream. The
+// fusion has to flush it (one vstar on the stream align state and base),
+// otherwise the unaligned store queue is never drained.
+module {
+  func.func @dead_align_next_flush(
+      %value: !pto.vreg<64xf32>,
+      %dst: !pto.ptr<f32, ub>) {
+    %c0 = arith.constant 0 : index
+    pto.vecscope {
+      %mask = pto.pset_b32 "PAT_VL2" : !pto.mask<b32>
+      %sqz = pto.vsqz %value, %mask : !pto.vreg<64xf32>, !pto.mask<b32> -> !pto.vreg<64xf32>
+      %init = pto.init_align : !pto.align
+      %st = pto.vstur %init, %sqz, %dst, "POST_UPDATE"
+          : !pto.align, !pto.vreg<64xf32>, !pto.ptr<f32, ub> -> !pto.align
+      %pos = pto.align_next %st, %dst
+          : !pto.align, !pto.ptr<f32, ub> -> !pto.ptr<f32, ub>
+      %dead = pto.addptr %pos, %c0 : <f32, ub>, index -> <f32, ub>
+    }
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @dead_align_next_flush(
+// CHECK: pto.sprclr "AR"
+// CHECK: %[[INIT:.*]] = pto.init_align : !pto.align
+// CHECK: %[[ST:.*]] = pto.vstur %[[INIT]], {{.*}}, %{{.*}}, "POST_UPDATE"
+// CHECK: pto.vstar %[[ST]], %{{.*}} : !pto.align, !pto.ptr<f32, ub>
+// CHECK-NOT: pto.align_next

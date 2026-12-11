@@ -593,8 +593,9 @@ static bool hasOtherStatefulOperation(scf::ForOp loop,
   bool found = false;
   loop.walk([&](Operation *op) {
     bool isOtherStateful =
-        !streamOps.contains(op) &&
-        isa<InitAlignOp, VldasOp, VldusOp, VstusOp, VstasOp>(op);
+            !streamOps.contains(op) &&
+            isa<InitAlignOp, VsqzOp, VsturOp, VstarOp, SprclrOp, VldasOp,
+                VldusOp, VstusOp, VstasOp>(op);
     if (isOtherStateful) {
       found = true;
     }
@@ -825,6 +826,10 @@ struct VPTOStatefulStreamFusionPass
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(VPTOStatefulStreamFusionPass)
 
   void runOnOperation() override {
+    if (failed(runVPTOCompressStreamFusion(getOperation()))) {
+      signalPassFailure();
+      return;
+    }
     runVPTOStatefulStreamFusion(getOperation());
   }
 };
