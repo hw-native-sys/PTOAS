@@ -489,6 +489,11 @@ static LogicalResult resolveTileNativeSubview(pto::SubViewOp op, IRRewriter& rew
         getSubviewValidOperand(op, physicalType, kDim1, rewriter),
         pto::ConvTileConfigAttr());
     alloc->setAttr("pto.view_semantics", rewriter.getStringAttr("subview"));
+    const bool stridedPlainWindow = isNoneBoxLayout(physicalType) && pto::hasStridedTileSubview(op.getResult());
+    const bool hasStridedWindow = retainsParentShape || stridedPlainWindow;
+    if (hasStridedWindow) {
+        alloc->setAttr(pto::kStridedTileSubviewAttrName, rewriter.getUnitAttr());
+    }
     rewriter.replaceOp(op, alloc.getResult());
     return success();
 }

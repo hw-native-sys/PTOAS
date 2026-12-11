@@ -9152,9 +9152,9 @@ pto.tquant ins(%src, %fp, %offset : !pto.tile_buf<...>, !pto.tile_buf<...>, !pto
 ##### `pto.tquant.mx` - MX Quantize Tile
 
 **Summary:** A5-only grouped MX quantization. It groups source values along
-axis 0 or axis 1, quantizes them to MXFP8 or packed MXFP4 E2M1, and
-materializes the shared exponent, per-group maximum, and reciprocal scaling
-outputs.
+axis 0 or axis 1, quantizes them to MXFP8 or packed MXFP4 E2M1, and produces
+the shared exponents. It uses write-only workspaces for group maxima and
+reciprocal scales.
 
 **Semantics:**
 
@@ -9171,8 +9171,7 @@ for each group g selected by grpAxis:
 - `grpAxis=axis1` groups consecutive columns in each row and is the default.
 - `grpAxis=axis0` groups consecutive rows in each column.
 - `quantScaleAlg=ocp` and `quantScaleAlg=nv` select the OCP and NV shared-scale rules.
-- `interleave=true` changes only the axis0 exponent layout. `max` and
-  `scaling` retain the ordinary grouped shape.
+- `interleave=true` interleaves the axis0 exponent output.
 
 **Arguments:**
 
@@ -9181,8 +9180,8 @@ for each group g selected by grpAxis:
 | `src` | `pto.tile_buf` | Source vec tile |
 | `dst` | `pto.tile_buf` | Quantized output tile |
 | `exp` | `pto.tile_buf` | Exponent output tile |
-| `max` | `pto.tile_buf` | Per-group max output tile |
-| `scaling` | `pto.tile_buf` | Scaling output tile |
+| `max` | `pto.tile_buf` | Write-only workspace for group maxima |
+| `scaling` | `pto.tile_buf` | Write-only workspace for reciprocal scales |
 | `exp_zz` | `pto.tile_buf` | Optional legacy fused exponent-layout output. This form is deprecated; use a separate X-to-ZZ `pto.tmov`. |
 
 **Attributes:**
@@ -9203,7 +9202,13 @@ The optional legacy fused form also writes `exp_zz`.
 - Supported only on A5 targets.
 - `src`, `dst`, `exp`, `max`, and `scaling` must all be rank-2 vec tiles
   with static valid and physical shapes.
-- `scaling` and `max` have the same element type as `src`.
+- `max` and `scaling` use `row_major` and `none_box` and have the same element
+  type as `src`. The physical row width must be a multiple of 32 bytes, and
+  each workspace base must be 32-byte aligned. The shapes are independent of the
+  group grid, subject to the physical capacity requirements below. A workspace
+  subview must cover a physically contiguous window. Its valid shape may
+  describe only part of that window. Dynamic row offsets preserve base
+  alignment when the inherited row stride is a multiple of 32 bytes.
 - `exp` uses `i8` or `ui8`. The quantized destination uses `i8/ui8` for
   MXFP8 or packed `!pto.f4E2M1x2` for MXFP4.
 - The physical source stride determines several output strides. Declaring only
@@ -9211,16 +9216,17 @@ The optional legacy fused form also writes `exp_zz`.
   below are part of the operation contract.
 
 Let `M=src.valid_rows`, `N=src.valid_cols`, `Ps=src.cols`, and
-`G=M*N/32`. For MXFP8, `pack=1`; for MXFP4, `pack=2` and `Ps` must be even.
+`G=M*N/32`. For axis0, let `R=M/32` and `V=256/sizeof(src element)`.
+For MXFP8, `pack=1`. For MXFP4, `pack=2` and `Ps` must be even.
 
 **Valid shapes:**
 
 | Form | Required valid shapes |
 |------|-----------------------|
-| `axis0`, `interleave=false` | `M % 32 == 0`; `exp/max/scaling = [M/32, N]` |
-| `axis0`, `interleave=true` | `M % 64 == 0`; `exp = [M/64, 2N]`; `max/scaling = [M/32, N]` |
-| `axis1`, canonical | `N % 32 == 0`; `exp/max/scaling = [M, N/32]` |
-| `axis1`, legacy flat | `N % 32 == 0`; `exp/max/scaling = [1, G]`; source must be tight (`Ps == N`) |
+| `axis0`, `interleave=false` | `M % 32 == 0`; `exp = [M/32, N]` |
+| `axis0`, `interleave=true` | `M % 64 == 0`; `exp = [M/64, 2N]` |
+| `axis1`, canonical | `N % 32 == 0`; `exp = [M, N/32]` |
+| `axis1`, legacy flat | `N % 32 == 0`; `exp = [1, G]`; source must be tight (`Ps == N`) |
 
 `dst.valid_shape` is `[M, N]` for MXFP8 and `[M, N/2]` packed bytes for
 MXFP4. For axis1, physical row count `1` on `exp` selects the legacy-flat
@@ -9232,25 +9238,31 @@ branch; a legacy-flat valid shape with more than one physical row is invalid.
 |------|----------------------------|
 | axis0 MXFP8 `dst` | Ordinary 2-D destination footprint |
 | axis0 MXFP4 `dst` | `dst.cols == Ps/2`; capacity at least `(M-1)*(Ps/2) + N/2` packed bytes |
-| axis0 `max/scaling` | physical columns equal `Ps`; capacity at least `(M/32)*Ps` elements |
+| axis0 `max` | capacity at least `max(R*Ps, (R-1)*Ps + alignTo(N, C))` elements, where `C=64` for f16/bf16 NV and `C=V` otherwise |
+| axis0 `scaling` | capacity at least `max(R*Ps, (R-1)*Ps + alignTo(N, V))` elements |
 | axis0 non-interleaved `exp` | physical columns equal `Ps`; capacity at least `(M/32)*Ps` elements |
 | axis0 interleaved `exp` | exact physical shape `[src.rows/64, alignTo(2*Ps, 32)]`; `src.rows` is a multiple of 64 |
 | axis1 MXFP8 `dst` | `dst.cols == Ps`; capacity at least `(M-1)*Ps + N` bytes |
 | axis1 MXFP4 `dst` | `dst.cols == Ps/2`; capacity at least `(M-1)*(Ps/2) + N/2` packed bytes |
-| axis1 `max` | valid elements form a compact allocation prefix; capacity at least `G` elements |
 | axis1 canonical `exp` | physical rows cover `M`, physical columns cover `N/32`, and capacity covers `(M-1)*exp.cols + N/32` elements |
-| axis1 canonical `scaling` | compact prefix and capacity at least `G` elements |
+| axis1 canonical `max/scaling` | capacity at least `G + (N/32) % 2` elements in each workspace |
 | axis1 flat `exp` | physical rows equal `1`; capacity at least `G` elements |
 
-Axis1 flat scaling uses full-vector stores and therefore has byte-capacity
-requirements beyond its valid shape:
+For `max` and `scaling`, capacity is measured in the contiguous physical
+storage available from the workspace base. Axis0 addresses workspaces using
+the source row stride. Capacity covers that stride and the final vector read.
+The axis1 canonical form processes groups in pairs, so an odd number of groups
+per row requires one extra element at the end of each workspace. With the pinned
+PTO-ISA, odd group counts in the f32 canonical form can also produce incorrect
+exponents when adjacent rows write to the same maximum. The axis1 flat form reads
+`max` in full 256-byte vectors, including a partially filled final vector.
 
-| Source/algorithm | Required flat scaling capacity |
-|------------------|--------------------------------|
-| f32, non-unrolled | `alignTo(G, 64) * 4` bytes, at least 256 bytes |
-| f32, unrolled | `alignTo(2*G, 64) * 4` bytes, at least 512 bytes |
-| f16/bf16, OCP | `alignTo(G, 128) * 2` bytes, at least 256 bytes |
-| f16/bf16, NV | Unsupported on the pinned A5 revisions |
+| Source/algorithm | Required flat `max` capacity | Required flat `scaling` capacity |
+|------------------|------------------------------|----------------------------------|
+| f32, non-unrolled | `alignTo(G, 64) * 4` bytes | `alignTo(G, 64) * 4` bytes |
+| f32, unrolled | `alignTo(G, 64) * 4` bytes | `alignTo(2*G, 64) * 4` bytes |
+| f16/bf16, OCP | `alignTo(G, 128) * 2` bytes | `alignTo(G, 8) * 2` bytes |
+| f16/bf16, NV | Unsupported on the pinned A5 revisions | Unsupported on the pinned A5 revisions |
 
 The f32 flat form is unrolled when all of these hold:
 
@@ -9295,13 +9307,13 @@ pto.tquant.mx ins(%src : !pto.tile_buf<...>)
                                                   !pto.tile_buf<...>, !pto.tile_buf<...>)
               {quant_type = #pto<quant_type MXFP8>}
 
-// DN grouping: src [64,64], grouped auxiliaries [2,64].
-pto.tquant.mx ins(%src_dn : !pto.tile_buf<vec, 64x64xf32>)
+// DN grouping: exp is [2,64]. Each workspace needs at least 192 elements.
+pto.tquant.mx ins(%src_dn : !pto.tile_buf<vec, 64x64xbf16>)
               outs(%dst_dn, %exp_dn, %max_dn, %scaling_dn :
                     !pto.tile_buf<vec, 64x64xi8>,
                     !pto.tile_buf<vec, 2x64xui8>,
-                    !pto.tile_buf<vec, 2x64xf32>,
-                    !pto.tile_buf<vec, 2x64xf32>)
+                    !pto.tile_buf<vec, 1x192xbf16, valid=1x32>,
+                    !pto.tile_buf<vec, 1x224xbf16, valid=1x32>)
               {quant_type = #pto<quant_type MXFP8>,
                grpAxis = #pto<mx_group_axis axis0>}
 ```

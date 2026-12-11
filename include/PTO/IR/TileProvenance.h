@@ -57,6 +57,23 @@ struct TileSources {
 TileSources getTileSources(Value tile);
 Value getTileViewSource(Value tile);
 
+inline constexpr char kStridedTileSubviewAttrName[] = "pto.strided_subview";
+/// Checks for a subview in the tile's provenance that cannot be treated as a
+/// contiguous plain window, including addressed subviews after resolution.
+bool hasStridedTileSubview(Value tile);
+
+inline constexpr uint64_t kVecTileBaseAlignmentBytes = 32;
+
+struct VecTileStorage {
+    bool contiguous;
+    std::optional<uint64_t> contiguousBytes;
+    uint64_t baseAlignmentBytes;
+};
+
+/// Analyze the workspace window and the guaranteed alignment of its address.
+/// Opaque tile descriptors use the vec tile calling convention.
+VecTileStorage getVecTileStorage(Value tile);
+
 struct TileOrigins {
     llvm::SmallVector<Value, mlir::pto::kValue2> roots;
     bool complete = true;

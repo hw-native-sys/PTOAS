@@ -10,10 +10,13 @@
 #include "PTO/IR/PTO.h"
 #include "PTO/IR/PTOTileStorage.h"
 #include "PTO/IR/PTOTypeUtils.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Dialect/Utils/StaticValueUtils.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/Support/MathExtras.h"
 #include <limits>
+#include <numeric>
 
 using namespace mlir;
 
@@ -120,6 +123,246 @@ pto::TileSources pto::getTileSources(Value tile)
         return {TileSourceKind::Loop, {{getWhileConditionSource(loop, index), {}, true}}};
     }
     return {};
+}
+
+enum class SubviewWindow { SingleMajor, Contiguous, Strided };
+
+static SubviewWindow classifySubviewWindow(pto::SubViewOp subview)
+{
+    auto parent = subview.getSource().getType();
+    auto parentShape = parent.getShape();
+    auto window = subview.getResult().getType().getShape();
+    const bool plainRank2 = parent.getSLayoutValueI32() == static_cast<int32_t>(pto::SLayout::NoneBox) &&
+        parentShape.size() == pto::kValue2 && window.size() == pto::kValue2;
+    if (!plainRank2) {
+        return SubviewWindow::Strided;
+    }
+    const bool colMajor = parent.getBLayoutValueI32() == static_cast<int32_t>(pto::BLayout::ColMajor);
+    const bool hasPadding = parent.getCompactModeI32() == static_cast<int32_t>(pto::CompactMode::RowPlusOne);
+    const unsigned outerDim = colMajor ? 1 : 0;
+    const unsigned innerDim = colMajor ? 0 : 1;
+    if (window[outerDim] == 1) {
+        return SubviewWindow::SingleMajor;
+    }
+    const bool strided = hasPadding || window[innerDim] != parentShape[innerDim];
+    return strided ? SubviewWindow::Strided : SubviewWindow::Contiguous;
+}
+
+bool pto::hasStridedTileSubview(Value tile)
+{
+    // A plain slice covering one row or column does not use the inherited
+    // pitch. Carry that fact through descriptor aliases, but not reshapes.
+    struct PitchQuery {
+        Value tile;
+        bool ignoresPitch;
+    };
+    SmallVector<PitchQuery> pending{{tile, false}};
+    llvm::DenseSet<Value> checkedWithPitch;
+    llvm::DenseSet<Value> checkedWithoutPitch;
+    while (!pending.empty()) {
+        auto [current, ignoresPitch] = pending.pop_back_val();
+        auto& visited = ignoresPitch ? checkedWithoutPitch : checkedWithPitch;
+        if (!current || !visited.insert(current).second) {
+            continue;
+        }
+        if (auto subview = current.getDefiningOp<SubViewOp>()) {
+            const auto window = classifySubviewWindow(subview);
+            const bool strided = !ignoresPitch && window == SubviewWindow::Strided;
+            if (strided) {
+                return true;
+            }
+            pending.push_back({subview.getSource(), ignoresPitch || window == SubviewWindow::SingleMajor});
+            continue;
+        }
+        auto alloc = current.getDefiningOp<AllocTileOp>();
+        const bool strided = !ignoresPitch && alloc && alloc->hasAttrOfType<UnitAttr>(kStridedTileSubviewAttrName);
+        if (strided) {
+            return true;
+        }
+        const auto sources = getTileSources(current);
+        const bool preservesCoordinates = sources.kind != TileSourceKind::View ||
+            current.getDefiningOp<CopyTileDescriptorOp>();
+        for (const TileSourceEdge& edge : sources.edges) {
+            pending.push_back({edge.source, ignoresPitch && preservesCoordinates});
+        }
+    }
+    return false;
+}
+
+static uint64_t getLayoutStrideAlignment(pto::TileBufType type, unsigned dim)
+{
+    auto shape = type.getShape();
+    const unsigned elementBits = pto::getPTOTilePhysicalElemBitWidth(type);
+    const bool plain = type.getSLayoutValueI32() == static_cast<int32_t>(pto::SLayout::NoneBox);
+    const bool byteAddressable = elementBits != 0 && elementBits % pto::kValue8 == 0;
+    const bool hasLinearStrides = plain && shape.size() == pto::kValue2 && byteAddressable;
+    if (!hasLinearStrides) {
+        return 1;
+    }
+    const bool colMajor = type.getBLayoutValueI32() == static_cast<int32_t>(pto::BLayout::ColMajor);
+    const unsigned innerDim = colMajor ? 0 : 1;
+    const uint64_t elementBytes = elementBits / pto::kValue8;
+    const uint64_t boundary = pto::kVecTileBaseAlignmentBytes;
+    if (dim == innerDim || shape[innerDim] < 0) {
+        return std::gcd(boundary, elementBytes);
+    }
+    const bool padded = type.getCompactModeI32() == static_cast<int32_t>(pto::CompactMode::RowPlusOne);
+    const auto pitch = static_cast<uint64_t>(shape[innerDim]) + padded;
+    return std::gcd(boundary, (pitch % boundary) * elementBytes);
+}
+
+static uint64_t getTileStrideAlignment(Value tile, unsigned dim)
+{
+    SmallVector<Value> pending{tile};
+    llvm::DenseSet<Value> visited;
+    uint64_t alignment = pto::kVecTileBaseAlignmentBytes;
+    while (!pending.empty()) {
+        Value current = pending.pop_back_val();
+        if (!current || !visited.insert(current).second) {
+            continue;
+        }
+        auto sources = pto::getTileSources(current);
+        const bool inheritsPitch = sources.kind == pto::TileSourceKind::Selection ||
+            sources.kind == pto::TileSourceKind::Loop ||
+            isa_and_nonnull<pto::SubViewOp, pto::CopyTileDescriptorOp>(current.getDefiningOp());
+        if (inheritsPitch) {
+            for (const auto& edge : sources.edges) {
+                pending.push_back(edge.source);
+            }
+            continue;
+        }
+        auto type = cast<pto::TileBufType>(current.getType());
+        alignment = std::gcd(alignment, getLayoutStrideAlignment(type, dim));
+    }
+    return alignment;
+}
+
+static uint64_t getTileBaseAlignment(Value tile, unsigned depth);
+
+// Only the low bits of the address are needed. Capping each factor at the
+// vec boundary also bounds the arithmetic used to combine offsets.
+static uint64_t getAddressAlignment(Value value, unsigned depth)
+{
+    constexpr auto boundary = pto::kVecTileBaseAlignmentBytes;
+    if (!value || depth >= pto::kValue32) {
+        return 1;
+    }
+    if (auto constant = getConstantIntValue(value)) {
+        return std::gcd(boundary, static_cast<uint64_t>(*constant));
+    }
+    if (auto cast = value.getDefiningOp<pto::CastPtrOp>()) {
+        return getAddressAlignment(cast.getInput(), depth + 1);
+    }
+    if (auto addr = value.getDefiningOp<pto::TileBufAddrOp>()) {
+        Value source = addr.getSrc();
+        return isa<pto::TileBufType>(source.getType()) ? getTileBaseAlignment(source, depth + 1) : 1;
+    }
+    if (auto cast = value.getDefiningOp<arith::IndexCastOp>()) {
+        return getAddressAlignment(cast.getIn(), depth + 1);
+    }
+    if (auto add = value.getDefiningOp<arith::AddIOp>()) {
+        return std::gcd(getAddressAlignment(add.getLhs(), depth + 1), getAddressAlignment(add.getRhs(), depth + 1));
+    }
+    if (auto sub = value.getDefiningOp<arith::SubIOp>()) {
+        return std::gcd(getAddressAlignment(sub.getLhs(), depth + 1), getAddressAlignment(sub.getRhs(), depth + 1));
+    }
+    if (auto shift = value.getDefiningOp<arith::ShLIOp>()) {
+        const unsigned alignmentBits = llvm::Log2_64(boundary);
+        auto amount = getConstantIntValue(shift.getRhs());
+        if (amount && *amount >= 0) {
+            auto shiftAlignment = uint64_t{1} << std::min<uint64_t>(*amount, alignmentBits);
+            return std::gcd(boundary, getAddressAlignment(shift.getLhs(), depth + 1) * shiftAlignment);
+        }
+    }
+    if (auto mul = value.getDefiningOp<arith::MulIOp>()) {
+        const auto lhs = getAddressAlignment(mul.getLhs(), depth + 1);
+        const auto rhs = getAddressAlignment(mul.getRhs(), depth + 1);
+        return std::gcd(boundary, lhs * rhs);
+    }
+    if (auto select = value.getDefiningOp<arith::SelectOp>()) {
+        return std::gcd(
+            getAddressAlignment(select.getTrueValue(), depth + 1),
+            getAddressAlignment(select.getFalseValue(), depth + 1));
+    }
+    return 1;
+}
+
+static uint64_t getSubviewOffsetAlignment(pto::SubViewOp subview, unsigned depth)
+{
+    constexpr auto boundary = pto::kVecTileBaseAlignmentBytes;
+    uint64_t alignment = boundary;
+    for (auto [dim, offset] : llvm::enumerate(subview.getOffsets())) {
+        const auto constant = getConstantIntValue(offset);
+        if (constant && *constant == 0) {
+            continue;
+        }
+        const auto indexAlignment = getAddressAlignment(offset, depth);
+        const auto strideAlignment = getTileStrideAlignment(subview.getSource(), dim);
+        alignment = std::gcd(alignment, indexAlignment * strideAlignment);
+    }
+    return alignment;
+}
+
+static uint64_t getTileBaseAlignment(Value tile, unsigned depth)
+{
+    constexpr auto boundary = pto::kVecTileBaseAlignmentBytes;
+    if (depth >= pto::kValue32) {
+        return 1;
+    }
+    SmallVector<Value> pending{tile};
+    llvm::DenseSet<Value> visited;
+    uint64_t alignment = boundary;
+    while (!pending.empty()) {
+        Value current = pending.pop_back_val();
+        if (!current || !visited.insert(current).second) {
+            continue;
+        }
+        if (auto alloc = current.getDefiningOp<pto::AllocTileOp>()) {
+            if (Value addr = alloc.getAddr()) {
+                alignment = std::gcd(alignment, getAddressAlignment(addr, depth + 1));
+            }
+            continue;
+        }
+        if (auto multi = current.getDefiningOp<pto::AllocMultiTileOp>()) {
+            // Explicit slot offsets are already aligned to the vec tile boundary.
+            if (Value addr = multi.getAddr()) {
+                alignment = std::gcd(alignment, getAddressAlignment(addr, depth + 1));
+            }
+            continue;
+        }
+        if (auto subview = current.getDefiningOp<pto::SubViewOp>()) {
+            alignment = std::gcd(alignment, getSubviewOffsetAlignment(subview, depth + 1));
+        }
+        for (const auto& edge : pto::getTileSources(current).edges) {
+            pending.push_back(edge.source);
+        }
+    }
+    return alignment;
+}
+
+pto::VecTileStorage pto::getVecTileStorage(Value tile)
+{
+    const bool contiguous = !hasStridedTileSubview(tile);
+    std::optional<uint64_t> bytes;
+    if (contiguous) {
+        auto type = cast<TileBufType>(tile.getType());
+        auto shape = type.getShape();
+        const unsigned elementBits = getPTOTilePhysicalElemBitWidth(type);
+        const bool staticByteTile = shape.size() == kValue2 && shape[0] > 0 && shape[1] > 0 &&
+            elementBits != 0 && elementBits % kValue8 == 0;
+        if (staticByteTile) {
+            // The flat descriptor exposes only Rows * Cols elements even
+            // when its standalone allocation reserves extra stride padding.
+            int64_t elements = 0;
+            int64_t size = 0;
+            const bool overflow = llvm::MulOverflow(shape[0], shape[1], elements) ||
+                llvm::MulOverflow(elements, static_cast<int64_t>(elementBits / kValue8), size);
+            if (!overflow) {
+                bytes = static_cast<uint64_t>(size);
+            }
+        }
+    }
+    return {contiguous, bytes, getTileBaseAlignment(tile, 0)};
 }
 
 pto::TileOrigins pto::getTileOrigins(Value tile, bool followLoops)

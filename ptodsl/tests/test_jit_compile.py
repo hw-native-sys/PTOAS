@@ -1524,7 +1524,7 @@ def tile_native_quant_probe():
     mx_src = pto.alloc_tile(shape=[16, 32], dtype=pto.f32, valid_shape=[16, 32])
     mx_dst = pto.alloc_tile(shape=[16, 32], dtype=pto.ui8, valid_shape=[16, 32])
     mx_exp = pto.alloc_tile(shape=[1, 32], dtype=pto.ui8, valid_shape=[1, 16])
-    mx_max = pto.alloc_tile(shape=[1, 32], dtype=pto.f32, valid_shape=[1, 16])
+    mx_max = pto.alloc_tile(shape=[1, 64], dtype=pto.f32, valid_shape=[1, 16])
     mx_scaling = pto.alloc_tile(shape=[1, 64], dtype=pto.f32, valid_shape=[1, 16])
     pto.tile.quant_mx(mx_src, mx_dst, mx_exp, mx_max, mx_scaling, "MXFP8")
 

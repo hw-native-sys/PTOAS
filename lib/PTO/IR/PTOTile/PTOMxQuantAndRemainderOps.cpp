@@ -26,30 +26,32 @@ static LogicalResult verifyTQuantMxSrcPadding(TQuantMxOp op,
   return success();
 }
 
-static LogicalResult verifyTQuantMxA5(TQuantMxOp op) {
-  if (failed(verifyTQuantMxTilesAndForm(op)) ||
-      failed(verifyTQuantMxElemTypes(op)) || failed(verifyTQuantMxShapes(op))) {
-    return failure();
-  }
-  auto stateOr = buildTQuantMxA5State(op);
-  if (failed(stateOr)) {
-    return failure();
-  }
-  const TQuantMxA5 &s = *stateOr;
-  if (failed(verifyTQuantMxGrouping(op, s)) ||
-      failed(verifyTQuantMxDstShape(op, s))) {
-    return failure();
-  }
-  if (s.isDn) {
-    if (failed(verifyTQuantMxAxis0(op, s))) {
-      return failure();
+static LogicalResult verifyTQuantMxA5(TQuantMxOp op)
+{
+    const bool validOperands = succeeded(verifyTQuantMxTilesAndForm(op)) && succeeded(verifyTQuantMxElemTypes(op)) &&
+                               succeeded(verifyTQuantMxShapes(op));
+    if (!validOperands) {
+        return failure();
     }
-  } else {
-    if (failed(verifyTQuantMxAxis1(op, s))) {
-      return failure();
+    auto stateOr = buildTQuantMxA5State(op);
+    if (failed(stateOr)) {
+        return failure();
     }
-  }
-  return verifyTQuantMxSrcPadding(op, s);
+    const TQuantMxA5& s = *stateOr;
+    const bool validOutputs = succeeded(verifyTQuantMxGrouping(op, s)) && succeeded(verifyTQuantMxDstShape(op, s));
+    if (!validOutputs) {
+        return failure();
+    }
+    if (s.isDn) {
+        if (failed(verifyTQuantMxAxis0(op, s))) {
+            return failure();
+        }
+    } else {
+        if (failed(verifyTQuantMxAxis1(op, s))) {
+            return failure();
+        }
+    }
+    return verifyTQuantMxSrcPadding(op, s);
 }
 
 mlir::LogicalResult mlir::pto::TQuantMxOp::verify() {

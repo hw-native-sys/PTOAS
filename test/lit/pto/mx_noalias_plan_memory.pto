@@ -10,6 +10,8 @@
 // RUN: ptoas --pto-arch=a5 --pto-level=level2 --emit-pto-ir \
 // RUN:   --mlir-print-ir-after=pto-plan-memory %t/planned.pto -o /dev/null 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=MODERN
+// RUN: ptoas --pto-arch=a5 --pto-level=level2 --mlir-print-ir-after=pto-resolve-buffer-select \
+// RUN:   %t/planned_subview.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=RESOLVED
 // RUN: not pto-test-opt --pto-plan-memory %t/explicit_overlap.pto 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=OVERLAP
 // RUN: not ptoas --pto-arch=a5 --pto-level=level3 \
@@ -65,8 +67,14 @@
 // MODERN: pto.alloc_tile addr = %[[TQ_SRC]] : !pto.tile_buf<vec, 16x32xf32>
 // MODERN: pto.alloc_tile addr = %[[TQ_DST]] : !pto.tile_buf<vec, 16x32xui8>
 // MODERN: pto.alloc_tile addr = %[[TQ_EXP]] : !pto.tile_buf<vec, 1x32xui8, valid=1x16>
-// MODERN: pto.alloc_tile addr = %[[TQ_MAX]] : !pto.tile_buf<vec, 1x16xf32>
+// MODERN: pto.alloc_tile addr = %[[TQ_MAX]] : !pto.tile_buf<vec, 1x64xf32, valid=1x16>
 // MODERN: pto.alloc_tile addr = %[[TQ_SCALING]] : !pto.tile_buf<vec, 1x64xf32, valid=1x16>
+// MODERN-LABEL: func.func @tquant_axis0_workspace_physical_capacity
+// MODERN-DAG: %[[AXIS0_MAX:[^ ]+]] = arith.constant 12544 : i64
+// MODERN-DAG: %[[AXIS0_SCALING:[^ ]+]] = arith.constant 13056 : i64
+// MODERN: %[[AXIS0_MAX_TILE:[^ ]+]] = pto.alloc_tile addr = %[[AXIS0_MAX]] : !pto.tile_buf<vec, 1x192xbf16, valid=1x32>
+// MODERN: %[[AXIS0_SCALING_TILE:[^ ]+]] = pto.alloc_tile addr = %[[AXIS0_SCALING]] : !pto.tile_buf<vec, 1x192xbf16, valid=1x32>
+// MODERN: pto.tquant.mx {{.*}}outs({{.*}}, %[[AXIS0_MAX_TILE]], %[[AXIS0_SCALING_TILE]]
 // MODERN-LABEL: func.func @tquant_src_vs_exp_zz
 // MODERN-DAG: %[[FUSED_SRC:.*]] = arith.constant 0 : i64
 // MODERN-DAG: %[[FUSED_DST:.*]] = arith.constant 4096 : i64
@@ -77,13 +85,17 @@
 // MODERN: pto.alloc_tile addr = %[[FUSED_SRC]] : !pto.tile_buf<vec, 32x32xf32>
 // MODERN: pto.alloc_tile addr = %[[FUSED_DST]] : !pto.tile_buf<vec, 32x32xui8>
 // MODERN: pto.alloc_tile addr = %[[FUSED_EXP]] : !pto.tile_buf<vec, 1x32xui8>
-// MODERN: pto.alloc_tile addr = %[[FUSED_MAX]] : !pto.tile_buf<vec, 1x32xf32>
+// MODERN: pto.alloc_tile addr = %[[FUSED_MAX]] : !pto.tile_buf<vec, 1x64xf32, valid=1x32>
 // MODERN: pto.alloc_tile addr = %[[FUSED_SCALING]] : !pto.tile_buf<vec, 1x64xf32, valid=1x32>
 // MODERN: pto.alloc_tile addr = %[[FUSED_EXP_ZZ]] : !pto.tile_buf<vec, 1x32xui8>
 // MODERN-LABEL: func.func @plain_tmov_reuse_control
 // MODERN-DAG: %[[PLAIN0:.*]] = arith.constant 0 : i64
 // MODERN: pto.alloc_tile addr = %[[PLAIN0]] : !pto.tile_buf<vec, 16x32xf32>
 // MODERN: pto.alloc_tile addr = %[[PLAIN0]] : !pto.tile_buf<vec, 16x32xf32>
+
+// RESOLVED-LABEL: func.func @tquant_aligned_workspace_subview
+// RESOLVED: %[[SCALE:[^ ]+]] = pto.alloc_tile addr = %{{[^ ]+}} {pto.view_semantics = "subview"} : !pto.tile_buf<vec, 2x16xf32, valid=2x8>
+// RESOLVED: pto.tquant.mx {{.*}}outs({{.*}}, %[[SCALE]]
 
 // OVERLAP: PlanMemory semantic no-alias violation: operand byte ranges overlap
 // SRC-TMP-OVERLAP: PlanMemory semantic no-alias violation: operand byte ranges overlap
@@ -93,6 +105,11 @@
 // STRIDED: PlanMemory semantic no-alias violation: operand byte ranges overlap
 
 //--- planned.pto
+!dn_src = !pto.tile_buf<vec, 64x64xbf16>
+!dn_dst = !pto.tile_buf<vec, 64x64xui8>
+!dn_exp = !pto.tile_buf<vec, 2x64xui8>
+!dn_scratch = !pto.tile_buf<vec, 1x192xbf16, valid=1x32>
+
 module attributes {pto.target_arch = "a5"} {
   func.func @dn_x2zz_src_last_use_dst_first_write() {
     %src = pto.alloc_tile : !pto.tile_buf<vec, 16x32xui8>
@@ -117,11 +134,23 @@ module attributes {pto.target_arch = "a5"} {
     %src = pto.alloc_tile : !pto.tile_buf<vec, 16x32xf32>
     %dst = pto.alloc_tile : !pto.tile_buf<vec, 16x32xui8>
     %exp = pto.alloc_tile : !pto.tile_buf<vec, 1x32xui8, valid=1x16>
-    %max = pto.alloc_tile : !pto.tile_buf<vec, 1x16xf32>
+    %max = pto.alloc_tile : !pto.tile_buf<vec, 1x64xf32, valid=1x16>
     %scaling = pto.alloc_tile : !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=64, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>
     pto.tquant.mx ins(%src : !pto.tile_buf<vec, 16x32xf32>)
-      outs(%dst, %exp, %max, %scaling : !pto.tile_buf<vec, 16x32xui8>, !pto.tile_buf<vec, 1x32xui8, valid=1x16>, !pto.tile_buf<vec, 1x16xf32>, !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=64, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+      outs(%dst, %exp, %max, %scaling : !pto.tile_buf<vec, 16x32xui8>, !pto.tile_buf<vec, 1x32xui8, valid=1x16>, !pto.tile_buf<vec, 1x64xf32, valid=1x16>, !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=64, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
       {quant_type = #pto<quant_type MXFP8>}
+    return
+  }
+
+  func.func @tquant_axis0_workspace_physical_capacity() {
+    %src = pto.alloc_tile : !dn_src
+    %dst = pto.alloc_tile : !dn_dst
+    %exp = pto.alloc_tile : !dn_exp
+    %max = pto.alloc_tile : !dn_scratch
+    %scaling = pto.alloc_tile : !dn_scratch
+    pto.tquant.mx ins(%src : !dn_src)
+      outs(%dst, %exp, %max, %scaling : !dn_dst, !dn_exp, !dn_scratch, !dn_scratch)
+      {quant_type = #pto<quant_type MXFP8>, grpAxis = #pto<mx_group_axis axis0>}
     return
   }
 
@@ -129,11 +158,11 @@ module attributes {pto.target_arch = "a5"} {
     %src = pto.alloc_tile : !pto.tile_buf<vec, 32x32xf32>
     %dst = pto.alloc_tile : !pto.tile_buf<vec, 32x32xui8>
     %exp = pto.alloc_tile : !pto.tile_buf<vec, 1x32xui8>
-    %max = pto.alloc_tile : !pto.tile_buf<vec, 1x32xf32>
+    %max = pto.alloc_tile : !pto.tile_buf<vec, 1x64xf32, valid=1x32>
     %scaling = pto.alloc_tile : !pto.tile_buf<vec, 1x64xf32, valid=1x32>
     %exp_zz = pto.alloc_tile : !pto.tile_buf<vec, 1x32xui8>
     pto.tquant.mx ins(%src : !pto.tile_buf<vec, 32x32xf32>)
-      outs(%dst, %exp, %max, %scaling, %exp_zz : !pto.tile_buf<vec, 32x32xui8>, !pto.tile_buf<vec, 1x32xui8>, !pto.tile_buf<vec, 1x32xf32>, !pto.tile_buf<vec, 1x64xf32, valid=1x32>, !pto.tile_buf<vec, 1x32xui8>)
+      outs(%dst, %exp, %max, %scaling, %exp_zz : !pto.tile_buf<vec, 32x32xui8>, !pto.tile_buf<vec, 1x32xui8>, !pto.tile_buf<vec, 1x64xf32, valid=1x32>, !pto.tile_buf<vec, 1x64xf32, valid=1x32>, !pto.tile_buf<vec, 1x32xui8>)
       {quant_type = #pto<quant_type MXFP8>, storeMode = #pto<vec_store_mode nz>}
     return
   }
@@ -183,10 +212,10 @@ module attributes {pto.target_arch = "a5"} {
     %src = pto.treshape %sub : !pto.tile_buf<vec, 16x32xf32> -> !pto.tile_buf<vec, 16x32xf32>
     %dst = pto.bitcast %root : !pto.tile_buf<vec, 16x32xf32> -> !pto.tile_buf<vec, 16x32xui8>
     %exp = pto.alloc_tile : !pto.tile_buf<vec, 1x32xui8, valid=1x16>
-    %max = pto.alloc_tile : !pto.tile_buf<vec, 1x16xf32>
+    %max = pto.alloc_tile : !pto.tile_buf<vec, 1x64xf32, valid=1x16>
     %scaling = pto.alloc_tile : !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=64, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>
     pto.tquant.mx ins(%src : !pto.tile_buf<vec, 16x32xf32>)
-      outs(%dst, %exp, %max, %scaling : !pto.tile_buf<vec, 16x32xui8>, !pto.tile_buf<vec, 1x32xui8, valid=1x16>, !pto.tile_buf<vec, 1x16xf32>, !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=64, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+      outs(%dst, %exp, %max, %scaling : !pto.tile_buf<vec, 16x32xui8>, !pto.tile_buf<vec, 1x32xui8, valid=1x16>, !pto.tile_buf<vec, 1x64xf32, valid=1x16>, !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=64, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
       {quant_type = #pto<quant_type MXFP8>}
     return
   }
@@ -232,10 +261,10 @@ module attributes {pto.target_arch = "a5"} {
     %src = pto.alloc_tile addr = %c0 : !pto.tile_buf<vec, 16x32xf32>
     %dst = pto.alloc_tile addr = %c2048 : !pto.tile_buf<vec, 16x32xui8>
     %exp = pto.alloc_tile addr = %c3072 : !pto.tile_buf<vec, 1x32xui8, valid=1x16>
-    %max = pto.alloc_tile addr = %c3328 : !pto.tile_buf<vec, 1x16xf32>
+    %max = pto.alloc_tile addr = %c3328 : !pto.tile_buf<vec, 1x64xf32, valid=1x16>
     %scaling = pto.alloc_tile addr = %c2048 : !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=64, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>
     pto.tquant.mx ins(%src : !pto.tile_buf<vec, 16x32xf32>)
-      outs(%dst, %exp, %max, %scaling : !pto.tile_buf<vec, 16x32xui8>, !pto.tile_buf<vec, 1x32xui8, valid=1x16>, !pto.tile_buf<vec, 1x16xf32>, !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=64, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+      outs(%dst, %exp, %max, %scaling : !pto.tile_buf<vec, 16x32xui8>, !pto.tile_buf<vec, 1x32xui8, valid=1x16>, !pto.tile_buf<vec, 1x64xf32, valid=1x16>, !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=64, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
       {quant_type = #pto<quant_type MXFP8>}
     return
   }
@@ -260,6 +289,31 @@ module attributes {pto.target_arch = "a5"} {
     pto.tquant.mx ins(%src : !pto.tile_buf<vec, 64x64xf32, valid=64x32>)
       outs(%dst, %exp, %max, %scaling : !pto.tile_buf<vec, 64x32xui8>, !pto.tile_buf<vec, 2x64xui8, valid=2x32>, !pto.tile_buf<vec, 2x64xf32, valid=2x32>, !pto.tile_buf<vec, 2x64xf32, valid=2x32>)
       {quant_type = #pto<quant_type MXFP8>, grpAxis = #pto<mx_group_axis axis0>}
+    return
+  }
+}
+
+//--- planned_subview.pto
+!src = !pto.tile_buf<vec, 8x32xf32>
+!dst = !pto.tile_buf<vec, 8x32xi8>
+!exp = !pto.tile_buf<vec, 8x32xui8, valid=8x1>
+!max = !pto.tile_buf<vec, 1x16xf32>
+!pool = !pto.tile_buf<vec, 4x16xf32>
+!scale = !pto.tile_buf<vec, 2x16xf32, valid=2x8>
+module {
+  func.func @tquant_aligned_workspace_subview(%row: index) {
+    %c0 = arith.constant 0 : index
+    %c2 = arith.constant 2 : index
+    %c8 = arith.constant 8 : index
+    %src = pto.alloc_tile : !src
+    %dst = pto.alloc_tile : !dst
+    %exp = pto.alloc_tile : !exp
+    %max = pto.alloc_tile : !max
+    %pool = pto.alloc_tile : !pool
+    %scaling = pto.subview %pool[%row, %c0] sizes [2, 16] valid [%c2, %c8] : !pool -> !scale
+    pto.tquant.mx ins(%src : !src)
+      outs(%dst, %exp, %max, %scaling : !dst, !exp, !max, !scale)
+      {quant_type = #pto<quant_type MXFP8>}
     return
   }
 }

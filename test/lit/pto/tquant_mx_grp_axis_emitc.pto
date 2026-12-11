@@ -9,56 +9,184 @@
 // RUN: ptoas --pto-arch=a5 --pto-level=level3 %s 2>&1 | FileCheck %s --check-prefix=EMITC
 // RUN: not ptoas --pto-arch=a3 %s 2>&1 | FileCheck %s --check-prefix=A3-REJECT
 
+!dn_src = !pto.tile_buf<vec, 64x64xbf16>
+!dn_dst = !pto.tile_buf<vec, 64x64xi8>
+!dn_exp = !pto.tile_buf<vec, 2x64xui8>
+!dn_scratch = !pto.tile_buf<vec, 1x192xbf16, valid=1x32>
+!dn_large_scratch = !pto.tile_buf<vec, 1x224xbf16, valid=1x32>
+!nd_view_src = !pto.tile_buf<vec, 16x64xf32>
+!nd_view_dst = !pto.tile_buf<vec, 16x64xi8>
+!nd_view_exp = !pto.tile_buf<vec, 16x32xui8, valid=16x2>
+!nd_max_pool = !pto.tile_buf<vec, 1x64xf32>
+!nd_scaling_pool = !pto.tile_buf<vec, 4x16xf32>
+!nd_row_slice = !pto.tile_buf<vec, 1x32xf32>
+!nd_whole_rows = !pto.tile_buf<vec, 2x16xf32, valid=2x8>
+!nd_nested_pool = !pto.tile_buf<vec, 8x64xf32>
+!nd_nested_outer = !pto.tile_buf<vec, 4x32xf32>
+!nd_padded_scratch = !pto.tile_buf<vec, 2x16xf32, compact=2>
+!nd_col_pool = !pto.tile_buf<vec, 16x8xf32, blayout=col_major>
+!nd_whole_cols = !pto.tile_buf<vec, 16x2xf32, blayout=col_major>
+!nd_b16_src = !pto.tile_buf<vec, 16x64xbf16>
+!nd_b16_exp = !pto.tile_buf<vec, 1x32xui8>
+!nd_b16_max = !pto.tile_buf<vec, 1x128xbf16, valid=1x32>
+!nd_b16_scale = !pto.tile_buf<vec, 1x32xbf16>
+
 module {
   func.func @tquant_mx_grp_axis_emitc(
       %nd_src: !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=32, v_row=16, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
       %nd_dst: !pto.tile_buf<loc=vec, dtype=ui8, rows=16, cols=32, v_row=16, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
       %nd_exp: !pto.tile_buf<loc=vec, dtype=ui8, rows=1, cols=32, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
-      %nd_max: !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=32, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
-      %nd_scaling: !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=64, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %nd_max: !pto.tile_buf<loc=vec, dtype=f32, rows=8, cols=8, v_row=8, v_col=1, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %nd_scaling: !pto.tile_buf<loc=vec, dtype=f32, rows=8, cols=8, v_row=8, v_col=1, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
       %dn_src: !pto.tile_buf<loc=vec, dtype=bf16, rows=64, cols=64, v_row=64, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
       %dn_dst: !pto.tile_buf<loc=vec, dtype=!pto.f4E2M1x2, rows=64, cols=32, v_row=64, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
       %dn_exp: !pto.tile_buf<loc=vec, dtype=ui8, rows=2, cols=64, v_row=2, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
-      %dn_max: !pto.tile_buf<loc=vec, dtype=bf16, rows=2, cols=64, v_row=2, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
-      %dn_scaling: !pto.tile_buf<loc=vec, dtype=bf16, rows=2, cols=64, v_row=2, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %dn_max: !pto.tile_buf<loc=vec, dtype=bf16, rows=3, cols=64, v_row=2, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %dn_scaling: !pto.tile_buf<loc=vec, dtype=bf16, rows=3, cols=64, v_row=2, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
       %il_src: !pto.tile_buf<loc=vec, dtype=bf16, rows=64, cols=32, v_row=64, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
       %il_dst: !pto.tile_buf<loc=vec, dtype=ui8, rows=64, cols=32, v_row=64, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
       %il_exp: !pto.tile_buf<loc=vec, dtype=ui8, rows=1, cols=64, v_row=1, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
-      %il_max: !pto.tile_buf<loc=vec, dtype=bf16, rows=2, cols=32, v_row=2, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
-      %il_scaling: !pto.tile_buf<loc=vec, dtype=bf16, rows=2, cols=32, v_row=2, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %il_max: !pto.tile_buf<loc=vec, dtype=bf16, rows=1, cols=160, v_row=1, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %il_scaling: !pto.tile_buf<loc=vec, dtype=bf16, rows=1, cols=160, v_row=1, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
       %nd2_src: !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=128, v_row=16, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
       %nd2_dst: !pto.tile_buf<loc=vec, dtype=ui8, rows=16, cols=128, v_row=16, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
       %nd2_exp: !pto.tile_buf<loc=vec, dtype=ui8, rows=16, cols=32, v_row=16, v_col=2, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
-      %nd2_max: !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=2, v_row=16, v_col=2, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
-      %nd2_scaling: !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=2, v_row=16, v_col=2, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %nd2_max: !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=8, v_row=4, v_col=1, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %nd2_scaling: !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=8, v_row=4, v_col=1, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
       %nv_src: !pto.tile_buf<vec, 16x64xf32>, %nv_dst: !pto.tile_buf<vec, 16x64xi8>,
-      %nv_exp: !pto.tile_buf<vec, 16x2xui8>, %nv_max: !pto.tile_buf<vec, 16x2xf32>, %nv_scaling: !pto.tile_buf<vec, 16x2xf32>,
+      %nv_exp: !pto.tile_buf<vec, 16x32xui8, valid=16x2>, %nv_max: !pto.tile_buf<vec, 4x8xf32, valid=4x2>, %nv_scaling: !pto.tile_buf<vec, 4x8xf32, valid=4x2>,
       %unroll_src: !pto.tile_buf<vec, 40x32xf32>, %unroll_dst: !pto.tile_buf<vec, 40x32xi8>,
       %unroll_exp: !pto.tile_buf<loc=vec, dtype=ui8, rows=1, cols=64, v_row=1, v_col=40, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
-      %unroll_max: !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=64, v_row=1, v_col=40, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
-      %unroll_scaling: !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=128, v_row=1, v_col=40, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
-      %nd4_src: !pto.tile_buf<vec, 16x32xbf16>, %nd4_dst: !pto.tile_buf<vec, 16x16x!pto.f4E2M1x2>,
-      %nd4_exp: !pto.tile_buf<vec, 1x16xui8>, %nd4_max: !pto.tile_buf<vec, 1x16xbf16>,
-      %nd4_scaling: !pto.tile_buf<loc=vec, dtype=bf16, rows=1, cols=128, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %unroll_max: !pto.tile_buf<loc=vec, dtype=f32, rows=2, cols=32, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %unroll_scaling: !pto.tile_buf<loc=vec, dtype=f32, rows=2, cols=64, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %nd4_src: !pto.tile_buf<vec, 16x64xbf16>, %nd4_dst: !pto.tile_buf<vec, 16x32x!pto.f4E2M1x2>,
+      %nd4_exp: !pto.tile_buf<vec, 1x32xui8>, %nd4_max: !pto.tile_buf<vec, 1x128xbf16>,
+      %nd4_scaling: !pto.tile_buf<loc=vec, dtype=bf16, rows=1, cols=32, v_row=1, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
       %dn8_src: !pto.tile_buf<loc=vec, dtype=f32, rows=64, cols=32, v_row=64, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
-      %dn8_dst: !pto.tile_buf<vec, 64x16xi8>, %dn8_exp: !pto.tile_buf<loc=vec, dtype=ui8, rows=2, cols=32, v_row=2, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
-      %dn8_max: !pto.tile_buf<loc=vec, dtype=f32, rows=2, cols=32, v_row=2, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
-      %dn8_scaling: !pto.tile_buf<loc=vec, dtype=f32, rows=2, cols=32, v_row=2, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>) {
+      %dn8_dst: !pto.tile_buf<vec, 64x32xi8, valid=64x16>, %dn8_exp: !pto.tile_buf<loc=vec, dtype=ui8, rows=2, cols=32, v_row=2, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %dn8_max: !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=96, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
+      %dn8_scaling: !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=96, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>) {
     pto.tquant.mx ins(%nd_src : !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=32, v_row=16, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
-      outs(%nd_dst, %nd_exp, %nd_max, %nd_scaling : !pto.tile_buf<loc=vec, dtype=ui8, rows=16, cols=32, v_row=16, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=ui8, rows=1, cols=32, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=32, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=64, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+      outs(%nd_dst, %nd_exp, %nd_max, %nd_scaling : !pto.tile_buf<loc=vec, dtype=ui8, rows=16, cols=32, v_row=16, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=ui8, rows=1, cols=32, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f32, rows=8, cols=8, v_row=8, v_col=1, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f32, rows=8, cols=8, v_row=8, v_col=1, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
       {quant_type = #pto<quant_type MXFP8>}
     pto.tquant.mx ins(%dn_src : !pto.tile_buf<loc=vec, dtype=bf16, rows=64, cols=64, v_row=64, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
-      outs(%dn_dst, %dn_exp, %dn_max, %dn_scaling : !pto.tile_buf<loc=vec, dtype=!pto.f4E2M1x2, rows=64, cols=32, v_row=64, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=ui8, rows=2, cols=64, v_row=2, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=bf16, rows=2, cols=64, v_row=2, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=bf16, rows=2, cols=64, v_row=2, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+      outs(%dn_dst, %dn_exp, %dn_max, %dn_scaling : !pto.tile_buf<loc=vec, dtype=!pto.f4E2M1x2, rows=64, cols=32, v_row=64, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=ui8, rows=2, cols=64, v_row=2, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=bf16, rows=3, cols=64, v_row=2, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=bf16, rows=3, cols=64, v_row=2, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
       {quant_type = #pto<quant_type MXFP4_E2M1>, grpAxis = #pto<mx_group_axis axis0>}
     pto.tquant.mx ins(%il_src : !pto.tile_buf<loc=vec, dtype=bf16, rows=64, cols=32, v_row=64, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
-      outs(%il_dst, %il_exp, %il_max, %il_scaling : !pto.tile_buf<loc=vec, dtype=ui8, rows=64, cols=32, v_row=64, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=ui8, rows=1, cols=64, v_row=1, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=bf16, rows=2, cols=32, v_row=2, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=bf16, rows=2, cols=32, v_row=2, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+      outs(%il_dst, %il_exp, %il_max, %il_scaling : !pto.tile_buf<loc=vec, dtype=ui8, rows=64, cols=32, v_row=64, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=ui8, rows=1, cols=64, v_row=1, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=bf16, rows=1, cols=160, v_row=1, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=bf16, rows=1, cols=160, v_row=1, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
       {quant_type = #pto<quant_type MXFP8>, grpAxis = #pto<mx_group_axis axis0>, interleave = true}
     pto.tquant.mx ins(%nd2_src : !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=128, v_row=16, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
-      outs(%nd2_dst, %nd2_exp, %nd2_max, %nd2_scaling : !pto.tile_buf<loc=vec, dtype=ui8, rows=16, cols=128, v_row=16, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=ui8, rows=16, cols=32, v_row=16, v_col=2, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=2, v_row=16, v_col=2, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=2, v_row=16, v_col=2, blayout=row_major, slayout=none_box, fractal=512, pad=0>) {quant_type = #pto<quant_type MXFP8>, grpAxis = #pto<mx_group_axis axis1>}
-    pto.tquant.mx ins(%nv_src : !pto.tile_buf<vec, 16x64xf32>) outs(%nv_dst, %nv_exp, %nv_max, %nv_scaling : !pto.tile_buf<vec, 16x64xi8>, !pto.tile_buf<vec, 16x2xui8>, !pto.tile_buf<vec, 16x2xf32>, !pto.tile_buf<vec, 16x2xf32>) {quant_type = #pto<quant_type MXFP8>, quantScaleAlg = #pto<quant_scale_alg nv>}
-    pto.tquant.mx ins(%unroll_src : !pto.tile_buf<vec, 40x32xf32>) outs(%unroll_dst, %unroll_exp, %unroll_max, %unroll_scaling : !pto.tile_buf<vec, 40x32xi8>, !pto.tile_buf<loc=vec, dtype=ui8, rows=1, cols=64, v_row=1, v_col=40, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=64, v_row=1, v_col=40, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=128, v_row=1, v_col=40, blayout=row_major, slayout=none_box, fractal=512, pad=0>) {quant_type = #pto<quant_type MXFP8>, quantScaleAlg = #pto<quant_scale_alg nv>, grpAxis = #pto<mx_group_axis axis1>}
-    pto.tquant.mx ins(%nd4_src : !pto.tile_buf<vec, 16x32xbf16>) outs(%nd4_dst, %nd4_exp, %nd4_max, %nd4_scaling : !pto.tile_buf<vec, 16x16x!pto.f4E2M1x2>, !pto.tile_buf<vec, 1x16xui8>, !pto.tile_buf<vec, 1x16xbf16>, !pto.tile_buf<loc=vec, dtype=bf16, rows=1, cols=128, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>) {quant_type = #pto<quant_type MXFP4_E2M1>, grpAxis = #pto<mx_group_axis axis1>}
-    pto.tquant.mx ins(%dn8_src : !pto.tile_buf<loc=vec, dtype=f32, rows=64, cols=32, v_row=64, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>) outs(%dn8_dst, %dn8_exp, %dn8_max, %dn8_scaling : !pto.tile_buf<vec, 64x16xi8>, !pto.tile_buf<loc=vec, dtype=ui8, rows=2, cols=32, v_row=2, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f32, rows=2, cols=32, v_row=2, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f32, rows=2, cols=32, v_row=2, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>) {quant_type = #pto<quant_type MXFP8>, grpAxis = #pto<mx_group_axis axis0>}
+      outs(%nd2_dst, %nd2_exp, %nd2_max, %nd2_scaling : !pto.tile_buf<loc=vec, dtype=ui8, rows=16, cols=128, v_row=16, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=ui8, rows=16, cols=32, v_row=16, v_col=2, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=8, v_row=4, v_col=1, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f32, rows=4, cols=8, v_row=4, v_col=1, blayout=row_major, slayout=none_box, fractal=512, pad=0>) {quant_type = #pto<quant_type MXFP8>, grpAxis = #pto<mx_group_axis axis1>}
+    pto.tquant.mx ins(%nv_src : !pto.tile_buf<vec, 16x64xf32>) outs(%nv_dst, %nv_exp, %nv_max, %nv_scaling : !pto.tile_buf<vec, 16x64xi8>, !pto.tile_buf<vec, 16x32xui8, valid=16x2>, !pto.tile_buf<vec, 4x8xf32, valid=4x2>, !pto.tile_buf<vec, 4x8xf32, valid=4x2>) {quant_type = #pto<quant_type MXFP8>, quantScaleAlg = #pto<quant_scale_alg nv>}
+    pto.tquant.mx ins(%unroll_src : !pto.tile_buf<vec, 40x32xf32>) outs(%unroll_dst, %unroll_exp, %unroll_max, %unroll_scaling : !pto.tile_buf<vec, 40x32xi8>, !pto.tile_buf<loc=vec, dtype=ui8, rows=1, cols=64, v_row=1, v_col=40, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f32, rows=2, cols=32, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f32, rows=2, cols=64, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>) {quant_type = #pto<quant_type MXFP8>, quantScaleAlg = #pto<quant_scale_alg nv>, grpAxis = #pto<mx_group_axis axis1>}
+    pto.tquant.mx ins(%nd4_src : !pto.tile_buf<vec, 16x64xbf16>) outs(%nd4_dst, %nd4_exp, %nd4_max, %nd4_scaling : !pto.tile_buf<vec, 16x32x!pto.f4E2M1x2>, !pto.tile_buf<vec, 1x32xui8>, !pto.tile_buf<vec, 1x128xbf16>, !pto.tile_buf<loc=vec, dtype=bf16, rows=1, cols=32, v_row=1, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>) {quant_type = #pto<quant_type MXFP4_E2M1>, grpAxis = #pto<mx_group_axis axis1>}
+    pto.tquant.mx ins(%dn8_src : !pto.tile_buf<loc=vec, dtype=f32, rows=64, cols=32, v_row=64, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>) outs(%dn8_dst, %dn8_exp, %dn8_max, %dn8_scaling : !pto.tile_buf<vec, 64x32xi8, valid=64x16>, !pto.tile_buf<loc=vec, dtype=ui8, rows=2, cols=32, v_row=2, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=96, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=96, v_row=1, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>) {quant_type = #pto<quant_type MXFP8>, grpAxis = #pto<mx_group_axis axis0>}
+    return
+  }
+
+  // Odd groups per row need storage for one extra element after the final row.
+  func.func @tquant_mx_axis1_odd_groups(
+      %src: !pto.tile_buf<vec, 8x32xf32>, %dst: !pto.tile_buf<vec, 8x32xi8>,
+      %exp: !pto.tile_buf<vec, 8x32xui8, valid=8x1>,
+      %max: !pto.tile_buf<vec, 1x16xf32>, %scaling: !pto.tile_buf<vec, 1x16xf32>) {
+    pto.tquant.mx ins(%src : !pto.tile_buf<vec, 8x32xf32>)
+      outs(%dst, %exp, %max, %scaling : !pto.tile_buf<vec, 8x32xi8>, !pto.tile_buf<vec, 8x32xui8, valid=8x1>,
+           !pto.tile_buf<vec, 1x16xf32>, !pto.tile_buf<vec, 1x16xf32>)
+      {quant_type = #pto<quant_type MXFP8>}
+    return
+  }
+
+  // B16 NV reads half a vector from max and a full vector from scaling.
+  func.func @tquant_mx_axis0_b16_nv_tail(
+      %src: !pto.tile_buf<vec, 64x32xbf16>, %dst: !pto.tile_buf<vec, 64x32xi8>,
+      %exp: !pto.tile_buf<vec, 2x32xui8>,
+      %max: !pto.tile_buf<vec, 1x96xbf16>, %scaling: !pto.tile_buf<vec, 1x160xbf16>) {
+    pto.tquant.mx ins(%src : !pto.tile_buf<vec, 64x32xbf16>)
+      outs(%dst, %exp, %max, %scaling : !pto.tile_buf<vec, 64x32xi8>, !pto.tile_buf<vec, 2x32xui8>,
+           !pto.tile_buf<vec, 1x96xbf16>, !pto.tile_buf<vec, 1x160xbf16>)
+      {quant_type = #pto<quant_type MXFP8>, grpAxis = #pto<mx_group_axis axis0>, quantScaleAlg = #pto<quant_scale_alg nv>}
+    return
+  }
+
+  func.func @tquant_mx_multi_tile_aligned_addr(
+      %row: i64, %src: !nd_b16_src, %dst: !pto.tile_buf<vec, 16x64xi8>, %exp: !nd_b16_exp, %scaling: !nd_b16_scale) {
+    %c1 = arith.constant 1 : index
+    %c5 = arith.constant 5 : i64
+    %c32 = arith.constant 32 : i64
+    %shift = arith.shli %row, %c5 : i64
+    %addr = arith.subi %shift, %c32 : i64
+    %pool = pto.alloc_multi_tile addr = %addr : !pto.multi_tile_buf<vec, 1x128xbf16, count=2>
+    %max = pto.multi_tile_get %pool[%c1] : !pto.multi_tile_buf<vec, 1x128xbf16, count=2> -> !pto.tile_buf<vec, 1x128xbf16>
+    pto.tquant.mx ins(%src : !nd_b16_src)
+      outs(%dst, %exp, %max, %scaling : !pto.tile_buf<vec, 16x64xi8>, !nd_b16_exp, !pto.tile_buf<vec, 1x128xbf16>, !nd_b16_scale)
+      {quant_type = #pto<quant_type MXFP8>}
+    return
+  }
+
+  func.func @tquant_mx_axis0_workspace_capacity(
+      %src: !dn_src, %dst: !dn_dst, %exp: !dn_exp,
+      %max: !dn_scratch, %scaling: !dn_scratch,
+      %large_max: !dn_large_scratch, %large_scaling: !dn_large_scratch) {
+    pto.tquant.mx ins(%src : !dn_src)
+      outs(%dst, %exp, %max, %scaling : !dn_dst, !dn_exp, !dn_scratch, !dn_scratch)
+      {quant_type = #pto<quant_type MXFP8>, grpAxis = #pto<mx_group_axis axis0>}
+    pto.tquant.mx ins(%src : !dn_src)
+      outs(%dst, %exp, %large_max, %large_scaling : !dn_dst, !dn_exp, !dn_large_scratch, !dn_large_scratch)
+      {quant_type = #pto<quant_type MXFP8>, grpAxis = #pto<mx_group_axis axis0>}
+    return
+  }
+
+  func.func @tquant_mx_axis1_contiguous_subviews(
+      %src: !nd_view_src, %dst: !nd_view_dst, %exp: !nd_view_exp, %row: index) {
+    %c0 = arith.constant 0 : index
+    %c2 = arith.constant 2 : index
+    %c8 = arith.constant 8 : index
+    %address0 = arith.constant 0 : i64
+    %address256 = arith.constant 256 : i64
+    %max_pool = pto.alloc_tile addr = %address0 : !nd_max_pool
+    %scaling_pool = pto.alloc_tile addr = %address256 : !nd_scaling_pool
+    %max = pto.subview %max_pool[%c0, %c0] sizes [1, 32] : !nd_max_pool -> !nd_row_slice
+    %scaling = pto.subview %scaling_pool[%row, %c0] sizes [2, 16] valid [%c2, %c8] :
+      !nd_scaling_pool -> !nd_whole_rows
+    pto.tquant.mx ins(%src : !nd_view_src)
+      outs(%dst, %exp, %max, %scaling : !nd_view_dst, !nd_view_exp, !nd_row_slice, !nd_whole_rows)
+      {quant_type = #pto<quant_type MXFP8>}
+    return
+  }
+
+  func.func @tquant_mx_axis1_contiguous_nested_subview(%src: !nd_view_src, %dst: !nd_view_dst, %exp: !nd_view_exp) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %address0 = arith.constant 0 : i64
+    %address256 = arith.constant 256 : i64
+    %max = pto.alloc_tile addr = %address0 : !nd_padded_scratch
+    %pool = pto.alloc_tile addr = %address256 : !nd_nested_pool
+    %outer = pto.subview %pool[%c0, %c0] sizes [4, 32] : !nd_nested_pool -> !nd_nested_outer
+    %scaling = pto.subview %outer[%c1, %c0] sizes [1, 32] : !nd_nested_outer -> !nd_row_slice
+    pto.tquant.mx ins(%src : !nd_view_src)
+      outs(%dst, %exp, %max, %scaling : !nd_view_dst, !nd_view_exp, !nd_padded_scratch, !nd_row_slice)
+      {quant_type = #pto<quant_type MXFP8>}
+    return
+  }
+
+  func.func @tquant_mx_axis1_contiguous_col_major_subview(
+      %src: !nd_view_src, %dst: !nd_view_dst, %exp: !nd_view_exp, %max: !nd_row_slice) {
+    %c0 = arith.constant 0 : index
+    %address = arith.constant 256 : i64
+    %pool = pto.alloc_tile addr = %address : !nd_col_pool
+    %cols = pto.subview %pool[%c0, %c0] sizes [16, 2] : !nd_col_pool -> !nd_whole_cols
+    %scaling = pto.treshape %cols : !nd_whole_cols -> !nd_row_slice
+    pto.tquant.mx ins(%src : !nd_view_src)
+      outs(%dst, %exp, %max, %scaling : !nd_view_dst, !nd_view_exp, !nd_row_slice, !nd_row_slice)
+      {quant_type = #pto<quant_type MXFP8>}
+    return
+  }
+
+  func.func @tquant_mx_axis1_b16_scaling_capacity(
+      %src: !nd_b16_src, %dst: !nd_view_dst, %exp: !nd_b16_exp, %max: !nd_b16_max, %scaling: !nd_b16_scale) {
+    pto.tquant.mx ins(%src : !nd_b16_src)
+      outs(%dst, %exp, %max, %scaling : !nd_view_dst, !nd_b16_exp, !nd_b16_max, !nd_b16_scale)
+      {quant_type = #pto<quant_type MXFP8>}
     return
   }
 }
@@ -71,4 +199,20 @@ module {
 // EMITC: TQUANT<1, pto::MxQuantAlg::NvMxFp8E4M3>(
 // EMITC: TQUANT<1, pto::MxQuantAlg::OcpMxFp4E2M1>(
 // EMITC: TQUANT<0, pto::MxQuantAlg::OcpMxFp8E4M3>(
+// EMITC-LABEL: tquant_mx_axis1_odd_groups(
+// EMITC: TQUANT<1, pto::MxQuantAlg::OcpMxFp8E4M3>(
+// EMITC-LABEL: tquant_mx_axis0_b16_nv_tail(
+// EMITC: TQUANT<0, pto::MxQuantAlg::NvMxFp8E4M3>(
+// EMITC-LABEL: tquant_mx_multi_tile_aligned_addr(
+// EMITC: TQUANT<1, pto::MxQuantAlg::OcpMxFp8E4M3>(
+// EMITC-LABEL: tquant_mx_axis0_workspace_capacity(
+// EMITC-COUNT-2: TQUANT<0, pto::MxQuantAlg::OcpMxFp8E4M3>(
+// EMITC-LABEL: tquant_mx_axis1_contiguous_subviews(
+// EMITC: TQUANT<1, pto::MxQuantAlg::OcpMxFp8E4M3>(
+// EMITC-LABEL: tquant_mx_axis1_contiguous_nested_subview(
+// EMITC: TQUANT<1, pto::MxQuantAlg::OcpMxFp8E4M3>(
+// EMITC-LABEL: tquant_mx_axis1_contiguous_col_major_subview(
+// EMITC: TQUANT<1, pto::MxQuantAlg::OcpMxFp8E4M3>(
+// EMITC-LABEL: tquant_mx_axis1_b16_scaling_capacity(
+// EMITC: TQUANT<1, pto::MxQuantAlg::OcpMxFp8E4M3>(
 // A3-REJECT: tquant.mx is only supported on A5

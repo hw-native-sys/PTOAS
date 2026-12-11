@@ -12,7 +12,7 @@ module attributes {"pto.device-spec" = "Ascend910B3"} {
   func.func @tquant_mxfp8() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
     %src = pto.alloc_tile : !pto.tile_buf<vec, 32x32xf32>
     %exp = pto.alloc_tile : !pto.tile_buf<vec, 1x32xui8>
-    %max = pto.alloc_tile : !pto.tile_buf<vec, 1x32xf32>
+    %max = pto.alloc_tile : !pto.tile_buf<vec, 1x64xf32, valid=1x32>
     %scaling = pto.alloc_tile : !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=64, v_row=1, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>
     %dst = pto.alloc_tile : !pto.tile_buf<vec, 32x32xui8>
 
@@ -20,7 +20,7 @@ module attributes {"pto.device-spec" = "Ascend910B3"} {
                   outs(%dst, %exp, %max, %scaling :
                        !pto.tile_buf<vec, 32x32xui8>,
                        !pto.tile_buf<vec, 1x32xui8>,
-                       !pto.tile_buf<vec, 1x32xf32>,
+                       !pto.tile_buf<vec, 1x64xf32, valid=1x32>,
                        !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=64, v_row=1, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
                   {quant_type = #pto<quant_type MXFP8>}
     return
@@ -29,7 +29,7 @@ module attributes {"pto.device-spec" = "Ascend910B3"} {
   func.func @tquant_mxfp4_ocp() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
     %src = pto.alloc_tile : !pto.tile_buf<vec, 32x64xbf16>
     %exp = pto.alloc_tile : !pto.tile_buf<vec, 1x64xui8>
-    %max = pto.alloc_tile : !pto.tile_buf<vec, 1x64xbf16>
+    %max = pto.alloc_tile : !pto.tile_buf<vec, 1x128xbf16, valid=1x64>
     %scaling = pto.alloc_tile : !pto.tile_buf<loc=vec, dtype=bf16, rows=1, cols=128, v_row=1, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>
     %dst = pto.alloc_tile : !pto.tile_buf<vec, 32x32x!pto.f4E2M1x2>
 
@@ -37,7 +37,7 @@ module attributes {"pto.device-spec" = "Ascend910B3"} {
                   outs(%dst, %exp, %max, %scaling :
                        !pto.tile_buf<vec, 32x32x!pto.f4E2M1x2>,
                        !pto.tile_buf<vec, 1x64xui8>,
-                       !pto.tile_buf<vec, 1x64xbf16>,
+                       !pto.tile_buf<vec, 1x128xbf16, valid=1x64>,
                        !pto.tile_buf<loc=vec, dtype=bf16, rows=1, cols=128, v_row=1, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
                   {quant_type = #pto<quant_type MXFP4_E2M1>}
     return
@@ -46,7 +46,7 @@ module attributes {"pto.device-spec" = "Ascend910B3"} {
   func.func @tquant_mxfp8_nz() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
     %src = pto.alloc_tile : !pto.tile_buf<vec, 32x32xf32>
     %exp = pto.alloc_tile : !pto.tile_buf<vec, 1x32xui8>
-    %max = pto.alloc_tile : !pto.tile_buf<vec, 1x32xf32>
+    %max = pto.alloc_tile : !pto.tile_buf<vec, 1x64xf32, valid=1x32>
     %scaling = pto.alloc_tile : !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=64, v_row=1, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>
     %exp_zz = pto.alloc_tile : !pto.tile_buf<vec, 1x32xui8>
     %dst = pto.alloc_tile : !pto.tile_buf<vec, 32x32xui8>
@@ -55,7 +55,7 @@ module attributes {"pto.device-spec" = "Ascend910B3"} {
                   outs(%dst, %exp, %max, %scaling, %exp_zz :
                        !pto.tile_buf<vec, 32x32xui8>,
                        !pto.tile_buf<vec, 1x32xui8>,
-                       !pto.tile_buf<vec, 1x32xf32>,
+                       !pto.tile_buf<vec, 1x64xf32, valid=1x32>,
                        !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=64, v_row=1, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>,
                        !pto.tile_buf<vec, 1x32xui8>)
                   {quant_type = #pto<quant_type MXFP8>,

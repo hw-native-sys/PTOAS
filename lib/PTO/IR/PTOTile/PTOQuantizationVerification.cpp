@@ -81,17 +81,6 @@ static std::optional<int64_t> mxCapacityElems(Type type) {
   return mxCheckedMul(shape[0], shape[1]);
 }
 
-static std::optional<int64_t> mxCapacityBytes(Type type) {
-  auto elems = mxCapacityElems(type);
-  unsigned bytes = getElemByteSize(getElemTy(type));
-  if (!elems || bytes == 0 ||
-      *elems >
-          std::numeric_limits<int64_t>::max() / static_cast<int64_t>(bytes)) {
-    return std::nullopt;
-  }
-  return *elems * static_cast<int64_t>(bytes);
-}
-
 static LogicalResult mxRequireCapacity(TQuantMxOp op, StringRef name, Type type,
                                        int64_t required) {
   auto actual = mxCapacityElems(type);
@@ -99,27 +88,6 @@ static LogicalResult mxRequireCapacity(TQuantMxOp op, StringRef name, Type type,
     return op.emitOpError() << "expects " << name
                             << " physical capacity to cover " << required
                             << " elements";
-  }
-  return success();
-}
-
-static LogicalResult mxRequireCapacityBytes(TQuantMxOp op, StringRef name,
-                                            Type type, int64_t required) {
-  auto actual = mxCapacityBytes(type);
-  if (!actual || *actual < required) {
-    return op.emitOpError() << "expects " << name
-                            << " physical capacity to cover " << required
-                            << " bytes";
-  }
-  return success();
-}
-
-static LogicalResult mxRequireCompact(TQuantMxOp op, StringRef name, Type type) {
-  auto valid = getValidShapeVec(type);
-  auto physical = getShapeVec(type);
-  if (valid[0] != 1 && physical[1] != valid[1]) {
-    return op.emitOpError() << "expects " << name
-                            << " valid elements to form a compact physical prefix";
   }
   return success();
 }
@@ -139,6 +107,30 @@ static LogicalResult mxRequireStaticShape(TQuantMxOp op, StringRef name,
     }
   }
   return success();
+}
+
+static LogicalResult mxRequireWorkspace(TQuantMxOp op, StringRef name, Value workspace, int64_t elements)
+{
+    if (failed(verifyTileBufLayoutConstraints(op, workspace.getType(), name))) {
+        return failure();
+    }
+    const auto storage = pto::getVecTileStorage(workspace);
+    if (!storage.contiguous) {
+        return op.emitOpError() << "expects " << name << " workspace subviews to be physically contiguous";
+    }
+    constexpr auto alignment = pto::kVecTileBaseAlignmentBytes;
+    if (storage.baseAlignmentBytes < alignment) {
+        return op.emitOpError() << "expects " << name << " workspace base to be " << alignment << "-byte aligned";
+    }
+    auto bytes = mxCheckedMul(elements, getElemByteSize(getElemTy(workspace.getType())));
+    if (!bytes) {
+        return op.emitOpError() << "cannot compute " << name << " workspace byte requirement without overflow";
+    }
+    const bool coversAccess = storage.contiguousBytes && *storage.contiguousBytes >= static_cast<uint64_t>(*bytes);
+    if (!coversAccess) {
+        return op.emitOpError() << "expects " << name << " physical capacity to cover " << *bytes << " bytes";
+    }
+    return success();
 }
 
 static LogicalResult verifyTQuantMxTilesAndForm(TQuantMxOp op) {
@@ -275,10 +267,10 @@ static LogicalResult verifyTQuantMxShapes(TQuantMxOp op) {
 }
 
 struct TQuantMxA5 {
-  Type srcTy, dstTy, expTy, maxTy, scalingTy;
+  Type srcTy, dstTy, expTy;
   Type srcElem;
   SmallVector<int64_t> dstValid, expValid, expPhysical;
-  SmallVector<int64_t> dstPhysical, maxPhysical, scalingPhysical;
+  SmallVector<int64_t> dstPhysical;
   bool isDn, isMxFp4;
   int64_t srcRows, srcCols, srcPhysicalRows, srcPhysicalCols;
   int64_t pack, dstValidCols, groups;

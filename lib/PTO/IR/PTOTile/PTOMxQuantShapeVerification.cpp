@@ -11,6 +11,7 @@
 constexpr int64_t kMxQuantGroupSize = 32;
 constexpr int64_t kMxInterleaveRowMultiple = 64;
 constexpr int64_t kMxFp4PackFactor = 2;
+constexpr int64_t kMxVectorBytes = 256;
 
 static LogicalResult mxRequireGroupedShape(TQuantMxOp op, const TQuantMxA5 &s,
                                            StringRef name, Type type,
@@ -36,8 +37,6 @@ static FailureOr<TQuantMxA5> buildTQuantMxA5State(TQuantMxOp op) {
   s.srcTy = op.getSrc().getType();
   s.dstTy = op.getDst().getType();
   s.expTy = op.getExp().getType();
-  s.maxTy = op.getMax().getType();
-  s.scalingTy = op.getScaling().getType();
   s.srcElem = getElemTy(s.srcTy);
   auto srcValid = getValidShapeVec(s.srcTy);
   s.dstValid = getValidShapeVec(s.dstTy);
@@ -45,8 +44,6 @@ static FailureOr<TQuantMxA5> buildTQuantMxA5State(TQuantMxOp op) {
   auto srcPhysical = getShapeVec(s.srcTy);
   s.dstPhysical = getShapeVec(s.dstTy);
   s.expPhysical = getShapeVec(s.expTy);
-  s.maxPhysical = getShapeVec(s.maxTy);
-  s.scalingPhysical = getShapeVec(s.scalingTy);
   s.isDn = op.getGrpAxis() == pto::MxGroupAxis::Axis0;
   s.srcRows = srcValid[0];
   s.srcCols = srcValid[1];
@@ -80,11 +77,6 @@ static LogicalResult verifyTQuantMxGrouping(TQuantMxOp op, const TQuantMxA5 &s) 
     if (!expZzElements || *expZzElements != s.groups) {
       return op.emitOpError("expects exp_zz valid element count to equal MX group count");
     }
-  }
-  if (failed(mxRequireGroupedShape(op, s, "max", s.maxTy, /*allowLegacy=*/true)) ||
-      failed(mxRequireGroupedShape(op, s, "scaling", s.scalingTy,
-                                   /*allowLegacy=*/true))) {
-    return failure();
   }
   if (!op.getInterleave()) {
     return mxRequireGroupedShape(op, s, "exp", s.expTy, /*allowLegacy=*/true);
@@ -145,44 +137,53 @@ static LogicalResult verifyTQuantMxAxis0Dst(TQuantMxOp op,
   return success();
 }
 
-static LogicalResult verifyTQuantMxAxis0Aux(TQuantMxOp op,
-                                            const TQuantMxA5 &s) {
-  if (s.maxPhysical[1] != s.srcPhysicalCols) {
-    return op.emitOpError("expects max physical cols to equal src physical cols for grpAxis=axis0");
-  }
-  if (s.scalingPhysical[1] != s.srcPhysicalCols) {
-    return op.emitOpError("expects scaling physical cols to equal src physical cols for grpAxis=axis0");
-  }
-  auto auxRequired = mxCheckedMul(s.srcRows / kMxQuantGroupSize, s.srcPhysicalCols);
-  if (!auxRequired || failed(mxRequireCapacity(op, "max", s.maxTy, *auxRequired)) ||
-      failed(mxRequireCapacity(op, "scaling", s.scalingTy, *auxRequired))) {
-    return failure();
-  }
-  if (!op.getInterleave()) {
-    if (s.expPhysical[1] != s.srcPhysicalCols) {
-      return op.emitOpError("expects exp physical cols to equal src physical cols for grpAxis=axis0");
+static LogicalResult verifyTQuantMxAxis0Aux(TQuantMxOp op, const TQuantMxA5& s)
+{
+    const int64_t groupRows = s.srcRows / kMxQuantGroupSize;
+    auto pitchedElements = mxCheckedMul(groupRows, s.srcPhysicalCols);
+    if (!pitchedElements) {
+        return op.emitOpError("cannot compute axis0 pitched capacity without overflow");
     }
-    if (failed(mxRequireCapacity(op, "exp", s.expTy, *auxRequired))) {
-      return failure();
+    if (!op.getInterleave()) {
+        if (s.expPhysical[1] != s.srcPhysicalCols) {
+            return op.emitOpError("expects exp physical cols to equal src physical cols for grpAxis=axis0");
+        }
+        if (failed(mxRequireCapacity(op, "exp", s.expTy, *pitchedElements))) {
+            return failure();
+        }
+    } else {
+        auto doubledPhysicalCols = mxCheckedMul(s.srcPhysicalCols, 2);
+        auto alignedPhysicalCols = doubledPhysicalCols ? mxAlignTo(*doubledPhysicalCols, 32) : std::nullopt;
+        if (!alignedPhysicalCols) {
+            return op.emitOpError("cannot compute interleaved exp physical cols without overflow");
+        }
+        if (s.expPhysical[0] != s.srcPhysicalRows / kMxInterleaveRowMultiple) {
+            return op.emitOpError("expects interleaved exp physical rows to be src physical rows / 64");
+        }
+        if (s.expPhysical[1] != *alignedPhysicalCols) {
+            return op.emitOpError("expects interleaved exp physical cols to be align32(2 * src physical cols)");
+        }
     }
-  } else {
-    auto doubledPhysicalCols = mxCheckedMul(s.srcPhysicalCols, 2);
-    auto alignedPhysicalCols =
-        doubledPhysicalCols ? mxAlignTo(*doubledPhysicalCols, 32) : std::nullopt;
-    if (!alignedPhysicalCols) {
-      return op.emitOpError("cannot compute interleaved exp physical cols without overflow");
+    const bool f32Interleave = s.srcElem.isF32() && op.getInterleave();
+    if (f32Interleave) {
+        return op.emitOpError("does not support FP32 interleave with the pinned pto-isa revision");
     }
-    if (s.expPhysical[0] != s.srcPhysicalRows / kMxInterleaveRowMultiple) {
-      return op.emitOpError("expects interleaved exp physical rows to be src physical rows / 64");
+    // The last group starts at the source pitch and may read past its last valid column.
+    const int64_t scalesPerLoad = kMxVectorBytes / getElemByteSize(s.srcElem);
+    const bool b16Nv = !s.srcElem.isF32() && op.getQuantScaleAlg() == pto::QuantScaleAlg::NV;
+    const int64_t maximaPerLoad = b16Nv ? scalesPerLoad / 2 : scalesPerLoad;
+    const int64_t lastGroup = *pitchedElements - s.srcPhysicalCols;
+    auto maxTail = mxAlignTo(s.srcCols, maximaPerLoad);
+    auto scaleTail = mxAlignTo(s.srcCols, scalesPerLoad);
+    auto maxEnd = maxTail ? mxCheckedAdd(lastGroup, *maxTail) : std::nullopt;
+    auto scaleEnd = scaleTail ? mxCheckedAdd(lastGroup, *scaleTail) : std::nullopt;
+    if (!maxEnd || !scaleEnd) {
+        return op.emitOpError("cannot compute axis0 workspace capacity without overflow");
     }
-    if (s.expPhysical[1] != *alignedPhysicalCols) {
-      return op.emitOpError("expects interleaved exp physical cols to be align32(2 * src physical cols)");
-    }
-  }
-  if (s.srcElem.isF32() && op.getInterleave()) {
-    return op.emitOpError("does not support FP32 interleave with the pinned pto-isa revision");
-  }
-  return success();
+    const bool validMax = succeeded(mxRequireWorkspace(op, "max", op.getMax(), std::max(*pitchedElements, *maxEnd)));
+    const bool validScale = validMax &&
+        succeeded(mxRequireWorkspace(op, "scaling", op.getScaling(), std::max(*pitchedElements, *scaleEnd)));
+    return success(validScale);
 }
 
 static LogicalResult verifyTQuantMxAxis0(TQuantMxOp op,
@@ -192,93 +193,112 @@ static LogicalResult verifyTQuantMxAxis0(TQuantMxOp op,
   return verifyTQuantMxAxis0Aux(op, s);
 }
 
-static LogicalResult verifyTQuantMxAxis1Flat(TQuantMxOp op, const TQuantMxA5 &s) {
-  if (s.srcPhysicalCols != s.srcCols) {
-    return op.emitOpError("expects axis1 flat exp to use a tight source with physical cols equal to valid cols");
-  }
-  if (s.expValid[0] != 1 || s.expValid[1] != s.groups) {
-    return op.emitOpError("expects axis1 flat exp valid_shape to match legacy flat [1, M*N/32]");
-  }
-  if (failed(mxRequireCapacity(op, "exp", s.expTy, s.groups))) {
-    return failure();
-  }
-  auto srcElems = mxCheckedMul(s.srcPhysicalRows, s.srcPhysicalCols);
-  auto validElems = mxCheckedMul(s.srcRows, s.srcPhysicalCols);
-  bool unroll = srcElems && validElems && *srcElems > 1024 &&
-                *srcElems % 256 == 0 && *validElems % 256 == 0;
-  if (s.srcElem.isF32()) {
-    auto scaleGroups =
-        unroll ? mxCheckedMul(s.groups, 2) : std::optional<int64_t>(s.groups);
-    auto aligned = scaleGroups ? mxAlignTo(*scaleGroups, 64) : std::nullopt;
-    auto requiredBytes = aligned ? mxCheckedMul(*aligned, 4) : std::nullopt;
-    StringRef scalingName = unroll ? "axis1 flat unrolled f32 scaling"
-                                   : "axis1 flat f32 scaling";
-    if (!requiredBytes ||
-        failed(mxRequireCapacityBytes(op, scalingName, s.scalingTy,
-                                      *requiredBytes))) {
-      return failure();
+static LogicalResult verifyTQuantMxAxis1FlatWorkspace(TQuantMxOp op, const TQuantMxA5& s)
+{
+    const bool isF32 = s.srcElem.isF32();
+    const bool unsupportedNV = !isF32 && op.getQuantScaleAlg() != pto::QuantScaleAlg::OCP;
+    if (unsupportedNV) {
+        return op.emitOpError("does not support axis1 flat B16 NV quantization with the pinned pto-isa revisions");
     }
-  } else if (op.getQuantScaleAlg() == pto::QuantScaleAlg::OCP) {
-    auto aligned = mxAlignTo(s.groups, 128);
-    auto requiredBytes = aligned ? mxCheckedMul(*aligned, 2) : std::nullopt;
-    if (!requiredBytes ||
-        failed(mxRequireCapacityBytes(op, "axis1 flat B16 OCP scaling",
-                                      s.scalingTy, *requiredBytes))) {
-      return failure();
+    // Stage 2 loads a full 256-byte vector of maxima, including the tail.
+    const int64_t maximaPerLoad = kMxVectorBytes / getElemByteSize(s.srcElem);
+    auto maxElements = mxAlignTo(s.groups, maximaPerLoad);
+    const StringRef maxName = isF32 ? "axis1 flat f32 max" : "axis1 flat B16 OCP max";
+    if (!maxElements) {
+        return op.emitOpError("cannot compute axis1 flat max capacity without overflow");
     }
-  } else {
-    return op.emitOpError("does not support axis1 flat B16 NV quantization with the pinned pto-isa revisions");
-  }
-  return success();
+    if (failed(mxRequireWorkspace(op, maxName, op.getMax(), *maxElements))) {
+        return failure();
+    }
+    if (!isF32) {
+        // The flat MXFP8 path reads B16 scales in 16-byte groups.
+        constexpr int64_t b16ScalesPerLoad = 8;
+        auto scaleElements = mxAlignTo(s.groups, b16ScalesPerLoad);
+        if (!scaleElements) {
+            return op.emitOpError("cannot compute axis1 flat B16 OCP scaling capacity without overflow");
+        }
+        return mxRequireWorkspace(op, "axis1 flat B16 OCP scaling", op.getScaling(), *scaleElements);
+    }
+    auto srcElems = mxCheckedMul(s.srcPhysicalRows, s.srcPhysicalCols);
+    auto validElems = mxCheckedMul(s.srcRows, s.srcPhysicalCols);
+    if (!srcElems || !validElems) {
+        return op.emitOpError("cannot compute axis1 flat source element count without overflow");
+    }
+    const bool unroll = *srcElems > 1024 && *srcElems % 256 == 0 && *validElems % 256 == 0;
+    auto scaleGroups = unroll ? mxCheckedMul(s.groups, 2) : std::optional<int64_t>(s.groups);
+    auto scaleElements = scaleGroups ? mxAlignTo(*scaleGroups, maximaPerLoad) : std::nullopt;
+    const StringRef scalingName = unroll ? "axis1 flat unrolled f32 scaling" : "axis1 flat f32 scaling";
+    if (!scaleElements) {
+        return op.emitOpError() << "cannot compute " << scalingName << " capacity without overflow";
+    }
+    return mxRequireWorkspace(op, scalingName, op.getScaling(), *scaleElements);
 }
 
-static LogicalResult verifyTQuantMxAxis1Canonical(TQuantMxOp op,
-                                                  const TQuantMxA5 &s) {
-  if (s.expValid[0] == 1) {
-    return op.emitOpError("expects legacy flat exp to use physical rows == 1");
-  }
-  if (s.srcElem.isF16() || s.srcElem.isBF16()) {
-    return op.emitOpError("does not support axis1 canonical 2D B16 quantization with the pinned pto-isa revision");
-  }
-  SmallVector<int64_t, kExpectedTileRank> canonicalShape = {s.srcRows,
-                                                            s.srcCols / kMxQuantGroupSize};
-  if (!llvm::equal(s.expValid, canonicalShape)) {
-    return op.emitOpError("expects exp valid_shape to match canonical [M, N/32] for grpAxis=axis1");
-  }
-  if (s.expPhysical[0] < s.srcRows || s.expPhysical[1] < s.srcCols / kMxQuantGroupSize) {
-    return op.emitOpError("expects axis1 canonical exp physical shape to cover [M, N/32]");
-  }
-  auto expPrefix = mxCheckedMul(s.srcRows - 1, s.expPhysical[1]);
-  auto expRequired =
-      expPrefix ? mxCheckedAdd(*expPrefix, s.srcCols / kMxQuantGroupSize) : std::nullopt;
-  if (!expRequired || failed(mxRequireCapacity(op, "exp", s.expTy, *expRequired)) ||
-      failed(mxRequireCapacity(op, "scaling", s.scalingTy, s.groups))) {
-    return failure();
-  }
-  return success();
+static LogicalResult verifyTQuantMxAxis1Flat(TQuantMxOp op, const TQuantMxA5& s)
+{
+    if (s.srcPhysicalCols != s.srcCols) {
+        return op.emitOpError("expects axis1 flat exp to use a tight source with physical cols equal to valid cols");
+    }
+    if (s.expValid[0] != 1 || s.expValid[1] != s.groups) {
+        return op.emitOpError("expects axis1 flat exp valid_shape to match legacy flat [1, M*N/32]");
+    }
+    if (failed(mxRequireCapacity(op, "exp", s.expTy, s.groups))) {
+        return failure();
+    }
+    return verifyTQuantMxAxis1FlatWorkspace(op, s);
 }
 
-static LogicalResult verifyTQuantMxAxis1(TQuantMxOp op, const TQuantMxA5 &s) {
-  if (s.dstPhysical[1] != s.srcPhysicalCols / s.pack) {
-    if (s.isMxFp4) {
-      return op.emitOpError("expects MXFP4 axis1 dst physical cols to equal src physical cols / 2");
+static LogicalResult verifyTQuantMxAxis1Canonical(TQuantMxOp op, const TQuantMxA5& s)
+{
+    if (s.expValid[0] == 1) {
+        return op.emitOpError("expects legacy flat exp to use physical rows == 1");
     }
-    return op.emitOpError("expects MXFP8 axis1 dst physical cols to equal src physical cols");
-  }
-  auto dstPrefix = mxCheckedMul(s.srcRows - 1, s.srcPhysicalCols / s.pack);
-  auto dstRequired =
-      dstPrefix ? mxCheckedAdd(*dstPrefix, s.dstValidCols) : std::nullopt;
-  if (!dstRequired || failed(mxRequireCapacity(op, "dst", s.dstTy, *dstRequired))) {
-    return failure();
-  }
-  if (failed(mxRequireCompact(op, "max", s.maxTy)) ||
-      failed(mxRequireCompact(op, "scaling", s.scalingTy)) ||
-      failed(mxRequireCapacity(op, "max", s.maxTy, s.groups))) {
-    return failure();
-  }
-  const bool flat = s.expPhysical[0] == 1;
-  if (flat) {
-    return verifyTQuantMxAxis1Flat(op, s);
-  }
-  return verifyTQuantMxAxis1Canonical(op, s);
+    const bool isB16 = s.srcElem.isF16() || s.srcElem.isBF16();
+    if (isB16) {
+        return op.emitOpError("does not support axis1 canonical 2D B16 quantization with the pinned pto-isa revision");
+    }
+    const int64_t groupsPerRow = s.srcCols / kMxQuantGroupSize;
+    const SmallVector<int64_t, kExpectedTileRank> canonicalShape = {s.srcRows, groupsPerRow};
+    if (!llvm::equal(s.expValid, canonicalShape)) {
+        return op.emitOpError("expects exp valid_shape to match canonical [M, N/32] for grpAxis=axis1");
+    }
+    if (s.expPhysical[0] < s.srcRows || s.expPhysical[1] < groupsPerRow) {
+        return op.emitOpError("expects axis1 canonical exp physical shape to cover [M, N/32]");
+    }
+    auto expPrefix = mxCheckedMul(s.srcRows - 1, s.expPhysical[1]);
+    auto expRequired = expPrefix ? mxCheckedAdd(*expPrefix, groupsPerRow) : std::nullopt;
+    if (!expRequired) {
+        return op.emitOpError("cannot compute axis1 canonical exp capacity without overflow");
+    }
+    if (failed(mxRequireCapacity(op, "exp", s.expTy, *expRequired))) {
+        return failure();
+    }
+    // F32 MXFP8 handles groups in pairs with no padding between workspace rows.
+    auto workElements = mxCheckedAdd(s.groups, groupsPerRow % 2);
+    if (!workElements) {
+        return op.emitOpError("cannot compute axis1 canonical workspace capacity without overflow");
+    }
+    const bool validWorkspace = succeeded(mxRequireWorkspace(op, "max", op.getMax(), *workElements)) &&
+                                succeeded(mxRequireWorkspace(op, "scaling", op.getScaling(), *workElements));
+    return success(validWorkspace);
+}
+
+static LogicalResult verifyTQuantMxAxis1(TQuantMxOp op, const TQuantMxA5& s)
+{
+    if (s.dstPhysical[1] != s.srcPhysicalCols / s.pack) {
+        if (s.isMxFp4) {
+            return op.emitOpError("expects MXFP4 axis1 dst physical cols to equal src physical cols / 2");
+        }
+        return op.emitOpError("expects MXFP8 axis1 dst physical cols to equal src physical cols");
+    }
+    auto dstPrefix = mxCheckedMul(s.srcRows - 1, s.srcPhysicalCols / s.pack);
+    auto dstRequired = dstPrefix ? mxCheckedAdd(*dstPrefix, s.dstValidCols) : std::nullopt;
+    if (!dstRequired || failed(mxRequireCapacity(op, "dst", s.dstTy, *dstRequired))) {
+        return failure();
+    }
+    const bool flat = s.expPhysical[0] == 1;
+    if (flat) {
+        return verifyTQuantMxAxis1Flat(op, s);
+    }
+    return verifyTQuantMxAxis1Canonical(op, s);
 }
