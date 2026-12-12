@@ -19,17 +19,25 @@
                                          opName, allowIntegerTypes)))
     return failure();
 
+  auto valid0 = getEffectiveColExpandValidShape(src0, op);
+  auto valid1 = getEffectiveColExpandValidShape(src1, op);
+  auto validD = getEffectiveColExpandValidShape(dst, op);
   // Either operand may be full-sized; the one matching dst is (src0 takes precedence),
   // and the other operand carries the single row broadcast down the columns.
-  bool src0IsFullSized = colExpandSrc0IsFullSized(t0, td);
+  bool src0MatchesDst =
+      getShapeVec(t0) == getShapeVec(td) && colExpandValidShapesMatch(valid0, validD);
+  bool src1MatchesDst =
+      getShapeVec(t1) == getShapeVec(td) && colExpandValidShapesMatch(valid1, validD);
+  bool src0IsFullSized = src0MatchesDst || !src1MatchesDst;
   Type fullTy = src0IsFullSized ? t0 : t1;
-  Type expandedTy = src0IsFullSized ? t1 : t0;
+  ArrayRef<int64_t> fullValid = src0IsFullSized ? valid0 : valid1;
+  ArrayRef<int64_t> expandedValid = src0IsFullSized ? valid1 : valid0;
   if (getShapeVec(fullTy) != getShapeVec(td)) {
     return op->emitOpError("expects the operand matching dst to have dst's shape");
   }
-  if (failed(verifyTileBufSameValidShape(op, fullTy, td,
-                                         src0IsFullSized ? "src0" : "src1", "dst"))) {
-    return failure();
+  if (!colExpandValidShapesMatch(fullValid, validD)) {
+    return op->emitOpError() << "expects " << (src0IsFullSized ? "src0" : "src1")
+                             << " and dst to have the same valid_shape";
   }
 
   if (failed(verifyTColExpandRowMajor(op, t0, "src0")) ||
@@ -38,19 +46,19 @@
     return failure();
   }
 
-  return verifyTColExpandValidColumn(op, expandedTy, td);
+  return verifyTColExpandValidColumn(op, expandedValid, validD);
 }
 LogicalResult pto::TColExpandMulOp::verify() {
   PTOArch arch = getTargetArch(getOperation());
-  return verifyTColExpandBinaryLikeOp(getOperation(), getSrc0().getType(),
-                                      getSrc1().getType(), getDst().getType(),
+  return verifyTColExpandBinaryLikeOp(getOperation(), getSrc0(),
+                                      getSrc1(), getDst(),
                                       arch, "tcolexpandmul",
                                       /*allowIntegerTypes=*/true);
 }
 LogicalResult pto::TColExpandAddOp::verify() {
   PTOArch arch = getTargetArch(getOperation());
-  return verifyTColExpandBinaryLikeOp(getOperation(), getSrc0().getType(),
-                                      getSrc1().getType(), getDst().getType(),
+  return verifyTColExpandBinaryLikeOp(getOperation(), getSrc0(),
+                                      getSrc1(), getDst(),
                                       arch, "tcolexpandadd",
                                       /*allowIntegerTypes=*/true);
 }
@@ -58,7 +66,7 @@ LogicalResult pto::TColExpandDivOp::verify() {
     auto verifyByArch = [this](PTOArch targetArch) -> LogicalResult {
         bool allowIntegerTypes = (targetArch == PTOArch::A5);
         return verifyTColExpandBinaryLikeOp(
-            getOperation(), getSrc0().getType(), getSrc1().getType(), getDst().getType(), targetArch, "tcolexpanddiv",
+            getOperation(), getSrc0(), getSrc1(), getDst(), targetArch, "tcolexpanddiv",
             /*allowIntegerTypes=*/allowIntegerTypes);
     };
     auto verifyA2A3 = [&verifyByArch]() -> LogicalResult { return verifyByArch(PTOArch::A3); };
@@ -67,29 +75,29 @@ LogicalResult pto::TColExpandDivOp::verify() {
 }
 LogicalResult pto::TColExpandSubOp::verify() {
   PTOArch arch = getTargetArch(getOperation());
-  return verifyTColExpandBinaryLikeOp(getOperation(), getSrc0().getType(),
-                                      getSrc1().getType(), getDst().getType(),
+  return verifyTColExpandBinaryLikeOp(getOperation(), getSrc0(),
+                                      getSrc1(), getDst(),
                                       arch, "tcolexpandsub",
                                       /*allowIntegerTypes=*/true);
 }
 LogicalResult pto::TColExpandExpdifOp::verify() {
   PTOArch arch = getTargetArch(getOperation());
-  return verifyTColExpandBinaryLikeOp(getOperation(), getSrc0().getType(),
-                                      getSrc1().getType(), getDst().getType(),
+  return verifyTColExpandBinaryLikeOp(getOperation(), getSrc0(),
+                                      getSrc1(), getDst(),
                                       arch, "tcolexpandexpdif",
                                       /*allowIntegerTypes=*/false);
 }
 LogicalResult pto::TColExpandMaxOp::verify() {
   PTOArch arch = getTargetArch(getOperation());
-  return verifyTColExpandBinaryLikeOp(getOperation(), getSrc0().getType(),
-                                      getSrc1().getType(), getDst().getType(),
+  return verifyTColExpandBinaryLikeOp(getOperation(), getSrc0(),
+                                      getSrc1(), getDst(),
                                       arch, "tcolexpandmax",
                                       /*allowIntegerTypes=*/true);
 }
 LogicalResult pto::TColExpandMinOp::verify() {
   PTOArch arch = getTargetArch(getOperation());
-  return verifyTColExpandBinaryLikeOp(getOperation(), getSrc0().getType(),
-                                      getSrc1().getType(), getDst().getType(),
+  return verifyTColExpandBinaryLikeOp(getOperation(), getSrc0(),
+                                      getSrc1(), getDst(),
                                       arch, "tcolexpandmin",
                                       /*allowIntegerTypes=*/true);
 }
