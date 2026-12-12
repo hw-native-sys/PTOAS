@@ -125,6 +125,61 @@ LogicalResult pto::TCmpSOp::verify() {
     auto verifyA5 = [this]() -> LogicalResult { return verifyTCmpSArch(*this, true); };
     return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
+// Return true when an alloc_tile handle never escapes into a view, call,
+// region, terminator, or descriptor-mutating op (such as set_validshape/tpop)
+// that could mutate or alias its runtime valid_shape descriptor.
+static bool hasInvariantAllocTileValidShape(AllocTileOp alloc) {
+  for (Operation *user : alloc.getResult().getUsers()) {
+    auto *dialect = user->getDialect();
+    if (!dialect || !isa<pto::PTODialect>(dialect) ||
+        isa<SetValidShapeOp, pto::TPopOp, pto::SimtLaunchOp,
+            pto::BridgeCallOp>(user) ||
+        isa<mlir::SymbolUserOpInterface>(user) || user->getNumRegions() != 0 ||
+        user->hasTrait<OpTrait::IsTerminator>()) {
+      return false;
+    }
+    if (llvm::any_of(user->getResultTypes(),
+                     [](Type t) { return !t.isIntOrIndexOrFloat(); })) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static SmallVector<int64_t, kShapeVecInlineCapacity>
+getEffectiveColExpandValidShape(Value tile, Operation *at) {
+  auto valid = getValidShapeVec(tile.getType());
+  if (valid.size() != mlir::pto::kValue2) {
+    return valid;
+  }
+  if (valid[0] != ShapedType::kDynamic && valid[1] != ShapedType::kDynamic) {
+    return valid;
+  }
+  auto known = mlir::pto::getKnownTileValidShapeAt(tile, at);
+  for (size_t i = 0; i < mlir::pto::kValue2; ++i) {
+    if (valid[i] == ShapedType::kDynamic && known[i]) {
+      valid[i] = *known[i];
+    }
+  }
+  if (valid[0] != ShapedType::kDynamic && valid[1] != ShapedType::kDynamic) {
+    return valid;
+  }
+  if (auto alloc = tile.getDefiningOp<AllocTileOp>();
+      alloc && hasInvariantAllocTileValidShape(alloc)) {
+    if (valid[0] == ShapedType::kDynamic && alloc.getValidRow()) {
+      if (auto row = mlir::getConstantIntValue(alloc.getValidRow())) {
+        valid[0] = *row;
+      }
+    }
+    if (valid[1] == ShapedType::kDynamic && alloc.getValidCol()) {
+      if (auto col = mlir::getConstantIntValue(alloc.getValidCol())) {
+        valid[1] = *col;
+      }
+    }
+  }
+  return valid;
+}
+
 LogicalResult pto::TColExpandOp::verify() {
   Type srcTy = getSrc().getType();
   Type dstTy = getDst().getType();
@@ -139,8 +194,8 @@ LogicalResult pto::TColExpandOp::verify() {
                               /*allowInt8=*/true)) {
     return emitOpError("expects tcolexpand element type to be supported");
   }
-  auto srcValid = getValidShapeVec(getSrc());
-  auto dstValid = getValidShapeVec(getDst());
+  auto srcValid = getEffectiveColExpandValidShape(getSrc(), getOperation());
+  auto dstValid = getEffectiveColExpandValidShape(getDst(), getOperation());
   if (srcValid.size() != mlir::pto::kValue2 || dstValid.size() != mlir::pto::kValue2) {
       return emitOpError("expects src and dst to have rank-2 valid_shape");
   }
@@ -228,27 +283,22 @@ static bool colExpandValidShapesMatch(ArrayRef<int64_t> lhs,
   });
 }
 
-// The full-sized operand is the one whose valid shape matches dst, with src0 taking
-// precedence when both do (pto-isa's `src0eqdst`); the other operand carries the
-// single row that is broadcast down the columns.
-static bool colExpandSrc0IsFullSized(Type src0Ty, Type dstTy) {
-  return colExpandValidShapesMatch(getValidShapeVec(src0Ty), getValidShapeVec(dstTy));
-}
-
-static LogicalResult verifyTColExpandValidColumn(Operation *op, Type expandedTy,
-                                                 Type td) {
-  auto expandedValid = getValidShapeVec(expandedTy);
-  auto dstValid = getValidShapeVec(td);
+static LogicalResult verifyTColExpandValidColumn(Operation *op,
+                                                 ArrayRef<int64_t> expandedValid,
+                                                 ArrayRef<int64_t> dstValid) {
   if (expandedValid.size() == mlir::pto::kValue2 && dstValid.size() == mlir::pto::kValue2 &&
       expandedValid[1] != ShapedType::kDynamic && dstValid[1] != ShapedType::kDynamic && expandedValid[1] != dstValid[1])
       return op->emitOpError("expects the expanded operand valid_shape[1] to equal dst valid_shape[1]");
   return success();
 }
 
-static LogicalResult verifyTColExpandBinaryLikeOp(Operation *op, Type t0, Type t1,
-                                                  Type td, PTOArch targetArch,
+static LogicalResult verifyTColExpandBinaryLikeOp(Operation *op, Value src0, Value src1,
+                                                  Value dst, PTOArch targetArch,
                                                   StringRef opName,
                                                   bool allowIntegerTypes) {
+  Type t0 = src0.getType();
+  Type t1 = src1.getType();
+  Type td = dst.getType();
   if (!isPTOShapedLike(t0) || !isPTOShapedLike(t1) || !isPTOShapedLike(td)) {
     return op->emitOpError("expects src0/src1/dst to be PTO shaped-like types");
   }
