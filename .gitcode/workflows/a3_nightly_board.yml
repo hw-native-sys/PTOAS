@@ -32,9 +32,9 @@ concurrency:
 
 on:
   schedule:
-    # GitCode evaluates cron in UTC+8, not UTC. This is 01:00 Asia/Shanghai,
-    # offset from the A5 nightly (00:00) so the two board sweeps do not compete
-    # for the same runner queue.
+    # GitCode evaluates cron in UTC+8, not UTC. This is 01:00 Asia/Shanghai, the
+    # same slot as the A5 nightly; the runner pools differ (smoke=301 vs 501), so
+    # the two board sweeps do not share a queue.
     - cron: "0 1 * * *"
   workflow_dispatch:
     inputs:
@@ -135,27 +135,22 @@ jobs:
           PTOAS_BOARD_ST_PART: "0"
           PTOAS_BOARD_RUN_ONLY: ${{ inputs.run_only_cases }}
           INPUT_DEVICE: ${{ inputs.device }}
-          # `/a3-board incore_2,rmsnorm_rope`: read through `env:`, which carries
-          # the body verbatim. Empty for the schedule and workflow_dispatch.
+          # All three are empty on this path (the platform does not deliver them), so
+          # the comment body, the fork gate below and the parser further down never work.
           COMMENT_BODY: ${{ atomgit.event.comment.body }}
-          # Fork gate: a pull request whose head lives in another repository must
-          # not run here (empty for the schedule and workflow_dispatch).
           BASE_REPO: ${{ atomgit.event.pull_request.base.repo.full_name }}
           HEAD_REPO: ${{ atomgit.event.pull_request.head.repo.full_name }}
         run: |
           set -euo pipefail
-          # A comment runs the pull request's head on the shared board, so refuse a
-          # head from another repository: a fork's code is neither reviewed nor
-          # owned here. The schedule carries no pull request, so both sides are
-          # empty and the check passes.
+          # Never fires (both sides empty): a fork's head runs here. No fork gate until
+          # `atomgit.event.*` arrives -- see docs/ci/a5-nightly-board.md.
           if [[ "${BASE_REPO:-}" != "${HEAD_REPO:-}" ]]; then
             echo "ERROR: this board runs a pull request's own head; this one comes" \
               "from ${HEAD_REPO:-<unknown>} while the base is ${BASE_REPO:-<unknown>}." \
               "Push a branch to the base repository instead." >&2
             exit 1
           fi
-          # Fail closed: if a comment event ever loses the pull request repository
-          # fields, both sides above are empty and the fork check would pass.
+          # Inert too; kept for the day the body arrives without the repository fields.
           if [[ -n "${COMMENT_BODY:-}" && -z "${BASE_REPO:-}" ]]; then
             echo "ERROR: comment-triggered run without pull_request repo fields" >&2
             exit 1
@@ -175,9 +170,8 @@ jobs:
           # vadd_validshape cases and print); an extra skip input is deliberately
           # not exposed until the driver accepts one.
           #
-          # Selection: the workflow input, or for a comment trigger the text after
-          # the keyword on the comment's first line. Same parser as
-          # a5_nightly_board.yml; keep the two in step.
+          # `run_only` comes from the dispatch input: the comment branch below is
+          # unreachable (empty body), so `/a3-board` always runs the full sweep.
           run_only="${PTOAS_BOARD_RUN_ONLY:-}"
           if [[ -z "${run_only}" && -n "${COMMENT_BODY:-}" ]]; then
             first_line="${COMMENT_BODY%%$'\n'*}"

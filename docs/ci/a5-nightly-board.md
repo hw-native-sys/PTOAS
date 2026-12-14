@@ -15,44 +15,36 @@ owner has to perform.
 | --- | --- |
 | Workflow | `.gitcode/workflows/a5_nightly_board.yml` |
 | Driver | `.gitcode/scripts/a5_board_nightly.sh` |
-| Schedule | host timer path: the `systemd` timer runs at **00:00 Asia/Shanghai**; GitCode path: **no schedule** |
+| Schedule | GitCode path: **01:00 Asia/Shanghai** (`schedule: cron "0 1 * * *"`). The host timer was disabled on 2026-12-11. |
 | Manual trigger | `workflow_dispatch` (`device`, `skip_cases`, `run_only_cases`, `pto_isa_commit`) |
 | PR / PR-comment trigger | `/a5-board` (GitCode path only) |
-| Runner label | GitCode workflow: `self-hosted` + `npu=4` + `smoke=501`. The host timer is plain `systemd` and needs no runner label; an optional host runner would use `ptoas-a5` |
+| Runner label | GitCode workflow: `self-hosted` + `npu=4` + `smoke=501`. The retired host timer was plain `systemd` and needed no runner label; an optional host runner would use `ptoas-a5` |
 | Job timeout | 600 min (validation step 540 min) |
 
-The workflow is independent from `pto-as_action.yml`: it defines
-`workflow_dispatch` and the `/a5-board` pull-request comment, and it has no
-schedule, so the PR pipeline's `/compile` command never starts a board run.
+**Host path status (2026-12-11):** the `238` host timer, its three guard timers
+and the 08:00 watchdog are disabled. The GitCode 01:00 schedule is the only
+nightly. The host-timer sections below are kept for rollback only.
 
-`/a5-board` checks out the commit the run is about: the pull request's head for a
-comment on a pull request, the default branch for a schedule (the A3 board has
-one, this workflow does not), and whatever ref the caller picked for
-`workflow_dispatch`. That is what `atomgit.sha` already holds, so the workflow
-passes it directly.
+It is independent from `pto-as_action.yml`: a 01:00 `schedule`, `workflow_dispatch`
+and the `/a5-board` comment, so `/compile` never starts a board run.
 
-A comment therefore validates that pull request's code on the board. Because the
-code is then unreviewed, a comment is refused when the pull request's head lives
-in another repository (a fork): `atomgit.event.pull_request.head.repo.full_name`
-must equal the base repository.
+`atomgit.sha` is the pull request's head on a comment, the default branch on the
+schedule (A3 has run the same expression nightly since 2026-12-07), and the
+caller's ref on dispatch.
 
-That is the whole gate. A branch pushed to this repository still runs on the
-board before anyone has reviewed it, and the job carries `id-token: write` and a
-checkout token — an accepted cost of "a comment validates the pull request",
-not something the workflow prevents.
+**There is no fork gate.** `atomgit.event.pull_request.*` and `comment.body` are
+empty on this path (verified 2026-12-09), so the check compared "" with "" and
+anything passes: anyone able to comment can run an unreviewed fork on the shared
+board with this job's `id-token`. A comment also always runs the **full sweep**;
+a subset needs `workflow_dispatch` + `run_only_cases` (a model group expands to the
+whole group, and the build runs either way).
 
-The comment can also name what to run: `/a5-board VectorAddition,tadd` runs only
-those cases. Everything after the keyword on the first line is passed to the
-driver as `--run-only`, which accepts testcase names or model groups; a bare
-`/a5-board` still runs the full sweep. Note that a name that happens to be a
-model group expands to the whole group, not to one case, and that a selection
-saves only the sweep: the payload generation and the PTOAS build run either way,
-so a one-case comment still costs most of a full run on a cold tree. A case list
-must be on the keyword line -- the second line is commentary, and a list placed
-there is reported as ignored rather than silently expanding to the full sweep.
+The 01:00 sweep holds `smoke=501` for hours and shares it with `PreSmoke_A5`. The
+host timer was disabled on 2026-12-11, so this is now the only nightly; the
+`PreSmoke_A5` overlap remains.
 
-A name that matches nothing now fails the run instead of passing with zero
-cases; a token that matched nothing is named in the log.
+A `workflow_dispatch` selection naming nothing that ran fails the run instead of
+passing with zero cases, and the offending token is named in the log.
 
 The GitCode job is **self-contained**. It creates a per-run CI root under the
 checkout (`.ci-root`), creates the Python venv the driver expects, and pre-clones
@@ -78,17 +70,17 @@ decision instead of a guess — this path passes no webhook and reads results fr
 the run page, so the GitCode run sends no Feishu card even if the secrets were
 delivered (see "Feishu notifications").
 
-On the host timer path the driver is started with `--night-window`: it refuses
-to run between 06:00 and 22:00 local time, so the shared board stays free during
-working hours. The GitCode workflow does not pass that flag — a `/a5-board` run
-may start at any hour, because it runs on a runner pod rather than on the shared
-board host.
+On the retired host timer path the driver was started with `--night-window`: it
+refused to run between 06:00 and 22:00 local time, so the shared board stayed
+free during working hours. The GitCode workflow does not pass that flag — a
+`/a5-board` run may start at any hour, because it runs on a runner pod rather
+than on the shared board host.
 
-The host nightly starts at 00:00 because the machine is quietest overnight; the
-full sweep needs about four hours, so results land around 04:00-05:00. Three
-guard checkpoints watch it (00:05 / 02:00 / 04:30) and a final watchdog runs at
-08:00; see "Failure handling" below. Those guard timers exist only on the host
-timer path.
+The retired host nightly started at 00:00 because the machine was quietest
+overnight; the full sweep needs about four hours, so results landed around
+04:00-05:00. Three guard checkpoints watched it (00:05 / 02:00 / 04:30) and a
+final watchdog ran at 08:00; see "Failure handling" below. Those timers were
+disabled with the host nightly on 2026-12-11.
 
 ## Host and architecture notes
 
@@ -247,17 +239,18 @@ exits instead of sharing the card.
 
 ### First run on the GitCode path
 
-1. Merge this workflow to the default branch. It ships without a `schedule`, so
-   merging cannot queue jobs; `workflow_dispatch` and the `/a5-board` comment
-   are read from the default branch.
-2. Run `workflow_dispatch` with `device=2` and
+1. Merge this workflow to the default branch. The `01:00` schedule becomes
+   active immediately and runs `master`; `workflow_dispatch` and the
+   `/a5-board` comment are read from the default branch.
+2. Before relying on the schedule, run `workflow_dispatch` with `device=2` and
    `run_only_cases=VectorAddition`. This exercises the per-run CI root, the
    build, card selection and one case. The first run also pays the cold
    LLVM/MLIR build. Results are read from the run page; this path sends no
    Feishu card (see "Feishu notifications").
 3. Check the run page and the summary, then run a full manual sweep.
-4. Post `/a5-board` on any pull request to confirm the comment trigger. Do not
-   add a `schedule`: the GitCode path is on-demand by design.
+4. Post `/a5-board` on any pull request to confirm the comment trigger. The
+   first scheduled run fires at `01:00`; the host timer is disabled, so there is
+   no second nightly to reconcile.
 
 ## Manual run
 
@@ -547,7 +540,7 @@ A second, static verification pass on 2026-10-28 covered the current revision:
 `bash -n` on all scripts, workflow YAML parsing, a 192-check local consistency
 harness (guard/watchdog state transitions, installer `--dry-run`, driver
 fail-fast paths, Feishu signature), and a cross-check against the GitCode
-trigger/context/expression docs (cron is UTC and default-branch-only; missing
+trigger/context/expression docs (cron is UTC+8 and default-branch-only; missing
 context properties evaluate to an empty string; `inputs` and `||` are
 supported) and the shared CANN CI examples (`atomgit.workflow_run_id`,
 `steps.process_checkout.outputs.path`). The workflow also passes GitCode's own
@@ -557,11 +550,10 @@ The GitCode path still needs one manual `workflow_dispatch` (then a `/a5-board`
 comment) to validate the runner pool, the per-run CI root, the secrets and the
 actual board execution.
 
-The host-side systemd timer was installed during the same session
-(`systemctl is-enabled ptoas-a5-nightly.timer` -> `enabled`, next run 00:00 CST).
-It is independent of the GitCode path, which has no schedule, so the two never
-race. Disable it — and the three guard timers — only if you also move the
-schedule onto a host runner. Keep the watchdog.
+The host-side systemd timer was installed in the same session and was enabled
+until 2026-12-11, when `ptoas-a5-nightly.timer`, the three guard timers and the
+watchdog were disabled. The GitCode path's 01:00 schedule is now the only
+nightly. Re-enable the host units only if the GitCode path is rolled back.
 
 ## Results and retention
 

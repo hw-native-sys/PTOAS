@@ -10,9 +10,9 @@ name: A5 Nightly Board
 
 # A5 (Ascend950) board validation on the GitCode runner pool.
 #
-# Trigger policy: on demand only — `workflow_dispatch`, or the `/a5-board`
-# pull-request comment. There is deliberately no schedule; the production
-# nightly runs on the board host's own timer.
+# Trigger policy: the 01:00 GitCode nightly, `workflow_dispatch`, or the `/a5-board`
+# comment. The board host's timer was disabled on 2026-12-11, so this is now the
+# only nightly.
 #
 # The run is self-contained. Everything the driver needs (LLVM/MLIR build,
 # PTOAS build, payload, results) lives in a per-run CI root inside the checkout
@@ -31,6 +31,11 @@ concurrency:
     events: [mr_id]
 
 on:
+  # GitCode cron is UTC+8. 01:00 Asia/Shanghai is also the A3 slot; the runner
+  # pools differ (smoke=301/501), so the two jobs do not share a queue. On a
+  # schedule `atomgit.sha` is the default branch, so: master.
+  schedule:
+    - cron: "0 1 * * *"
   workflow_dispatch:
     inputs:
       device:
@@ -49,8 +54,8 @@ on:
         description: "pto-isa ref to pin; empty tracks the newest pto-isa master (PTO_ISA_TRACK_LATEST=0 uses the repository pin)"
         type: string
         default: ""
-  # `/a5-board` on any pull request starts the same job. The comment carries no
-  # inputs, so the run uses the defaults above.
+  # `/a5-board` always runs the full sweep (the comment body is empty here); use
+  # workflow_dispatch's run_only_cases for a subset.
   pull_request_comment:
     types: [created]
     branches: [ '**' ]
@@ -78,10 +83,8 @@ jobs:
         identifier: process_checkout
         uses: checkout
         with:
-          # The commit this run is about: the pull request's head for a comment
-          # trigger, and for workflow_dispatch the ref the caller picked (usually
-          # the default branch; this workflow has no schedule).
-          # That is what atomgit.sha already holds, so no branch logic is needed.
+          # `atomgit.sha` is the PR head on a comment, the default branch on the
+          # 01:00 schedule, and the caller's ref on dispatch.
           ref: ${{ atomgit.sha }}
           token: ${{ secrets.GIT_TOKEN }}
 
@@ -176,7 +179,7 @@ jobs:
         timeout-minutes: 540
         env:
           # No Feishu notification on this path: results are read from the run
-          # page. The host timer keeps posting cards because nobody watches it.
+          # page. The host timer is disabled, so this is the only nightly.
           PTOAS_CI_RUN_URL: https://gitcode.com/cann/pto-as/actions/runs/${{ atomgit.workflow_run_id }}
           INPUT_DEVICE: ${{ inputs.device }}
           PTOAS_A5_DEVICE_ID: ${{ vars.PTOAS_A5_DEVICE_ID }}
@@ -195,22 +198,19 @@ jobs:
           workspace="${{ steps.process_checkout.outputs.path }}"
           [[ -n "${workspace}" ]] || workspace="${PWD}"
           ci_root="${workspace}/.ci-root"
-          # The CI root is per-run, so the run never owns the host timer's
-          # state file; record it as a manual run. `--no-sync` keeps the build in
-          # the checkout the workflow already selected instead of rsyncing it
-          # into the CI root (which would need rsync on the runner).
-          # A comment runs the pull request's head on the shared board, so refuse a
-          # head from another repository: a fork's code is neither reviewed nor
-          # owned here. workflow_dispatch carries no pull request, so both sides are
-          # empty and the check passes.
+          # The CI root is per-run, so the run never touches the host CI root;
+          # record it as a manual run. `--no-sync` keeps the build in the
+          # checkout the workflow already selected instead of rsyncing it into
+          # the CI root (which would need rsync on the runner).
+          # Never fires (both sides empty): a fork's head runs here. No fork gate until
+          # `atomgit.event.*` arrives -- see docs/ci/a5-nightly-board.md.
           if [[ "${BASE_REPO:-}" != "${HEAD_REPO:-}" ]]; then
             echo "ERROR: this board runs a pull request's own head; this one comes" \
               "from ${HEAD_REPO:-<unknown>} while the base is ${BASE_REPO:-<unknown>}." \
               "Push a branch to the base repository instead." >&2
             exit 1
           fi
-          # Fail closed: if a comment event ever loses the pull request repository
-          # fields, both sides above are empty and the fork check would pass.
+          # Inert too; kept for the day the body arrives without the repository fields.
           if [[ -n "${COMMENT_BODY:-}" && -z "${BASE_REPO:-}" ]]; then
             echo "ERROR: comment-triggered run without pull_request repo fields" >&2
             exit 1
@@ -231,9 +231,8 @@ jobs:
           if [[ -n "${INPUT_SKIP_CASES:-}" ]]; then
             args+=(--skip-cases "${INPUT_SKIP_CASES}")
           fi
-          # Selection: the workflow input, or for a comment trigger the text after
-          # the keyword on the comment's first line. Same parser as
-          # a3_nightly_board.yml; keep the two in step.
+          # `run_only` comes from the dispatch input: the comment branch below is
+          # unreachable (empty body), so a comment always runs the full sweep.
           run_only="${INPUT_RUN_ONLY_CASES:-}"
           if [[ -z "${run_only}" && -n "${COMMENT_BODY:-}" ]]; then
             first_line="${COMMENT_BODY%%$'\n'*}"
