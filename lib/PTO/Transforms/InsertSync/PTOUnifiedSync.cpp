@@ -221,7 +221,9 @@ public:
         // Runs AFTER the in-pass gates: an allocation the oracle rejects is not
         // emitted.
         SyncCodegen codegen(syncIR, func, SyncAnalysisMode::NORMALSYNC);
-        codegen.Run();
+        if (failed(codegen.Run())) {
+            return failure();
+        }
         // Fail the pass on an unrealised hazard. Only the unified path signals failure:
         // insert-sync provably cannot reach the guard, so its shipping behaviour is
         // untouched (the diagnostic itself is emitted from SyncCodegen either way).
@@ -256,6 +258,7 @@ private:
     llvm::SmallVector<oracle::IdViolation> idViolations;
     llvm::SmallVector<oracle::InterferenceViolation> interference;
     unsigned feCount = 0, invCount = 0, nHazards = 0, synthPairs = 0, compCount = 0;
+    unsigned legacyFeCount = 0, legacyInvCount = 0;
     unsigned routedHazards = 0, hiddenReserved = 0, nShareReuse = 0, nShareAlias = 0;
     bool emissionFailed = false;
     size_t sourceSyncNodeCount = 0;
@@ -287,9 +290,15 @@ private:
 
         MoveSyncState syncMove(syncIR, syncOpsStorage);
         syncMove.Run();
+        if (failed(finalizeSlotSyncProtocols(syncIR, syncOpsStorage, func))) {
+            return failure();
+        }
         if (!hasGatherScatterLikeOps(func)) {
             RemoveRedundantSync removeRedundant(syncIR, syncOpsStorage, SyncAnalysisMode::NORMALSYNC);
             removeRedundant.Run();
+        }
+        if (failed(enforcePrimedSlotForwardAcks(syncIR, syncOpsStorage, func))) {
+            return failure();
         }
 
         // Every SyncOperation carries a `mechanism` -- the resource class backing it --
@@ -342,19 +351,24 @@ private:
         // BEFORE coloring; without it the in-body backward pair waits on a flag nothing
         // raised and deadlocks on iteration 1.
         //
-        // `fe` counts hazards flagged loop-carried by GetForEndIndex, `inv` counts
-        // raw-index inversion (wait before set), `pairs` the head/tail groups appended.
-        // fe == pairs is the invariant: one head and one tail per loop-carried hazard.
+        // `fe` counts families with a boundary policy, and `inv` counts raw
+        // endpoint inversions. A phase shift can need a bundle without inversion.
 
         for (const unified::Hazard& h : model.hazards) {
             if (h.isBarrier()) {
                 continue;
             }
-            if (h.setOp()->GetForEndIndex().has_value()) {
+            const bool needsBoundary = h.setOp()->needsLoopCompensation();
+            const bool inverted = h.waitOp() && h.waitOp()->GetSyncIRIndex() < h.setOp()->GetSyncIRIndex();
+            if (needsBoundary) {
                 ++feCount;
             }
-            if (h.waitOp() && h.waitOp()->GetSyncIRIndex() < h.setOp()->GetSyncIRIndex()) {
+            if (inverted) {
                 ++invCount;
+            }
+            if (!h.setOp()->hasExplicitSlotProtocol) {
+                legacyFeCount += needsBoundary;
+                legacyInvCount += inverted;
             }
         }
         // `hazards=` on the model report means "orderings the front end found".
@@ -426,15 +440,47 @@ private:
             }
         }
 
+        if (routedHazards > 0) {
+            spillUnackedSlotHazardsAfterBufid();
+        }
+
         // Pre-colour the ids a macro's library implementation consumes internally,
         // before the greedy scan can hand one out.
         hiddenReserved = unified::seedHiddenMacroEvents(model, syncIR);
         alloc = unified::colorEventIds(model);
     }
 
+    void spillUnackedSlotHazardsAfterBufid()
+    {
+        const size_t maxPasses = model.hazards.size();
+        for (size_t pass = 0; pass <= maxPasses; ++pass) {
+            SmallVector<const unified::Hazard*> toSpill;
+            for (const unified::Hazard& h : model.hazards) {
+                const bool skipHazard = h.isBarrier() || !h.setOp() || !h.waitOp() ||
+                                        h.mechanism() != SyncOperation::MECHANISM::EVENT;
+                if (skipHazard) {
+                    continue;
+                }
+                const bool unacked = isFullyPrimedExplicitSlotPair(*h.setOp(), *h.waitOp()) &&
+                                     !hasSameIterationForwardAck(syncIR, syncOpsStorage, *h.setOp(), *h.waitOp());
+                const bool exposedInverse =
+                    needsDegradeForUnkeyedInverseForward(syncIR, syncOpsStorage, *h.setOp(), *h.waitOp());
+                if (unacked || exposedInverse) {
+                    toSpill.push_back(&h);
+                }
+            }
+            if (toSpill.empty()) {
+                break;
+            }
+            for (const unified::Hazard* h : toSpill) {
+                h->SpillToBarrier();
+            }
+        }
+    }
+
     void checkAllocation()
     {
-        syncOpRecords = oracle::extractFromSyncOps(syncOpsStorage);
+        syncOpRecords = oracle::extractFromSyncOps(syncOpsStorage, &syncIR);
 
         oracle::DeviceIdLimits limits;
         limits.bufIdCapacity = bufidCapacity;
@@ -676,12 +722,10 @@ private:
         // WARNING, not error, and the incumbent is the reason: it primes forward
         // hazards too, so a divergence is not by itself wrong, and erroring would
         // refuse multi-tile kernels that `--enable-insert-sync` compiles.
-        if (feCount != invCount) {
-            os << "[unified-sync compensation] !! predicate-divergence func=" << func.getSymName() << " fe=" << feCount
-               << " inv=" << invCount << " : compensation synthesised for " << (feCount - invCount)
-               << " hazard(s) whose in-body set precedes its wait (forward, not "
-                  "index-inverted). Not an error -- the incumbent primes these too -- but "
-                  "the two predicates are not interchangeable.\n";
+        if (legacyFeCount != legacyInvCount) {
+            os << "[unified-sync compensation] !! predicate-divergence func=" << func.getSymName()
+               << " fe=" << legacyFeCount << " inv=" << legacyInvCount
+               << " : legacy boundary policy differs from endpoint inversion\n";
         }
         os << "[unified-sync compensation] loop-compensation: fe=" << feCount << " inv=" << invCount
            << " pairs=" << synthPairs << " heads=" << synthPairs << " tails=" << synthPairs << " linked=" << compCount

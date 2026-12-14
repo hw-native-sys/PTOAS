@@ -1,0 +1,103 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --mlir-print-ir-after=pto-insert-sync \
+// RUN:   %s -o %t.a3.insert.pto 2> %t.a3.insert.log
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --mlir-print-ir-after=pto-unified-sync \
+// RUN:   %s -o %t.a3.unified.pto 2> %t.a3.unified.log
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --mlir-print-ir-after=pto-insert-sync \
+// RUN:   %s -o %t.a5.insert.pto 2> %t.a5.insert.log
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --mlir-print-ir-after=pto-unified-sync \
+// RUN:   %s -o %t.a5.unified.pto 2> %t.a5.unified.log
+// RUN: %python %S/Inputs/check_multi_tile_rotation_protocol.py --ownership \
+// RUN:   %t.a3.insert.log %t.a3.unified.log %t.a5.insert.log %t.a5.unified.log
+
+// Reviewer H1: a loop-wide dynamic READY family cannot lend a lane to an
+// unrelated static READY on the same physical pipe pair within that loop.
+// Reviewer H2: a sibling loop cannot prime a reused lane before the previous
+// drain consumes it, even when both counted loops execute zero iterations.
+// The independent replay checks full pipe order and lane reuse in both cases.
+// Explicit disjoint addresses keep this test about event ownership, not aliasing.
+
+!vec = !pto.tile_buf<vec, 16x16xf16>
+!ring = !pto.multi_tile_buf<!vec, count=2>
+
+module {
+  func.func @dynamic_and_static_ready(%gm: !pto.partition_tensor_view<16x16xf16>,
+      %n: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %zero = arith.constant 0 : i64
+    %other = arith.constant 4096 : i64
+    %one = arith.constant 1.0 : f16
+    %mb = pto.alloc_multi_tile addr = %zero : !ring
+    %static = pto.alloc_tile addr = %other : !vec
+    scf.for %i = %c0 to %n step %c1 {
+      %slot = arith.remui %i, %c2 : index
+      %tile = pto.multi_tile_get %mb[%slot] : !ring -> !vec
+      pto.tload ins(%gm : !pto.partition_tensor_view<16x16xf16>) outs(%tile : !vec)
+      pto.tadds ins(%tile, %one : !vec, f16) outs(%tile : !vec)
+      pto.tload ins(%gm : !pto.partition_tensor_view<16x16xf16>) outs(%static : !vec)
+      pto.tadds ins(%static, %one : !vec, f16) outs(%static : !vec)
+    }
+    return
+  }
+  func.func @sibling_slot_loops(%gm: !pto.partition_tensor_view<16x16xf16>,
+      %n: index, %m: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %zero = arith.constant 0 : i64
+    %other = arith.constant 4096 : i64
+    %one = arith.constant 1.0 : f16
+    %first = pto.alloc_multi_tile addr = %zero : !ring
+    %second = pto.alloc_multi_tile addr = %other : !ring
+    scf.for %i = %c0 to %n step %c1 {
+      %slot = arith.remui %i, %c2 : index
+      %tile = pto.multi_tile_get %first[%slot] : !ring -> !vec
+      pto.tload ins(%gm : !pto.partition_tensor_view<16x16xf16>) outs(%tile : !vec)
+      pto.tadds ins(%tile, %one : !vec, f16) outs(%tile : !vec)
+    }
+    scf.for %j = %c0 to %m step %c1 {
+      %slot = arith.remui %j, %c2 : index
+      %tile = pto.multi_tile_get %second[%slot] : !ring -> !vec
+      pto.tload ins(%gm : !pto.partition_tensor_view<16x16xf16>) outs(%tile : !vec)
+      pto.tadds ins(%tile, %one : !vec, f16) outs(%tile : !vec)
+    }
+    return
+  }
+  // The ordinary forward FREE below is later in the linear SyncIR, but an
+  // outer iteration returns from its wait to the inner family's next prime.
+  func.func @nested_then_static(%gm: !pto.partition_tensor_view<16x16xf16>, %n: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %zero = arith.constant 0 : i64
+    %other = arith.constant 4096 : i64
+    %one = arith.constant 1.0 : f16
+    %mb = pto.alloc_multi_tile addr = %zero : !ring
+    %static = pto.alloc_tile addr = %other : !vec
+    pto.tload ins(%gm : !pto.partition_tensor_view<16x16xf16>) outs(%static : !vec)
+    scf.for %outer = %c0 to %c2 step %c1 {
+      scf.for %i = %c0 to %n step %c1 {
+        %slot = arith.remui %i, %c2 : index
+        %tile = pto.multi_tile_get %mb[%slot] : !ring -> !vec
+        pto.tload ins(%gm : !pto.partition_tensor_view<16x16xf16>) outs(%tile : !vec)
+        pto.tadds ins(%tile, %one : !vec, f16) outs(%tile : !vec)
+      }
+      pto.tadds ins(%static, %one : !vec, f16) outs(%static : !vec)
+      pto.tload ins(%gm : !pto.partition_tensor_view<16x16xf16>) outs(%static : !vec)
+    }
+    return
+  }
+}

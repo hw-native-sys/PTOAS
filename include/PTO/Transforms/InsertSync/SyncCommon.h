@@ -38,6 +38,8 @@
 #include "PTO/IR/TileProvenance.h"
  
 namespace mlir {
+class DominanceInfo;
+
 namespace pto {
 
 inline constexpr size_t kMaxMultiBufferCount = 16;
@@ -249,12 +251,29 @@ struct BaseMemInfo {
 using DepBaseMemInfoPairVec =
     SmallVector<std::pair<const BaseMemInfo *, const BaseMemInfo *>>;
 
-// Exact boundary tokens for a proven constant-bounded slot rotation. Bit i
-// refers to the physical slot, before event IDs are assigned. An absent value
-// retains the existing conservative boundary handling.
+/// Prove one descriptor source and nonoverlapping footprints across its lanes.
+bool haveDisjointMultiTileSlots(
+    const BaseMemInfo& a, const BaseMemInfo& b, MultiTileGetOp aGet, MultiTileGetOp bGet, unsigned count);
+
+/// Discardable owner metadata used by the sync oracle on emitted PTO IR.
+inline constexpr char kSlotBoundaryOwnerAttr[] = "pto.slot_boundary_owner";
+
+// Bit i names a physical slot before event IDs are assigned. For a dynamic
+// upper bound, drain is rotated by the exit phase relative to the lower bound.
 struct SlotEventBoundaryMasks {
-  uint32_t prime{0};
-  uint32_t drain{0};
+    uint32_t prime{0};
+    uint32_t drain{0};
+    Value lowerBound{};
+    Value upperBound{};
+    std::optional<unsigned> distance{};
+
+    bool operator==(const SlotEventBoundaryMasks& other) const
+    {
+        return prime == other.prime && drain == other.drain && lowerBound == other.lowerBound &&
+               upperBound == other.upperBound && distance == other.distance;
+    }
+
+    bool operator!=(const SlotEventBoundaryMasks& other) const { return !(*this == other); }
 };
  
 // 表示一个具体的同步指令 (Set, Wait, Barrier)
@@ -304,6 +323,9 @@ public:
   /// decision the unified allocator exists to make.
   enum class MECHANISM { EVENT, BUFID, BARRIER, BLOCK };
 
+    /// Boundary operations are independent of the original carrying loop.
+    enum class BoundaryPolicy { NONE, STATIC_PRIME_DRAIN, SLOT };
+
   bool isCompensation = false;
   /// For a compensation op (head-set / tail-wait), the `kSyncIndex_` of the in-body
   /// hazard it primes and drains; -1 otherwise. Needed because a compensation pair is
@@ -316,45 +338,58 @@ public:
   static const int kNullEventId{-1};
  
 public:
-  SmallVector<int> eventIds;
-  // Root buffers participating in the dependency that created this sync pair.
-  // These are kept for allocation/widening heuristics and debug printing; set/
-  // wait redundancy pruning is based on the pipe pair semantics.
-  //
-  // `rootBuffer` is the ROOT ALLOCATION, which is much COARSER than a buffer: many
-  // distinct tiles share one root. It is therefore NOT a buffer identity, and must
-  // not be used as one -- see `depMemInfos` below.
-  SmallVector<Value> depRootBuffers;
-  // The BaseMemInfo objects behind this dependency, kept so a consumer can
-  // recover the TILE identity `(scope, baseAddr, size)` rather than the coarse
-  // root above. Owned by the translator's `Buffer2MemInfoMap` or, for
-  // instruction-specific ranges, its `OpAccessMemInfos`; these are raw
-  // pointers into those arenas, which every analysis in the pipeline shares.
-  //
-  // This exists because `InsertSyncAnalysis` HAS these pointers when it builds a
-  // sync pair and used to discard them, keeping only the roots -- which left the
-  // unified allocator unable to tell which buffer a hazard was actually on.
-  SmallVector<const BaseMemInfo *> depMemInfos;
-  bool uselessSync{false};
-  int eventIdNum{1};
-  // For multi-buffer dyn-event sync: the slot SSA expression at this access
-  // site. set_flag_dyn / wait_flag_dyn use `slotSSAExpr % slotCount` as the
-  // hardware event-id index. Empty when this sync is single-buffer.
-  Value slotSSAExpr;
-  uint32_t slotCount{1};
-  std::optional<SlotEventBoundaryMasks> slotBoundaryMasks;
-  Value lowestCommonAncestorBuffer{nullptr};
-  int reuseCntForWiden{0};
-  bool reallocatedLoopHeadTailSync{false};
-  bool autoSyncTailBarrier{false};
-  TCoreType syncCoreType{TCoreType::CUBE_OR_VECTOR};
-  Value block_sync_event_value{nullptr};
+    SmallVector<int> eventIds;
+    // Root buffers participating in the dependency that created this sync pair.
+    // These are kept for allocation/widening heuristics and debug printing; set/
+    // wait redundancy pruning is based on the pipe pair semantics.
+    //
+    // `rootBuffer` is the ROOT ALLOCATION, which is much COARSER than a buffer: many
+    // distinct tiles share one root. It is therefore NOT a buffer identity, and must
+    // not be used as one -- see `depMemInfos` below.
+    SmallVector<Value> depRootBuffers;
+    // The BaseMemInfo objects behind this dependency, kept so a consumer can
+    // recover the TILE identity `(scope, baseAddr, size)` rather than the coarse
+    // root above. Owned by the translator's `Buffer2MemInfoMap` or, for
+    // instruction-specific ranges, its `OpAccessMemInfos`; these are raw
+    // pointers into those arenas, which every analysis in the pipeline shares.
+    //
+    // This exists because `InsertSyncAnalysis` HAS these pointers when it builds a
+    // sync pair and used to discard them, keeping only the roots -- which left the
+    // unified allocator unable to tell which buffer a hazard was actually on.
+    SmallVector<const BaseMemInfo*> depMemInfos;
+    bool uselessSync{false};
+    int eventIdNum{1};
+    // For multi-buffer dyn-event sync: the slot SSA expression at this access
+    // site. set_flag_dyn / wait_flag_dyn use `slotSSAExpr % slotCount` as the
+    // hardware event-id index. Empty when this sync is single-buffer.
+    Value slotSSAExpr;
+    uint32_t slotCount{1};
+    std::optional<SlotEventBoundaryMasks> slotBoundaryMasks;
+    BoundaryPolicy boundaryPolicy{BoundaryPolicy::NONE};
+    bool hasExplicitSlotProtocol{false};
+    std::optional<unsigned> originalWaitSyncIRIndex;
+    Value lowestCommonAncestorBuffer{nullptr};
+    int reuseCntForWiden{0};
+    bool reallocatedLoopHeadTailSync{false};
+    bool autoSyncTailBarrier{false};
+    TCoreType syncCoreType{TCoreType::CUBE_OR_VECTOR};
+    Value block_sync_event_value{nullptr};
  
 public:
-  SyncOperation(TYPE type, pto::PipelineType srcPipe, pto::PipelineType dstPipe, unsigned kSyncIndex,
-                unsigned syncIRIndex, std::optional<int> forEndIndex, bool isComp = false)
-      : isCompensation(isComp), eventIds({}), type_(type), mechanism_(DefaultMechanismFor(type)), srcPipe_(srcPipe),
-        dstPipe_(dstPipe), kSyncIndex_(kSyncIndex), syncIRIndex_(syncIRIndex), forEndIndex_(forEndIndex){};
+    SyncOperation(
+        TYPE type, pto::PipelineType srcPipe, pto::PipelineType dstPipe, unsigned kSyncIndex, unsigned syncIRIndex,
+        std::optional<int> forEndIndex, bool isComp = false)
+        : isCompensation(isComp),
+          eventIds({}),
+          boundaryPolicy(forEndIndex ? BoundaryPolicy::STATIC_PRIME_DRAIN : BoundaryPolicy::NONE),
+          type_(type),
+          mechanism_(DefaultMechanismFor(type)),
+          srcPipe_(srcPipe),
+          dstPipe_(dstPipe),
+          kSyncIndex_(kSyncIndex),
+          syncIRIndex_(syncIRIndex),
+          initialSyncIRIndex_(syncIRIndex),
+          forEndIndex_(forEndIndex) {};
 
   ~SyncOperation() = default;
 
@@ -380,8 +415,14 @@ public:
   SmallVector<int> GetEventIDs() const { return eventIds; }
   unsigned GetSyncIndex() const { return kSyncIndex_; }
   unsigned GetSyncIRIndex() const { return syncIRIndex_; }
+    unsigned GetInitialSyncIRIndex() const { return initialSyncIRIndex_; }
   void SetSyncIRIndex(unsigned index) { syncIRIndex_ = index; }
   std::optional<int> GetForEndIndex() const { return forEndIndex_; }
+    void SetForEndIndex(std::optional<int> index) { forEndIndex_ = index; }
+    void ClearForEndIndex() { forEndIndex_.reset(); }
+    bool needsLoopCompensation() const { return boundaryPolicy != BoundaryPolicy::NONE; }
+    // Even a slot pair with an empty boundary owns all its IDs across the loop.
+    bool usesLoopEventLifetime() const { return needsLoopCompensation() || (forEndIndex_ && slotBoundaryMasks); }
   void SetDepSyncIRIndex(unsigned index) { depSyncIRIndex_ = index; }
   unsigned GetDepSyncIRIndex() const { return depSyncIRIndex_; }
   void SetType(TYPE syncType) { type_ = syncType; }
@@ -395,8 +436,7 @@ public:
   static std::string MechanismName(MECHANISM m);
   std::string GetCoreTypeName(TCoreType t) const;
  
-  using SyncOperations =
-      SmallVector<SmallVector<std::unique_ptr<SyncOperation>>>;
+    using SyncOperations = SmallVector<SmallVector<std::unique_ptr<SyncOperation>>>;
  
   // 设置为 PipeAll (用于资源耗尽时的降级)
   void SetPipeAll();
@@ -404,22 +444,30 @@ public:
   void MarkAutoSyncTailBarrier() { autoSyncTailBarrier = true; }
  
 private:
-  TYPE type_;
-  // Private on purpose: it must stay consistent with type_ (see SetPipeAll,
-  // which downgrades both together). Write it through SetMechanism only.
-  MECHANISM mechanism_;
-  pto::PipelineType srcPipe_;
-  pto::PipelineType dstPipe_;
-  const unsigned kSyncIndex_;
-  unsigned syncIRIndex_;
-  std::optional<int> forEndIndex_{};
-  unsigned depSyncIRIndex_{0};
+    TYPE type_;
+    // Private on purpose: it must stay consistent with type_ (see SetPipeAll,
+    // which downgrades both together). Write it through SetMechanism only.
+    MECHANISM mechanism_;
+    pto::PipelineType srcPipe_;
+    pto::PipelineType dstPipe_;
+    const unsigned kSyncIndex_;
+    unsigned syncIRIndex_;
+    const unsigned initialSyncIRIndex_;
+    std::optional<int> forEndIndex_{};
+    unsigned depSyncIRIndex_{0};
 };
 
 SmallVector<const void *>
 canonicalizeSyncDepRoots(const SmallVector<Value> &roots);
 
 bool hasSameSyncDepRoots(const SyncOperation *lhs, const SyncOperation *rhs);
+
+/// True iff the slot SSA value is available before/after the insertion anchor.
+bool isSlotValueAvailableAtAnchor(mlir::Value slot, mlir::Operation *anchor,
+                                  bool insertBefore, mlir::DominanceInfo &dominance);
+
+/// Degrade both endpoints while retaining the carrier until motion has settled.
+void degradeSlotSyncPairToStatic(SyncOperation &setOp, SyncOperation &waitOp);
 
 /// True when `sync` lowers to `pto.set_flag_dyn` / `pto.wait_flag_dyn`, i.e.
 /// its rendezvous is keyed on the runtime slot index rather than on a fixed
@@ -430,9 +478,8 @@ bool hasSameSyncDepRoots(const SyncOperation *lhs, const SyncOperation *rhs);
 /// "covering" another must therefore exclude it unless it proves coverage for
 /// the exact operation instances, including their slot and iteration distance.
 /// Otherwise a second access through a different slot is left unguarded (#1118).
-/// `slotSSAExpr` is the discriminator, NOT `GetForEndIndex()`. Slot keying is
-/// only ever established for a back-edge dependency (InsertSyncOperation), so
-/// it may be tempting to test for one -- but the synthetic prologue-prime and
+/// `slotSSAExpr` is the discriminator, NOT `GetForEndIndex()`. Slot keying can
+/// protect both forward and carried dependencies. The synthetic prologue-prime and
 /// epilogue-drain pairs that SyncEventIdAllocation::UpdateBackwardMatchSync
 /// derives from such a pair inherit both `forEndIndex` and `eventIdNum` while
 /// deliberately carrying no slot, and they lower to STATIC flags. Keying off
@@ -610,6 +657,31 @@ public:
  
 using SyncIRs = SmallVector<std::unique_ptr<InstanceElement>>;
 using SyncOperations = SmallVector<SmallVector<std::unique_ptr<SyncOperation>>>;
+
+/// Include a hoisted wait's loop-entry marker in its half-open lifetime.
+unsigned getForwardEventLifetimeEnd(const SyncIRs& syncIR, const SyncOperation& wait);
+
+/// Settle affected static protocols after motion and before redundancy pruning.
+LogicalResult finalizeSlotSyncProtocols(SyncIRs& syncIR, SyncOperations& syncOperations, func::FuncOp func);
+
+/// Re-check fully-primed explicit-slot pairs to a fixed point and replace any pair lacking a same-iteration forward
+/// ack with a PIPE_ALL barrier.
+LogicalResult enforcePrimedSlotForwardAcks(SyncIRs& syncIR, SyncOperations& syncOperations, func::FuncOp func);
+
+/// Return true if a primed rotating slot release brackets an unkeyed single-ID static inverse forward pair lacking a
+/// covering static reverse sync on the same loop.
+bool needsDegradeForUnkeyedInverseForward(
+    const SyncIRs& syncIR, const SyncOperations& operations, const SyncOperation& set, const SyncOperation& wait);
+
+/// Return true if `set`/`wait` form a live fully-primed explicit-slot event pair.
+bool isFullyPrimedExplicitSlotPair(const SyncOperation& set, const SyncOperation& wait);
+
+/// Return true if `backWait` (on `dstPipe`) reaches `backSet` (on `srcPipe`) inside the same block via an
+/// unconditional separating PIPE_ALL or unprimed same-iteration forward event chain.
+bool hasSameIterationForwardAck(
+    const SyncIRs& syncIR, const SyncOperations& operations, const SyncOperation& backSet,
+    const SyncOperation& backWait);
+
 using Buffer2MemInfoMap =
     llvm::DenseMap<Value, llvm::SmallVector<std::unique_ptr<BaseMemInfo>>>;
 // Access ranges that belong to one instruction rather than to a buffer value,

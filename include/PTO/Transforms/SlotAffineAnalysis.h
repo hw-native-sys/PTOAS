@@ -24,12 +24,15 @@
 
 #include "mlir/IR/Value.h"
 #include <cstdint>
+#include <optional>
 
 namespace mlir {
 namespace scf {
 class ForOp;
 } // namespace scf
 namespace pto {
+
+class MultiTileGetOp;
 
 /// Three-valued relation between two multi-buffer slot SSA expressions
 /// taken modulo `N`. Anything we cannot prove statically degrades to
@@ -40,6 +43,10 @@ enum class SlotRelation {
   kDisjoint, // a(iv) != b(iv)  (mod N) for every iv
   kUnknown,  // can neither prove equal nor disjoint
 };
+
+/// Find `pto.multi_tile_get` through subview, reshape and bitcast aliases.
+/// Returns null if no such operation is found within the bounded view chain.
+pto::MultiTileGetOp findMultiTileGetOp(mlir::Value v);
 
 /// Return the slot SSA value carried by `pto.multi_tile_get`. Returns null
 /// if the chain does not pass through a multi_tile_get.
@@ -57,6 +64,22 @@ mlir::Value findMultiTileSlotExpr(mlir::Value v);
 ///   compareSlotSSA(%iv % 2, %j % 2)          -> kUnknown   // diff symbols
 ///   compareSlotSSA(arith.constant 0, arith.constant 1) -> kDisjoint
 SlotRelation compareSlotSSA(mlir::Value a, mlir::Value b, uint32_t N);
+
+struct SlotRotation {
+    unsigned producerOffset;
+    unsigned consumerOffset;
+    unsigned lowerPhase;
+};
+
+struct EventSlotSelectorProof {
+    // An absent rotation proves equal selectors with no fixed period.
+    std::optional<SlotRotation> rotation;
+};
+
+/// Prove a common in-range selector or a unit-step phase shift on the loop IV.
+/// The caller must still prove slot identity, execution frequency and order.
+std::optional<EventSlotSelectorProof> proveEventSlotSelectors(
+    Value producer, Value consumer, scf::ForOp loop, unsigned count);
 
 /// Prove that two dense full-row subviews of the same allocation select
 /// different rows in the same iteration. Byte-preserving tile aliases are

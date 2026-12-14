@@ -874,7 +874,59 @@ static bool canUseDescriptorSlots(const BaseMemInfo *a, const BaseMemInfo *b)
 // back-edge path still needs to sync per-slot via dyn event id (the
 // prefetch idiom). When the analysis is inconclusive (kUnknown / kEqual)
 // the dep is kept and the existing conservative path runs.
-static bool isForwardDepDroppableBySlotAffine(const BaseMemInfo* a, const BaseMemInfo* b, bool allowSubviewSlots)
+static bool isMultiTileEventScope(AddressSpace scope)
+{
+    return scope == AddressSpace::MAT || scope == AddressSpace::VEC;
+}
+
+static bool hasUniformMultiTileSlotCount(const DepBaseMemInfoPairVec& depVec)
+{
+    size_t expected = 1;
+    for (const auto& pair : depVec) {
+        const bool localA = pair.first && isMultiTileEventScope(pair.first->scope);
+        const bool localB = pair.second && isMultiTileEventScope(pair.second->scope);
+        if (!localA && !localB) {
+            continue;
+        }
+        size_t countA = pair.first ? pair.first->baseAddresses.size() : 1;
+        size_t countB = pair.second ? pair.second->baseAddresses.size() : 1;
+        size_t pairCount = std::max(countA, countB);
+        if (pairCount <= 1) {
+            continue;
+        }
+        if (expected == 1) {
+            expected = pairCount;
+        } else if (expected != pairCount) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool isMultiSlotMemInfo(const BaseMemInfo* info)
+{
+    if (!info) {
+        return false;
+    }
+    auto getOp = findMultiTileGetOp(info->baseBuffer);
+    const bool hasMultiRoot = info->rootBuffer && isa<pto::MultiTileBufType>(info->rootBuffer.getType());
+    if (!getOp && !hasMultiRoot) {
+        return false;
+    }
+    const bool constSlot = getOp && matchPattern(getOp.getSlot(), m_Constant());
+    const bool collapsedDynamic = !constSlot && (info->aliasesUnknownRange || info->allocateSize == 0);
+    return info->baseAddresses.size() > 1 || collapsedDynamic;
+}
+
+static bool hasMultiSlotDescriptorDep(const DepBaseMemInfoPairVec& dependencies)
+{
+    return llvm::any_of(dependencies, [](const auto& pair) {
+        return isMultiSlotMemInfo(pair.first) || isMultiSlotMemInfo(pair.second);
+    });
+}
+
+static bool isForwardDepDroppableBySlotAffine(
+    const BaseMemInfo* a, const BaseMemInfo* b, bool allowSubviewSlots, scf::ForOp loop)
 {
     if (!canUseDescriptorSlots(a, b)) {
         return false;
@@ -882,18 +934,24 @@ static bool isForwardDepDroppableBySlotAffine(const BaseMemInfo* a, const BaseMe
     if (allowSubviewSlots && areDisjointSubviewSlots(a->baseBuffer, b->baseBuffer)) {
         return true;
     }
+    const bool supportedScope = isMultiTileEventScope(a->scope) && isMultiTileEventScope(b->scope);
+    if (!supportedScope) {
+        return false;
+    }
     size_t aN = a->baseAddresses.size();
     size_t bN = b->baseAddresses.size();
     size_t n = std::max(aN, bN);
-    if (n < kPtoMultiBufferMinNum) {
+    if (!loop || n < kPtoMultiBufferMinNum || n > kMaxMultiBufferCount) {
         return false;
     }
-    Value slotA = findMultiTileSlotExpr(a->baseBuffer);
-    Value slotB = findMultiTileSlotExpr(b->baseBuffer);
-    if (!slotA || !slotB) {
+    auto getA = findMultiTileGetOp(a->baseBuffer);
+    auto getB = findMultiTileGetOp(b->baseBuffer);
+    const bool sameFamily = haveDisjointMultiTileSlots(*a, *b, getA, getB, static_cast<unsigned>(n));
+    if (!sameFamily) {
         return false;
     }
-    return compareSlotSSA(slotA, slotB, static_cast<uint32_t>(n)) == SlotRelation::kDisjoint;
+    auto proof = proveEventSlotSelectors(getA.getSlot(), getB.getSlot(), loop, static_cast<unsigned>(n));
+    return proof && proof->rotation && proof->rotation->producerOffset != proof->rotation->consumerOffset;
 }
 
 // Drops *same-iteration* (forward) dependency pairs that the affine analysis
@@ -901,20 +959,24 @@ static bool isForwardDepDroppableBySlotAffine(const BaseMemInfo* a, const BaseMe
 // Subviews still use a single conservative memory range on backedges, so
 // pruning their forward edges inside a loop would change event priming
 // without a slot-keyed event model; keep the existing loop behavior.
-static void dropForwardSlotDisjointDeps(
-    const CompoundInstanceElement *nowCompound,
-    const CompoundInstanceElement *frontCompound,
-    DepBaseMemInfoPairVec &depVec) {
-  const bool allowSubviewSlots = isOutsideLoops(nowCompound->elementOp) &&
-                                 isOutsideLoops(frontCompound->elementOp);
-  auto isDroppable = [allowSubviewSlots](
-                         const std::pair<const BaseMemInfo *, const BaseMemInfo *>
-                             &pair) {
-    return isForwardDepDroppableBySlotAffine(pair.first, pair.second,
-                                             allowSubviewSlots);
-  };
-  depVec.erase(std::remove_if(depVec.begin(), depVec.end(), isDroppable),
-               depVec.end());
+static void dropForwardSlotDisjointDeps(const CompoundInstanceElement* nowCompound,
+                                        const CompoundInstanceElement* frontCompound, DepBaseMemInfoPairVec& depVec)
+{
+    Operation* now = nowCompound->elementOp;
+    Operation* front = frontCompound->elementOp;
+    if (!now || !front) {
+        return;
+    }
+    const bool allowSubviewSlots = isOutsideLoops(now) && isOutsideLoops(front);
+    auto nowLoop = now->getParentOfType<LoopLikeOpInterface>();
+    auto frontLoop = front->getParentOfType<LoopLikeOpInterface>();
+    const bool sameCarrier = nowLoop && frontLoop && nowLoop.getOperation() == frontLoop.getOperation();
+    const bool uniformSlots = sameCarrier && hasUniformMultiTileSlotCount(depVec);
+    auto sameLoop = uniformSlots ? dyn_cast<scf::ForOp>(nowLoop.getOperation()) : scf::ForOp();
+    auto isDroppable = [allowSubviewSlots, sameLoop](const auto& pair) {
+        return isForwardDepDroppableBySlotAffine(pair.first, pair.second, allowSubviewSlots, sameLoop);
+    };
+    depVec.erase(std::remove_if(depVec.begin(), depVec.end(), isDroppable), depVec.end());
 }
 
 // Drops carried dependency pairs whose two iterations provably touch disjoint
@@ -934,7 +996,9 @@ static void dropCarriedDisjointDeps(
         // Unlike the self-only GM proof, disjoint UB rows may be accessed by
         // different operations, including mutually exclusive branch writers.
         // The row proof excludes reuse at every positive iteration distance.
-        const bool hasDescriptorSlots = canUseDescriptorSlots(pair.first, pair.second);
+        const bool hasDescriptorSlots = canUseDescriptorSlots(pair.first, pair.second) &&
+                                        isMultiTileEventScope(pair.first->scope) &&
+                                        isMultiTileEventScope(pair.second->scope);
         if (isCarriedTraversal && hasDescriptorSlots &&
             areSubviewIterationsDisjoint(pair.first->baseBuffer, pair.second->baseBuffer, carryingFor)) {
             return true;
@@ -1387,55 +1451,87 @@ void InsertSyncAnalysis::InsertPipeBarrierSync(
   syncOperations_.emplace_back(std::move(newSync));
 }
 
-// Resolve one unambiguous producer/consumer slot SSA pair for the whole
-// dependency group and configure a dynamic set/wait pair with it. Returns the
-// effective event-id count: when the group decomposes into a single slot
-// expression per side, slotSSAExpr/slotCount are filled and `eventIdNum` is
-// kept; otherwise a single static event id is used for the whole group.
+static bool isInCarryingLoop(const CompoundInstanceElement* element, const Operation* carryingLoopOp)
+{
+    if (!element || !element->elementOp) {
+        return false;
+    }
+    auto innerLoop = element->elementOp->getParentOfType<LoopLikeOpInterface>();
+    return innerLoop && innerLoop.getOperation() == carryingLoopOp;
+}
+
+static bool haveEqualEventSelectors(Value a, Value b, scf::ForOp loop, unsigned count)
+{
+    if (a == b) {
+        return true;
+    }
+    auto proof = proveEventSlotSelectors(a, b, loop, count);
+    return proof && (!proof->rotation || proof->rotation->producerOffset == proof->rotation->consumerOffset);
+}
+
+static std::optional<std::pair<Value, Value>> getDependencySlotSelectors(
+    const DepBaseMemInfoPairVec& dependencies, scf::ForOp loop, unsigned count)
+{
+    std::optional<std::pair<Value, Value>> slots;
+    for (const auto& pair : dependencies) {
+        const bool hasDescriptorSlots = canUseDescriptorSlots(pair.first, pair.second) &&
+                                        isMultiTileEventScope(pair.first->scope) &&
+                                        isMultiTileEventScope(pair.second->scope);
+        if (!hasDescriptorSlots) {
+            return std::nullopt;
+        }
+        auto producerGet = findMultiTileGetOp(pair.second->baseBuffer);
+        auto consumerGet = findMultiTileGetOp(pair.first->baseBuffer);
+        const bool sameFamily = haveDisjointMultiTileSlots(*pair.second, *pair.first, producerGet, consumerGet, count);
+        if (!sameFamily) {
+            return std::nullopt;
+        }
+        std::pair<Value, Value> selectors{producerGet.getSlot(), consumerGet.getSlot()};
+        const bool constantSlot = matchPattern(selectors.first, m_Constant()) ||
+                                  matchPattern(selectors.second, m_Constant());
+        const bool commonSelectors = !slots || (haveEqualEventSelectors(slots->first, selectors.first, loop, count) &&
+                                               haveEqualEventSelectors(slots->second, selectors.second, loop, count));
+        if (constantSlot || !commonSelectors) {
+            return std::nullopt;
+        }
+        if (!slots) {
+            slots = selectors;
+        }
+    }
+    return slots;
+}
+
+// Prove the selectors before motion. The settled endpoints still need a
+// common execution domain and boundary plan before allocation.
 static int configureDynEventSlots(
-    SyncOperation* setOp, SyncOperation* waitOp, const DepBaseMemInfoPairVec& depBaseMemInfosVec, int eventIdNum)
+    SyncOperation* setOp, SyncOperation* waitOp, const DepBaseMemInfoPairVec& depBaseMemInfosVec, int eventIdNum,
+    const CompoundInstanceElement* nowCompound, const CompoundInstanceElement* frontCompound, scf::ForOp carryingFor)
 {
     if (eventIdNum <= 1) {
+        if (hasMultiSlotDescriptorDep(depBaseMemInfosVec)) {
+            degradeSlotSyncPairToStatic(*setOp, *waitOp);
+        }
         return eventIdNum;
     }
-    Value producerSlot;
-    Value consumerSlot;
-    bool hasAmbiguousSlot = false;
-    for (auto& pair : depBaseMemInfosVec) {
-        if (!canUseDescriptorSlots(pair.first, pair.second)) {
-            return 1;
+    const Operation* carryingLoopOp = carryingFor.getOperation();
+    const bool sameLoop = carryingFor && isInCarryingLoop(frontCompound, carryingLoopOp) &&
+                          isInCarryingLoop(nowCompound, carryingLoopOp);
+    const auto count = static_cast<unsigned>(eventIdNum);
+    const bool validCount = count <= kMaxMultiBufferCount;
+    auto selectors = sameLoop && validCount ? getDependencySlotSelectors(depBaseMemInfosVec, carryingFor, count) :
+                                             std::nullopt;
+    const bool compatible = selectors && bool(proveEventSlotSelectors(selectors->first, selectors->second,
+                                                                      carryingFor, count));
+    if (!compatible) {
+        if (hasMultiSlotDescriptorDep(depBaseMemInfosVec)) {
+            degradeSlotSyncPairToStatic(*setOp, *waitOp);
         }
-        Value pairProducerSlot;
-        Value pairConsumerSlot;
-        if (pair.second && pair.second->baseBuffer) {
-            pairProducerSlot = findMultiTileSlotExpr(pair.second->baseBuffer);
-        }
-        if (pair.first && pair.first->baseBuffer) {
-            pairConsumerSlot = findMultiTileSlotExpr(pair.first->baseBuffer);
-        }
-        if (!pairProducerSlot || !pairConsumerSlot) {
-            hasAmbiguousSlot = true;
-            break;
-        }
-        const bool conflictingProducer = producerSlot && producerSlot != pairProducerSlot;
-        const bool conflictingConsumer = consumerSlot && consumerSlot != pairConsumerSlot;
-        if (conflictingProducer || conflictingConsumer) {
-            hasAmbiguousSlot = true;
-            break;
-        }
-        producerSlot = pairProducerSlot;
-        consumerSlot = pairConsumerSlot;
-    }
-    if (hasAmbiguousSlot || !producerSlot || !consumerSlot) {
-        // Missing or ambiguous slot SSA -- fall back to a single event id. This
-        // also keeps non-multi-buffer codepaths untouched if their baseAddresses
-        // have multiple entries for another reason.
         return 1;
     }
-    setOp->slotSSAExpr = producerSlot;
-    setOp->slotCount = static_cast<uint32_t>(eventIdNum);
-    waitOp->slotSSAExpr = consumerSlot;
-    waitOp->slotCount = static_cast<uint32_t>(eventIdNum);
+    setOp->slotSSAExpr = selectors->first;
+    setOp->slotCount = count;
+    waitOp->slotSSAExpr = selectors->second;
+    waitOp->slotCount = count;
     return eventIdNum;
 }
 
@@ -1478,7 +1574,8 @@ void InsertSyncAnalysis::InsertCrossPipeEventSync(
   if (forEndIndex.has_value()) {
     int eventIdNum = configureDynEventSlots(
         setOp.get(), waitOp.get(), depBaseMemInfosVec,
-        GetEventIdNum(depBaseMemInfosVec));
+        GetEventIdNum(depBaseMemInfosVec), nowCompound, frontCompound,
+        carryingForOf(syncIR_, forEndIndex));
     setOp->eventIdNum = eventIdNum;
     waitOp->eventIdNum = eventIdNum;
   }

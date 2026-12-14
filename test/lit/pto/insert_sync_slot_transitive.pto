@@ -6,27 +6,32 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --pto-insert-sync-debug=3 %s -o %t.cpp 2> %t.log
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --pto-insert-sync-debug=3 %s --mlir-print-ir-after=pto-insert-sync -o %t.cpp 2> %t.log
 // RUN: FileCheck %s --check-prefix=SYNC --input-file=%t.log
 // RUN: FileCheck %s --check-prefix=CPP --input-file=%t.cpp
 // RUN: %python %S/Inputs/check_slot_event_boundaries.py %t.log
-// RUN: sed 's/%c62_index = arith.constant 62/%c62_index = arith.constant 2/' %s | ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --pto-insert-sync-debug=3 - -o /dev/null 2> %t.short.log
+// RUN: sed 's/%c62_index = arith.constant 62/%c62_index = arith.constant 2/' %s | ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --pto-insert-sync-debug=3 - --mlir-print-ir-after=pto-insert-sync -o /dev/null 2> %t.short.log
 // RUN: %python %S/Inputs/check_slot_event_boundaries.py %t.short.log --upper 2
-// RUN: sed 's/%c62_index = arith.constant 62/%c62_index = arith.constant 63/' %s | ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --pto-insert-sync-debug=3 - -o /dev/null 2> %t.full.log
+// RUN: sed 's/%c62_index = arith.constant 62/%c62_index = arith.constant 63/' %s | ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --pto-insert-sync-debug=3 - --mlir-print-ir-after=pto-insert-sync -o /dev/null 2> %t.full.log
 // RUN: %python %S/Inputs/check_slot_event_boundaries.py %t.full.log --upper 63
-// RUN: sed 's/= %c0_index to %c62_index/= %c1_index to %c62_index/' %s | ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --pto-insert-sync-debug=3 - -o /dev/null 2> %t.shifted.log
+// RUN: sed 's/= %c0_index to %c62_index/= %c1_index to %c62_index/' %s | ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --pto-insert-sync-debug=3 - --mlir-print-ir-after=pto-insert-sync -o /dev/null 2> %t.shifted.log
 // RUN: %python %S/Inputs/check_slot_event_boundaries.py %t.shifted.log --lower 1
 // RUN: sed 's/count=3/count=5/g; s/%c3_index = arith.constant 3/%c3_index = arith.constant 5/; s/%c12288_i64 = arith.constant 12288/%c12288_i64 = arith.constant 20480/' %s | ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --pto-insert-sync-debug=3 - -o /dev/null 2>&1 | FileCheck %s --check-prefix=PRESSURE
-// RUN: sed 's/to %c62_index step %c1_index/to %c62_index step %c2_index/' %s | ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --pto-insert-sync-debug=3 - -o /dev/null 2>&1 | FileCheck %s --check-prefix=KEEP
-// RUN: sed 's/arith.remui/arith.remsi/g' %s | ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --pto-insert-sync-debug=3 - -o /dev/null 2>&1 | FileCheck %s --check-prefix=KEEP
-// RUN: sed 's/%arg2: !pto.ptr<f32>)/%arg2: !pto.ptr<f32>, %bound: index)/; s/to %c62_index step/to %bound step/' %s | ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --pto-insert-sync-debug=3 - -o /dev/null 2>&1 | FileCheck %s --check-prefix=KEEP
+// RUN: sed 's/to %c62_index step %c1_index/to %c62_index step %c2_index/' %s | ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --check-sync-ids --check-sync-interference --pto-insert-sync-debug=3 --mlir-print-ir-after=pto-insert-sync - -o /dev/null 2> %t.step.log
+// RUN: %python %S/Inputs/check_slot_event_boundaries.py %t.step.log --static-fallback
+// RUN: sed 's/arith.remui/arith.remsi/g' %s | ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --pto-insert-sync-debug=3 --mlir-print-ir-after=pto-insert-sync - -o /dev/null 2> %t.signed.log
+// RUN: FileCheck %s --check-prefix=SYNC --input-file=%t.signed.log
+// RUN: %python %S/Inputs/check_slot_event_boundaries.py %t.signed.log
+// RUN: sed 's/%arg2: !pto.ptr<f32>)/%arg2: !pto.ptr<f32>, %bound: index)/; s/to %c62_index step/to %bound step/' %s | ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --check-sync-ids --check-sync-interference --pto-insert-sync-debug=3 --mlir-print-ir-after=pto-insert-sync - -o /dev/null 2> %t.bound.log
+// RUN: %python %S/Inputs/check_slot_event_boundaries.py %t.bound.log --static-fallback
 // RUN: sed 's/"a2a3"/"a5"/' %s | ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync --pto-insert-sync-debug=3 - -o /dev/null 2>&1 | FileCheck %s --check-prefix=A5
 
 // Issue #1569: two preloads, three rotating slots, and in-place ADD/ADDS.
-// Six transitive event families can be removed. The four dynamic families
+// Six transitive event families can be removed. The four carried dynamic families
 // below must survive: a path reaching their consumer in a later rotation is
-// NOT coverage, even though it reaches the same physical slot. The static
-// ADDS->STORE event and the vector barrier complete the required path.
+// NOT coverage, even though it reaches the same physical slot. The same-slot
+// ADDS->STORE READY also needs three IDs for asynchronous lane reuse, with no
+// prime/drain. This forward event and the vector barrier complete the path.
 // Non-unit loops and erased A5 vector barriers cannot supply this proof.
 // SYNC-LABEL: After Remove Redundant Sync
 // SYNC: LOOP LOOP_BEGIN
@@ -65,12 +70,6 @@
 // PRESSURE: COMPOUND pto.tadd [PIPE_V]
 // PRESSURE: PRE : pipe_barrier <PIPE_ALL -> PIPE_ALL>
 // PRESSURE: LOOP LOOP_END
-
-// KEEP-LABEL: After Remove Redundant Sync
-// KEEP: LOOP LOOP_BEGIN
-// KEEP: COMPOUND pto.tload [PIPE_MTE2]
-// KEEP: PRE : wait_flag <PIPE_V -> PIPE_MTE2>
-// KEEP-NEXT: PRE : wait_flag <PIPE_V -> PIPE_MTE2>
 
 // A5-LABEL: After Remove Redundant Sync
 // A5: LOOP LOOP_BEGIN

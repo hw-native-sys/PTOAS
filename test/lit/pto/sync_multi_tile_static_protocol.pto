@@ -1,0 +1,173 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a5 --pto-level=level2 --enable-insert-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage \
+// RUN:   --mlir-print-ir-after=pto-insert-sync %s -o %t.a5.insert.pto 2> %t.a5.insert.log
+// RUN: ptoas --pto-arch=a5 --pto-level=level2 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage \
+// RUN:   --mlir-print-ir-after=pto-unified-sync %s -o %t.a5.unified.pto 2> %t.a5.unified.log
+// RUN: sed 's/"a5"/"a3"/' %s | ptoas --pto-arch=a3 --pto-level=level2 --enable-insert-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage \
+// RUN:   --mlir-print-ir-after=pto-insert-sync -o %t.a3.insert.pto 2> %t.a3.insert.log
+// RUN: sed 's/"a5"/"a3"/' %s | ptoas --pto-arch=a3 --pto-level=level2 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage \
+// RUN:   --mlir-print-ir-after=pto-unified-sync -o %t.a3.unified.pto 2> %t.a3.unified.log
+// RUN: %python %S/Inputs/check_multi_tile_static_protocol.py \
+// RUN:   %t.a5.insert.log %t.a5.unified.log %t.a3.insert.log %t.a3.unified.log
+
+// A rejected multi-slot candidate must retain its carrier across IF motion.
+// When mutually exclusive then/else motion leaves both opposite directions needing
+// loop prime/drain with no same-iteration forward acknowledgment chain, fall back
+// to an unconditional PIPE_ALL barrier instead of non-1-bit double priming.
+
+!vec = !pto.tile_buf<vec, 16x16xf16>
+!v2 = !pto.multi_tile_buf<!vec, count=2>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @mixed_then_else(%a: !pto.partition_tensor_view<16x16xf16>,
+      %z: !pto.partition_tensor_view<16x16xf16>, %n: index, %s: index,
+      %cond: i1, %inner_cond: i1) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %mb = pto.alloc_multi_tile : !v2
+    scf.for %i = %c0 to %n step %c1 {
+      %slot = arith.remui %s, %c2 : index
+      scf.if %cond {
+        %t0 = pto.multi_tile_get %mb[%c0] : !v2 -> !vec
+        pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t0 : !vec)
+      } else {
+        %td = pto.multi_tile_get %mb[%slot] : !v2 -> !vec
+        pto.tstore ins(%td : !vec) outs(%z : !pto.partition_tensor_view<16x16xf16>)
+      }
+    }
+    return
+  }
+
+  func.func @mixed_else_then(%a: !pto.partition_tensor_view<16x16xf16>,
+      %z: !pto.partition_tensor_view<16x16xf16>, %n: index, %s: index,
+      %cond: i1, %inner_cond: i1) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %mb = pto.alloc_multi_tile : !v2
+    scf.for %i = %c0 to %n step %c1 {
+      %slot = arith.remui %s, %c2 : index
+      scf.if %cond {
+        %td = pto.multi_tile_get %mb[%slot] : !v2 -> !vec
+        pto.tstore ins(%td : !vec) outs(%z : !pto.partition_tensor_view<16x16xf16>)
+      } else {
+        %t0 = pto.multi_tile_get %mb[%c0] : !v2 -> !vec
+        pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t0 : !vec)
+      }
+    }
+    return
+  }
+
+  func.func @mixed_nested_then_else(%a: !pto.partition_tensor_view<16x16xf16>,
+      %z: !pto.partition_tensor_view<16x16xf16>, %n: index, %s: index,
+      %cond: i1, %inner_cond: i1) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %mb = pto.alloc_multi_tile : !v2
+    scf.for %i = %c0 to %n step %c1 {
+      %slot = arith.remui %s, %c2 : index
+      scf.if %cond {
+        scf.if %inner_cond {
+          %t0 = pto.multi_tile_get %mb[%c0] : !v2 -> !vec
+          pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t0 : !vec)
+        }
+      } else {
+        %td = pto.multi_tile_get %mb[%slot] : !v2 -> !vec
+        pto.tstore ins(%td : !vec) outs(%z : !pto.partition_tensor_view<16x16xf16>)
+      }
+    }
+    return
+  }
+
+  func.func @mixed_nested_else_then(%a: !pto.partition_tensor_view<16x16xf16>,
+      %z: !pto.partition_tensor_view<16x16xf16>, %n: index, %s: index,
+      %cond: i1, %inner_cond: i1) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %mb = pto.alloc_multi_tile : !v2
+    scf.for %i = %c0 to %n step %c1 {
+      %slot = arith.remui %s, %c2 : index
+      scf.if %cond {
+        scf.if %inner_cond {
+          %td = pto.multi_tile_get %mb[%slot] : !v2 -> !vec
+          pto.tstore ins(%td : !vec) outs(%z : !pto.partition_tensor_view<16x16xf16>)
+        }
+      } else {
+        %t0 = pto.multi_tile_get %mb[%c0] : !v2 -> !vec
+        pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t0 : !vec)
+      }
+    }
+    return
+  }
+
+  func.func @equal_slot_then_else(%a: !pto.partition_tensor_view<16x16xf16>,
+      %z: !pto.partition_tensor_view<16x16xf16>, %n: index, %s: index,
+      %cond: i1, %inner_cond: i1) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %mb = pto.alloc_multi_tile : !v2
+    scf.for %i = %c0 to %n step %c1 {
+      %slot = arith.remui %i, %c2 : index
+      %t = pto.multi_tile_get %mb[%slot] : !v2 -> !vec
+      scf.if %cond {
+        pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t : !vec)
+      } else {
+        pto.tstore ins(%t : !vec) outs(%z : !pto.partition_tensor_view<16x16xf16>)
+      }
+    }
+    return
+  }
+
+  func.func @equal_slot_else_then(%a: !pto.partition_tensor_view<16x16xf16>,
+      %z: !pto.partition_tensor_view<16x16xf16>, %n: index, %s: index,
+      %cond: i1, %inner_cond: i1) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %mb = pto.alloc_multi_tile : !v2
+    scf.for %i = %c0 to %n step %c1 {
+      %slot = arith.remui %i, %c2 : index
+      %t = pto.multi_tile_get %mb[%slot] : !v2 -> !vec
+      scf.if %cond {
+        pto.tstore ins(%t : !vec) outs(%z : !pto.partition_tensor_view<16x16xf16>)
+      } else {
+        pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t : !vec)
+      }
+    }
+    return
+  }
+
+  func.func @equal_invariant_slot_then_else(%a: !pto.partition_tensor_view<16x16xf16>,
+      %z: !pto.partition_tensor_view<16x16xf16>, %n: index, %s: index,
+      %cond: i1, %inner_cond: i1) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %mb = pto.alloc_multi_tile : !v2
+    scf.for %i = %c0 to %n step %c1 {
+      %slot = arith.remui %s, %c2 : index
+      %t = pto.multi_tile_get %mb[%slot] : !v2 -> !vec
+      scf.if %cond {
+        pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t : !vec)
+      } else {
+        pto.tstore ins(%t : !vec) outs(%z : !pto.partition_tensor_view<16x16xf16>)
+      }
+    }
+    return
+  }
+}

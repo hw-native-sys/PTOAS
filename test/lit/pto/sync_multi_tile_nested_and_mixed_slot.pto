@@ -1,0 +1,345 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a5 --pto-level=level2 --enable-insert-sync --emit-pto-ir \
+// RUN:   --mlir-print-ir-after=pto-insert-sync %s -o %t.insert.pto 2> %t.insert.log
+// RUN: ptoas --pto-arch=a5 --pto-level=level2 --enable-unified-sync --emit-pto-ir \
+// RUN:   --mlir-print-ir-after=pto-unified-sync %s -o %t.unified.pto 2> %t.unified.log
+// RUN: ptoas --pto-arch=a5 --pto-level=level2 --enable-bufid_sync --emit-pto-ir \
+// RUN:   --mlir-print-ir-after=pto-bufid-sync %s -o %t.bufid.pto 2> %t.bufid.log
+// RUN: %python %S/Inputs/check_multi_tile_nested_and_mixed_slot.py \
+// RUN:   --insert-log %t.insert.log --unified-log %t.unified.log --bufid-log %t.bufid.log
+
+// Issue #1794: admission and motion must preserve static event alternation.
+// These are compiler/protocol fixtures, not initialized numerical kernels.
+// The oracle checks exact loop/branch placement and all three sync backends.
+
+!vec = !pto.tile_buf<vec, 16x16xf16>
+!mat = !pto.tile_buf<mat, 16x16xf16>
+!left = !pto.tile_buf<left, 16x16xf16>
+!v2 = !pto.multi_tile_buf<!vec, count=2>
+!v4 = !pto.multi_tile_buf<!vec, count=4>
+!m2 = !pto.multi_tile_buf<!mat, count=2>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @nested_preload_n2_inside(
+      %a: !pto.partition_tensor_view<16x16xf16>,
+      %z: !pto.partition_tensor_view<16x16xf16>, %n: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    scf.for %outer = %c0 to %c2 step %c1 {
+      %mb = pto.alloc_multi_tile : !v2
+      %t0 = pto.multi_tile_get %mb[%c0] : !v2 -> !vec
+      pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t0 : !vec)
+      %t1 = pto.multi_tile_get %mb[%c1] : !v2 -> !vec
+      pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t1 : !vec)
+      scf.for %i = %c0 to %n step %c1 {
+        %idx = arith.remui %i, %c2 : index
+        %t = pto.multi_tile_get %mb[%idx] : !v2 -> !vec
+        pto.tstore ins(%t : !vec) outs(%z : !pto.partition_tensor_view<16x16xf16>)
+      }
+    }
+    return
+  }
+
+  func.func @nested_preload_n2_outside(
+      %a: !pto.partition_tensor_view<16x16xf16>,
+      %z: !pto.partition_tensor_view<16x16xf16>, %n: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %mb = pto.alloc_multi_tile : !v2
+    scf.for %outer = %c0 to %n step %c1 {
+      %t0 = pto.multi_tile_get %mb[%c0] : !v2 -> !vec
+      pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t0 : !vec)
+      %t1 = pto.multi_tile_get %mb[%c1] : !v2 -> !vec
+      pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t1 : !vec)
+      scf.for %i = %c0 to %n step %c1 {
+        %idx = arith.remui %i, %c2 : index
+        %t = pto.multi_tile_get %mb[%idx] : !v2 -> !vec
+        pto.tstore ins(%t : !vec) outs(%z : !pto.partition_tensor_view<16x16xf16>)
+      }
+    }
+    return
+  }
+
+  func.func @nested_preload_n4_inside(
+      %a: !pto.partition_tensor_view<16x16xf16>,
+      %z: !pto.partition_tensor_view<16x16xf16>, %n: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c3 = arith.constant 3 : index
+    %c4 = arith.constant 4 : index
+    scf.for %outer = %c0 to %n step %c1 {
+      %mb = pto.alloc_multi_tile : !v4
+      %t0 = pto.multi_tile_get %mb[%c0] : !v4 -> !vec
+      pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t0 : !vec)
+      %t1 = pto.multi_tile_get %mb[%c1] : !v4 -> !vec
+      pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t1 : !vec)
+      %t2 = pto.multi_tile_get %mb[%c2] : !v4 -> !vec
+      pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t2 : !vec)
+      %t3 = pto.multi_tile_get %mb[%c3] : !v4 -> !vec
+      pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t3 : !vec)
+      scf.for %i = %c0 to %n step %c1 {
+        %idx = arith.remui %i, %c4 : index
+        %t = pto.multi_tile_get %mb[%idx] : !v4 -> !vec
+        pto.tstore ins(%t : !vec) outs(%z : !pto.partition_tensor_view<16x16xf16>)
+      }
+    }
+    return
+  }
+
+  func.func @nested_preload_n4_outside(
+      %a: !pto.partition_tensor_view<16x16xf16>,
+      %z: !pto.partition_tensor_view<16x16xf16>, %n: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c3 = arith.constant 3 : index
+    %c4 = arith.constant 4 : index
+    %mb = pto.alloc_multi_tile : !v4
+    scf.for %outer = %c0 to %n step %c1 {
+      %t0 = pto.multi_tile_get %mb[%c0] : !v4 -> !vec
+      pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t0 : !vec)
+      %t1 = pto.multi_tile_get %mb[%c1] : !v4 -> !vec
+      pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t1 : !vec)
+      %t2 = pto.multi_tile_get %mb[%c2] : !v4 -> !vec
+      pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t2 : !vec)
+      %t3 = pto.multi_tile_get %mb[%c3] : !v4 -> !vec
+      pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t3 : !vec)
+      scf.for %i = %c0 to %n step %c1 {
+        %idx = arith.remui %i, %c4 : index
+        %t = pto.multi_tile_get %mb[%idx] : !v4 -> !vec
+        pto.tstore ins(%t : !vec) outs(%z : !pto.partition_tensor_view<16x16xf16>)
+      }
+    }
+    return
+  }
+
+  // Reverse #1794: the inner load wait must be hoisted before a zero-trip loop.
+  func.func @nested_hoist_wait(
+      %a: !pto.partition_tensor_view<16x16xf16>,
+      %z: !pto.partition_tensor_view<16x16xf16>, %n: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %mb = pto.alloc_multi_tile : !v2
+    scf.for %outer = %c0 to %n step %c1 {
+      %constant = pto.multi_tile_get %mb[%c0] : !v2 -> !vec
+      scf.for %i = %c0 to %n step %c1 {
+        %idx = arith.remui %i, %c2 : index
+        %t = pto.multi_tile_get %mb[%idx] : !v2 -> !vec
+        pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t : !vec)
+      }
+      pto.tstore ins(%constant : !vec) outs(%z : !pto.partition_tensor_view<16x16xf16>)
+    }
+    return
+  }
+
+  // A branch-local release slot is unavailable after the if: sink and degrade.
+  func.func @if_set_motion(
+      %a: !pto.partition_tensor_view<16x16xf16>,
+      %z: !pto.partition_tensor_view<16x16xf16>, %n: index, %cond: i1) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %mb = pto.alloc_multi_tile : !v2
+    scf.for %i = %c0 to %n step %c1 {
+      %idx = arith.remui %i, %c2 : index
+      %outer = pto.multi_tile_get %mb[%idx] : !v2 -> !vec
+      pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%outer : !vec)
+      scf.if %cond {
+        %idx_inner = arith.remui %i, %c2 : index
+        %inner = pto.multi_tile_get %mb[%idx_inner] : !v2 -> !vec
+        pto.tstore ins(%inner : !vec) outs(%z : !pto.partition_tensor_view<16x16xf16>)
+      }
+    }
+    return
+  }
+
+  // The symmetric branch-local wait slot is unavailable before the if.
+  func.func @if_wait_motion(
+      %a: !pto.partition_tensor_view<16x16xf16>,
+      %z: !pto.partition_tensor_view<16x16xf16>, %n: index, %cond: i1) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %mb = pto.alloc_multi_tile : !v2
+    scf.for %i = %c0 to %n step %c1 {
+      %idx = arith.remui %i, %c2 : index
+      %outer = pto.multi_tile_get %mb[%idx] : !v2 -> !vec
+      scf.if %cond {
+        %idx_inner = arith.remui %i, %c2 : index
+        %inner = pto.multi_tile_get %mb[%idx_inner] : !v2 -> !vec
+        pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%inner : !vec)
+      }
+      pto.tstore ins(%outer : !vec) outs(%z : !pto.partition_tensor_view<16x16xf16>)
+    }
+    return
+  }
+
+  // Phase-shifted RAW moves to set-before-wait order; a prime would double-set.
+  func.func @if_forward_phase_motion(
+      %a: !pto.partition_tensor_view<16x16xf16>,
+      %z: !pto.partition_tensor_view<16x16xf16>, %n: index, %cond: i1) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %mb = pto.alloc_multi_tile : !v2
+    scf.for %i = %c0 to %n step %c1 {
+      %idx = arith.remui %i, %c2 : index
+      %outer = pto.multi_tile_get %mb[%idx] : !v2 -> !vec
+      scf.if %cond {
+        %next = arith.addi %i, %c1 : index
+        %idx_inner = arith.remui %next, %c2 : index
+        %inner = pto.multi_tile_get %mb[%idx_inner] : !v2 -> !vec
+        pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%inner : !vec)
+      }
+      pto.tstore ins(%outer : !vec) outs(%z : !pto.partition_tensor_view<16x16xf16>)
+    }
+    return
+  }
+
+  // Variant #6 has dominating slot SSA, but mixed constant/dynamic accesses are unsafe.
+  func.func @variant6_vec(
+      %a: !pto.partition_tensor_view<16x16xf16>,
+      %z: !pto.partition_tensor_view<16x16xf16>, %n: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %mb = pto.alloc_multi_tile : !v2
+    scf.for %outer = %c0 to %n step %c1 {
+      %idx = arith.remui %outer, %c2 : index
+      %t0 = pto.multi_tile_get %mb[%c0] : !v2 -> !vec
+      %t1 = pto.multi_tile_get %mb[%c1] : !v2 -> !vec
+      pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t0 : !vec)
+      pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t1 : !vec)
+      scf.for %i = %c0 to %n step %c1 {
+        %t = pto.multi_tile_get %mb[%idx] : !v2 -> !vec
+        pto.tstore ins(%t : !vec) outs(%z : !pto.partition_tensor_view<16x16xf16>)
+      }
+    }
+    return
+  }
+
+  func.func @single_mixed_vec(
+      %a: !pto.partition_tensor_view<16x16xf16>,
+      %z: !pto.partition_tensor_view<16x16xf16>, %n: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %mb = pto.alloc_multi_tile : !v2
+    scf.for %i = %c0 to %n step %c1 {
+      %idx = arith.remui %i, %c2 : index
+      %constant = pto.multi_tile_get %mb[%c0] : !v2 -> !vec
+      pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%constant : !vec)
+      %dynamic = pto.multi_tile_get %mb[%idx] : !v2 -> !vec
+      pto.tstore ins(%dynamic : !vec) outs(%z : !pto.partition_tensor_view<16x16xf16>)
+    }
+    return
+  }
+
+  func.func @variant6_mat(
+      %a: !pto.partition_tensor_view<16x16xf16>,
+      %z: !pto.partition_tensor_view<16x16xf16>, %n: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %mb = pto.alloc_multi_tile : !m2
+    %dst = pto.alloc_tile : !left
+    scf.for %outer = %c0 to %n step %c1 {
+      %idx = arith.remui %outer, %c2 : index
+      %t0 = pto.multi_tile_get %mb[%c0] : !m2 -> !mat
+      %t1 = pto.multi_tile_get %mb[%c1] : !m2 -> !mat
+      pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t0 : !mat)
+      pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t1 : !mat)
+      scf.for %i = %c0 to %n step %c1 {
+        %t = pto.multi_tile_get %mb[%idx] : !m2 -> !mat
+        pto.tmov ins(%t : !mat) outs(%dst : !left)
+      }
+    }
+    return
+  }
+
+  func.func @single_mixed_mat(
+      %a: !pto.partition_tensor_view<16x16xf16>,
+      %z: !pto.partition_tensor_view<16x16xf16>, %n: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %mb = pto.alloc_multi_tile : !m2
+    %dst = pto.alloc_tile : !left
+    scf.for %i = %c0 to %n step %c1 {
+      %idx = arith.remui %i, %c2 : index
+      %constant = pto.multi_tile_get %mb[%c0] : !m2 -> !mat
+      pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%constant : !mat)
+      %dynamic = pto.multi_tile_get %mb[%idx] : !m2 -> !mat
+      pto.tmov ins(%dynamic : !mat) outs(%dst : !left)
+    }
+    return
+  }
+
+  // A while carrier is outside the dynamic multi-slot admission contract.
+  func.func @while_dynamic_slots(
+      %a: !pto.partition_tensor_view<16x16xf16>,
+      %z: !pto.partition_tensor_view<16x16xf16>, %n: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %mb = pto.alloc_multi_tile : !v2
+    %final = scf.while (%i = %c0) : (index) -> index {
+      %continue = arith.cmpi ult, %i, %n : index
+      scf.condition(%continue) %i : index
+    } do {
+    ^bb0(%i: index):
+      %idx = arith.remui %i, %c2 : index
+      %t = pto.multi_tile_get %mb[%idx] : !v2 -> !vec
+      pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t : !vec)
+      pto.tstore ins(%t : !vec) outs(%z : !pto.partition_tensor_view<16x16xf16>)
+      %next = arith.addi %i, %c1 : index
+      scf.yield %next : index
+    }
+    return
+  }
+
+  func.func @slot_widen_pressure(
+      %a: !pto.partition_tensor_view<16x16xf16>,
+      %z: !pto.partition_tensor_view<16x16xf16>, %n: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    // Five two-slot FREE families exceed the eight-event pool.
+    // Widening must leave slot endpoints intact; safe exhaustion fallback is allowed.
+    %mb0 = pto.alloc_multi_tile : !v2
+    %mb1 = pto.alloc_multi_tile : !v2
+    %mb2 = pto.alloc_multi_tile : !v2
+    %mb3 = pto.alloc_multi_tile : !v2
+    %mb4 = pto.alloc_multi_tile : !v2
+    scf.for %i = %c0 to %n step %c1 {
+      %idx = arith.remui %i, %c2 : index
+      %t0 = pto.multi_tile_get %mb0[%idx] : !v2 -> !vec
+      pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t0 : !vec)
+      %t1 = pto.multi_tile_get %mb1[%idx] : !v2 -> !vec
+      pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t1 : !vec)
+      %t2 = pto.multi_tile_get %mb2[%idx] : !v2 -> !vec
+      pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t2 : !vec)
+      %t3 = pto.multi_tile_get %mb3[%idx] : !v2 -> !vec
+      pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t3 : !vec)
+      %t4 = pto.multi_tile_get %mb4[%idx] : !v2 -> !vec
+      pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%t4 : !vec)
+      pto.tstore ins(%t0 : !vec) outs(%z : !pto.partition_tensor_view<16x16xf16>)
+      pto.tstore ins(%t1 : !vec) outs(%z : !pto.partition_tensor_view<16x16xf16>)
+      pto.tstore ins(%t2 : !vec) outs(%z : !pto.partition_tensor_view<16x16xf16>)
+      pto.tstore ins(%t3 : !vec) outs(%z : !pto.partition_tensor_view<16x16xf16>)
+      pto.tstore ins(%t4 : !vec) outs(%z : !pto.partition_tensor_view<16x16xf16>)
+    }
+    return
+  }
+}

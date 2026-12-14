@@ -6,37 +6,107 @@
 # INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 # See LICENSE in the root of the software repository for the full text of the License.
 
-"""Keep legacy fallback when an unrelated slot rotation has no boundary proof."""
-import argparse
-from pathlib import Path
+"""Check safe coalescing beside a proven shifted Mat prefetch protocol.
 
-from check_slot_sync_dedup_pipeline import compile_fixture, phase_families
-from check_slot_sync_protocol import check
+Compilation lives in lit RUN lines. This checker reads the exact compiler
+outputs and replays both roots, including the external prefill's static event.
+"""
+
+import argparse
+from collections import Counter, defaultdict
+from pathlib import Path
+import re
+
+from check_multi_tile_nested_and_mixed_slot import blocks, dynamic_ids, events, function_lines, require
+from check_multi_tile_rotation_protocol import check_prefetch
+from check_slot_sync_protocol import phase_groups
+
+
+def check_groups(text, enabled):
+    before = phase_groups(text, "After Remove Redundant Sync")
+    after = phase_groups(text, "After Slot Event Deduplication")
+    pairs = defaultdict(Counter)
+    for (_, _, kind, index, lanes), count in after.items():
+        require(lanes == 2, "prefetch: a retained FREE family lost a lane")
+        pairs[index][kind] += count
+    require(len(pairs) == (2 if enabled else 5), "prefetch: unexpected FREE family count after dedup")
+    require(all(pair == Counter({"set_flag": 1, "wait_flag": 1}) for pair in pairs.values()),
+            "prefetch: dedup left an unpaired family")
+    if enabled:
+        require(all(before[row] == count for row, count in after.items()),
+                "prefetch: a surviving endpoint changed placement or demand")
+    else:
+        require(before == after, "prefetch: disabled dedup changed endpoint lifetime")
+
+
+def compute_sequence(cpp):
+    return re.findall(r"\b(TLOAD|TEXTRACT|TMOV|TMATMUL_ACC|TMATMUL|TSTORE)\(", cpp)
+
+
+def collect_distinct_ids(id_maps):
+    distinct = set()
+    for ids in id_maps:
+        distinct.update(ids)
+    return distinct
+
+
+def check_ready_pairs(text):
+    """Loop-wide leases must not preserve a duplicate same-root READY family."""
+    lines = function_lines(text, "shifted_prefetch")
+    begin, end = blocks(lines, "scf.for ")[0]
+    sets = events(lines, "set_flag_dyn", "MTE2", "MTE1")
+    waits = events(lines, "wait_flag_dyn", "MTE2", "MTE1")
+    sets = [index for index in sets if begin < index < end]
+    waits = [index for index in waits if begin < index < end]
+    require(len(sets) == len(waits) == 2,
+            "prefetch: expected one same-root and one rotating-ahead dynamic READY pair")
+    set_maps = Counter(dynamic_ids(lines, index) for index in sets)
+    wait_maps = Counter(dynamic_ids(lines, index) for index in waits)
+    distinct_ids = collect_distinct_ids(set_maps)
+    require(set_maps == wait_maps and len(set_maps) == 2 and all(len(ids) == 2 for ids in set_maps) and
+            len(distinct_ids) == 4,
+            "prefetch: READY families lost distinct matching two-lane ID maps")
+
+
+def check_free_pairs(text):
+    """Emitted loop body must retain both surviving two-lane dynamic FREE pairs."""
+    lines = function_lines(text, "shifted_prefetch")
+    begin, end = blocks(lines, "scf.for ")[0]
+    sets = [index for index in events(lines, "set_flag_dyn", "MTE1", "MTE2") if begin < index < end]
+    waits = [index for index in events(lines, "wait_flag_dyn", "MTE1", "MTE2") if begin < index < end]
+    require(len(sets) == len(waits) == 2,
+            "prefetch: expected one same-root and one rotating-ahead dynamic FREE pair")
+    set_maps = Counter(dynamic_ids(lines, index) for index in sets)
+    wait_maps = Counter(dynamic_ids(lines, index) for index in waits)
+    distinct_ids = collect_distinct_ids(set_maps)
+    require(set_maps == wait_maps and len(set_maps) == 2 and all(len(ids) == 2 for ids in set_maps) and
+            len(distinct_ids) == 4,
+            "prefetch: FREE families lost distinct matching two-lane ID maps")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compiler", required=True)
-    parser.add_argument("--input", type=Path, required=True)
-    parser.add_argument("--work-dir", type=Path, required=True)
+    parser.add_argument("--work-prefix", required=True, type=Path)
     args = parser.parse_args()
-    args.work_dir.mkdir(parents=True, exist_ok=True)
-    original = args.input.read_text()
+    prefix = args.work_prefix.resolve()
     for trips in (2, 3, 8):
-        source = original.replace("%trips = arith.constant 2", f"%trips = arith.constant {trips}")
-        source = source.replace("%total = arith.constant 576", f"%total = arith.constant {(trips + 1) * 192}")
-        disabled_cpp, disabled_log = compile_fixture(args, source, f"n{trips}-off", False)
-        cpp, log = compile_fixture(args, source, f"n{trips}-on", True)
-        default_cpp, default_log = compile_fixture(args, source, f"n{trips}-default", None)
-        assert cpp == default_cpp == disabled_cpp, "guard must preserve disabled codegen"
-        for text in (log, default_log, disabled_log):
-            before = phase_families(text, "After Remove Redundant Sync")
-            after = phase_families(text, "After Slot Event Deduplication")
-            assert len(before) == 5 and after == before, "whole-function guard changed a live family"
-            check(text, trips, allow_loop_barrier=True, writes_per_trip=2,
-                  extra_writes=1, roots=2, reads_per_trip=3, require_loop_barrier=True)
-        assert cpp.count("pipe_barrier(PIPE_ALL)") == 2, "missing loop fallback or completion barrier"
-    print("PASS: shifted prefetch: whole-function guard, unchanged codegen and safe fallback")
+        sequences = []
+        cpps = []
+        for mode in ("off", "on", "default"):
+            stem = f"{prefix}.n{trips}-{mode}"
+            text = Path(stem + ".log").resolve(strict=True).read_text(encoding="utf-8")
+            cpp = Path(stem + ".cpp").resolve(strict=True).read_text(encoding="utf-8")
+            enabled = mode != "off"
+            check_groups(text, enabled)
+            if enabled:
+                check_ready_pairs(text)
+                check_free_pairs(text)
+            check_prefetch(text, trips, allow_barrier=not enabled)
+            sequences.append(compute_sequence(cpp))
+            cpps.append(cpp)
+        require(cpps[1] == cpps[2], "prefetch: default dedup output diverged from explicit enabled mode")
+        require(sequences[0] == sequences[1] == sequences[2], "prefetch: synchronization changed compute order")
+    print("PASS: shifted prefetch; three trip counts, exact dedup, prefill/rotation ownership and pipe ordering")
 
 
 if __name__ == "__main__":

@@ -9,8 +9,8 @@
 // RUN: ptoas --pto-arch=a3 --enable-insert-sync %s -o - 2>&1 | FileCheck %s
 
 // Preload outside the loop and the dynamic-slot loop body both perform
-// tload -> tstore on the selected tile, so both regions should lower to a
-// concrete set_flag/wait_flag pair.
+// tload -> tstore on the selected tile. Preserve the concrete preload pair;
+// the loop READY pair uses the same slot-keyed ID selection at both endpoints.
 
 module {
   func.func @preload_and_loop_set_wait(
@@ -53,7 +53,11 @@ module {
 // CHECK-NEXT: wait_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID[[PRE_EID]]);
 // CHECK: TSTORE({{[_A-Za-z][_A-Za-z0-9]*}}, [[PRE]]);
 // CHECK: for (
+// CHECK-NOT: pipe_barrier(PIPE_ALL);
 // CHECK: TLOAD([[LOOP:[_A-Za-z][_A-Za-z0-9]*]],
-// CHECK: set_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID[[LOOP_EID:[0-9]+]]);
-// CHECK-NEXT: wait_flag(PIPE_MTE2, PIPE_MTE3, EVENT_ID[[LOOP_EID]]);
+// CHECK: event_t [[LOOP_SET:[_A-Za-z][_A-Za-z0-9]*]] = (event_t) [[LOOP_EID:[_A-Za-z][_A-Za-z0-9]*]];
+// CHECK-NEXT: set_flag(PIPE_MTE2, PIPE_MTE3, [[LOOP_SET]]);
+// CHECK-NEXT: event_t [[LOOP_WAIT:[_A-Za-z][_A-Za-z0-9]*]] = (event_t) [[LOOP_EID]];
+// CHECK-NEXT: wait_flag(PIPE_MTE2, PIPE_MTE3, [[LOOP_WAIT]]);
+// CHECK-NOT: pipe_barrier(PIPE_ALL);
 // CHECK: TSTORE({{[_A-Za-z][_A-Za-z0-9]*}}, [[LOOP]]);

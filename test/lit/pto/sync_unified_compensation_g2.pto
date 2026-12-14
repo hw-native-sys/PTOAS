@@ -31,35 +31,33 @@
 // positive side: that the exemption does not fire on a hazard's own compensation.
 
 // ---------------------------------------------------------------------------
-// 1. The kernel that used to fail now compiles, WITH sync emitted (not zero).
-// RUN: ptoas --pto-arch=a3 --enable-unified-sync --enable-unified-sync-debug --emit-pto-ir %S/multi_tile_affine_disjoint_slots.pto | FileCheck %s --check-prefix=EMIT
-// The order is the property, and it is the incumbent's: d=2 static primes BEFORE the
-// loop, the rotating dyn pair INSIDE it, d=2 static drains AFTER. A prime that landed
-// after the loop, or a missing one, is the iteration-1 deadlock.
-// EMIT:      pto.set_flag[<PIPE_MTE3>, <PIPE_MTE2>, <EVENT_ID0>]
-// EMIT-NEXT: pto.set_flag[<PIPE_MTE3>, <PIPE_MTE2>, <EVENT_ID1>]
-// EMIT-NEXT: pto.set_flag[<PIPE_MTE2>, <PIPE_MTE3>, <EVENT_ID0>]
-// EMIT-NEXT: pto.set_flag[<PIPE_MTE2>, <PIPE_MTE3>, <EVENT_ID1>]
-// EMIT:      pto.wait_flag_dyn[<PIPE_MTE3>, <PIPE_MTE2>
-// EMIT:      pto.set_flag_dyn[<PIPE_MTE2>, <PIPE_MTE3>
-// EMIT:      pto.wait_flag_dyn[<PIPE_MTE2>, <PIPE_MTE3>
-// EMIT:      pto.set_flag_dyn[<PIPE_MTE3>, <PIPE_MTE2>
-// EMIT:      pto.wait_flag[<PIPE_MTE2>, <PIPE_MTE3>, <EVENT_ID0>]
-// EMIT-NEXT: pto.wait_flag[<PIPE_MTE2>, <PIPE_MTE3>, <EVENT_ID1>]
-// EMIT-NEXT: pto.wait_flag[<PIPE_MTE3>, <PIPE_MTE2>, <EVENT_ID0>]
-// EMIT-NEXT: pto.wait_flag[<PIPE_MTE3>, <PIPE_MTE2>, <EVENT_ID1>]
+// 1. Partial boundaries retain both dynamic body directions. Replay the actual
+// emitted selectors over short/zero/negative bounds; all-slot priming is invalid.
+// RUN: ptoas --pto-arch=a3 --pto-level=level2 --enable-unified-sync --enable-unified-sync-debug --check-sync-ids \
+// RUN:   --mlir-print-ir-after=pto-unified-sync --emit-pto-ir %S/multi_tile_affine_disjoint_slots.pto \
+// RUN:   -o %t.rotation.pto 2> %t.rotation.log
+// RUN: FileCheck %s --check-prefix=EMIT < %t.rotation.log
+// RUN: %python %S/Inputs/check_multi_tile_rotation_protocol.py --function prefetch_disjoint_slots %t.rotation.log
+// EMIT-LABEL: func.func @prefetch_disjoint_slots
+// EMIT-DAG: pto.set_flag[<PIPE_MTE3>, <PIPE_MTE2>, <EVENT_ID{{[0-7]}}>]
+// EMIT-DAG: pto.set_flag[<PIPE_MTE2>, <PIPE_MTE3>, <EVENT_ID{{[0-7]}}>]
+// EMIT: scf.for
+// EMIT: pto.wait_flag_dyn[<PIPE_MTE3>, <PIPE_MTE2>
+// EMIT: pto.set_flag_dyn[<PIPE_MTE2>, <PIPE_MTE3>
+// EMIT: pto.wait_flag_dyn[<PIPE_MTE2>, <PIPE_MTE3>
+// EMIT: pto.set_flag_dyn[<PIPE_MTE3>, <PIPE_MTE2>
+// EMIT: pto.wait_flag_dyn[
+// EMIT: pto.wait_flag_dyn[
 
-// 2. G2 on the syncops view is clean on it -- this is the pairing that used to error.
-// RUN: ptoas --pto-arch=a3 --enable-unified-sync --enable-unified-sync-debug %S/multi_tile_affine_disjoint_slots.pto 2>&1 >/dev/null | FileCheck %s --check-prefix=G2OK
-// G2OK: [sync-gate:g2] func=prefetch_disjoint_slots view=syncops records=10 errors=0 warnings=0 OK
+// 2. Owner-scoped compensation remains legal. Record fan-out is an internal
+// representation choice; ID legality and interference must still be clean.
+// RUN: FileCheck %s --check-prefix=G2OK < %t.rotation.log
+// G2OK: [sync-gate:g2] func=prefetch_disjoint_slots view=syncops records={{[1-9][0-9]*}} errors=0 warnings=0 OK
 
-// 3. fe != inv is now COMPARED, not just printed. It was reporting a number nobody
-//    read; it would have flagged this kernel the first time it ran. A WARNING, not an
-//    error: a divergence is not by itself wrong, and erroring would refuse six
-//    multi_tile kernels that compile today.
-// RUN: ptoas --pto-arch=a3 --enable-unified-sync --enable-unified-sync-debug %S/multi_tile_affine_disjoint_slots.pto 2>&1 >/dev/null | FileCheck %s --check-prefix=DIVERGE
-// DIVERGE: !! predicate-divergence func=prefetch_disjoint_slots fe=2 inv=1
-// DIVERGE-SAME: whose in-body set precedes its wait
+// 3. A proved partial boundary may belong to a lexical forward pair. Diagnostics
+// must consume the settled policy instead of diagnosing fe != lexical inversion.
+// RUN: FileCheck %s --check-prefix=NO-DIVERGE --allow-empty < %t.rotation.log
+// NO-DIVERGE-NOT: predicate-divergence
 
 // ---------------------------------------------------------------------------
 // 4. G2 IS CLEAN UNDER THIS ALLOCATOR ON A STRAIGHT-LINE KERNEL. sync_gate_g2_legal.pto

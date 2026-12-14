@@ -32,10 +32,19 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <string>
+#include <optional>
 
 namespace mlir {
 namespace pto {
 namespace oracle {
+
+/// A complete canonical select chain, indexed by its shared lane expression.
+struct DynamicEventSelector {
+    Value lane;
+    llvm::SmallVector<int> eventIds;
+};
+
+std::optional<DynamicEventSelector> decodeDynamicEventSelector(Value eventId);
 
 /// One emitted synchronization op, read out of the IR after codegen.
 /// `eventId` is set only for set_flag/wait_flag; `bufId` only for
@@ -66,6 +75,26 @@ struct IRSyncRecord {
   unsigned order = 0; // program order within the function
 };
 
+/// Compiler-certified boundary bundles with a checked emitted shape. This is
+/// interval ownership metadata; exact token transfer is checked independently.
+struct SlotBoundaryGroup {
+    llvm::SmallVector<Operation*> operations;
+    llvm::SmallVector<Operation*> bodyOperations;
+    llvm::SmallVector<int> eventIds;
+    Operation* carrier = nullptr;
+    PipelineType srcPipe = PipelineType::PIPE_UNASSIGNED;
+    PipelineType dstPipe = PipelineType::PIPE_UNASSIGNED;
+    Operation* first = nullptr;
+    Operation* last = nullptr;
+};
+
+llvm::SmallVector<SlotBoundaryGroup> collectMatchedSlotBoundaries(llvm::ArrayRef<IRSyncRecord> records);
+
+/// Infer forward equal-selector families with no prime/drain. Their IDs remain
+/// reserved for the whole carrier, including conditional operations in its body.
+llvm::SmallVector<SlotBoundaryGroup> collectUnprimedSlotFamilies(
+    llvm::ArrayRef<IRSyncRecord> records, llvm::ArrayRef<SlotBoundaryGroup> boundaries);
+
 /// One entry of the in-memory SyncOperation set, before codegen. `eventIds` is
 /// empty until an allocator assigns them.
 struct SyncOpRecord {
@@ -92,6 +121,12 @@ struct SyncOpRecord {
   /// collision with any OTHER hazard still must.
   bool isCompensation = false;
   int compensationOf = -1;
+    /// Exact deque order when the extractor also receives the SyncIR view.
+    std::optional<size_t> placementOrder;
+    /// Carrying loop bounds in SyncIR space when `usesLoopEventLifetime()` holds.
+    std::optional<unsigned> carrierBeginId;
+    std::optional<unsigned> carrierEndId;
+    bool hasExplicitSlotProtocol = false;
 };
 
 /// Human-readable name of an InsertSync PipelineType ("MTE2", "V", "ALL", ...).
@@ -117,7 +152,7 @@ llvm::SmallVector<IRSyncRecord> extractFromIR(func::FuncOp func);
 
 /// The same synchronization before codegen, as an allocator holds it: the ids it has
 /// just written, before anything is emitted.
-llvm::SmallVector<SyncOpRecord> extractFromSyncOps(const SyncOperations &ops);
+llvm::SmallVector<SyncOpRecord> extractFromSyncOps(const SyncOperations& ops, const SyncIRs* syncIR = nullptr);
 
 /// Deterministic, diff-friendly rendering (one record per line).
 void printIRRecords(llvm::raw_ostream &os, llvm::StringRef funcName, llvm::ArrayRef<IRSyncRecord> records);

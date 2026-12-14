@@ -14,6 +14,8 @@
 #include "llvm/ADT/Hashing.h"
 #include "llvm/ADT/STLExtras.h"
 
+#include <algorithm>
+
 using namespace mlir;
 using namespace mlir::pto;
 
@@ -47,14 +49,6 @@ bool hasUnprovedSlotRotation(const SyncOperations::value_type& pair)
     return set.slotSSAExpr != wait.slotSSAExpr && (!set.slotBoundaryMasks || !wait.slotBoundaryMasks);
 }
 
-bool sameMasks(const SyncOperation& lhs, const SyncOperation& rhs)
-{
-    if (lhs.slotBoundaryMasks.has_value() != rhs.slotBoundaryMasks.has_value())
-        return false;
-    return !lhs.slotBoundaryMasks || (lhs.slotBoundaryMasks->prime == rhs.slotBoundaryMasks->prime &&
-                                      lhs.slotBoundaryMasks->drain == rhs.slotBoundaryMasks->drain);
-}
-
 bool isUnallocatedSlotEvent(const SyncOperation& sync)
 {
     return !sync.uselessSync && !sync.isCompensation && sync.compensationOf == -1 && sync.eventIds.empty() &&
@@ -69,7 +63,8 @@ bool sameConfiguration(const SyncOperation& lhs, const SyncOperation& rhs)
     return lhs.GetMechanism() == rhs.GetMechanism() && lhs.GetSrcPipe() == rhs.GetSrcPipe() &&
            lhs.GetDstPipe() == rhs.GetDstPipe() && lhs.syncCoreType == rhs.syncCoreType &&
            lhs.GetForEndIndex() == rhs.GetForEndIndex() && lhs.eventIdNum == rhs.eventIdNum &&
-           lhs.slotCount == rhs.slotCount && sameMasks(lhs, rhs);
+           lhs.slotCount == rhs.slotCount && lhs.hasExplicitSlotProtocol == rhs.hasExplicitSlotProtocol &&
+           lhs.boundaryPolicy == rhs.boundaryPolicy && lhs.slotBoundaryMasks == rhs.slotBoundaryMasks;
 }
 
 // Matching node indices alone is insufficient when a node's deque contains
@@ -122,16 +117,23 @@ bool hasEligibleEndpoints(
 // Called only after endpoint validation establishes a shared loop identity.
 bool hasValidLoopLifetime(const SyncOperation& set, const SyncOperation& wait, const SyncIRs& syncIR)
 {
-    unsigned end = *set.GetForEndIndex();
-    if (end >= syncIR.size())
+    int rawEnd = *set.GetForEndIndex();
+    const bool outOfRange = rawEnd < 0 || static_cast<size_t>(rawEnd) >= syncIR.size();
+    if (outOfRange) {
         return false;
+    }
+    unsigned end = static_cast<unsigned>(rawEnd);
     auto* loopEnd = dyn_cast<LoopInstanceElement>(syncIR[end].get());
     if (!loopEnd || loopEnd->getLoopKind() != KindOfLoop::LOOP_END || loopEnd->endId != end || loopEnd->beginId >= end)
         return false;
     auto* loopBegin = dyn_cast<LoopInstanceElement>(syncIR[loopEnd->beginId].get());
+    const unsigned setIndex = set.GetSyncIRIndex();
+    const unsigned waitIndex = wait.GetSyncIRIndex();
+    const bool forward = setIndex < waitIndex;
+    const bool validOrder = forward ? set.slotBoundaryMasks && !set.needsLoopCompensation() : waitIndex < setIndex;
     return loopBegin && loopBegin->getLoopKind() == KindOfLoop::LOOP_BEGIN && loopBegin->beginId == loopEnd->beginId &&
-           loopBegin->endId == end && wait.GetSyncIRIndex() > loopEnd->beginId && set.GetSyncIRIndex() < end &&
-           wait.GetSyncIRIndex() < set.GetSyncIRIndex();
+           loopBegin->endId == end && std::min(setIndex, waitIndex) > loopEnd->beginId &&
+           std::max(setIndex, waitIndex) < end && validOrder;
 }
 
 std::optional<Family> getFamily(
@@ -166,12 +168,14 @@ bool sameProtocol(const Family& lhs, const Family& rhs)
 size_t protocolHash(const Family& family)
 {
     const auto& set = *family.set;
+    const auto plan = set.slotBoundaryMasks.value_or(SlotEventBoundaryMasks{});
     return llvm::hash_combine(
         family.root.getAsOpaquePointer(), *set.GetForEndIndex(), set.GetSyncIRIndex(), family.wait->GetSyncIRIndex(),
         set.slotSSAExpr.getAsOpaquePointer(), family.wait->slotSSAExpr.getAsOpaquePointer(), set.slotCount,
         set.eventIdNum, unsigned(set.GetSrcPipe()), unsigned(set.GetDstPipe()), unsigned(set.syncCoreType),
-        set.slotBoundaryMasks.has_value(), set.slotBoundaryMasks ? set.slotBoundaryMasks->prime : 0,
-        set.slotBoundaryMasks ? set.slotBoundaryMasks->drain : 0);
+        set.hasExplicitSlotProtocol, static_cast<unsigned>(set.boundaryPolicy),
+        set.slotBoundaryMasks.has_value(), plan.prime, plan.drain,
+        plan.lowerBound.getAsOpaquePointer(), plan.upperBound.getAsOpaquePointer(), plan.distance.value_or(0));
 }
 
 void mergeDependencies(const Family& keep, const Family& remove)

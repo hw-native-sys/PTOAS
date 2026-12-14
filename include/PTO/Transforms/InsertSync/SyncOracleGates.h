@@ -97,6 +97,7 @@ enum class IdViolationKind {
   /// ops merged onto one element leave a wait with no set -- a hang that counting
   /// before codegen cannot see.
   EventSetWaitUnbalanced,
+    InvalidSlotBoundary,
 };
 
 llvm::StringRef idViolationKindName(IdViolationKind kind);

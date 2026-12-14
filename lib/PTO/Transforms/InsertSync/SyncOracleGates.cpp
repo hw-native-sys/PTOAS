@@ -8,20 +8,22 @@
 
 //===- SyncOracleGates.cpp - Oracle correctness gates ---------------------===//
 //
-// Implements G3 (device-id legality), G2 (non-interference), the happens-before
-// edge model, and G1-self (dependency coverage), plus the three read-only passes
-// that run them on a compiled function.
+// Implements G4 sync-count checks, the happens-before edge model, and G1-self
+// (dependency coverage), plus the read-only passes that run the oracle gates on a
+// compiled function. G2 lives in SyncOracleInterference.cpp and G3 lives in
+// SyncOracleDeviceId.cpp.
 //===----------------------------------------------------------------------===//
 
 #include "PTO/Support/CodeConstants.h"
 #include "SyncHelperCall.h"
+#include "SyncOracleControlFlow.h"
 #include "PTO/Transforms/InsertSync/SyncOracleGates.h"
 #include "PTO/IR/PTO.h"
 #include "PTO/IR/PTOSyncUtils.h"
 #include "PTO/Transforms/InsertSync/MemoryDependentAnalyzer.h"
 #include "PTO/Transforms/InsertSync/PTOIRTranslator.h"
-#include "PTO/Transforms/InsertSync/SyncMacroModel.h"
 #include "PTO/Transforms/Passes.h"
+#include "PTO/Transforms/SlotAffineAnalysis.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Matchers.h"
@@ -56,129 +58,6 @@ namespace func = ::mlir::func;
 using namespace mlir;
 using namespace mlir::pto;
 using namespace mlir::pto::oracle;
-
-namespace {
-struct Reservation {
-    int srcPipe, dstPipe, id;
-    unsigned begin, end;
-    std::string macroName;
-};
-struct Live {
-    int srcPipe = -1, dstPipe = -1;
-    unsigned lo = ~0u, hi = 0;
-    llvm::SmallVector<int, mlir::pto::kValue2> ids;
-};
-static llvm::SmallVector<Reservation> macroReservations(const SyncIRs& syncIR)
-{
-    llvm::SmallVector<Reservation> reserved;
-    for (size_t i = 0; i < syncIR.size(); ++i) {
-        auto* first = dyn_cast<pto::CompoundInstanceElement>(syncIR[i].get());
-        if (!first || first->macroOpInstanceId != 0 || !first->elementOp) {
-            continue;
-        }
-        auto model = pto::getSyncMacroModel(first->elementOp);
-        if (!model || model->hiddenEvents.empty()) {
-            continue;
-        }
-
-        // The span is first phase -> last phase of the SAME op, then padded one index
-        // each side. Without the pad, a hazard ending exactly where the call begins
-        // reads as disjoint from it and the collision is missed.
-        auto span = getSyncMacroSpan(syncIR, i);
-        if (!span) {
-            continue;
-        }
-        auto [begin, end] = *span;
-
-        for (const auto& hidden : model->hiddenEvents) {
-            for (unsigned id : hidden.eventIds) {
-                reserved.push_back(
-                    {int(hidden.srcPipe), int(hidden.dstPipe), int(id), begin, end,
-                     first->elementOp->getName().getStringRef().str()});
-            }
-        }
-    }
-    return reserved;
-}
-
-static llvm::MapVector<unsigned, Live> liveMacroHazards(llvm::ArrayRef<SyncOpRecord> records)
-{
-    llvm::MapVector<unsigned, Live> byHazard;
-    for (const SyncOpRecord& r : records) {
-        if (r.eventIds.empty()) {
-            continue;
-        }
-        Live& L = byHazard[r.syncIndex];
-        L.srcPipe = r.srcPipe;
-        L.dstPipe = r.dstPipe;
-        L.lo = std::min(L.lo, r.irIndex);
-        L.hi = std::max(L.hi, r.irIndex);
-        for (int id : r.eventIds) {
-            if (!llvm::is_contained(L.ids, id)) {
-                L.ids.push_back(id);
-            }
-        }
-    }
-
-    return byHazard;
-}
-
-} // namespace
-
-llvm::SmallVector<IdViolation> mlir::pto::oracle::checkMacroHiddenEventCollisions(
-    const SyncIRs& syncIR, llvm::ArrayRef<SyncOpRecord> records)
-{
-    llvm::SmallVector<IdViolation> violations;
-
-    // One reservation per (direction, id) a macro's library implementation uses,
-    // over the macro's own span. Built to the same rule the incumbent reserves by,
-    // so that a green result here means what a green result there means.
-    auto reserved = macroReservations(syncIR);
-    if (reserved.empty()) {
-        return violations;
-    }
-
-    // An allocated hazard occupies the interval spanned by its own records: the set
-    // and the wait share a `syncIndex`, so the group's min/max irIndex is its live
-    // range. Barriers carry no id and cannot collide.
-    auto byHazard = liveMacroHazards(records);
-    for (const auto& entry : byHazard) {
-        const Live& L = entry.second;
-        for (const Reservation& R : reserved) {
-            if (L.srcPipe != R.srcPipe || L.dstPipe != R.dstPipe) {
-                continue;
-            }
-            if (L.hi < R.begin || R.end < L.lo) {
-                continue; // disjoint spans
-            }
-            for (int id : L.ids) {
-                if (id != R.id) {
-                    continue;
-                }
-                violations.push_back(
-                    {IdViolationKind::EventIdCollidesWithMacroHidden, entry.first, "set/wait", id,
-                     ("event id " + std::to_string(id) + " on direction " + std::to_string(R.srcPipe) + "->" +
-                      std::to_string(R.dstPipe) + " is reserved by `" + R.macroName + "` over SyncIR [" +
-                      std::to_string(R.begin) + ", " + std::to_string(R.end) + "]; this hazard holds it over [" +
-                      std::to_string(L.lo) + ", " + std::to_string(L.hi) +
-                      "], so the library's own wait can be satisfied by this producer")});
-            }
-        }
-    }
-    return violations;
-}
-
-void mlir::pto::oracle::printIdViolations(
-    llvm::raw_ostream& os, llvm::StringRef funcName, llvm::StringRef view, size_t recordCount,
-    llvm::ArrayRef<IdViolation> violations)
-{
-    os << "[sync-gate:g3] func=" << funcName << " view=" << view << " records=" << recordCount
-       << " violations=" << violations.size() << (violations.empty() ? " OK" : "") << "\n";
-    for (const IdViolation& v : violations) {
-        os << "  !! #" << v.order << " " << v.opName << " kind=" << idViolationKindName(v.kind) << " id=" << v.id
-           << " : " << v.detail << "\n";
-    }
-}
 
 //===----------------------------------------------------------------------===//
 // G4: sync-count floor
@@ -332,457 +211,6 @@ void mlir::pto::oracle::printCountViolations(
 // G2: non-interference
 //===----------------------------------------------------------------------===//
 
-llvm::StringRef mlir::pto::oracle::interferenceKindName(InterferenceKind kind)
-{
-    switch (kind) {
-        case InterferenceKind::EventIdNested:
-            return "event-id-nested";
-        case InterferenceKind::EventIdWaitWithoutSet:
-            return "event-id-wait-without-set";
-        case InterferenceKind::EventIdUnclosed:
-            return "event-id-unclosed";
-        case InterferenceKind::EventIdPairGuardMismatch:
-            return "event-id-pair-guard-mismatch";
-        case InterferenceKind::BufIdNested:
-            return "buf-id-nested";
-        case InterferenceKind::BufIdReleaseWithoutAcquire:
-            return "buf-id-release-without-acquire";
-        case InterferenceKind::BufIdUnclosed:
-            return "buf-id-unclosed";
-        case InterferenceKind::BufIdPipeMismatch:
-            return "buf-id-pipe-mismatch";
-        case InterferenceKind::BufIdSinglePipe:
-            return "buf-id-single-pipe";
-        case InterferenceKind::BufIdTooManyPipes:
-            return "buf-id-spans-more-than-2-pipes";
-        case InterferenceKind::BufIdPairSplitAcrossBlocks:
-            return "buf-id-pair-split-across-blocks";
-        case InterferenceKind::BufIdDirectionalModeUnsupported:
-            return "buf-id-directional-mode-unsupported";
-    }
-    return "?";
-}
-
-llvm::StringRef mlir::pto::oracle::severityName(Severity severity)
-{
-    return severity == Severity::Warning ? "warning" : "error";
-}
-
-namespace {
-
-/// One live get_buf, remembered so its release can be checked against it: the
-/// release must be on the same pipe (B4) and in the same block (B7).
-struct BufOpen {
-    unsigned order;
-    PipelineType pipe;
-    mlir::Block* block;
-};
-
-/// One live interval stack per id key. `depth > 1` means two hazards hold the
-/// same id at once -- the bug G2 exists to find.
-/// An open interval owned by nothing in particular. The IR view has no notion of an
-/// owning hazard (a rotating pair's ops carry eventId = -1 there), so it passes this
-/// and every overlap conflicts, exactly as before.
-constexpr int kNoOwner = -1;
-
-/// The `scf.if`/`scf.index_switch` REGIONS enclosing `op`, outermost first.
-/// Loops are skipped on purpose. Two ops in different blocks of the same loop nest
-/// are still reached together whenever the loop body runs at all, and requiring the
-/// two halves of an event pair to share a block would reject the set-outside /
-/// wait-inside priming idiom, which is what the corpus overwhelmingly emits.
-llvm::SmallVector<mlir::Region*, mlir::pto::kValue4> conditionalGuards(Operation* op)
-{
-    llvm::SmallVector<mlir::Region*, mlir::pto::kValue4> guards;
-    for (Operation* p = op; p; p = p->getParentOp()) {
-        Operation* parent = p->getParentOp();
-        if (parent && isa<scf::IfOp, scf::IndexSwitchOp>(parent)) {
-            guards.push_back(p->getParentRegion());
-        }
-    }
-    std::reverse(guards.begin(), guards.end());
-    return guards;
-}
-
-/// One open interval. `op` is null in the pre-codegen record view, which carries no
-/// ops; a null disables only the checks that need a position in the IR.
-struct Open {
-    unsigned order;
-    int owner;
-    Operation* op;
-};
-
-struct LiveIntervals {
-    llvm::SmallVector<Open> opens;
-
-    /// Returns the order of an already-live interval that CONFLICTS with this open, or
-    /// -1 if this open is legal.
-    /// Two opens with the same non-sentinel owner do NOT conflict: they are two halves
-    /// of ONE hazard -- the loop-carried compensation pair and the in-body pair it
-    /// primes, which share the rotating ids by construction (one stamp covers set,
-    /// wait, head and tail alike). Anything else still conflicts, INCLUDING a
-    /// compensation op against a different hazard, which is the whole point of keying on
-    /// the owner rather than just skipping compensation records.
-    int64_t open(unsigned order, int owner = kNoOwner, Operation* op = nullptr)
-    {
-        int64_t live = -1;
-        for (const auto& o : opens) {
-            if (owner != kNoOwner && o.owner == owner) {
-                continue; // same hazard: its own prime/drain, not a competing interval
-            }
-            live = int64_t(o.order);
-            break;
-        }
-        opens.push_back({order, owner, op});
-        return live;
-    }
-    /// The interval this close pops, or nullopt when there is none to pop.
-    std::optional<Open> close()
-    {
-        if (opens.empty()) {
-            return std::nullopt;
-        }
-        Open top = opens.back();
-        opens.pop_back();
-        return top;
-    }
-};
-
-std::string eventKeyName(PipelineType src, PipelineType dst, int64_t id)
-{
-    return (oracle::pipelineTypeName(src) + "->" + oracle::pipelineTypeName(dst) + " id=" + llvm::Twine(id)).str();
-}
-
-/// The shared scan. `Key` is whatever makes two intervals conflict.
-template <typename KeyT>
-void scanOpen(
-    llvm::DenseMap<KeyT, LiveIntervals>& live, const KeyT& key, unsigned order, llvm::StringRef opName,
-    llvm::StringRef keyName, InterferenceKind nestedKind, llvm::SmallVectorImpl<InterferenceViolation>& out,
-    int owner = kNoOwner, Operation* op = nullptr)
-{
-    int64_t alreadyLive = live[key].open(order, owner, op);
-    if (alreadyLive >= 0) {
-        out.push_back(
-            {nestedKind, Severity::Error, order, unsigned(alreadyLive), opName.str(), keyName.str(),
-             "this id is still live from the interval opened earlier; two "
-             "overlapping hazards share it"});
-    }
-}
-
-template <typename KeyT>
-void scanClose(
-    llvm::DenseMap<KeyT, LiveIntervals>& live, const KeyT& key, unsigned order, llvm::StringRef opName,
-    llvm::StringRef keyName, InterferenceKind orphanKind, llvm::SmallVectorImpl<InterferenceViolation>& out,
-    Operation* op = nullptr)
-{
-    std::optional<Open> opened = live[key].close();
-    if (!opened) {
-        out.push_back(
-            {orphanKind, Severity::Error, order, 0, opName.str(), keyName.str(),
-             "closes an id that no earlier op opened"});
-        return;
-    }
-    // The two halves must be equally guarded, or a path runs one without the other.
-    // A flattened scan cannot see this: the counts balance and the stack pairs them.
-    if (op && opened->op && conditionalGuards(opened->op) != conditionalGuards(op)) {
-        out.push_back(
-            {InterferenceKind::EventIdPairGuardMismatch, Severity::Error, order, opened->order, opName.str(),
-             keyName.str(),
-             "this op and the one that opened the id sit under different "
-             "conditionals, so some path executes one without the other: a "
-             "wait with no set hangs, a set with no wait leaks the id"});
-    }
-}
-
-} // namespace
-
-namespace {
-class InterferenceChecker {
-public:
-    llvm::SmallVector<InterferenceViolation> check(llvm::ArrayRef<IRSyncRecord> records)
-    {
-        for (const IRSyncRecord& rec : records) {
-            scanRecord(rec);
-        }
-
-        checkBufferPipes();
-
-        checkLeaks();
-
-        return violations;
-    }
-
-private:
-    llvm::SmallVector<InterferenceViolation> violations;
-
-    // Event ids are per-(src,dst) disjoint hardware; buffer ids are a global pool.
-    llvm::DenseMap<std::tuple<int, int, int64_t>, LiveIntervals> eventLive;
-    // Buffer ids need more than a depth counter: the release must match the
-    // acquire's pipe (B4) and block (B7), so remember both per open interval.
-    llvm::DenseMap<int64_t, llvm::SmallVector<BufOpen>> bufLive;
-    std::map<int64_t, std::set<int>> bufPipes; // ordered: deterministic reporting
-
-    void scanEvent(const IRSyncRecord& rec)
-    {
-        auto key = std::make_tuple(int(rec.srcPipeType), int(rec.dstPipeType), rec.eventId);
-        std::string name = eventKeyName(rec.srcPipeType, rec.dstPipeType, rec.eventId);
-        if (rec.opName == "pto.set_flag") {
-            scanOpen(
-                eventLive, key, rec.order, rec.opName, name, InterferenceKind::EventIdNested, violations, kNoOwner,
-                rec.op);
-        } else {
-            scanClose(
-                eventLive, key, rec.order, rec.opName, name, InterferenceKind::EventIdWaitWithoutSet, violations,
-                rec.op);
-        }
-    }
-
-    void pairBuffer(const IRSyncRecord& rec, const std::string& key)
-    {
-        if (rec.opName == "pto.get_buf") {
-            // B1: re-acquiring a live id. Covers same-pipe nesting and
-            // cross-pipe interleave alike -- both are "opened twice".
-            auto& live = bufLive[rec.bufId];
-            if (!live.empty()) {
-                violations.push_back(
-                    {InterferenceKind::BufIdNested, Severity::Error, rec.order, live.front().order, rec.opName, key,
-                     "this id is still live from the interval opened earlier; a "
-                     "second acquire double-increments the counter and the get may "
-                     "never pop"});
-            }
-            live.push_back({rec.order, rec.srcPipeType, rec.block});
-        } else {
-            auto& live = bufLive[rec.bufId];
-            if (live.empty()) {
-                // B2
-                violations.push_back(
-                    {InterferenceKind::BufIdReleaseWithoutAcquire, Severity::Error, rec.order, 0, rec.opName, key,
-                     "closes an id that no earlier get_buf opened"});
-            } else {
-                BufOpen open = live.back();
-                live.pop_back();
-                // B4: the release must be on the same pipe as its acquire.
-                if (open.pipe != rec.srcPipeType) {
-                    violations.push_back(
-                        {InterferenceKind::BufIdPipeMismatch, Severity::Error, rec.order, open.order, rec.opName, key,
-                         "released on " + oracle::pipelineTypeName(rec.srcPipeType).str() + " but acquired on " +
-                             oracle::pipelineTypeName(open.pipe).str() + "; the token brackets one op on one pipe"});
-                }
-                // B7: the pair must sit in one block, or only one arm may execute.
-                if (open.block && rec.block && open.block != rec.block) {
-                    violations.push_back(
-                        {InterferenceKind::BufIdPairSplitAcrossBlocks, Severity::Error, rec.order, open.order,
-                         rec.opName, key,
-                         "get_buf and rls_buf are in different blocks; if they are in "
-                         "different control-flow arms only one executes and the id's "
-                         "counters desync"});
-                }
-            }
-        }
-    }
-
-    void scanBuffer(const IRSyncRecord& rec)
-    {
-        // Buffer-ID legality. See SyncOracleGates.h for the rules, and
-        // docs/bufid_sync_a5_design.md "Correctness Invariants" for the protocol.
-        std::string key = ("buf_id=" + llvm::Twine(rec.bufId)).str();
-
-        // Track pipes-per-id (B5/B6) for the bidirectional token only: the
-        // directional mode has a different pipe discipline and is deferred.
-        if (rec.mode == 0) {
-            bufPipes[rec.bufId].insert(int(rec.srcPipeType));
-        }
-
-        // The strict pairing discipline is defined for the bidirectional token
-        // (mode 0). The directional mode is explicitly freed from strict pairing
-        // by the spec and is a deferred mechanism -- report it, do not pair it.
-        if (rec.mode != 0) {
-            violations.push_back(
-                {InterferenceKind::BufIdDirectionalModeUnsupported, Severity::Error, rec.order, 0, rec.opName, key,
-                 "mode " + std::to_string(rec.mode) +
-                     " is the directional token (set_flagV2), a deferred mechanism "
-                     "this allocator does not emit"});
-            return;
-        }
-
-        pairBuffer(rec, key);
-    }
-
-    void scanRecord(const IRSyncRecord& rec)
-    {
-        // set_flag_dyn / wait_flag_dyn carry a runtime id, recorded as -1, so they
-        // never reach this check and a rotating id is not validated here.
-
-        if (rec.opName == "pto.set_flag" || rec.opName == "pto.wait_flag") {
-            scanEvent(rec);
-        } else if (rec.opName == "pto.get_buf" || rec.opName == "pto.rls_buf") {
-            scanBuffer(rec);
-        }
-    }
-
-    void checkBufferPipes()
-    {
-        // B5 / B6: how many distinct pipes does each id span?
-        llvm::SmallVector<int64_t> ids;
-        for (const auto& entry : bufPipes) {
-            ids.push_back(entry.first);
-        }
-        llvm::sort(ids);
-        for (int64_t id : ids) {
-            const auto& pipes = bufPipes[id];
-            std::string key = ("buf_id=" + llvm::Twine(id)).str();
-            if (pipes.size() == 1) {
-                violations.push_back(
-                    {InterferenceKind::BufIdSinglePipe, Severity::Error, 0, 0, "pto.get_buf", key,
-                     "spans only 1 pipe (" + oracle::pipelineTypeName(PipelineType(*pipes.begin())).str() +
-                         "); buffer-ID is only for sync between TWO different pipes -- "
-                         "same-pipe ordering needs bar.pipe"});
-            } else if (pipes.size() > mlir::pto::kValue2) {
-                // Soft rule, not an illegality: this gate must accept an id that spans
-                // more than two pipes, so the case is reported rather than failed.
-                violations.push_back(
-                    {InterferenceKind::BufIdTooManyPipes, Severity::Warning, 0, 0, "pto.get_buf", key,
-                     "spans " + std::to_string(pipes.size()) +
-                         " pipes (>2 pipe-pairs on one id); the spec advises against "
-                         "this -- it is the coalescing bound the allocator must decide"});
-            }
-        }
-    }
-
-    void checkLeaks()
-    {
-        // A leaked id: opened, never closed. Deterministic order for diffability.
-        llvm::SmallVector<InterferenceViolation> leaks;
-        for (const auto& entry : eventLive) {
-            for (const auto& open : entry.second.opens) {
-                unsigned order = open.order;
-                leaks.push_back(
-                    {InterferenceKind::EventIdUnclosed, Severity::Error, order, order, "pto.set_flag",
-                     eventKeyName(
-                         PipelineType(std::get<0>(entry.first)), PipelineType(std::get<1>(entry.first)),
-                         std::get<2>(entry.first)),
-                     "opened but never waited: the id is leaked"});
-            }
-        }
-        for (const auto& entry : bufLive) {
-            for (const BufOpen& open : entry.second) {
-                leaks.push_back(
-                    {InterferenceKind::BufIdUnclosed, Severity::Error, open.order, open.order, "pto.get_buf",
-                     ("buf_id=" + llvm::Twine(entry.first)).str(),
-                     "acquired but never released: the id's counters desync"});
-            }
-        }
-        llvm::sort(
-            leaks, [](const InterferenceViolation& a, const InterferenceViolation& b) { return a.order < b.order; });
-        violations.append(leaks.begin(), leaks.end());
-    }
-};
-} // namespace
-
-llvm::SmallVector<InterferenceViolation> mlir::pto::oracle::checkNonInterference(llvm::ArrayRef<IRSyncRecord> records)
-{
-    return InterferenceChecker().check(records);
-}
-
-llvm::SmallVector<InterferenceViolation> mlir::pto::oracle::checkNonInterference(llvm::ArrayRef<SyncOpRecord> records)
-{
-    using TYPE = SyncOperation::TYPE;
-    llvm::SmallVector<InterferenceViolation> violations;
-    llvm::DenseMap<std::tuple<int, int, int64_t>, LiveIntervals> eventLive;
-
-    // THE SCAN REQUIRES PROGRAM ORDER, AND THE CALLER'S ORDER IS NOT IT.
-    //
-    // `extractFromSyncOps` emits records in STORAGE order: group by group, and
-    // within a group the set before the wait -- regardless of where they actually
-    // sit in the program. For a BACKWARD-matched pair (a loop-carried WAR, whose
-    // wait is satisfied by the previous iteration's set and therefore appears
-    // EARLIER in the program than its set) that hands the scan [set, wait], which
-    // reads as perfectly well-formed. The gate then reports OK on a kernel whose
-    // event realization deadlocks on iteration 1 -- 188 such pairs exist across 49
-    // of 98 corpus kernels.
-    //
-    // Sorting by `irIndex` restores true program order for the set/wait relation.
-    // Safe to do here, and verified across the corpus: NO pair has
-    // set.irIndex == wait.irIndex (644 forward, 188 backward, 0 ties), so the
-    // relation is never ambiguous.
-    //
-    // KNOWN LIMIT, deliberately not papered over: `irIndex` is SyncIR-ELEMENT
-    // granular, not op granular -- two syncs on the same element (one in
-    // `pipeBefore`, one in `pipeAfter`) share an index, and `SyncOpRecord` does not
-    // record which side. A stable sort leaves those in storage order. That cannot
-    // affect the set/wait relation (0 ties, above), but it means the relative order
-    // of two DIFFERENT hazards colliding on one element is not resolved here. It
-    // only matters once ids are reused across hazards, and G2 on the IR view
-    // -- true program order, post-codegen -- remains the authority.
-    llvm::SmallVector<SyncOpRecord> ordered(records.begin(), records.end());
-    llvm::stable_sort(ordered, [](const SyncOpRecord& a, const SyncOpRecord& b) { return a.irIndex < b.irIndex; });
-
-    for (const SyncOpRecord& rec : ordered) {
-        TYPE type = static_cast<TYPE>(rec.typeCode);
-        if (type != TYPE::SET_EVENT && type != TYPE::WAIT_EVENT) {
-            continue;
-        }
-        for (int id : rec.eventIds) {
-            auto key = std::make_tuple(rec.srcPipe, rec.dstPipe, int64_t(id));
-            std::string name = eventKeyName(PipelineType(rec.srcPipe), PipelineType(rec.dstPipe), id);
-            // The OWNING hazard: a compensation pair reports the in-body hazard it primes,
-            // everything else reports itself. So a compensation op and the pair it primes
-            // share an owner and do not nest, while a collision with any other hazard --
-            // compensation or not -- is still reported. Scoping this to `isCompensation`
-            // alone would have excused the latter too, and syncops is the ONLY view that
-            // checks rotating ids at all (the IR view's dyn ops carry eventId = -1).
-            int owner = rec.isCompensation && rec.compensationOf >= 0 ? rec.compensationOf : int(rec.syncIndex);
-            if (type == TYPE::SET_EVENT) {
-                scanOpen(
-                    eventLive, key, rec.syncIndex, rec.type, name, InterferenceKind::EventIdNested, violations, owner);
-            } else {
-                scanClose(
-                    eventLive, key, rec.syncIndex, rec.type, name, InterferenceKind::EventIdWaitWithoutSet, violations);
-            }
-        }
-    }
-
-    llvm::SmallVector<InterferenceViolation> leaks;
-    for (const auto& entry : eventLive) {
-        for (const auto& open : entry.second.opens) {
-            unsigned order = open.order;
-            leaks.push_back(
-                {InterferenceKind::EventIdUnclosed, Severity::Error, order, order, "set_event",
-                 eventKeyName(
-                     PipelineType(std::get<0>(entry.first)), PipelineType(std::get<1>(entry.first)),
-                     std::get<2>(entry.first)),
-                 "opened but never waited: the id is leaked"});
-        }
-    }
-    llvm::sort(leaks, [](const InterferenceViolation& a, const InterferenceViolation& b) { return a.order < b.order; });
-    violations.append(leaks.begin(), leaks.end());
-
-    return violations;
-}
-
-unsigned mlir::pto::oracle::countErrors(llvm::ArrayRef<InterferenceViolation> violations)
-{
-    return llvm::count_if(violations, [](const InterferenceViolation& v) { return v.severity == Severity::Error; });
-}
-
-void mlir::pto::oracle::printInterferenceViolations(
-    llvm::raw_ostream& os, llvm::StringRef funcName, llvm::StringRef view, size_t recordCount,
-    llvm::ArrayRef<InterferenceViolation> violations)
-{
-    unsigned errors = countErrors(violations);
-    unsigned warnings = violations.size() - errors;
-    os << "[sync-gate:g2] func=" << funcName << " view=" << view << " records=" << recordCount << " errors=" << errors
-       << " warnings=" << warnings << (errors == 0 ? " OK" : "") << "\n";
-    for (const InterferenceViolation& v : violations) {
-        os << (v.severity == Severity::Warning ? "  ~~ " : "  !! ");
-        os << "#" << v.order << " " << v.opName << " kind=" << interferenceKindName(v.kind) << " " << v.key;
-        if (v.kind == InterferenceKind::EventIdNested || v.kind == InterferenceKind::BufIdNested ||
-            v.kind == InterferenceKind::BufIdPipeMismatch || v.kind == InterferenceKind::BufIdPairSplitAcrossBlocks) {
-            os << " live_since=#" << v.openedAt;
-        }
-        os << " : " << v.detail << "\n";
-    }
-}
-
 //===----------------------------------------------------------------------===//
 // The happens-before edge model, consumed by G1-self
 //===----------------------------------------------------------------------===//
@@ -818,9 +246,6 @@ struct SyncEvent {
     Operation* op = nullptr;
     unsigned order = 0;
     Operation* loop = nullptr;
-    /// Rotation depth N for a Dyn op: the ordering it establishes is at DISTANCE N,
-    /// not 1. 1 for every static op.
-    unsigned rotation = 1;
 };
 
 /// What one loop contributes to the iteration dimension: the anchor range of
@@ -836,35 +261,36 @@ struct LoopSpan {
     bool hasAnchors() const { return firstAnchor <= lastAnchor; }
 };
 
-/// Recover the rotation depth N from a `set_flag_dyn` / `wait_flag_dyn` id operand.
-/// Codegen builds the id as `eventIds[slot % N]`: an `arith.remui <slot>, N`
-/// feeding a chain of `arith.select`s over N constants
-/// (`CreateSetWaitOpForMultiBuffer`). N is the modulus, so walking back from the
-/// operand to the nearest `RemUIOp` with a constant RHS recovers it exactly.
-/// Returns 0 when N cannot be recovered. Callers treat that as "unknown depth"
-/// and credit NOTHING -- crediting an ordering whose distance cannot be named
-/// would be a false pass, and this model has no way to express "some distance".
-unsigned rotationDepthOf(Value eventId)
+/// Decode only body selectors. A rotated exit drain uses an AND lane expression
+/// and cannot establish a memory-dependency edge of its own.
+std::optional<DynamicEventSelector> bodyEventSelector(const SyncEvent& event)
 {
-    llvm::SmallVector<Value, mlir::pto::kValue8> work{eventId};
-    llvm::SmallPtrSet<Operation*, mlir::pto::kValue8> seen;
-    while (!work.empty()) {
-        Value v = work.pop_back_val();
-        Operation* def = v.getDefiningOp();
-        if (!def || !seen.insert(def).second) {
-            continue;
-        }
-        if (auto rem = dyn_cast<arith::RemUIOp>(def)) {
-            llvm::APInt n;
-            if (matchPattern(rem.getRhs(), m_ConstantInt(&n)) && n.getZExtValue() >= mlir::pto::kValue2) {
-                return unsigned(n.getZExtValue());
-            }
-        }
-        for (Value operand : def->getOperands()) {
-            work.push_back(operand);
-        }
+    if (!event.op) {
+        return std::nullopt;
     }
-    return 0;
+    Value eventId;
+    if (auto set = dyn_cast<pto::SetFlagDynOp>(event.op)) {
+        eventId = set.getEventId();
+    } else if (auto wait = dyn_cast<pto::WaitFlagDynOp>(event.op)) {
+        eventId = wait.getEventId();
+    }
+    auto decoded = eventId ? decodeDynamicEventSelector(eventId) : std::nullopt;
+    if (!decoded) {
+        return std::nullopt;
+    }
+    const bool legalIds = llvm::all_of(decoded->eventIds, [](int id) { return id >= 0 && id < int(kTotalEventIdNum); });
+    if (!legalIds) {
+        return std::nullopt;
+    }
+    auto rem = decoded->lane.getDefiningOp<arith::RemUIOp>();
+    APInt count;
+    const bool bodyLane = rem && matchPattern(rem.getRhs(), m_ConstantInt(&count)) &&
+                          count.getLimitedValue() == decoded->eventIds.size();
+    if (!bodyLane) {
+        return std::nullopt;
+    }
+    decoded->lane = rem.getLhs();
+    return decoded;
 }
 
 /// Is `op` nested anywhere inside `loop`?
@@ -920,6 +346,7 @@ public:
     CoverageProfile build()
     {
         func.walk([&](Operation* op) { recordOperation(op); });
+        indexCertifiedSlotFamilies();
 
         profile.anchorCount = anchorPipes.size();
         // xxh3, NOT llvm::hash_value: this value crosses a process boundary, and
@@ -930,6 +357,9 @@ public:
         profile.signatureVersion = kCoverageSignatureVersion;
 
         computeForwardEdges();
+        for (const auto& entry : loops) {
+            addDynamicEventEdges(entry.first);
+        }
 
         profile.edges.assign(edges.begin(), edges.end());
         llvm::sort(profile.edges);
@@ -990,6 +420,63 @@ private:
     /// in a second walk is what would let the two drift out of step.
     llvm::SmallVector<Operation*> anchorOps;
     llvm::SmallVector<SyncEvent> events;
+    struct CertifiedBoundaryInfo {
+        Operation* carrier = nullptr;
+        unsigned maxOrder = std::numeric_limits<unsigned>::max();
+    };
+    llvm::DenseMap<Operation*, CertifiedBoundaryInfo> certifiedBoundaries;
+    llvm::DenseMap<Operation*, CertifiedBoundaryInfo> balancedSlotProducers;
+
+    static unsigned computeGroupMaxOrder(
+        const SlotBoundaryGroup& group, const llvm::DenseMap<Operation*, unsigned>& eventOrders)
+    {
+        unsigned computedMax = 0;
+        bool sawAny = false;
+        auto visit = [&](llvm::ArrayRef<Operation*> ops) {
+            for (Operation* op : ops) {
+                auto it = eventOrders.find(op);
+                if (it == eventOrders.end()) {
+                    return false;
+                }
+                computedMax = std::max(computedMax, it->second);
+                sawAny = true;
+            }
+            return true;
+        };
+        const bool complete = visit(group.operations) && visit(group.bodyOperations) && sawAny;
+        return complete ? computedMax : std::numeric_limits<unsigned>::max();
+    }
+
+    void indexCertifiedSlotFamilies()
+    {
+        llvm::DenseMap<Operation*, unsigned> eventOrders;
+        for (const SyncEvent& ev : events) {
+            if (ev.op) {
+                eventOrders.try_emplace(ev.op, ev.order);
+            }
+        }
+        auto irRecords = extractFromIR(func);
+        auto boundaries = collectMatchedSlotBoundaries(irRecords);
+        for (const auto& group : boundaries) {
+            CertifiedBoundaryInfo info{group.carrier, computeGroupMaxOrder(group, eventOrders)};
+            for (Operation* op : group.operations) {
+                certifiedBoundaries.try_emplace(op, info);
+                balancedSlotProducers.try_emplace(op, info);
+            }
+            for (Operation* op : group.bodyOperations) {
+                balancedSlotProducers.try_emplace(op, info);
+            }
+        }
+        for (const auto& family : collectUnprimedSlotFamilies(irRecords, boundaries)) {
+            CertifiedBoundaryInfo info{family.carrier, computeGroupMaxOrder(family, eventOrders)};
+            for (Operation* op : family.operations) {
+                balancedSlotProducers.try_emplace(op, info);
+            }
+            for (Operation* op : family.bodyOperations) {
+                balancedSlotProducers.try_emplace(op, info);
+            }
+        }
+    }
     std::string signatureText;
     // Deterministic iteration order: the carried-edge scan walks these.
     llvm::MapVector<Operation*, LoopSpan> loops;
@@ -1085,11 +572,11 @@ private:
             // static key.
             events.push_back(
                 {SyncEvent::Kind::SetFlagDyn, slot, setDyn.getSrcPipeAttr().getPipe(),
-                 setDyn.getDstPipeAttr().getPipe(), -1, op, order, nearest, rotationDepthOf(setDyn.getEventId())});
+                 setDyn.getDstPipeAttr().getPipe(), -1, op, order, nearest});
         } else if (auto waitDyn = dyn_cast<pto::WaitFlagDynOp>(op)) {
             events.push_back(
                 {SyncEvent::Kind::WaitFlagDyn, slot, waitDyn.getSrcPipeAttr().getPipe(),
-                 waitDyn.getDstPipeAttr().getPipe(), -1, op, order, nearest, rotationDepthOf(waitDyn.getEventId())});
+                 waitDyn.getDstPipeAttr().getPipe(), -1, op, order, nearest});
         } else if (auto barrier = dyn_cast<pto::BarrierOp>(op)) {
             pto::PIPE pipe = barrier.getPipeAttr().getPipe();
             if (pipe == pto::PIPE::PIPE_ALL) {
@@ -1150,7 +637,7 @@ private:
     {
         llvm::SmallVector<mlir::Region*, mlir::pto::kValue4> syncGuards;
         if (reachedBy) {
-            syncGuards = conditionalGuards(reachedBy);
+            syncGuards = oracle::detail::conditionalGuards(reachedBy);
         }
         for (unsigned i = 0; i < beforeSlot; ++i) {
             if (!anyPipe && anchorPipes[i] != fromPipe) {
@@ -1161,7 +648,8 @@ private:
                     continue;
                 }
                 if (reachedBy) {
-                    llvm::SmallVector<mlir::Region*, mlir::pto::kValue4> sinkGuards = conditionalGuards(anchorOps[j]);
+                    llvm::SmallVector<mlir::Region*, mlir::pto::kValue4> sinkGuards =
+                        oracle::detail::conditionalGuards(anchorOps[j]);
                     const bool skipsRequiredGuard =
                         syncGuards.size() > sinkGuards.size() ||
                         !std::equal(syncGuards.begin(), syncGuards.end(), sinkGuards.begin());
@@ -1188,12 +676,14 @@ private:
                     addEdges(ev.slot, ev.srcPipe, ev.slot, ev.dstPipe, false, ev.op);
                     break;
                 case SyncEvent::Kind::SetFlag:
-                    // Pair with the next matching wait. G2 guarantees the interval discipline
-                    // that makes "next" the right answer.
+                    if (ev.op && certifiedBoundaries.contains(ev.op)) {
+                        break;
+                    }
+                    // Pair with the next matching non-boundary wait. G2 guarantees the
+                    // interval discipline that makes "next" the right answer.
                     for (size_t w = e + 1; w < events.size(); ++w) {
                         const SyncEvent& wait = events[w];
-                        if (wait.kind == SyncEvent::Kind::WaitFlag && wait.srcPipe == ev.srcPipe &&
-                            wait.dstPipe == ev.dstPipe && wait.id == ev.id) {
+                        if (isNonBoundaryStaticWait(wait, ev)) {
                             // The WAIT is the consuming end: the sink is ordered only if the wait ran.
                             addEdges(ev.slot, ev.srcPipe, wait.slot, wait.dstPipe, false, wait.op);
                             break;
@@ -1216,13 +706,8 @@ private:
                     break;
                 case SyncEvent::Kind::SetFlagDyn:
                 case SyncEvent::Kind::WaitFlagDyn:
-                    // Deliberately NO FORWARD EDGE. A rotating pair orders iteration j-N
-                    // against iteration j; within ONE iteration it orders nothing, because the
-                    // set and the wait in the same iteration touch DIFFERENT event ids
-                    // (eventIds[j%N] is set at the bottom, and the wait at the top consumed
-                    // whatever iteration j-N set). Crediting a same-iteration edge here would
-                    // invent an ordering the hardware does not establish. Their contribution is
-                    // the CARRIED edge at distance N, added by the carried scan below.
+                    // A separate selector proof distinguishes same-iteration ordering
+                    // from the exact carried distance. Exit drains establish no edge.
                     break;
             }
         }
@@ -1256,17 +741,182 @@ private:
         }
     }
 
+    bool dynamicFlagMayMatch(Operation* op, int eventId) const
+    {
+        Value selector;
+        if (auto waitDyn = dyn_cast_or_null<pto::WaitFlagDynOp>(op)) {
+            selector = waitDyn.getEventId();
+        } else if (auto setDyn = dyn_cast_or_null<pto::SetFlagDynOp>(op)) {
+            selector = setDyn.getEventId();
+        }
+        if (!selector) {
+            return true;
+        }
+        auto decoded = decodeDynamicEventSelector(selector);
+        return !decoded || llvm::is_contained(decoded->eventIds, eventId);
+    }
+
     bool primeConsumed(const SyncEvent& producer, const SyncEvent& head, Operation* loop, unsigned entry) const
     {
         for (const SyncEvent& wait : events) {
-            if (wait.kind != SyncEvent::Kind::WaitFlag || wait.id != producer.id || wait.srcPipe != producer.srcPipe ||
-                wait.dstPipe != producer.dstPipe) {
+            if (wait.srcPipe != producer.srcPipe || wait.dstPipe != producer.dstPipe) {
+                continue;
+            }
+            const bool matchingStatic = wait.kind == SyncEvent::Kind::WaitFlag && wait.id == producer.id;
+            const bool matchingDynamic =
+                wait.kind == SyncEvent::Kind::WaitFlagDyn && dynamicFlagMayMatch(wait.op, producer.id);
+            if (!matchingStatic && !matchingDynamic) {
                 continue;
             }
             if (insideLoop(wait.op, loop)) {
                 continue;
             }
             if (wait.order > head.order && wait.order < entry) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool isNonBoundaryStaticWait(const SyncEvent& wait, const SyncEvent& producer) const
+    {
+        return wait.op && !certifiedBoundaries.contains(wait.op) && wait.srcPipe == producer.srcPipe &&
+               wait.dstPipe == producer.dstPipe && wait.kind == SyncEvent::Kind::WaitFlag && wait.id == producer.id;
+    }
+
+    bool primeMustBeConsumed(
+        const SyncEvent& producer, unsigned afterOrder, unsigned beforeOrder, Operation* loop,
+        const llvm::SmallPtrSetImpl<Block*>& spine, bool inclusiveAfter = false) const
+    {
+        for (const SyncEvent& wait : events) {
+            const bool skipWait = !isNonBoundaryStaticWait(wait, producer) || insideLoop(wait.op, loop);
+            if (skipWait) {
+                continue;
+            }
+            const bool afterOk = inclusiveAfter ? wait.order >= afterOrder : wait.order > afterOrder;
+            const bool onSpineBetween = afterOk && wait.order < beforeOrder && spine.contains(wait.op->getBlock());
+            if (onSpineBetween) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool hasSameBlockStaticWaitAfter(
+        const SyncEvent& producer, const SyncEvent& head,
+        unsigned beforeOrder = std::numeric_limits<unsigned>::max()) const
+    {
+        Block* block = head.op ? head.op->getBlock() : nullptr;
+        if (!block) {
+            return false;
+        }
+        for (const SyncEvent& wait : events) {
+            const bool killed = isNonBoundaryStaticWait(wait, producer) && wait.op->getBlock() == block &&
+                                wait.order > head.order && wait.order < beforeOrder;
+            if (killed) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool hasSameBlockStaticWaitAfterOp(const SyncEvent& producer, Operation* anchor) const
+    {
+        Block* block = anchor ? anchor->getBlock() : nullptr;
+        if (!block) {
+            return false;
+        }
+        for (const SyncEvent& wait : events) {
+            const bool killed = isNonBoundaryStaticWait(wait, producer) && wait.op->getBlock() == block &&
+                                anchor->isBeforeInBlock(wait.op);
+            if (killed) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool isBalancedSiblingBoundary(Operation* op, Operation* loop, unsigned entry) const
+    {
+        auto ownerIt = balancedSlotProducers.find(op);
+        if (ownerIt == balancedSlotProducers.end()) {
+            return false;
+        }
+        const CertifiedBoundaryInfo& info = ownerIt->second;
+        return info.carrier && info.carrier != loop && !info.carrier->isAncestor(loop) && info.maxOrder < entry;
+    }
+
+    bool isBalancedWithinLoop(Operation* op, Operation* loop) const
+    {
+        auto ownerIt = balancedSlotProducers.find(op);
+        if (ownerIt == balancedSlotProducers.end()) {
+            return false;
+        }
+        Operation* carrier = ownerIt->second.carrier;
+        return carrier && (carrier == loop || loop->isProperAncestor(carrier));
+    }
+
+    bool mayCarryFromEnclosingLoop(
+        const SyncEvent& producer, const SyncEvent& head, Operation* loop, unsigned entry,
+        const llvm::SmallPtrSetImpl<Block*>& spine) const
+    {
+        constexpr bool kInclusiveAfter = true;
+        for (Operation* parent = loop->getParentOp(); parent; parent = parent->getParentOp()) {
+            const bool enclosingLoop = isa<LoopLikeOpInterface>(parent) && head.op && parent->isProperAncestor(head.op);
+            if (!enclosingLoop) {
+                continue;
+            }
+            auto ownerIt = balancedSlotProducers.find(head.op);
+            const bool balancedInner = ownerIt != balancedSlotProducers.end() && ownerIt->second.carrier &&
+                                       ownerIt->second.carrier != parent &&
+                                       !ownerIt->second.carrier->isAncestor(loop) &&
+                                       parent->isProperAncestor(ownerIt->second.carrier);
+            if (balancedInner || hasSameBlockStaticWaitAfter(producer, head)) {
+                return false;
+            }
+            auto loopIt = loops.find(parent);
+            const bool clearedBeforeEntry =
+                loopIt != loops.end() &&
+                primeMustBeConsumed(producer, loopIt->second.firstOrder, entry, loop, spine, kInclusiveAfter);
+            return !clearedBeforeEntry;
+        }
+        return false;
+    }
+
+    bool mayBePrimed(const SyncEvent& producer, Operation* loop)
+    {
+        unsigned entry = loops[loop].firstOrder;
+        llvm::SmallPtrSet<Block*, mlir::pto::kValue8> spine = spineBlocks(loop);
+        const bool hasOuterLoop = loop->getParentOfType<LoopLikeOpInterface>() != nullptr;
+        for (const SyncEvent& head : events) {
+            if (!head.op || head.srcPipe != producer.srcPipe || head.dstPipe != producer.dstPipe) {
+                continue;
+            }
+            const bool matchingStatic = head.kind == SyncEvent::Kind::SetFlag && head.id == producer.id;
+            const bool matchingDynamic =
+                head.kind == SyncEvent::Kind::SetFlagDyn && dynamicFlagMayMatch(head.op, producer.id);
+            if (!matchingStatic && !matchingDynamic) {
+                continue;
+            }
+            if (insideLoop(head.op, loop)) {
+                const bool carries = hasOuterLoop && !isBalancedWithinLoop(head.op, loop) &&
+                                     !hasSameBlockStaticWaitAfterOp(producer, loop) &&
+                                     mayCarryFromEnclosingLoop(producer, head, loop, entry, spine);
+                if (carries) {
+                    return true;
+                }
+                continue;
+            }
+            if (head.order < entry) {
+                const bool cleared = isBalancedSiblingBoundary(head.op, loop, entry) ||
+                                     hasSameBlockStaticWaitAfter(producer, head, entry) ||
+                                     primeMustBeConsumed(producer, head.order, entry, loop, spine);
+                if (!cleared) {
+                    return true;
+                }
+                continue;
+            }
+            if (mayCarryFromEnclosingLoop(producer, head, loop, entry, spine)) {
                 return true;
             }
         }
@@ -1291,13 +941,24 @@ private:
     // any of them. Blessing a hang is worse than having no iteration dimension at
     // all, so P1' requires the head to be ON THE LOOP'S SPINE.
 
-    bool isPrimed(const SyncEvent& producer, Operation* loop)
+    bool isPrimed(
+        const SyncEvent& producer, Operation* loop, bool requireParentBlock = false, bool allowSameLoopBoundary = false)
     {
         unsigned entry = loops[loop].firstOrder;
         llvm::SmallPtrSet<Block*, mlir::pto::kValue8> spine = spineBlocks(loop);
         for (const SyncEvent& head : events) {
             if (head.kind != SyncEvent::Kind::SetFlag || head.id != producer.id || head.srcPipe != producer.srcPipe ||
                 head.dstPipe != producer.dstPipe) {
+                continue;
+            }
+            auto ownerIt = certifiedBoundaries.find(head.op);
+            const bool otherLoopBoundary = ownerIt != certifiedBoundaries.end() &&
+                                           (!allowSameLoopBoundary || ownerIt->second.carrier != loop);
+            if (otherLoopBoundary) {
+                continue;
+            }
+            const bool wrongBlock = requireParentBlock && head.op->getBlock() != loop->getBlock();
+            if (wrongBlock) {
                 continue;
             }
             // P1' -- unconditionally reached. Subsumes the old P1: a block inside the
@@ -1332,19 +993,18 @@ private:
             // kernel hangs -- yet G1 and G2 both reported OK. `ev.loop` is the NEAREST
             // enclosing LOOP, so an op inside an `scf.if` inside the body still lands
             // here; only a direct child of the body runs every iteration.
-            if (!executesEachIteration(ev.op, loop)) {
+            const bool skipLoopEvent = !executesEachIteration(ev.op, loop) || certifiedBoundaries.contains(ev.op);
+            if (skipLoopEvent) {
                 continue;
             }
             switch (ev.kind) {
                 case SyncEvent::Kind::SetFlag:
-                case SyncEvent::Kind::SetFlagDyn:
                     openProducers[flagKey(ev)].push_back(i);
                     break;
                 case SyncEvent::Kind::RlsBuf:
                     openProducers[bufKey(ev)].push_back(i);
                     break;
                 case SyncEvent::Kind::WaitFlag:
-                case SyncEvent::Kind::WaitFlagDyn:
                 case SyncEvent::Kind::GetBuf: {
                     auto key = ev.kind == SyncEvent::Kind::GetBuf ? bufKey(ev) : flagKey(ev);
                     auto& open = openProducers[key];
@@ -1357,7 +1017,178 @@ private:
                 }
                 case SyncEvent::Kind::BarrierAll:
                 case SyncEvent::Kind::BarrierPipe:
+                case SyncEvent::Kind::SetFlagDyn:
+                case SyncEvent::Kind::WaitFlagDyn:
                     break;
+            }
+        }
+    }
+
+    const SyncEvent* uniqueDynamicWait(const SyncEvent& producer, const DynamicEventSelector& selector)
+    {
+        const SyncEvent* consumer = nullptr;
+        for (const SyncEvent& candidate : events) {
+            const bool sameDomain = candidate.op && insideLoop(candidate.op, producer.loop) &&
+                                    candidate.srcPipe == producer.srcPipe && candidate.dstPipe == producer.dstPipe &&
+                                    candidate.op != producer.op && !certifiedBoundaries.contains(candidate.op);
+            if (!sameDomain) {
+                continue;
+            }
+            const bool staticFlag = candidate.kind == SyncEvent::Kind::SetFlag ||
+                                    candidate.kind == SyncEvent::Kind::WaitFlag;
+            if (staticFlag && llvm::is_contained(selector.eventIds, candidate.id)) {
+                return nullptr;
+            }
+            const bool dynamic = candidate.kind == SyncEvent::Kind::SetFlagDyn ||
+                                 candidate.kind == SyncEvent::Kind::WaitFlagDyn;
+            if (!dynamic) {
+                continue;
+            }
+            Value id;
+            if (candidate.kind == SyncEvent::Kind::SetFlagDyn) {
+                id = cast<pto::SetFlagDynOp>(candidate.op).getEventId();
+            } else {
+                id = cast<pto::WaitFlagDynOp>(candidate.op).getEventId();
+            }
+            auto other = decodeDynamicEventSelector(id);
+            if (!other) {
+                return nullptr;
+            }
+            const bool overlaps = llvm::any_of(other->eventIds, [&](int lane) {
+                return llvm::is_contained(selector.eventIds, lane);
+            });
+            if (!overlaps) {
+                continue;
+            }
+            const bool sameBlock = producer.op && candidate.op && producer.op->getBlock() == candidate.op->getBlock();
+            const bool matches = candidate.kind == SyncEvent::Kind::WaitFlagDyn && !consumer &&
+                                 other->eventIds == selector.eventIds && candidate.loop == producer.loop && sameBlock;
+            if (!matches) {
+                return nullptr;
+            }
+            consumer = &candidate;
+        }
+        return consumer;
+    }
+
+    bool hasDynamicPrimes(const SyncEvent& producer, const DynamicEventSelector& selector,
+                          const SlotRotation& rotation, unsigned distance)
+    {
+        unsigned count = static_cast<unsigned>(selector.eventIds.size());
+        if (count < kValue2 || count > kMaxMultiBufferCount) {
+            return false;
+        }
+        for (unsigned offset = 0; offset < count; ++offset) {
+            unsigned lane = (rotation.lowerPhase + rotation.consumerOffset + offset) % count;
+            SyncEvent token = producer;
+            token.id = selector.eventIds[lane];
+            const bool expectPrimed = offset < distance;
+            constexpr bool kRequireParentBlock = true;
+            constexpr bool kAllowSameLoopBoundary = true;
+            const bool laneOk = expectPrimed
+                                    ? isPrimed(token, producer.loop, kRequireParentBlock, kAllowSameLoopBoundary)
+                                    : !mayBePrimed(token, producer.loop);
+            if (!laneOk) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool allLanesUnprimed(const SyncEvent& producer, const DynamicEventSelector& selector)
+    {
+        for (int id : selector.eventIds) {
+            SyncEvent token = producer;
+            token.id = id;
+            if (mayBePrimed(token, producer.loop)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static bool hasStructuredConditionalPath(Operation* op, Operation* loop)
+    {
+        if (!op || !loop) {
+            return false;
+        }
+        for (Operation* cur = op; cur != loop; cur = cur->getParentOp()) {
+            Region* region = cur->getParentRegion();
+            Operation* parent = cur->getParentOp();
+            const bool invalidRegion = !region || !parent || !region->hasOneBlock();
+            const bool unsupportedOp = parent && parent != loop && !isa<scf::IfOp, scf::IndexSwitchOp>(parent);
+            if (invalidRegion || unsupportedOp) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void addDynamicPairEdges(const SyncEvent& producer, const SyncEvent& consumer,
+                              const DynamicEventSelector& selector, scf::ForOp carryingFor)
+    {
+        auto sink = bodyEventSelector(consumer);
+        unsigned count = static_cast<unsigned>(selector.eventIds.size());
+        if (!sink || count < kValue2 || count > kMaxMultiBufferCount) {
+            return;
+        }
+        auto proof = proveEventSlotSelectors(selector.lane, sink->lane, carryingFor, count);
+        if (!proof) {
+            return;
+        }
+        Operation* loopOp = carryingFor.getOperation();
+        const bool unconditional = executesEachIteration(producer.op, loopOp);
+        const bool invalidCond = !unconditional && !hasStructuredConditionalPath(producer.op, loopOp);
+        if (invalidCond) {
+            return;
+        }
+        const bool forward = producer.order < consumer.order;
+        if (!proof->rotation) {
+            const bool emitForward = forward && allLanesUnprimed(producer, selector);
+            if (emitForward) {
+                addEdges(producer.slot, producer.srcPipe, consumer.slot, consumer.dstPipe, false, consumer.op);
+            }
+            return;
+        }
+        const auto& rotation = *proof->rotation;
+        const bool equalLane = rotation.producerOffset == rotation.consumerOffset;
+        if (!unconditional && !equalLane) {
+            return;
+        }
+        unsigned distance = (rotation.producerOffset + count - rotation.consumerOffset) % count;
+        if (distance == 0 && !forward) {
+            distance = count;
+        }
+        if (distance == 0) {
+            if (allLanesUnprimed(producer, selector)) {
+                addEdges(producer.slot, producer.srcPipe, consumer.slot, consumer.dstPipe, false, consumer.op);
+            }
+        } else if (unconditional) {
+            // Keep carriedEdges strictly unconditional because closeReach() composes without guards.
+            if (hasDynamicPrimes(producer, selector, rotation, distance)) {
+                addCarried(producer, consumer, loopOp, distance);
+            }
+        }
+    }
+
+    void addDynamicEventEdges(Operation* loop)
+    {
+        auto carryingFor = dyn_cast<scf::ForOp>(loop);
+        if (!carryingFor) {
+            return;
+        }
+        for (const SyncEvent& producer : events) {
+            const bool inBody = producer.loop == loop && producer.kind == SyncEvent::Kind::SetFlagDyn && producer.op;
+            if (!inBody) {
+                continue;
+            }
+            auto selector = bodyEventSelector(producer);
+            if (!selector) {
+                continue;
+            }
+            const SyncEvent* consumer = uniqueDynamicWait(producer, *selector);
+            if (consumer) {
+                addDynamicPairEdges(producer, *consumer, *selector, carryingFor);
             }
         }
     }
@@ -1440,29 +1271,10 @@ private:
                 // Rule 3 applies to events only. A buffer token's ticket lock starts
                 // free, so iteration 1's get_buf needs no priming op -- there is no
                 // unprimed state to discriminate against.
-                // A DYN pair rotates: `wait_flag_dyn` in iteration j waits on
-                // eventIds[j % N] and `set_flag_dyn` in iteration k sets eventIds[k % N],
-                // so the wait at j is satisfied by the latest k < j with k%N == j%N --
-                // i.e. k = j - N. The ordering it establishes is at DISTANCE N, not 1.
-                // Derived from the emitted selector's modulus, not assumed.
-                bool isDyn =
-                    producer.kind == SyncEvent::Kind::SetFlagDyn || consumer.kind == SyncEvent::Kind::WaitFlagDyn;
-                unsigned distance = 1;
-                if (isDyn) {
-                    unsigned n = std::max(producer.rotation, consumer.rotation);
-                    if (n < mlir::pto::kValue2) {
-                        continue; // depth unrecoverable: credit nothing, never guess
-                    }
-                    distance = n;
-                }
-                // Rule 3 (priming) applies to the static event pair only. A rotating pair
-                // is primed by N static set_flags before the loop -- emitted through the
-                // compensation fan-out -- which the static scan below already sees as
-                // ordinary primes on the same (src,dst).
                 if (producer.kind == SyncEvent::Kind::SetFlag && !isPrimed(producer, loop)) {
                     continue;
                 }
-                addCarried(producer, consumer, loop, distance);
+                addCarried(producer, consumer, loop, 1);
             }
         }
     }
@@ -1908,7 +1720,6 @@ private:
     Buffer2MemInfoMap buffer2MemInfoMap;
     OpAccessMemInfos opAccessMemInfos;
     llvm::SmallVector<pto::CompoundInstanceElement*> compounds;
-    DepBaseMemInfoPairVec scratch, allPairs;
     uint8_t& at(unsigned i, unsigned j) { return reach[size_t(i) * n + j]; }
     void seedReach()
     {
@@ -2051,89 +1862,114 @@ private:
              dst->opName.getStringRef().str(), anchorPipeName(src->elementOp), anchorPipeName(dst->elementOp)});
     }
 
-    bool dep(pto::CompoundInstanceElement* a, pto::CompoundInstanceElement* b, bool aDef, bool bDef)
+    struct PairSlotRotation {
+        unsigned count = 0;
+        unsigned producerOffset = 0;
+        unsigned consumerOffset = 0;
+    };
+
+    std::optional<PairSlotRotation> computePairRotation(
+        scf::ForOp loop, bool sameIteration, const pto::DepBaseMemInfoPairVec::value_type& pair) const
     {
-        scratch.clear();
-        bool found = memAnalyzer.DepBetween(aDef ? a->defVec : a->useVec, bDef ? b->defVec : b->useVec, scratch);
-        if (found) {
-            allPairs.append(scratch.begin(), scratch.end());
+        auto a = pair.first ? findMultiTileGetOp(pair.first->baseBuffer) : pto::MultiTileGetOp();
+        auto b = pair.second ? findMultiTileGetOp(pair.second->baseBuffer) : pto::MultiTileGetOp();
+        unsigned count = a ? a.getSource().getType().getCount() : 0;
+        const bool disjointRanges =
+            sameIteration && a && b && haveDisjointMultiTileSlots(*pair.first, *pair.second, a, b, count);
+        auto proof = disjointRanges ? proveEventSlotSelectors(a.getSlot(), b.getSlot(), loop, count) : std::nullopt;
+        if (!proof || !proof->rotation) {
+            return std::nullopt;
         }
-        return found;
+        return PairSlotRotation{count, proof->rotation->producerOffset, proof->rotation->consumerOffset};
     }
 
-    unsigned dependencySlots() const
+    unsigned computeSelfHazardDistance(
+        pto::CompoundInstanceElement* x, const pto::DepBaseMemInfoPairVec& pairs, bool symmetric) const
     {
-        unsigned slots = 1;
-        for (const auto& pair : allPairs) {
-            if (pair.first) {
-                slots = std::max(slots, unsigned(pair.first->baseAddresses.size()));
+        auto carrier = x->elementOp->getParentOfType<LoopLikeOpInterface>();
+        auto loop = carrier ? dyn_cast<scf::ForOp>(carrier.getOperation()) : scf::ForOp();
+        unsigned distance = std::numeric_limits<unsigned>::max();
+        for (const auto& pair : pairs) {
+            auto rot = computePairRotation(loop, bool(loop), pair);
+            if (!rot) {
+                return 1;
             }
-            if (pair.second) {
-                slots = std::max(slots, unsigned(pair.second->baseAddresses.size()));
+            if (rot->producerOffset == rot->consumerOffset) {
+                distance = std::min(distance, rot->count);
+                continue;
+            }
+            unsigned dFwd = (rot->producerOffset + rot->count - rot->consumerOffset) % rot->count;
+            unsigned step = dFwd;
+            if (symmetric) {
+                unsigned dBwd = (rot->consumerOffset + rot->count - rot->producerOffset) % rot->count;
+                step = std::min(dFwd, dBwd);
+            }
+            distance = std::min(distance, step);
+        }
+        return distance == std::numeric_limits<unsigned>::max() ? 1U : distance;
+    }
+
+    std::pair<unsigned, unsigned> computeHazardSlotDistances(
+        pto::CompoundInstanceElement* front, pto::CompoundInstanceElement* now,
+        const pto::DepBaseMemInfoPairVec& pairs)
+    {
+        auto carrier = front->elementOp->getParentOfType<LoopLikeOpInterface>();
+        auto other = now->elementOp->getParentOfType<LoopLikeOpInterface>();
+        auto loop = carrier ? dyn_cast<scf::ForOp>(carrier.getOperation()) : scf::ForOp();
+        const bool sameIteration = loop && other && carrier.getOperation() == other.getOperation();
+        unsigned forwardDist = std::numeric_limits<unsigned>::max();
+        unsigned backwardDist = std::numeric_limits<unsigned>::max();
+        for (const auto& pair : pairs) {
+            auto rot = computePairRotation(loop, sameIteration, pair);
+            if (!rot) {
+                forwardDist = 0;
+                backwardDist = 1;
+            } else if (rot->producerOffset != rot->consumerOffset) {
+                unsigned dFwd = (rot->producerOffset + rot->count - rot->consumerOffset) % rot->count;
+                unsigned dBwd = (rot->consumerOffset + rot->count - rot->producerOffset) % rot->count;
+                forwardDist = std::min(forwardDist, dFwd);
+                backwardDist = std::min(backwardDist, dBwd);
+            } else {
+                forwardDist = 0;
+                backwardDist = std::min(backwardDist, rot->count);
             }
         }
-        return slots;
+        return {forwardDist == std::numeric_limits<unsigned>::max() ? 0U : forwardDist,
+                backwardDist == std::numeric_limits<unsigned>::max() ? 1U : backwardDist};
+    }
+
+    void recordHazardClass(
+        pto::CompoundInstanceElement* front, pto::CompoundInstanceElement* now, bool sameInnerLoop,
+        llvm::StringRef fwdName, llvm::StringRef fwdCarriedName, llvm::StringRef bwdCarriedName,
+        const pto::DepBaseMemInfoPairVec& pairs)
+    {
+        if (pairs.empty()) {
+            return;
+        }
+        auto [forwardDist, backwardDist] = computeHazardSlotDistances(front, now, pairs);
+        if (forwardDist == 0) {
+            record(front, now, fwdName, 0);
+        } else if (sameInnerLoop) {
+            record(front, now, fwdCarriedName, forwardDist);
+        }
+        if (sameInnerLoop) {
+            record(now, front, bwdCarriedName, backwardDist);
+        }
     }
 
     void checkCompoundPair(pto::CompoundInstanceElement* front, pto::CompoundInstanceElement* now)
     {
-        // Three hazard classes, front -> now, in the SAME iteration.
-        allPairs.clear();
-        bool raw = dep(front, now, true, false); // W then R
-        bool war = dep(front, now, false, true); // R then W
-        bool waw = dep(front, now, true, true);  // W then W
-        if (raw) {
-            record(front, now, "raw", 0);
-        }
-        if (war) {
-            record(front, now, "war", 0);
-        }
-        if (waw) {
-            record(front, now, "waw", 0);
-        }
-
-        // The SAME alias relation also creates a LOOP-CARRIED requirement when
-        // both sit in one loop body: `now` in iteration k conflicts with `front` in
-        // iteration k+1, across the back edge. A forward RAW (front writes, now
-        // reads) is a carried WAR (now reads, then front writes next iteration),
-        // and so on -- which is why the sync pass emits backward pairs at
-        // all. This is the requirement only carried edges can satisfy.
-        if (!(raw || war || waw)) {
-            return;
-        }
+        pto::DepBaseMemInfoPairVec rawPairs;
+        pto::DepBaseMemInfoPairVec warPairs;
+        pto::DepBaseMemInfoPairVec wawPairs;
+        memAnalyzer.DepBetween(front->defVec, now->useVec, rawPairs); // W then R
+        memAnalyzer.DepBetween(front->useVec, now->defVec, warPairs); // R then W
+        memAnalyzer.DepBetween(front->defVec, now->defVec, wawPairs); // W then W
         Operation* loop = innermostLoop(front->elementOp);
-        if (!loop || loop != innermostLoop(now->elementOp)) {
-            return;
-        }
-
-        // THE CARRIED DISTANCE IS THE SLOT COUNT, NOT ALWAYS 1.
-        //
-        // With N multi-buffer slots, iteration k touches slot k%N, so the next
-        // access that can CONFLICT is the one that reuses that slot -- iteration
-        // k+N. At N=1 this is 1 and nothing changes, which is the whole corpus.
-        //
-        // WIDEN, NEVER DROP. The forward precedent
-        // (`isForwardDepDroppableBySlotAffine`) DROPS a slot-disjoint dep, because
-        // forward it needs no sync at all. Mirroring that here would EXCUSE the
-        // dependency, and a kernel with NO ROTATION would then pass -- the
-        // false-pass direction. InsertSync's own comment guards exactly this:
-        // "Back-edge deps stay untouched -- they still need per-slot syncing
-        // through the dyn-event-id pipeline." The dep is real; only its DISTANCE
-        // moves. There is deliberately no skip/continue on this path.
-        //
-        // INDEPENDENCE: `baseAddresses` is front-end data, populated by the
-        // translator from the program's own `pto.multi_tile_get` slot structure. It
-        // is a fact about the PROGRAM, not about anything InsertSync decided.
-        unsigned slots = dependencySlots();
-        if (raw) {
-            record(now, front, "war/carried", slots);
-        }
-        if (war) {
-            record(now, front, "raw/carried", slots);
-        }
-        if (waw) {
-            record(now, front, "waw/carried", slots);
-        }
+        const bool sameInnerLoop = loop && loop == innermostLoop(now->elementOp);
+        recordHazardClass(front, now, sameInnerLoop, "raw", "raw/carried", "war/carried", rawPairs);
+        recordHazardClass(front, now, sameInnerLoop, "war", "war/carried", "raw/carried", warPairs);
+        recordHazardClass(front, now, sameInnerLoop, "waw", "waw/carried", "waw/carried", wawPairs);
     }
 
     void checkSelfPair(pto::CompoundInstanceElement* x)
@@ -2141,29 +1977,24 @@ private:
         if (!innermostLoop(x->elementOp)) {
             return;
         }
-
-        allPairs.clear();
         // Read against write in both orders: across the back edge "k writes then
         // k+1 reads" and "k reads then k+1 writes" are two distinct orderings, and
         // both have to hold. They are recorded separately for that reason, not by
         // oversight.
-        bool waw = dep(x, x, true, true);
-        bool raw = dep(x, x, true, false);
-        bool war = dep(x, x, false, true);
-        if (!(waw || raw || war)) {
-            return;
+        pto::DepBaseMemInfoPairVec wawPairs;
+        pto::DepBaseMemInfoPairVec rawPairs;
+        pto::DepBaseMemInfoPairVec warPairs;
+        if (memAnalyzer.DepBetween(x->defVec, x->defVec, wawPairs)) {
+            constexpr bool kSymmetric = true;
+            record(x, x, "waw/carried-self", computeSelfHazardDistance(x, wawPairs, kSymmetric));
         }
-
-        unsigned slots = dependencySlots();
-
-        if (waw) {
-            record(x, x, "waw/carried-self", slots);
+        if (memAnalyzer.DepBetween(x->defVec, x->useVec, rawPairs)) {
+            constexpr bool kDirected = false;
+            record(x, x, "raw/carried-self", computeSelfHazardDistance(x, rawPairs, kDirected));
         }
-        if (raw) {
-            record(x, x, "raw/carried-self", slots);
-        }
-        if (war) {
-            record(x, x, "war/carried-self", slots);
+        if (memAnalyzer.DepBetween(x->useVec, x->defVec, warPairs)) {
+            constexpr bool kDirected = false;
+            record(x, x, "war/carried-self", computeSelfHazardDistance(x, warPairs, kDirected));
         }
     }
 };

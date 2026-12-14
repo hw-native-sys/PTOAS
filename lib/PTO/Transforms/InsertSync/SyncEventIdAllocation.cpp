@@ -150,44 +150,48 @@ uint64_t SyncEventIdAllocation::GetReservedEventIdNum(PipelineType src, Pipeline
   return it == reservedEventIdNum.end() ? 0 : it->second;
 }
 
-void SyncEventIdAllocation::SetEventId(SyncOperation *sync) {
-  const size_t poolSize = getEventIdPoolSize(sync, reservedBlockSyncEventIdNum);
-  const size_t availableEventIdNum = GetCompilerAvailableEventIdNum(sync);
+void SyncEventIdAllocation::SetEventId(SyncOperation* sync)
+{
+    const size_t poolSize = getEventIdPoolSize(sync, reservedBlockSyncEventIdNum);
+    const size_t availableEventIdNum = GetCompilerAvailableEventIdNum(sync);
 
-  SmallVector<bool> eventIdLifetimeAvailableStatus = GetEventPool(sync, poolSize);
-  SmallVector<bool> eventIdIdleStatus = GetEventIdIdleStatus(sync, poolSize);
+    SmallVector<bool> eventIdLifetimeAvailableStatus = GetEventPool(sync, poolSize);
+    SmallVector<bool> eventIdIdleStatus = GetEventIdIdleStatus(sync, poolSize);
 
-  assert(eventIdLifetimeAvailableStatus.size() == poolSize);
-  assert(eventIdIdleStatus.size() == poolSize);
+#ifndef NDEBUG
+    checkCondition(eventIdLifetimeAvailableStatus.size() == poolSize, "Event lifetime pool size mismatch");
+    checkCondition(eventIdIdleStatus.size() == poolSize, "Event idle pool size mismatch");
+#endif
 
-  // Apply per-(src,dst) reservations by marking the "reserved tail" as
-  // unavailable. Historically this pass treated reserved IDs as being at the
-  // end of the [0..kTotalEventIdNum) range.
-  if (availableEventIdNum < poolSize) {
-    for (size_t id = availableEventIdNum; id < poolSize; ++id) {
-      eventIdLifetimeAvailableStatus[id] = false;
+    // Apply per-(src,dst) reservations by marking the "reserved tail" as
+    // unavailable. Historically this pass treated reserved IDs as being at the
+    // end of the [0..kTotalEventIdNum) range.
+    if (availableEventIdNum < poolSize) {
+        for (size_t id = availableEventIdNum; id < poolSize; ++id) {
+            eventIdLifetimeAvailableStatus[id] = false;
+        }
     }
-  }
 
-  size_t idSize = static_cast<size_t>(sync->eventIdNum);
-  SmallVector<int> canAllocaEventId = GetAvailableEventId(
-      sync, eventIdLifetimeAvailableStatus, eventIdIdleStatus, poolSize);
-  if (canAllocaEventId.empty()) {
-    return;
-  } else if (canAllocaEventId.size() >= idSize) {
-    for (auto &id : canAllocaEventId) {
-      SetEventPool(sync, id);
+    size_t idSize = static_cast<size_t>(sync->eventIdNum);
+    SmallVector<int> canAllocaEventId =
+        GetAvailableEventId(sync, eventIdLifetimeAvailableStatus, eventIdIdleStatus, poolSize);
+    if (canAllocaEventId.empty()) {
+        return;
+    } else if (canAllocaEventId.size() >= idSize) {
+        for (auto& id : canAllocaEventId) {
+            SetEventPool(sync, id);
+        }
+    } else if (
+        !sync->hasExplicitSlotProtocol && !sync->slotBoundaryMasks && reallocatedPipePair.contains(ScopePair(sync)) &&
+        (canAllocaEventId.size() < idSize)) {
+        // Reallocate strategy: normalize the whole group before emitting loop boundaries.
+        for (auto& op : syncOperations_[sync->GetSyncIndex()]) {
+            op->eventIdNum = 1;
+        }
+        SetEventPool(sync, canAllocaEventId[0]);
     }
-  } else if (!sync->slotBoundaryMasks &&
-             reallocatedPipePair.contains(ScopePair(sync)) &&
-             (canAllocaEventId.size() < idSize)) {
-    // Reallocate strategy: reduce usage to 1
-    assert(canAllocaEventId.size() > 0);
-    SetEventPool(sync, canAllocaEventId[0]);
-    sync->eventIdNum = 1;
-  }
-  // A proven rotation must retain one token per lane. If its pool is full,
-  // leave the group unallocated for the existing full-barrier fallback.
+    // A proven rotation must retain one token per lane. If its pool is full,
+    // leave the group unallocated for the existing full-barrier fallback.
 }
 
 SmallVector<int> SyncEventIdAllocation::UpdateBlockAvailableEventId(
@@ -265,17 +269,19 @@ SmallVector<bool> SyncEventIdAllocation::GetEventPool(const SyncOperation *sync,
   auto *setFlag = syncPair[0].get();
   auto *waitFlag = syncPair[1].get();
 
-  if (setFlag->GetForEndIndex().has_value()) {
-    if (reallocatedPipePair.contains(ScopePair(sync))) {
+  if (setFlag->usesLoopEventLifetime()) {
+    const bool loopLocal = setFlag->hasExplicitSlotProtocol || reallocatedPipePair.contains(ScopePair(sync));
+    if (loopLocal) {
       auto *ptr = dyn_cast<LoopInstanceElement>(
           syncIR_[setFlag->GetForEndIndex().value()].get());
       assert(ptr != nullptr);
-      FindUseEventID(ptr->beginId, ptr->endId, setFlag, eventIdPool);
+      unsigned end = ptr->endId + (setFlag->hasExplicitSlotProtocol ? 1U : 0U);
+      FindUseEventID(ptr->beginId, end, setFlag, eventIdPool);
     } else {
       FindUseEventID(0, syncIR_.size() - 1, setFlag, eventIdPool);
     }
   } else {
-    FindUseEventID(setFlag->GetSyncIRIndex(), waitFlag->GetSyncIRIndex(),
+    FindUseEventID(setFlag->GetSyncIRIndex(), getForwardEventLifetimeEnd(syncIR_, *waitFlag),
                    setFlag, eventIdPool);
   }
   return eventIdPool;
@@ -363,114 +369,117 @@ void SyncEventIdAllocation::UpdateEventId(
   }
 }
 
-void SyncEventIdAllocation::SetEventPool(const SyncOperation *sync,
-                                         unsigned eventId) {
-  assert(sync->GetSyncIndex() < syncOperations_.size());
-  auto &syncPair = syncOperations_[sync->GetSyncIndex()];
+void SyncEventIdAllocation::SetEventPool(const SyncOperation* sync, unsigned eventId)
+{
+#ifndef NDEBUG
+    checkCondition(sync->GetSyncIndex() < syncOperations_.size(), "Sync pair index out of bounds");
+#endif
+    auto& syncPair = syncOperations_[sync->GetSyncIndex()];
 
-  // [Fix] 遍历组内所有 SyncOperation，为它们统一分配 Event ID
-  // 这样无论是 Then-Set, Else-Set 还是 Wait，都会得到相同的 ID
-  for (auto &op : syncPair) {
-      op->eventIds.push_back(eventId);
-  }
-
-  // 下面的生命周期计算逻辑 (SetUseEventID) 可以保持不变，
-  // 继续使用 syncPair[0] (Then-Set) 和 syncPair[1] (Wait) 来代表整个组的生命周期。
-  // 因为 Then-Set 到 Wait 的区间通常覆盖了 Else-Set 到 Wait 的区间。
-  auto &setFlag = syncPair[0];
-  auto &waitFlag = syncPair[1];
-
-  if (setFlag->GetForEndIndex().has_value()) {
-    if (reallocatedPipePair.contains(ScopePair(sync))) {
-      auto *ptr = dyn_cast<LoopInstanceElement>(
-          syncIR_[setFlag->GetForEndIndex().value()].get());
-      assert(ptr != nullptr);
-      SetUseEventID(ptr->beginId, ptr->endId, setFlag.get(), eventId);
-    } else {
-      SetUseEventID(0, syncIR_.size(), setFlag.get(), eventId);
+    // [Fix] 遍历组内所有 SyncOperation，为它们统一分配 Event ID
+    // 这样无论是 Then-Set, Else-Set 还是 Wait，都会得到相同的 ID
+    for (auto& op : syncPair) {
+        op->eventIds.push_back(eventId);
     }
-  } else {
-    SetUseEventID(setFlag->GetSyncIRIndex(), waitFlag->GetSyncIRIndex(),
-                  setFlag.get(), eventId);
-  }
 
-  // UpdateBackwardMatchSync 只处理回边同步，通常不需要 Phantom Set 参与
-  if (setFlag->GetForEndIndex().has_value()) {
-    UpdateBackwardMatchSync(setFlag.get(), waitFlag.get(), eventId);
-  }
+    // 下面的生命周期计算逻辑 (SetUseEventID) 可以保持不变，
+    // 继续使用 syncPair[0] (Then-Set) 和 syncPair[1] (Wait) 来代表整个组的生命周期。
+    // 因为 Then-Set 到 Wait 的区间通常覆盖了 Else-Set 到 Wait 的区间。
+    auto& setFlag = syncPair[0];
+    auto& waitFlag = syncPair[1];
+
+    if (setFlag->usesLoopEventLifetime()) {
+        const bool loopLocal = setFlag->hasExplicitSlotProtocol || reallocatedPipePair.contains(ScopePair(sync));
+        if (loopLocal) {
+            auto* ptr = dyn_cast<LoopInstanceElement>(syncIR_[setFlag->GetForEndIndex().value()].get());
+#ifndef NDEBUG
+            checkCondition(ptr != nullptr, "Backward sync must belong to a loop");
+#endif
+            unsigned end = ptr->endId + (setFlag->hasExplicitSlotProtocol ? 1U : 0U);
+            SetUseEventID(ptr->beginId, end, setFlag.get(), eventId);
+        } else {
+            SetUseEventID(0, syncIR_.size(), setFlag.get(), eventId);
+        }
+    } else {
+        SetUseEventID(
+            setFlag->GetSyncIRIndex(), getForwardEventLifetimeEnd(syncIR_, *waitFlag), setFlag.get(), eventId);
+    }
+
+    // UpdateBackwardMatchSync 只处理回边同步，通常不需要 Phantom Set 参与
+    const bool completeSlotFamily = setFlag->eventIds.size() == setFlag->slotCount;
+    const bool readyForBoundary = !setFlag->slotBoundaryMasks || completeSlotFamily;
+    const bool emitBoundary = setFlag->needsLoopCompensation() && readyForBoundary;
+    if (emitBoundary) {
+        UpdateBackwardMatchSync(setFlag.get(), waitFlag.get(), eventId);
+    }
 }
 
 void SyncEventIdAllocation::InsertBackwardMatchBoundarySyncs(
-    const SyncOperation *setFlag, SyncOperation &syncFront,
-    SyncOperation &syncEnd) {
-  bool primeSlot = true;
-  bool drainSlot = true;
-  if (setFlag->slotBoundaryMasks) {
-    size_t laneCount = setFlag->eventIds.size();
-    checkCondition(laneCount > 0 && laneCount <= kMaxMultiBufferCount,
-                   "invalid allocated slot lane for event boundaries");
-    constexpr size_t kLaneShiftWidth = 32;
-    uint32_t lane = laneCount > 0 && laneCount <= kLaneShiftWidth ? uint32_t{1} << (laneCount - 1) : 0;
-    primeSlot = (setFlag->slotBoundaryMasks->prime & lane) != 0;
-    drainSlot = (setFlag->slotBoundaryMasks->drain & lane) != 0;
-  }
-
-  if (setFlag->slotBoundaryMasks || reallocatedPipePair.contains(ScopePair(setFlag))) {
-    auto *ptr = dyn_cast<LoopInstanceElement>(
-        syncIR_[setFlag->GetForEndIndex().value()].get());
-    checkCondition(ptr != nullptr,
-                   "invalid loop element for event boundaries");
-    syncFront.SetSyncIRIndex(ptr->beginId);
-    syncEnd.SetSyncIRIndex(ptr->endId);
-    syncFront.reallocatedLoopHeadTailSync = !setFlag->slotBoundaryMasks;
-    syncEnd.reallocatedLoopHeadTailSync = !setFlag->slotBoundaryMasks;
-    if (primeSlot) {
-      syncIR_[ptr->beginId]->pipeBefore.push_back(&syncFront);
+    const SyncOperation* setFlag, SyncOperation& syncFront, SyncOperation& syncEnd)
+{
+    const bool loopLocal = setFlag->hasExplicitSlotProtocol || setFlag->slotBoundaryMasks ||
+                           reallocatedPipePair.contains(ScopePair(setFlag));
+    if (loopLocal) {
+        auto* ptr = dyn_cast<LoopInstanceElement>(syncIR_[setFlag->GetForEndIndex().value()].get());
+        checkCondition(ptr != nullptr, "invalid loop element for event boundaries");
+        syncFront.SetSyncIRIndex(ptr->beginId);
+        syncEnd.SetSyncIRIndex(ptr->endId);
+        syncFront.reallocatedLoopHeadTailSync = !setFlag->hasExplicitSlotProtocol && !setFlag->slotBoundaryMasks;
+        syncEnd.reallocatedLoopHeadTailSync = !setFlag->hasExplicitSlotProtocol && !setFlag->slotBoundaryMasks;
+        syncIR_[ptr->beginId]->pipeBefore.push_back(&syncFront);
+        // Insert the synthetic tail wait ahead of existing loop-end sets so the
+        // loop tail anchor does not emit a new set before consuming the carried
+        // event of the previous iteration.
+        syncIR_[ptr->endId]->pipeAfter.push_front(&syncEnd);
+    } else {
+        syncFront.SetSyncIRIndex(0);
+        syncEnd.SetSyncIRIndex(syncIR_.size() - 1);
+        syncIR_[0]->pipeBefore.push_back(&syncFront);
+        syncIR_[syncIR_.size() - 1]->pipeAfter.push_back(&syncEnd);
     }
-    // Insert the synthetic tail wait ahead of existing loop-end sets so the
-    // loop tail anchor does not emit a new set before consuming the carried
-    // event of the previous iteration.
-    if (drainSlot) {
-      syncIR_[ptr->endId]->pipeAfter.push_front(&syncEnd);
-    }
-  } else {
-    syncFront.SetSyncIRIndex(0);
-    syncEnd.SetSyncIRIndex(syncIR_.size() - 1);
-    syncIR_[0]->pipeBefore.push_back(&syncFront);
-    syncIR_[syncIR_.size() - 1]->pipeAfter.push_back(&syncEnd);
-  }
 }
 
 void SyncEventIdAllocation::UpdateBackwardMatchSync(
-    const SyncOperation *setFlag, const SyncOperation *waitFlag,
-    unsigned eventId) {
-  // Creating new sync pair for backward match
-  auto syncFront = std::make_unique<SyncOperation>(
-      setFlag->GetType(), setFlag->GetSrcPipe(), setFlag->GetDstPipe(),
-      static_cast<unsigned>(syncOperations_.size()), setFlag->GetSyncIRIndex(),
-      setFlag->GetForEndIndex());
-  syncFront->depRootBuffers = setFlag->depRootBuffers;
-  syncFront->eventIdNum = setFlag->eventIdNum;
-  syncFront->SetDepSyncIRIndex(setFlag->GetDepSyncIRIndex());
+    const SyncOperation* setFlag, const SyncOperation* waitFlag, unsigned eventId)
+{
+    // Creating new sync pair for backward match
+    auto syncFront = std::make_unique<SyncOperation>(
+        setFlag->GetType(), setFlag->GetSrcPipe(), setFlag->GetDstPipe(), static_cast<unsigned>(syncOperations_.size()),
+        setFlag->GetSyncIRIndex(), setFlag->GetForEndIndex());
+    syncFront->depRootBuffers = setFlag->depRootBuffers;
+    syncFront->compensationOf = static_cast<int>(setFlag->GetSyncIndex());
+    syncFront->boundaryPolicy = setFlag->boundaryPolicy;
+    syncFront->hasExplicitSlotProtocol = setFlag->hasExplicitSlotProtocol;
+    syncFront->slotBoundaryMasks = setFlag->slotBoundaryMasks;
+    syncFront->slotCount = setFlag->slotCount;
+    syncFront->eventIdNum = setFlag->eventIdNum;
+    syncFront->SetDepSyncIRIndex(setFlag->GetDepSyncIRIndex());
 
-  auto syncEnd = syncFront->GetMatchSync(waitFlag->GetSyncIRIndex());
-  syncEnd->depRootBuffers = waitFlag->depRootBuffers;
-  syncEnd->eventIdNum = waitFlag->eventIdNum;
-  syncEnd->SetDepSyncIRIndex(waitFlag->GetDepSyncIRIndex());
+    auto syncEnd = syncFront->GetMatchSync(waitFlag->GetSyncIRIndex());
+    syncEnd->depRootBuffers = waitFlag->depRootBuffers;
+    syncEnd->eventIdNum = waitFlag->eventIdNum;
+    syncEnd->SetDepSyncIRIndex(waitFlag->GetDepSyncIRIndex());
 
-  syncFront->syncCoreType = setFlag->syncCoreType;
-  syncEnd->syncCoreType = waitFlag->syncCoreType;
-  syncFront->eventIds.push_back(eventId);
-  syncEnd->eventIds.push_back(eventId);
-  InsertBackwardMatchBoundarySyncs(setFlag, *syncFront, *syncEnd);
+    syncFront->syncCoreType = setFlag->syncCoreType;
+    syncEnd->syncCoreType = waitFlag->syncCoreType;
+    if (setFlag->slotBoundaryMasks) {
+        // A single bundle carries the whole ordered lane map. Codegen applies the
+        // masks once, after allocation has assigned the last lane.
+        syncFront->eventIds = setFlag->eventIds;
+        syncEnd->eventIds = waitFlag->eventIds;
+    } else {
+        syncFront->eventIds.push_back(eventId);
+        syncEnd->eventIds.push_back(eventId);
+    }
+    InsertBackwardMatchBoundarySyncs(setFlag, *syncFront, *syncEnd);
 
-  insertedBackwardSync.insert(syncFront.get());
-  insertedBackwardSync.insert(syncEnd.get());
+    insertedBackwardSync.insert(syncFront.get());
+    insertedBackwardSync.insert(syncEnd.get());
 
-  SmallVector<std::unique_ptr<SyncOperation>> newSync;
-  newSync.emplace_back(std::move(syncFront));
-  newSync.emplace_back(std::move(syncEnd));
-  syncOperations_.emplace_back(std::move(newSync));
+    SmallVector<std::unique_ptr<SyncOperation>> newSync;
+    newSync.emplace_back(std::move(syncFront));
+    newSync.emplace_back(std::move(syncEnd));
+    syncOperations_.emplace_back(std::move(newSync));
 }
 
 void SyncEventIdAllocation::SetUseEventID(unsigned int begin, unsigned int end,
@@ -637,20 +646,33 @@ void SyncEventIdAllocation::clearAllocatedEventId() {
   }
 }
 
-void SyncEventIdAllocation::ReallocatedEventId() {
-  for (auto pipePair : reallocatedPipePair) {
-    eventCyclePool.erase(pipePair);
-  }
-  SeedHiddenMacroEventIds(&reallocatedPipePair);
-  ClearReallocatedBackwardMatchSync();
-  for (auto &e : syncIR_) {
-    for (auto &sync : e->pipeBefore) {
-      if (!sync->isBarrierType() && reallocatedPipePair.contains(ScopePair(sync))) {
-        ClearEventId(sync);
-        SetEventId(sync);
-      }
+void SyncEventIdAllocation::ReallocatedEventId()
+{
+    for (auto pipePair : reallocatedPipePair) {
+        eventCyclePool.erase(pipePair);
     }
-  }
+    SeedHiddenMacroEventIds(&reallocatedPipePair);
+    ClearReallocatedBackwardMatchSync();
+    for (auto& e : syncIR_) {
+        for (auto& sync : e->pipeBefore) {
+            const bool clearable = (sync->isSyncSetType() || sync->isSyncWaitType()) &&
+                                   reallocatedPipePair.contains(ScopePair(sync));
+            if (clearable) {
+                ClearEventId(sync);
+            }
+        }
+    }
+    for (auto& e : syncIR_) {
+        for (size_t i = 0, count = e->pipeBefore.size(); i < count; ++i) {
+            SyncOperation* sync = e->pipeBefore[i];
+            const bool isEvent = sync->isSyncSetType() || sync->isSyncWaitType();
+            const bool skip = !isEvent || sync->uselessSync || !sync->eventIds.empty() ||
+                              insertedBackwardSync.contains(sync) || !reallocatedPipePair.contains(ScopePair(sync));
+            if (!skip) {
+                SetEventId(sync);
+            }
+        }
+    }
 }
 
 void SyncEventIdAllocation::ClearEventId(const SyncOperation *sync) {
@@ -664,83 +686,101 @@ void SyncEventIdAllocation::ClearEventId(const SyncOperation *sync) {
   waitSync->eventIds.clear();
 }
 
-void SyncEventIdAllocation::ClearReallocatedBackwardMatchSync() {
-  // Proven rotations have boundaries at their loop, not the function ends.
-  // Remove only synthetic boundaries in the scopes being reallocated.
-  auto removeBoundary = [this](SyncOperation *sync) {
-    return insertedBackwardSync.contains(sync) &&
-           reallocatedPipePair.contains(ScopePair(sync));
-  };
-  for (auto &element : syncIR_) {
-    for (auto *syncList : {&element->pipeBefore, &element->pipeAfter}) {
-      syncList->erase(std::remove_if(syncList->begin(), syncList->end(), removeBoundary), syncList->end());
+void SyncEventIdAllocation::ClearReallocatedBackwardMatchSync()
+{
+    // Proven rotations have boundaries at their loop, not the function ends.
+    // Remove only synthetic boundaries in the scopes being reallocated.
+    auto removeBoundary = [this](SyncOperation* sync) {
+        bool replace = insertedBackwardSync.contains(sync) && reallocatedPipePair.contains(ScopePair(sync));
+        if (replace) {
+            sync->uselessSync = true;
+            sync->eventIds.clear();
+        }
+        return replace;
+    };
+    for (auto& element : syncIR_) {
+        for (auto* syncList : {&element->pipeBefore, &element->pipeAfter}) {
+            syncList->erase(std::remove_if(syncList->begin(), syncList->end(), removeBoundary), syncList->end());
+        }
     }
-  }
 }
 
-llvm::LogicalResult SyncEventIdAllocation::ChangeNoEventIdSyncToPipeAll() {
-  for (auto &e : syncIR_) {
-    for (auto &sync : e->pipeAfter) {
-      if (sync->GetType() == SyncOperation::TYPE::WAIT_EVENT &&
-          sync->reallocatedLoopHeadTailSync) {
-        MoveOutBackwardMatchSync(sync);
-      }
-      if (sync->GetType() == SyncOperation::TYPE::SET_EVENT &&
-          sync->eventIds.empty() && !sync->uselessSync) {
-        // Fallback to PipeAll
-        auto &syncPair = syncOperations_[sync->GetSyncIndex()];
-        syncPair[0]->uselessSync = true;
-        syncPair[1]->SetPipeAll();
-      }
-      if (sync->GetType() == SyncOperation::TYPE::SYNC_BLOCK_SET &&
-          sync->eventIds.empty() && !sync->uselessSync) {
-        return failure();
-      }
+llvm::LogicalResult SyncEventIdAllocation::ChangeNoEventIdSyncToPipeAll()
+{
+    for (auto& e : syncIR_) {
+        for (auto& sync : e->pipeAfter) {
+            const bool isReallocatedWait =
+                sync->GetType() == SyncOperation::TYPE::WAIT_EVENT && sync->reallocatedLoopHeadTailSync;
+            if (isReallocatedWait) {
+                MoveOutBackwardMatchSync(sync);
+            }
+            const bool missingSetEventId =
+                sync->GetType() == SyncOperation::TYPE::SET_EVENT && sync->eventIds.empty() && !sync->uselessSync;
+            if (missingSetEventId) {
+                // Fallback to PipeAll
+                auto& syncPair = syncOperations_[sync->GetSyncIndex()];
+                syncPair[0]->uselessSync = true;
+                if (syncPair[0]->hasExplicitSlotProtocol) {
+                    syncPair[0]->SetPipeAll();
+                }
+                syncPair[1]->SetPipeAll();
+            }
+            const bool missingBlockEventId =
+                sync->GetType() == SyncOperation::TYPE::SYNC_BLOCK_SET && sync->eventIds.empty() && !sync->uselessSync;
+            if (missingBlockEventId) {
+                return failure();
+            }
+        }
     }
-  }
-  return success();
+    return success();
 }
 
-void SyncEventIdAllocation::MoveOutBackwardMatchSync(
-    const SyncOperation *reallocatedSync) {
-  auto &syncPair = syncOperations_[reallocatedSync->GetSyncIndex()];
-  SyncOperation *setSync = syncPair[0].get();
-  SyncOperation *waitSync = syncPair[1].get();
-  bool isConflictEventId = false;
-
-  // Conflict detection logic (simplified for PTO port)
-  for (unsigned int i = 0; i <= syncIR_.size() - 1; i++) {
-    if (isConflictEventId) {
-      break;
+void SyncEventIdAllocation::MoveOutBackwardMatchSync(const SyncOperation* reallocatedSync)
+{
+    if (reallocatedSync->hasExplicitSlotProtocol) {
+        return;
     }
-    if ((i > setSync->GetSyncIRIndex()) && (i < waitSync->GetSyncIRIndex())) {
-      continue;
+    auto& syncPair = syncOperations_[reallocatedSync->GetSyncIndex()];
+    SyncOperation* setSync = syncPair[0].get();
+    SyncOperation* waitSync = syncPair[1].get();
+    bool isConflictEventId = false;
+
+    // Conflict detection logic (simplified for PTO port)
+    for (unsigned int i = 0; i <= syncIR_.size() - 1; i++) {
+        if (isConflictEventId) {
+            break;
+        }
+        const bool insideSyncInterval = (i > setSync->GetSyncIRIndex()) && (i < waitSync->GetSyncIRIndex());
+        if (insideSyncInterval) {
+            continue;
+        }
+
+        for (auto& sync : syncIR_[i]->pipeBefore) {
+            const bool conflictingEventId = !sync->uselessSync &&
+                                            reallocatedSync->GetSyncIndex() != sync->GetSyncIndex() &&
+                                            sync->GetActualSrcPipe() == reallocatedSync->GetActualSrcPipe() &&
+                                            sync->GetActualDstPipe() == reallocatedSync->GetActualDstPipe() &&
+                                            sync->eventIds == reallocatedSync->eventIds;
+            if (conflictingEventId) {
+                isConflictEventId = true;
+                break;
+            }
+        }
     }
 
-    for (auto &sync : syncIR_[i]->pipeBefore) {
-      if (!sync->uselessSync &&
-          reallocatedSync->GetSyncIndex() != sync->GetSyncIndex() &&
-          sync->GetActualSrcPipe() == reallocatedSync->GetActualSrcPipe() &&
-          sync->GetActualDstPipe() == reallocatedSync->GetActualDstPipe() &&
-          sync->eventIds == reallocatedSync->eventIds) {
-        isConflictEventId = true;
-        break;
-      }
+    if (!isConflictEventId) {
+        setSync->uselessSync = true;
+        waitSync->uselessSync = true;
+        UpdateBackwardMatchSync(setSync, waitSync, setSync->eventIds[0]);
     }
-  }
-
-  if (!isConflictEventId) {
-    setSync->uselessSync = true;
-    waitSync->uselessSync = true;
-    UpdateBackwardMatchSync(setSync, waitSync, setSync->eventIds[0]);
-  }
 }
 
 void SyncEventIdAllocation::IgnoreBackHeadAndTailSync() {
   // Implementation specific logic for MTE1->M pipe pair optimization
   for (auto &sync : syncIR_[0]->pipeBefore) {
     // Only touch synthetic backward-match syncs generated by this pass.
-    if (!insertedBackwardSync.contains(sync)) {
+    const bool keepBoundary = !insertedBackwardSync.contains(sync) || sync->hasExplicitSlotProtocol;
+    if (keepBoundary) {
       continue;
     }
     bool isPipeMTE1ToPipeMSync = sync->GetSrcPipe() == PipelineType::PIPE_M &&
@@ -797,67 +837,74 @@ bool SyncEventIdAllocation::TryWidenByOtherSync(const SyncOperation *sync) {
   return true;
 }
 
-SyncOperation *
-SyncEventIdAllocation::FindWidenSync(const SyncOperation *setSync,
-                                     const SyncOperation *waitSync) {
-  // The slot proof and its boundary masks depend on these exact endpoints.
-  if (setSync->slotBoundaryMasks) {
+static bool isCompatibleWidenCandidate(const SyncOperation* setSame, const SyncOperation* setSync)
+{
+    bool isSameTypeSync = (setSame != setSync) && (setSame->GetDstPipe() == setSync->GetDstPipe()) &&
+                          (setSame->GetSrcPipe() == setSync->GetSrcPipe());
+    bool sameLoopScope = (setSame->GetForEndIndex() == setSync->GetForEndIndex());
+    const bool isSlotSensitive =
+        setSame->hasExplicitSlotProtocol || isSlotKeyedSync(setSame) || setSame->slotBoundaryMasks;
+    if (!isSameTypeSync || !sameLoopScope || isSlotSensitive || setSame->uselessSync || setSame->eventIds.empty()) {
+        return false;
+    }
+    return hasSameSyncDepRoots(setSame, setSync);
+}
+
+SyncOperation* SyncEventIdAllocation::FindWidenSync(const SyncOperation* setSync, const SyncOperation* waitSync)
+{
+    // The slot proof and its boundary masks depend on these exact endpoints.
+    const bool hasSlotContract =
+        setSync->hasExplicitSlotProtocol || isSlotKeyedSync(setSync) || setSync->slotBoundaryMasks;
+    if (hasSlotContract) {
+        return nullptr;
+    }
+    // Complex logic to find a compatible sync to widen (reuse ID)
+    // Iterating backwards from setSync position
+    int endIndex = 0;
+    if (setSync->GetForEndIndex().has_value()) {
+        auto* forCompound = dyn_cast<LoopInstanceElement>(syncIR_[setSync->GetForEndIndex().value()].get());
+        endIndex = static_cast<int>(forCompound->beginId);
+    }
+
+    for (int loopId = static_cast<int>(setSync->GetSyncIRIndex()); loopId >= endIndex; loopId--) {
+        auto* tmpIr = syncIR_[loopId].get();
+
+        // Stop at control flow boundaries logic...
+        if (auto* loopInst = dyn_cast<LoopInstanceElement>(tmpIr)) {
+            const bool isLoopBegin = loopInst->getLoopKind() == KindOfLoop::LOOP_BEGIN;
+            if (isLoopBegin) {
+                break;
+            }
+            const bool isLoopEnd = loopInst->getLoopKind() == KindOfLoop::LOOP_END;
+            if (isLoopEnd) {
+                loopId = static_cast<int>(loopInst->beginId);
+            }
+        }
+        // ... Branch checks ...
+
+        for (auto& setSame : tmpIr->pipeAfter) {
+            if (!isCompatibleWidenCandidate(setSame, setSync)) {
+                continue;
+            }
+
+            auto& syncPair = syncOperations_[setSame->GetSyncIndex()];
+            SyncOperation* waitSame = syncPair[1].get();
+            const bool differentLoopScope = waitSame->GetForEndIndex() != waitSync->GetForEndIndex();
+            if (differentLoopScope) {
+                continue;
+            }
+            // Check coverage/overlap
+            bool canForwardReuse =
+                (setSync->GetSyncIRIndex() > setSame->GetSyncIRIndex() &&
+                 setSync->GetSyncIRIndex() < waitSame->GetSyncIRIndex() &&
+                 waitSame->GetSyncIRIndex() <= waitSync->GetSyncIRIndex());
+            // Reuse only an overlapping forward interval.
+            if (canForwardReuse) {
+                return setSame; // Simplification: return first valid match
+            }
+        }
+    }
     return nullptr;
-  }
-  // Complex logic to find a compatible sync to widen (reuse ID)
-  // Iterating backwards from setSync position
-  int endIndex = 0;
-  if (setSync->GetForEndIndex().has_value()) {
-     auto *forCompound = dyn_cast<LoopInstanceElement>(syncIR_[setSync->GetForEndIndex().value()].get());
-     endIndex = static_cast<int>(forCompound->beginId);
-  }
-
-  for (int loopId = static_cast<int>(setSync->GetSyncIRIndex()); loopId >= endIndex; loopId--) {
-    auto *tmpIr = syncIR_[loopId].get();
-
-    // Stop at control flow boundaries logic...
-    if (auto *loopInst = dyn_cast<LoopInstanceElement>(tmpIr)) {
-      if (loopInst->getLoopKind() == KindOfLoop::LOOP_BEGIN) {
-        break;
-      }
-      if (loopInst->getLoopKind() == KindOfLoop::LOOP_END) {
-        loopId = static_cast<int>(loopInst->beginId);
-      }
-    }
-    // ... Branch checks ...
-
-    for (auto &setSame : tmpIr->pipeAfter) {
-        // ... Logic to check compatibility (Type, Pipe, Direction) ...
-        bool isSameTypeSync = (setSame != setSync) &&
-                              (setSame->GetDstPipe() == setSync->GetDstPipe()) &&
-                              (setSame->GetSrcPipe() == setSync->GetSrcPipe());
-
-        bool sameLoopScope =
-            (setSame->GetForEndIndex() == setSync->GetForEndIndex());
-        if (!isSameTypeSync || !sameLoopScope || setSame->slotBoundaryMasks || setSame->uselessSync ||
-            setSame->eventIds.empty()) {
-          continue;
-        }
-        if (!hasSameSyncDepRoots(setSame, setSync)) {
-          continue;
-        }
-
-        auto &syncPair = syncOperations_[setSame->GetSyncIndex()];
-        SyncOperation *waitSame = syncPair[1].get();
-        if (waitSame->GetForEndIndex() != waitSync->GetForEndIndex()) {
-          continue;
-        }
-        // Check coverage/overlap
-        bool canForwardReuse =
-            (setSync->GetSyncIRIndex() > setSame->GetSyncIRIndex() &&
-             setSync->GetSyncIRIndex() <= waitSame->GetSyncIRIndex());
-        // ... Backward reuse logic ...
-        if (canForwardReuse /* || canBackwardReuse */) {
-            return setSame; // Simplification: return first valid match
-        }
-    }
-  }
-  return nullptr;
 }
 
 // PTO Reserved IDs map

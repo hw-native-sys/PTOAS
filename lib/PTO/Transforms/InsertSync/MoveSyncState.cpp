@@ -24,6 +24,32 @@ void MoveSyncState::Run() {
   MoveForSync();
 }
 
+void MoveSyncState::MoveSyncToAnchor(SyncOperation *s, unsigned targetIndex, bool insertBefore)
+{
+    checkSyncIRIndex(syncIR_, targetIndex);
+    if (insertBefore) {
+        syncIR_[targetIndex]->pipeBefore.push_back(s);
+    } else {
+        syncIR_[targetIndex]->pipeAfter.push_front(s);
+    }
+    s->SetSyncIRIndex(targetIndex);
+
+    auto &syncPair = syncOperations_[s->GetSyncIndex()];
+    const bool hasPair = syncPair.size() >= 2;
+    if (!hasPair) {
+        return;
+    }
+    auto *setOp = syncPair[0].get();
+    auto *waitOp = syncPair[1].get();
+    const bool slotKeyedPair = isSlotKeyedSync(setOp) || isSlotKeyedSync(waitOp);
+    if (slotKeyedPair &&
+        !isSlotValueAvailableAtAnchor(s->slotSSAExpr, syncIR_[targetIndex]->elementOp, insertBefore, dominance_)) {
+        // Keep motion so both endpoints execute equally often on every path.
+        // Use the updated indices to decide whether loop priming is still safe.
+        degradeSlotSyncPairToStatic(*setOp, *waitOp);
+    }
+}
+
 // ============================================================================
 // Branch (If/Else) Logic
 // ============================================================================
@@ -86,63 +112,63 @@ void MoveSyncState::PlanMoveOutBranchSync(
 }
 
 void MoveSyncState::PlanMoveOutIfWaitSync(
-    SyncOps &newPipeBefore, SyncOperation *s,
-    std::pair<unsigned int, unsigned int> pair,
-    std::pair<unsigned int, unsigned int> bound) {
-  // 只处理 WaitEvent
-  if (s->GetType() != SyncOperation::TYPE::WAIT_EVENT &&
-      s->GetType() != SyncOperation::TYPE::SYNC_BLOCK_WAIT) {
-    newPipeBefore.push_back(s);
-    return;
-  }
+    SyncOps& newPipeBefore, SyncOperation* s, std::pair<unsigned int, unsigned int> pair,
+    std::pair<unsigned int, unsigned int> bound)
+{
+    // 只处理 WaitEvent
+    const bool isOtherSyncType =
+        s->GetType() != SyncOperation::TYPE::WAIT_EVENT && s->GetType() != SyncOperation::TYPE::SYNC_BLOCK_WAIT;
+    if (isOtherSyncType) {
+        newPipeBefore.push_back(s);
+        return;
+    }
 
-  auto &syncPair = syncOperations_[s->GetSyncIndex()];
-  checkCondition(!syncPair.empty(), "expected syncPair not to be empty");
+    auto& syncPair = syncOperations_[s->GetSyncIndex()];
+    checkCondition(!syncPair.empty(), "expected syncPair not to be empty");
 
-  // 找到配对的 Set 操作
-  auto *setSync = syncPair[0].get();
+    // 找到配对的 Set 操作
+    auto* setSync = syncPair[0].get();
 
-  // 如果 Set 操作在 If 块的外部 (index < pair.first 或 index > pair.second)
-  // 那么这个 Wait 可以被提至 If 之前 (bound.first)
-  if ((setSync->GetSyncIRIndex() >= pair.second) ||
-      (setSync->GetSyncIRIndex() <= pair.first)) {
-    // [Optimization]: Hoist Wait out of If
-    checkSyncIRIndex(syncIR_, bound.first);
-    syncIR_[bound.first]->pipeBefore.push_back(s); // 移到 IfBegin 之前
-    s->SetSyncIRIndex(bound.first); // 更新索引
-  } else {
-    // 无法移动，保留在原地
-    newPipeBefore.push_back(s);
-  }
+    // 如果 Set 操作在 If 块的外部 (index < pair.first 或 index > pair.second)
+    // 那么这个 Wait 可以被提至 If 之前 (bound.first)
+    const bool setOutsideBranch =
+        (setSync->GetSyncIRIndex() >= pair.second) || (setSync->GetSyncIRIndex() <= pair.first);
+    if (setOutsideBranch) {
+        // [Optimization]: Hoist Wait out of If
+        MoveSyncToAnchor(s, bound.first, true);
+    } else {
+        // 无法移动，保留在原地
+        newPipeBefore.push_back(s);
+    }
 }
 
 void MoveSyncState::PlanMoveOutIfSetSync(
-    SyncOps &newPipeAfter, SyncOperation *s,
-    std::pair<unsigned int, unsigned int> pair,
-    std::pair<unsigned int, unsigned int> bound) {
-  if (s->GetType() != SyncOperation::TYPE::SET_EVENT &&
-      s->GetType() != SyncOperation::TYPE::SYNC_BLOCK_SET) {
-    newPipeAfter.push_back(s);
-    return;
-  }
+    SyncOps& newPipeAfter, SyncOperation* s, std::pair<unsigned int, unsigned int> pair,
+    std::pair<unsigned int, unsigned int> bound)
+{
+    const bool isOtherSyncType =
+        s->GetType() != SyncOperation::TYPE::SET_EVENT && s->GetType() != SyncOperation::TYPE::SYNC_BLOCK_SET;
+    if (isOtherSyncType) {
+        newPipeAfter.push_back(s);
+        return;
+    }
 
-  auto &syncPair = syncOperations_[s->GetSyncIndex()];
-  checkCondition(syncPair.size() > 1, "expected syncPair size > 1");
+    auto& syncPair = syncOperations_[s->GetSyncIndex()];
+    checkCondition(syncPair.size() > 1, "expected syncPair size > 1");
 
-  // 找到配对的 Wait 操作
-  auto *waitSync = syncPair[1].get();
+    // 找到配对的 Wait 操作
+    auto* waitSync = syncPair[1].get();
 
-  // 如果 Wait 操作在 If 块的外部
-  // 那么这个 Set 可以沉降到 If 之后 (bound.second)
-  if ((waitSync->GetSyncIRIndex() >= pair.second) ||
-      (waitSync->GetSyncIRIndex() <= pair.first)) {
-    // [Optimization]: Sink Set out of If
-    checkSyncIRIndex(syncIR_, bound.second);
-    syncIR_[bound.second]->pipeAfter.push_front(s); // 移到 IfEnd 之后
-    s->SetSyncIRIndex(bound.second);
-  } else {
-    newPipeAfter.push_back(s);
-  }
+    // 如果 Wait 操作在 If 块的外部
+    // 那么这个 Set 可以沉降到 If 之后 (bound.second)
+    const bool waitOutsideBranch =
+        (waitSync->GetSyncIRIndex() >= pair.second) || (waitSync->GetSyncIRIndex() <= pair.first);
+    if (waitOutsideBranch) {
+        // [Optimization]: Sink Set out of If
+        MoveSyncToAnchor(s, bound.second, false);
+    } else {
+        newPipeAfter.push_back(s);
+    }
 }
 
 // ============================================================================
@@ -188,76 +214,75 @@ void MoveSyncState::MoveOutSync(InstanceElement *e,
 }
 
 void MoveSyncState::PlanMoveOutWaitSync(
-    SyncOps &newPipeBefore, SyncOperation *s,
-    std::pair<unsigned int, unsigned int> pair) {
-  if (s->GetType() != SyncOperation::TYPE::WAIT_EVENT &&
-      s->GetType() != SyncOperation::TYPE::SYNC_BLOCK_WAIT) {
+    SyncOps& newPipeBefore, SyncOperation* s, std::pair<unsigned int, unsigned int> pair)
+{
+    const bool isOtherSyncType =
+        s->GetType() != SyncOperation::TYPE::WAIT_EVENT && s->GetType() != SyncOperation::TYPE::SYNC_BLOCK_WAIT;
+    if (isOtherSyncType) {
+        newPipeBefore.push_back(s);
+        return;
+    }
+
+    // Loop-carried wait must stay in the loop body; hoisting it to loop-head
+    // can break the per-iteration handshake when later passes rewrite IDs.
+    const bool carriedByCurrentLoop =
+        s->GetForEndIndex().has_value() && static_cast<unsigned>(s->GetForEndIndex().value()) == pair.second;
+    if (carriedByCurrentLoop) {
+        newPipeBefore.push_back(s);
+        return;
+    }
+
+    auto& syncPair = syncOperations_[s->GetSyncIndex()];
+    checkCondition(!syncPair.empty(), "expected syncPair not to be empty");
+    auto* setSync = syncPair[0].get();
+
+    // 如果 Set 操作在 Loop 外部 (index > loop_end 或 index < loop_begin)
+    // 说明依赖不来自循环内部（非 Loop-Carried Dependency）
+    // 可以将 Wait 提至 Loop Begin 之前
+    const bool setOutsideLoop = (setSync->GetSyncIRIndex() > pair.second) || (setSync->GetSyncIRIndex() < pair.first);
+    if (setOutsideLoop) {
+        // [Optimization]: Hoist Wait out of Loop
+        MoveSyncToAnchor(s, pair.first, true);
+        return;
+    }
+
+    // 否则依赖来自循环内部，必须在循环内等待
     newPipeBefore.push_back(s);
-    return;
-  }
-
-  // Loop-carried wait must stay in the loop body; hoisting it to loop-head
-  // can break the per-iteration handshake when later passes rewrite IDs.
-  if (s->GetForEndIndex().has_value() &&
-      static_cast<unsigned>(s->GetForEndIndex().value()) == pair.second) {
-    newPipeBefore.push_back(s);
-    return;
-  }
-
-  auto &syncPair = syncOperations_[s->GetSyncIndex()];
-  checkCondition(!syncPair.empty(), "expected syncPair not to be empty");
-  auto *setSync = syncPair[0].get();
-
-  // 如果 Set 操作在 Loop 外部 (index > loop_end 或 index < loop_begin)
-  // 说明依赖不来自循环内部（非 Loop-Carried Dependency）
-  // 可以将 Wait 提至 Loop Begin 之前
-  if ((setSync->GetSyncIRIndex() > pair.second) ||
-      (setSync->GetSyncIRIndex() < pair.first)) {
-    // [Optimization]: Hoist Wait out of Loop
-    checkSyncIRIndex(syncIR_, pair.first);
-    // pair.first 是 LoopBegin 节点
-    syncIR_[pair.first]->pipeBefore.push_back(s);
-    s->SetSyncIRIndex(pair.first);
-    return;
-  }
-
-  // 否则依赖来自循环内部，必须在循环内等待
-  newPipeBefore.push_back(s);
 }
 
 void MoveSyncState::PlanMoveOutSetSync(
-    SyncOps &newPipeAfter, SyncOperation *s,
-    const std::pair<unsigned int, unsigned int> pair) {
-  if (s->GetType() != SyncOperation::TYPE::SET_EVENT &&
-      s->GetType() != SyncOperation::TYPE::SYNC_BLOCK_SET) {
+    SyncOps& newPipeAfter, SyncOperation* s, const std::pair<unsigned int, unsigned int> pair)
+{
+    const bool isOtherSyncType =
+        s->GetType() != SyncOperation::TYPE::SET_EVENT && s->GetType() != SyncOperation::TYPE::SYNC_BLOCK_SET;
+    if (isOtherSyncType) {
+        newPipeAfter.push_back(s);
+        return;
+    }
+
+    // Loop-carried set participates in the loop head/tail schedule and must not
+    // be sunk out of the loop by local motion rules.
+    const bool carriedByCurrentLoop =
+        s->GetForEndIndex().has_value() && static_cast<unsigned>(s->GetForEndIndex().value()) == pair.second;
+    if (carriedByCurrentLoop) {
+        newPipeAfter.push_back(s);
+        return;
+    }
+
+    auto& syncPair = syncOperations_[s->GetSyncIndex()];
+    checkCondition(syncPair.size() > 1, "expected syncPair size > 1");
+    auto* waitSync = syncPair[1].get();
+
+    // 如果 Wait 操作在 Loop 外部
+    // 说明循环内产生的信号，只在循环外被消费
+    // 可以将 Set 沉降到 Loop End 之后
+    const bool waitOutsideLoop =
+        (waitSync->GetSyncIRIndex() > pair.second) || (waitSync->GetSyncIRIndex() < pair.first);
+    if (waitOutsideLoop) {
+        // [Optimization]: Sink Set out of Loop
+        MoveSyncToAnchor(s, pair.second, false);
+        return;
+    }
+
     newPipeAfter.push_back(s);
-    return;
-  }
-
-  // Loop-carried set participates in the loop head/tail schedule and must not
-  // be sunk out of the loop by local motion rules.
-  if (s->GetForEndIndex().has_value() &&
-      static_cast<unsigned>(s->GetForEndIndex().value()) == pair.second) {
-    newPipeAfter.push_back(s);
-    return;
-  }
-
-  auto &syncPair = syncOperations_[s->GetSyncIndex()];
-  checkCondition(syncPair.size() > 1, "expected syncPair size > 1");
-  auto *waitSync = syncPair[1].get();
-
-  // 如果 Wait 操作在 Loop 外部
-  // 说明循环内产生的信号，只在循环外被消费
-  // 可以将 Set 沉降到 Loop End 之后
-  if ((waitSync->GetSyncIRIndex() > pair.second) ||
-      (waitSync->GetSyncIRIndex() < pair.first)) {
-    // [Optimization]: Sink Set out of Loop
-    checkSyncIRIndex(syncIR_, pair.second);
-    // pair.second 是 LoopEnd 节点
-    syncIR_[pair.second]->pipeAfter.push_front(s);
-    s->SetSyncIRIndex(pair.second);
-    return;
-  }
-
-  newPipeAfter.push_back(s);
 }

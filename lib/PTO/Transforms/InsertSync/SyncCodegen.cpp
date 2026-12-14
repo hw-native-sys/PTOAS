@@ -12,12 +12,20 @@
 // See LICENSE in the root of the software repository for the full text of the License.
 
 #include "PTO/Transforms/InsertSync/SyncCodegen.h"
+#include "PTO/Transforms/InsertSync/SyncMacroModel.h"
 #include "PTO/IR/PTO.h"
 #include "PTO/IR/PTOMultiBuffer.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/Dominance.h"
+#include "mlir/Interfaces/LoopLikeInterface.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/Support/MathExtras.h"
+
+#include <algorithm>
+#include <limits>
+#include <tuple>
 
 #define DEBUG_TYPE "pto-inject-sync"
 
@@ -27,6 +35,11 @@ using namespace mlir::pto;
 namespace {
 
 constexpr unsigned kReturnOpInlineCapacity = 4;
+
+static bool isPlannedSlotBoundary(const SyncOperation& sync)
+{
+    return sync.compensationOf >= 0 && sync.slotBoundaryMasks.has_value();
+}
 
 } // namespace
 
@@ -59,6 +72,20 @@ static bool IsSameSyncSignature(const SyncOperation *existing,
     return false;
   }
   if (candidate->isSyncSetType() || candidate->isSyncWaitType()) {
+    if (existing->slotSSAExpr != candidate->slotSSAExpr ||
+        existing->slotBoundaryMasks.has_value() != candidate->slotBoundaryMasks.has_value()) {
+      return false;
+    }
+    const bool plannedBoundary = isPlannedSlotBoundary(*existing) || isPlannedSlotBoundary(*candidate);
+    const bool explicitSlot = existing->hasExplicitSlotProtocol || candidate->hasExplicitSlotProtocol;
+    const bool sameProtocolOwner =
+        existing->hasExplicitSlotProtocol == candidate->hasExplicitSlotProtocol &&
+        (!explicitSlot || existing->GetSyncIndex() == candidate->GetSyncIndex());
+    const bool sameOwner = (!plannedBoundary || existing->compensationOf == candidate->compensationOf) &&
+                           sameProtocolOwner;
+    if (existing->slotBoundaryMasks != candidate->slotBoundaryMasks || !sameOwner) {
+      return false;
+    }
     return existing->eventIds == candidate->eventIds;
   }
   return true;
@@ -128,6 +155,80 @@ static bool shouldInsertBefore(Operation *op, bool beforeInsert,
          op->hasTrait<OpTrait::IsTerminator>();
 }
 
+static LogicalResult validateSlotBoundary(func::FuncOp func, Operation* anchor, const SyncOperation& sync,
+                                          bool before, DominanceInfo& dominance, const SyncIRs& syncIR)
+{
+    const auto& plan = *sync.slotBoundaryMasks;
+    const auto count = sync.eventIds.size();
+    if (count < kPtoMultiBufferMinNum || count > kPtoMultiBufferMaxNum || count != sync.slotCount) {
+        return func.emitError("sync codegen: invalid allocated slot boundary width");
+    }
+    const auto carrier = sync.GetForEndIndex();
+    const bool validCarrier = carrier && *carrier >= 0 && static_cast<size_t>(*carrier) < syncIR.size();
+    const bool atLoopBoundary = validCarrier && syncIR[*carrier]->elementOp == anchor &&
+                                isa<scf::ForOp>(anchor) && before == sync.isSyncSetType();
+    if (!atLoopBoundary) {
+        return func.emitError("sync codegen: slot boundary must stay at its carrying loop");
+    }
+    auto lanes = (uint32_t{1} << count) - 1;
+    const bool selectsUnallocated = ((plan.prime | plan.drain) & ~lanes) != 0;
+    if (selectsUnallocated) {
+        return func.emitError("sync codegen: slot boundary selects an unallocated lane");
+    }
+    if (!plan.upperBound) {
+        return success();
+    }
+    const bool lowerAvailable = isSlotValueAvailableAtAnchor(plan.lowerBound, anchor, before, dominance);
+    const bool upperAvailable = isSlotValueAvailableAtAnchor(plan.upperBound, anchor, before, dominance);
+    const bool valid = lowerAvailable && upperAvailable && plan.lowerBound.getType().isIndex() &&
+                       plan.upperBound.getType().isIndex() &&
+                       llvm::isPowerOf2_32(static_cast<uint32_t>(count));
+    if (!valid) {
+        return func.emitError("sync codegen: rotating boundary is unavailable at the carrying loop");
+    }
+    return success();
+}
+
+static LogicalResult validateSlotSyncList(
+    func::FuncOp func, Operation* op, const SyncOps& syncs, bool beforeInsert, DominanceInfo& dominance,
+    const SyncIRs& syncIR)
+{
+    for (const auto* sync : syncs) {
+        if (sync->uselessSync) {
+            continue;
+        }
+        if (isPlannedSlotBoundary(*sync)) {
+            Operation* anchor = resolveSyncInsertAnchor(op, sync);
+            const bool before = shouldInsertBefore(anchor, beforeInsert, sync);
+            if (failed(validateSlotBoundary(func, anchor, *sync, before, dominance, syncIR))) {
+                return failure();
+            }
+            continue;
+        }
+        const bool wrongWidth = sync->hasExplicitSlotProtocol && sync->slotSSAExpr &&
+                                sync->eventIds.size() != sync->slotCount;
+        if (wrongWidth) {
+            return func.emitError("sync codegen: slot event family was only partially allocated");
+        }
+        const bool isLiveDynamicSlot = !sync->uselessSync && (sync->isSyncSetType() || sync->isSyncWaitType()) &&
+                                       sync->eventIds.size() > 1 && sync->slotSSAExpr;
+        if (!isLiveDynamicSlot) {
+            continue;
+        }
+        Operation* anchor = resolveSyncInsertAnchor(op, sync);
+        bool insertBefore = shouldInsertBefore(anchor, beforeInsert, sync);
+        if (!isSlotValueAvailableAtAnchor(sync->slotSSAExpr, anchor, insertBefore, dominance)) {
+            func.emitError() << "sync codegen: slot value for " << SyncOperation::TypeName(sync->GetType())
+                             << " syncIndex " << sync->GetSyncIndex() << " (src pipe "
+                             << static_cast<int>(sync->GetActualSrcPipe()) << " -> dst pipe "
+                             << static_cast<int>(sync->GetActualDstPipe()) << ") is unavailable at insertion anchor "
+                             << anchor->getLoc();
+            return failure();
+        }
+    }
+    return success();
+}
+
 static void setSyncInsertionPoint(IRRewriter &rewriter, Operation *op,
                                   bool insertBefore) {
   if (insertBefore) {
@@ -136,6 +237,56 @@ static void setSyncInsertionPoint(IRRewriter &rewriter, Operation *op,
   }
   rewriter.setInsertionPointAfter(op);
 }
+
+namespace {
+
+struct SlotPlacements {
+    const SyncOperation* set{nullptr};
+    const SyncOperation* wait{nullptr};
+    const SyncOperation* prime{nullptr};
+    const SyncOperation* drain{nullptr};
+};
+
+bool recordSlotPlacement(DenseMap<unsigned, SlotPlacements>& families, const SyncOperation& sync)
+{
+    if (sync.uselessSync || !sync.hasExplicitSlotProtocol || !sync.slotBoundaryMasks) {
+        return true;
+    }
+    const bool boundary = isPlannedSlotBoundary(sync);
+    const auto owner = boundary ? static_cast<unsigned>(sync.compensationOf) : sync.GetSyncIndex();
+    auto& placements = families[owner];
+    const bool set = sync.isSyncSetType();
+    auto& endpoint = boundary ? (set ? placements.prime : placements.drain) : (set ? placements.set : placements.wait);
+    if (endpoint) {
+        return false;
+    }
+    endpoint = &sync;
+    return true;
+}
+
+bool equalSlotAllocation(const SyncOperation& a, const SyncOperation& b)
+{
+    return a.GetActualSrcPipe() == b.GetActualSrcPipe() && a.GetActualDstPipe() == b.GetActualDstPipe() &&
+           a.eventIds == b.eventIds && a.slotBoundaryMasks == b.slotBoundaryMasks &&
+           a.GetForEndIndex() == b.GetForEndIndex();
+}
+
+bool hasCompleteSlotPlacements(const SlotPlacements& placements)
+{
+    const auto* set = placements.set;
+    const auto* wait = placements.wait;
+    const bool consistent = set && wait && equalSlotAllocation(*set, *wait);
+    if (!consistent) {
+        return false;
+    }
+    if (!set->needsLoopCompensation()) {
+        return !placements.prime && !placements.drain;
+    }
+    return placements.prime && placements.drain && equalSlotAllocation(*set, *placements.prime) &&
+           equalSlotAllocation(*set, *placements.drain);
+}
+
+} // namespace
 
 static bool hasNeighborBarrier(Block *block, Block::iterator ip,
                                pto::PipeAttr pipeAttr, bool insertBefore) {
@@ -154,46 +305,330 @@ static bool hasNeighborBarrier(Block *block, Block::iterator ip,
   return nextBarrier && nextBarrier.getPipe() == pipeAttr;
 }
 
-static void createSetOrWaitFlagOp(IRRewriter &rewriter, Operation *op,
-                                  const SyncOperation *sync, pto::PipeAttr srcPipe,
-                                  pto::PipeAttr dstPipe,
-                                  pto::EventAttr eventId) {
-  if (sync->isSyncWaitType()) {
-    rewriter.create<pto::WaitFlagOp>(op->getLoc(), srcPipe, dstPipe, eventId);
-    return;
-  }
-  rewriter.create<pto::SetFlagOp>(op->getLoc(), srcPipe, dstPipe, eventId);
+static Operation* createSetOrWaitFlagOp(
+    IRRewriter& rewriter, Operation* op, const SyncOperation* sync, pto::PipeAttr srcPipe, pto::PipeAttr dstPipe,
+    pto::EventAttr eventId)
+{
+    if (sync->isSyncWaitType()) {
+        return rewriter.create<pto::WaitFlagOp>(op->getLoc(), srcPipe, dstPipe, eventId).getOperation();
+    }
+    return rewriter.create<pto::SetFlagOp>(op->getLoc(), srcPipe, dstPipe, eventId).getOperation();
+}
+
+static Value selectEventId(IRRewriter& rewriter, Location loc, Value lane, ArrayRef<int> ids)
+{
+    Value selected = rewriter.create<arith::ConstantIndexOp>(loc, ids.front());
+    for (unsigned i = 1; i < ids.size(); ++i) {
+        Value index = rewriter.create<arith::ConstantIndexOp>(loc, i);
+        Value match = rewriter.create<arith::CmpIOp>(loc, arith::CmpIPredicate::eq, lane, index);
+        Value id = rewriter.create<arith::ConstantIndexOp>(loc, ids[i]);
+        selected = rewriter.create<arith::SelectOp>(loc, match, id, selected);
+    }
+    return selected;
+}
+
+static Value emitExitPhaseDelta(IRRewriter& rewriter, Location loc, const SlotEventBoundaryMasks& plan, unsigned count)
+{
+    Value end = rewriter.create<arith::MaxSIOp>(loc, plan.lowerBound, plan.upperBound);
+    Value mask = rewriter.create<arith::ConstantIndexOp>(loc, count - 1);
+    Value endPhase = rewriter.create<arith::AndIOp>(loc, end, mask);
+    Value startPhase = rewriter.create<arith::AndIOp>(loc, plan.lowerBound, mask);
+    // The planned mask already includes the lower-bound phase.
+    Value delta = rewriter.create<arith::SubIOp>(loc, endPhase, startPhase);
+    return rewriter.create<arith::AndIOp>(loc, delta, mask);
+}
+
+static void emitSlotBoundary(IRRewriter& rewriter, Operation* anchor, SyncOperation* sync,
+                             PipeAttr srcPipe, PipeAttr dstPipe)
+{
+    const auto& plan = *sync->slotBoundaryMasks;
+    const bool prime = sync->isSyncSetType();
+    uint32_t pending = prime ? plan.prime : plan.drain;
+    Location loc = anchor->getLoc();
+    unsigned count = static_cast<unsigned>(sync->eventIds.size());
+    auto owner = rewriter.getI64IntegerAttr(sync->compensationOf);
+    Value delta;
+    Value mask;
+    if (!prime && plan.upperBound) {
+        delta = emitExitPhaseDelta(rewriter, loc, plan, count);
+        mask = rewriter.create<arith::ConstantIndexOp>(loc, count - 1);
+    }
+    for (unsigned lane = 0; lane < count; ++lane) {
+        const bool hasToken = (pending & (uint32_t{1} << lane)) != 0;
+        if (!hasToken) {
+            continue;
+        }
+        if (!delta) {
+            auto id = getEventAttr(rewriter, sync->eventIds[lane]);
+            auto* flag = createSetOrWaitFlagOp(rewriter, anchor, sync, srcPipe, dstPipe, id);
+            flag->setAttr(kSlotBoundaryOwnerAttr, owner);
+            continue;
+        }
+        Value laneIndex = rewriter.create<arith::ConstantIndexOp>(loc, lane);
+        Value shifted = rewriter.create<arith::AddIOp>(loc, laneIndex, delta);
+        Value rotated = rewriter.create<arith::AndIOp>(loc, shifted, mask);
+        Value id = selectEventId(rewriter, loc, rotated, sync->eventIds);
+        auto flag = rewriter.create<pto::WaitFlagDynOp>(loc, srcPipe, dstPipe, id);
+        flag->setAttr(kSlotBoundaryOwnerAttr, owner);
+    }
 }
 
 // ==============================================================================
 // 2. SyncCodegen Implementation
 // ==============================================================================
 
-void SyncCodegen::Run() {
-  MLIRContext *ctx = func_->getContext();
-  IRRewriter rewriter(ctx);
-
-  UpdateOpInsertSync();
-
-  // [Optional Debug] 这里的 Debug 打印可以保留或注释掉
-  // ...
-
-  func_->walk<WalkOrder::PreOrder>([&](Operation *op) {
-    if (op2InsertSync.contains(op)) {
-      // 处理 PRE Sync
-      for (auto &syncBefore : op2InsertSync[op].pipeBefore) {
-        SyncInsert(rewriter, op, syncBefore, true);
-      }
-      // 处理 POST Sync (逆序遍历，为了保持插入后的顺序正确)
-      for (auto &syncAfter : llvm::reverse(op2InsertSync[op].pipeAfter)) {
-        SyncInsert(rewriter, op, syncAfter, false);
-      }
+static LogicalResult validateFinalSlotPlacements(
+    func::FuncOp func, const DenseMap<const Operation*, SyncPipeBuild>& placed, const SyncIRs& syncIR)
+{
+    // Validate every final placement before emitting any synchronization ops.
+    DominanceInfo dominance(func);
+    DenseMap<unsigned, SlotPlacements> families;
+    WalkResult validation = func->walk([&](Operation* op) {
+        auto it = placed.find(op);
+        if (it == placed.end()) {
+            return WalkResult::advance();
+        }
+        if (failed(validateSlotSyncList(func, op, it->second.pipeBefore, true, dominance, syncIR))) {
+            return WalkResult::interrupt();
+        }
+        if (failed(validateSlotSyncList(func, op, it->second.pipeAfter, false, dominance, syncIR))) {
+            return WalkResult::interrupt();
+        }
+        for (const auto* syncs : {&it->second.pipeBefore, &it->second.pipeAfter}) {
+            for (const auto* sync : *syncs) {
+                const bool recorded = recordSlotPlacement(families, *sync);
+                if (!recorded) {
+                    func.emitError("sync codegen: duplicate placement of a slot event endpoint");
+                    return WalkResult::interrupt();
+                }
+            }
+        }
+        return WalkResult::advance();
+    });
+    if (validation.wasInterrupted()) {
+        return failure();
     }
-  });
+    for (const auto& [owner, placements] : families) {
+        const bool complete = hasCompleteSlotPlacements(placements);
+        if (!complete) {
+            return func.emitError() << "sync codegen: incomplete boundaries for slot event family " << owner;
+        }
+    }
 
-  // Ensure the tail clean barrier is emitted at function tail, right before
-  // return, instead of being interleaved with other trailing sync ops.
-  AppendAutoSyncTailBarrierIfNeeded(rewriter);
+    return success();
+}
+
+using EventChannel = std::tuple<unsigned, unsigned, int>;
+
+struct EventChannelUses {
+    unsigned firstUnscopedWait = std::numeric_limits<unsigned>::max();
+    unsigned lastUnscopedWait = 0;
+    unsigned lastSet = 0;
+};
+
+struct LoopEventFences {
+    DenseSet<Operation*> before;
+    DenseSet<Operation*> after;
+};
+
+static EventChannel getEventChannel(const SyncOperation& sync, int id)
+{
+    return {static_cast<unsigned>(sync.GetActualSrcPipe()), static_cast<unsigned>(sync.GetActualDstPipe()), id};
+}
+
+static bool isScopedSlotEvent(const SyncOperation& sync)
+{
+    return sync.hasExplicitSlotProtocol && sync.GetForEndIndex() && sync.usesLoopEventLifetime();
+}
+
+static void recordEventUses(const SyncOps& syncs, unsigned index, DenseMap<EventChannel, EventChannelUses>& uses,
+                            SmallVectorImpl<const SyncOperation*>& scopedSets)
+{
+    for (const auto* sync : syncs) {
+        const bool allocated = !sync->uselessSync && !sync->eventIds.empty() &&
+                               sync->GetMechanism() == SyncOperation::MECHANISM::EVENT;
+        if (!allocated) {
+            continue;
+        }
+        const bool scoped = isScopedSlotEvent(*sync);
+        const bool scopedProducer = sync->isSyncSetType() && scoped && sync->compensationOf < 0;
+        if (scopedProducer) {
+            scopedSets.push_back(sync);
+        }
+        for (int id : sync->eventIds) {
+            auto& channel = uses[getEventChannel(*sync, id)];
+            if (sync->isSyncSetType()) {
+                channel.lastSet = std::max(channel.lastSet, index);
+            } else if (sync->isSyncWaitType() && !scoped) {
+                channel.firstUnscopedWait = std::min(channel.firstUnscopedWait, index);
+                channel.lastUnscopedWait = std::max(channel.lastUnscopedWait, index);
+            }
+        }
+    }
+}
+
+static void recordMacroHiddenEventUses(const SyncIRs& syncIR, DenseMap<EventChannel, EventChannelUses>& uses)
+{
+    for (size_t i = 0; i < syncIR.size(); ++i) {
+        auto* first = dyn_cast<CompoundInstanceElement>(syncIR[i].get());
+        if (!first || first->macroOpInstanceId != 0 || !first->elementOp) {
+            continue;
+        }
+        auto macro = getSyncMacroModel(first->elementOp);
+        if (!macro || macro->hiddenEvents.empty()) {
+            continue;
+        }
+        unsigned firstIdx = first->GetIndex();
+        unsigned lastIdx = firstIdx;
+        for (size_t j = i + 1; j < syncIR.size(); ++j) {
+            auto* other = dyn_cast<CompoundInstanceElement>(syncIR[j].get());
+            if (other && other->elementOp == first->elementOp) {
+                lastIdx = std::max(lastIdx, other->GetIndex());
+            }
+        }
+        for (const auto& hidden : macro->hiddenEvents) {
+            for (unsigned rawId : hidden.eventIds) {
+                if (rawId > static_cast<unsigned>(std::numeric_limits<int>::max())) {
+                    continue;
+                }
+                EventChannel key{static_cast<unsigned>(hidden.srcPipe), static_cast<unsigned>(hidden.dstPipe),
+                                 static_cast<int>(rawId)};
+                auto& channel = uses[key];
+                channel.lastSet = std::max(channel.lastSet, lastIdx);
+                channel.firstUnscopedWait = std::min(channel.firstUnscopedWait, firstIdx);
+                channel.lastUnscopedWait = std::max(channel.lastUnscopedWait, lastIdx);
+            }
+        }
+    }
+}
+
+static bool hasEnclosingMultiBlockRegion(Operation* loop)
+{
+    for (Region* region = loop->getParentRegion(); region != nullptr; region = region->getParentRegion()) {
+        if (!region->hasOneBlock()) {
+            return true;
+        }
+        if (isa_and_nonnull<func::FuncOp>(region->getParentOp())) {
+            break;
+        }
+    }
+    return false;
+}
+
+static LoopEventFences planLoopEventFences(const SyncIRs& syncIR)
+{
+    DenseMap<EventChannel, EventChannelUses> uses;
+    SmallVector<const SyncOperation*> scopedSets;
+    for (const auto& element : syncIR) {
+        recordEventUses(element->pipeBefore, element->GetIndex(), uses, scopedSets);
+        recordEventUses(element->pipeAfter, element->GetIndex(), uses, scopedSets);
+    }
+    recordMacroHiddenEventUses(syncIR, uses);
+
+    LoopEventFences fences;
+    for (const auto* set : scopedSets) {
+        const int carrier = *set->GetForEndIndex();
+        const bool validCarrier = carrier >= 0 && static_cast<size_t>(carrier) < syncIR.size();
+        if (!validCarrier) {
+            continue;
+        }
+        auto* span = dyn_cast<LoopInstanceElement>(syncIR[carrier].get());
+        if (!span || !span->elementOp) {
+            continue;
+        }
+        Operation* loop = span->elementOp;
+        const bool multiBlock = hasEnclosingMultiBlockRegion(loop);
+        const bool enclosed = bool(loop->getParentOfType<LoopLikeOpInterface>()) || multiBlock;
+        // Each nested invocation can reuse its own IDs, including on zero trips.
+        if (enclosed) {
+            fences.after.insert(loop);
+        }
+        for (int id : set->eventIds) {
+            const auto channel = uses.lookup(getEventChannel(*set, id));
+            // A different pipe can issue the next set before the prior wait retires.
+            // On an outer backedge or unstructured CFG, earlier/later indices can wrap.
+            const bool reentryReuse = enclosed && channel.lastUnscopedWait >= span->endId;
+            const bool entryReuse = channel.firstUnscopedWait <= span->beginId || reentryReuse;
+            const bool exitReuse = channel.lastSet >= span->endId;
+            if (entryReuse) {
+                fences.before.insert(loop);
+            }
+            if (exitReuse) {
+                fences.after.insert(loop);
+            }
+        }
+    }
+    return fences;
+}
+
+static bool isScopedLoopBoundary(const SyncOperation* sync)
+{
+    return sync && isScopedSlotEvent(*sync) && sync->compensationOf >= 0;
+}
+
+static void emitEventHandoffFence(IRRewriter& rewriter, Operation* op, bool before)
+{
+    setSyncInsertionPoint(rewriter, op, before);
+    rewriter.create<pto::BarrierOp>(op->getLoc(), getPipeAttr(rewriter, PipelineType::PIPE_ALL));
+}
+
+void SyncCodegen::emitSyncListWithFence(
+    IRRewriter& rewriter, Operation* op, const SyncOps& ops, bool before, bool withFence)
+{
+    auto emitFiltered = [&](bool wantBoundary) {
+        auto visit = [&](SyncOperation* sync) {
+            const bool match = !withFence || isScopedLoopBoundary(sync) == wantBoundary;
+            if (match) {
+                SyncInsert(rewriter, op, sync, before);
+            }
+        };
+        if (before) {
+            llvm::for_each(ops, visit);
+            return;
+        }
+        // Insert-after prepends right after op, so reverse to emit drains closest to op.
+        llvm::for_each(llvm::reverse(ops), visit);
+    };
+    emitFiltered(false);
+    if (withFence) {
+        emitEventHandoffFence(rewriter, op, before);
+        emitFiltered(true);
+    }
+}
+
+LogicalResult SyncCodegen::Run()
+{
+    MLIRContext* ctx = func_->getContext();
+    IRRewriter rewriter(ctx);
+
+    UpdateOpInsertSync();
+
+    if (failed(validateFinalSlotPlacements(func_, op2InsertSync, syncIR_))) {
+        return failure();
+    }
+
+    const auto fences = planLoopEventFences(syncIR_);
+    func_->walk<WalkOrder::PreOrder>([&](Operation* op) {
+        const bool fenceBefore = fences.before.contains(op);
+        const bool fenceAfter = fences.after.contains(op);
+        auto placed = op2InsertSync.find(op);
+        if (placed == op2InsertSync.end()) {
+            if (fenceBefore) {
+                emitEventHandoffFence(rewriter, op, true);
+            }
+            if (fenceAfter) {
+                emitEventHandoffFence(rewriter, op, false);
+            }
+            return;
+        }
+        emitSyncListWithFence(rewriter, op, placed->second.pipeBefore, true, fenceBefore);
+        emitSyncListWithFence(rewriter, op, placed->second.pipeAfter, false, fenceAfter);
+    });
+
+    // Ensure the tail clean barrier is emitted at function tail, right before
+    // return, instead of being interleaved with other trailing sync ops.
+    AppendAutoSyncTailBarrierIfNeeded(rewriter);
+    return success();
 }
 
 void SyncCodegen::UpdateOpInsertSync() {
@@ -412,81 +847,53 @@ void SyncCodegen::CreateSetWaitOpForSingleBuffer(IRRewriter &rewriter,
   createSetOrWaitFlagOp(rewriter, op, sync, srcPipe, dstPipe, eventId);
 }
 
-void SyncCodegen::CreateSetWaitOpForMultiBuffer(IRRewriter &rewriter,
-                                                Operation *op,
-                                                SyncOperation *sync,
-                                                bool beforeInsert) const {
-  auto srcPipe = getPipeAttr(rewriter, sync->GetActualSrcPipe());
-  auto dstPipe = getPipeAttr(rewriter, sync->GetActualDstPipe());
-  setSyncInsertionPoint(rewriter, op,
-                        beforeInsert || op->hasTrait<OpTrait::IsTerminator>());
-  Location loc = op->getLoc();
+void SyncCodegen::CreateSetWaitOpForMultiBuffer(
+    IRRewriter& rewriter, Operation* op, SyncOperation* sync, bool beforeInsert) const
+{
+    auto srcPipe = getPipeAttr(rewriter, sync->GetActualSrcPipe());
+    auto dstPipe = getPipeAttr(rewriter, sync->GetActualDstPipe());
+    setSyncInsertionPoint(rewriter, op, beforeInsert || op->hasTrait<OpTrait::IsTerminator>());
+    Location loc = op->getLoc();
 
-  // If the analysis did not plumb a slot SSA (e.g. multi-buffer alloc
-  // present but the access reads it through an unexpected view chain),
-  // fall back to a static set/wait on the first event id. This preserves
-  // correctness at the cost of forgoing per-slot pipelining.
-  if (!sync->slotSSAExpr || sync->eventIds.empty()) {
-    // A MULTI-ID OP WITH NO SLOT SSA MUST EMIT ONE FLAG PER ID, NOT ONE FLAG.
-    // This is the loop-carried COMPENSATION of a rotating hazard: the head/tail
-    // are synthesised, so they have no slot expression, but the in-body pair they
-    // prime is `wait_flag_dyn` selecting eventIds[slot % N]. Priming only
-    // eventIds[0] leaves every other slot's flag unset, and the first iteration
-    // that lands on slot != 0 BLOCKS FOREVER -- the iteration-1 deadlock the carried
-    // exists to catch, reintroduced through the rotation path.
-    //
-    // The incumbent reaches the same emitted shape by a different route: its
-    // `UpdateBackwardMatchSync(setFlag, waitFlag, eventId)` takes ONE id and
-    // builds one compensation pair PER id, so each of its head ops carries a
-    // single id and never lands here. Ours carries the whole id list on one pair
-    // (SetEventIds stamps all four ops alike), so the fan-out happens here.
-    // Either way the emitted IR is d static flags -- verified identical.
-    //
-    // Ops with exactly one id are unaffected.
-    for (int id : sync->eventIds) {
-      auto eventId = getEventAttr(rewriter, id);
-      createSetOrWaitFlagOp(rewriter, op, sync, srcPipe, dstPipe, eventId);
+    if (isPlannedSlotBoundary(*sync)) {
+        emitSlotBoundary(rewriter, op, sync, srcPipe, dstPipe);
+        return;
     }
-    return;
-  }
+    // Legacy compensation has no selector and emits one static flag per ID.
+    if (!sync->slotSSAExpr || sync->eventIds.empty()) {
+        for (int id : sync->eventIds) {
+            auto eventId = getEventAttr(rewriter, id);
+            createSetOrWaitFlagOp(rewriter, op, sync, srcPipe, dstPipe, eventId);
+        }
+        return;
+    }
 
-  // Emit pto.set_flag_dyn / pto.wait_flag_dyn with a runtime event id chosen
-  // from the slot SSA. Specifically, build an N-way select chain over the
-  // allocated event ids so the hardware sees event id `eventIds[slot % N]`.
-  // For the common N == 2 case this collapses to a single arith.select.
-  uint32_t n = sync->slotCount;
-  assert(n >= mlir::pto::kPtoMultiBufferMinNum &&
-         "multi-buffer codegen requires slotCount >= 2");
-  assert(sync->eventIds.size() == n &&
-         "multi-buffer codegen expects N event ids");
+    // Emit pto.set_flag_dyn / pto.wait_flag_dyn with a runtime event id chosen
+    // from the slot SSA. Specifically, build an N-way select chain over the
+    // allocated event ids so the hardware sees event id `eventIds[slot % N]`.
+    // For the common N == 2 case this collapses to a single arith.select.
+    uint32_t n = sync->slotCount;
+#ifndef NDEBUG
+    checkCondition(n >= mlir::pto::kPtoMultiBufferMinNum, "multi-buffer codegen requires slotCount >= 2");
+    checkCondition(sync->eventIds.size() == n, "multi-buffer codegen expects N event ids");
+#endif
 
-  // Compute `slot % N` once and reuse across the chain.
-  Value nConst = rewriter.create<arith::ConstantIndexOp>(loc, n);
-  Value slot = sync->slotSSAExpr;
-  if (slot.getType() != rewriter.getIndexType()) {
-    slot = rewriter.create<arith::IndexCastOp>(loc, rewriter.getIndexType(),
-                                               slot);
-  }
-  Value slotMod = rewriter.create<arith::RemUIOp>(loc, slot, nConst);
+    // Compute `slot % N` once and reuse across the chain.
+    Value nConst = rewriter.create<arith::ConstantIndexOp>(loc, n);
+    Value slot = sync->slotSSAExpr;
+    const bool needsIndexCast = slot.getType() != rewriter.getIndexType();
+    if (needsIndexCast) {
+        slot = rewriter.create<arith::IndexCastOp>(loc, rewriter.getIndexType(), slot);
+    }
+    Value slotMod = rewriter.create<arith::RemUIOp>(loc, slot, nConst);
 
-  // N-way select: start from eventIds[0] and chain `eq slotMod, i` picks
-  // through 1..N-1.
-  Value selected =
-      rewriter.create<arith::ConstantIndexOp>(loc, sync->eventIds[0]);
-  for (uint32_t i = 1; i < n; ++i) {
-    Value iIdx = rewriter.create<arith::ConstantIndexOp>(loc, i);
-    Value isThis = rewriter.create<arith::CmpIOp>(
-        loc, arith::CmpIPredicate::eq, slotMod, iIdx);
-    Value idI =
-        rewriter.create<arith::ConstantIndexOp>(loc, sync->eventIds[i]);
-    selected = rewriter.create<arith::SelectOp>(loc, isThis, idI, selected);
-  }
+    Value selected = selectEventId(rewriter, loc, slotMod, sync->eventIds);
 
-  if (sync->isSyncWaitType()) {
-    rewriter.create<pto::WaitFlagDynOp>(loc, srcPipe, dstPipe, selected);
-  } else {
-    rewriter.create<pto::SetFlagDynOp>(loc, srcPipe, dstPipe, selected);
-  }
+    if (sync->isSyncWaitType()) {
+        rewriter.create<pto::WaitFlagDynOp>(loc, srcPipe, dstPipe, selected);
+    } else {
+        rewriter.create<pto::SetFlagDynOp>(loc, srcPipe, dstPipe, selected);
+    }
 }
 
 Value SyncCodegen::GetBufferSelected(IRRewriter &rewriter, Operation *op,

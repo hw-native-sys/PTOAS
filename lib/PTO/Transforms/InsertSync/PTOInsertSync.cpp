@@ -127,6 +127,10 @@ struct PTOInsertSyncPass : public mlir::pto::impl::PTOInsertSyncBase<PTOInsertSy
         // 将不必要的 Wait 提至 Loop 外，将不必要的 Set 沉降到 Loop 后
         MoveSyncState syncMove(syncIR, syncOpsStorage);
         syncMove.Run(); // 执行优化
+        if (failed(finalizeSlotSyncProtocols(syncIR, syncOpsStorage, func))) {
+            signalPassFailure();
+            return;
+        }
 
         dumpInsertSyncPhase("After Sync Motion", syncIR, syncOpsStorage, func.getOperation());
 
@@ -139,18 +143,10 @@ struct PTOInsertSyncPass : public mlir::pto::impl::PTOInsertSyncBase<PTOInsertSy
         // or vector exceptions. Keep correctness-first behavior here by skipping
         // this optimization for those kernels until dependency-aware matching is
         // added.
-        if (!hasGatherScatterLikeOps(func)) {
-            RemoveRedundantSync removeRedundant(syncIR, syncOpsStorage, SyncAnalysisMode::NORMALSYNC);
-            removeRedundant.Run();
+        if (failed(runSyncOptimizations(syncIR, syncOpsStorage, func))) {
+            signalPassFailure();
+            return;
         }
-
-        dumpInsertSyncPhase("After Remove Redundant Sync", syncIR, syncOpsStorage, func.getOperation());
-
-        // Delete only identical existing slot protocols. Keep all placements and
-        // boundary semantics, after the last access-based redundancy proof.
-        if (deduplicateSlotEvents)
-            deduplicateSlotEventFamilies(syncIR, syncOpsStorage);
-        dumpInsertSyncPhase("After Slot Event Deduplication", syncIR, syncOpsStorage, func.getOperation());
 
         SyncEventIdAllocation eventIdAllocation(syncIR, syncOpsStorage);
         eventIdAllocation.Allocate();
@@ -158,7 +154,23 @@ struct PTOInsertSyncPass : public mlir::pto::impl::PTOInsertSyncBase<PTOInsertSy
         dumpInsertSyncPhase("After EventId Allocation", syncIR, syncOpsStorage, func.getOperation());
 
         SyncCodegen codegen(syncIR, func, SyncAnalysisMode::NORMALSYNC);
-        codegen.Run();
+        if (failed(codegen.Run())) {
+            signalPassFailure();
+        }
+    }
+
+    LogicalResult runSyncOptimizations(SyncIRs& syncIR, SyncOperations& syncOpsStorage, func::FuncOp func) const
+    {
+        if (!hasGatherScatterLikeOps(func)) {
+            RemoveRedundantSync removeRedundant(syncIR, syncOpsStorage, SyncAnalysisMode::NORMALSYNC);
+            removeRedundant.Run();
+        }
+        dumpInsertSyncPhase("After Remove Redundant Sync", syncIR, syncOpsStorage, func.getOperation());
+        if (deduplicateSlotEvents) {
+            deduplicateSlotEventFamilies(syncIR, syncOpsStorage);
+        }
+        dumpInsertSyncPhase("After Slot Event Deduplication", syncIR, syncOpsStorage, func.getOperation());
+        return enforcePrimedSlotForwardAcks(syncIR, syncOpsStorage, func);
     }
 
     bool inspectHelperBodies = false;

@@ -1,0 +1,399 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Regression tests for G1 self-coverage dynamic priming (H2, H3, M6) and
+// rotation-proven carried-self distance (M5).
+
+// RUN: split-file %s %t
+// RUN: pto-test-opt --pass-pipeline='builtin.module(pto-plan-memory,func.func(pto-check-sync-self-coverage))' %t/h2_sibling_balanced.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=H2OK
+// H2OK: [sync-gate:g1-self] func=h2_sibling_balanced {{.*}} uncovered=0 {{.*}} OK
+
+// RUN: not pto-test-opt --pass-pipeline='builtin.module(pto-plan-memory,func.func(pto-check-sync-self-coverage))' %t/h2_boundary_drain_does_not_clear_stray.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=H2BAD
+// H2BAD: [sync-gate:g1-self] func=h2_boundary_drain_does_not_clear_stray {{.*}} crosspipe={{[1-9]}}
+// H2BAD: war/carried anchor#3 (pto.tstore) -> anchor#2 (pto.tload) PIPE_MTE3->PIPE_MTE2 (d=1)
+
+// RUN: not pto-test-opt --pass-pipeline='builtin.module(pto-plan-memory,func.func(pto-check-sync-self-coverage))' %t/h3_nested_uncertified_inner_carry.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=H3BAD
+// H3BAD: [sync-gate:g1-self] func=h3_nested_uncertified_inner_carry {{.*}} crosspipe=1
+// H3BAD: war/carried anchor#1 (pto.tstore) -> anchor#0 (pto.tload) PIPE_MTE3->PIPE_MTE2 (d=1)
+
+// RUN: pto-test-opt --pass-pipeline='builtin.module(pto-plan-memory,func.func(pto-check-sync-self-coverage))' %t/m6_if_local_kill_before_loop.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=M6OK
+// M6OK: [sync-gate:g1-self] func=m6_if_local_kill_before_loop {{.*}} uncovered=0 {{.*}} OK
+
+// RUN: not pto-test-opt --pass-pipeline='builtin.module(pto-plan-memory,func.func(pto-check-sync-self-coverage))' %t/m6_post_loop_wait_does_not_clear.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=M6BAD
+// M6BAD: [sync-gate:g1-self] func=m6_post_loop_wait_does_not_clear {{.*}} crosspipe=1
+// M6BAD: war/carried anchor#1 (pto.tstore) -> anchor#0 (pto.tload) PIPE_MTE3->PIPE_MTE2 (d=1)
+
+// RUN: pto-test-opt --pass-pipeline='builtin.module(pto-plan-memory,func.func(pto-check-sync-self-coverage))' %t/m5_rotating_self_covered.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=M5OK
+// M5OK: [sync-gate:g1-self] func=m5_rotating_self_covered {{.*}} uncovered=0 {{.*}} OK
+
+// RUN: not pto-test-opt --pass-pipeline='builtin.module(pto-plan-memory,func.func(pto-check-sync-self-coverage))' %t/m5_invariant_slot_self_uncovered.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=M5BAD
+// M5BAD: [sync-gate:g1-self] func=m5_invariant_slot_self_uncovered {{.*}} uncovered=3 (samepipe=3 crosspipe=0)
+// M5BAD: waw/carried-self anchor#0 (pto.tadd) -> anchor#0 (pto.tadd) PIPE_V->PIPE_V (d=1)
+
+//--- h2_sibling_balanced.pto
+!tv = !pto.partition_tensor_view<16x16xf16>
+!vec = !pto.tile_buf<vec, 16x16xf16>
+!v2 = !pto.multi_tile_buf<!vec, count=2>
+module attributes {pto.target_arch = "a3"} {
+  func.func @h2_sibling_balanced(%a: !tv, %z: !tv) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c3 = arith.constant 3 : index
+    %c4 = arith.constant 4 : index
+    %mb = pto.alloc_multi_tile : !v2
+    pto.set_flag[<PIPE_MTE3>, <PIPE_MTE2>, <EVENT_ID1>] {pto.slot_boundary_owner = 0 : i64}
+    pto.set_flag[<PIPE_MTE2>, <PIPE_MTE3>, <EVENT_ID2>] {pto.slot_boundary_owner = 1 : i64}
+    scf.for %i = %c0 to %c1 step %c1 {
+      %cur = arith.remui %i, %c2 : index
+      %ip1 = arith.addi %i, %c1 : index
+      %nxt = arith.remui %ip1, %c2 : index
+      %t_nxt = pto.multi_tile_get %mb[%nxt] : !v2 -> !vec
+      %t_cur = pto.multi_tile_get %mb[%cur] : !v2 -> !vec
+      %wn = arith.remui %nxt, %c2 : index
+      %wc = arith.cmpi eq, %wn, %c1 : index
+      %we = arith.select %wc, %c1, %c0 : index
+      pto.wait_flag_dyn[<PIPE_MTE3>, <PIPE_MTE2>, %we]
+      pto.tload ins(%a : !tv) outs(%t_nxt : !vec)
+      %rsn = arith.remui %nxt, %c2 : index
+      %rsc = arith.cmpi eq, %rsn, %c1 : index
+      %rse = arith.select %rsc, %c3, %c2 : index
+      pto.set_flag_dyn[<PIPE_MTE2>, <PIPE_MTE3>, %rse]
+      %rwn = arith.remui %cur, %c2 : index
+      %rwc = arith.cmpi eq, %rwn, %c1 : index
+      %rwe = arith.select %rwc, %c3, %c2 : index
+      pto.wait_flag_dyn[<PIPE_MTE2>, <PIPE_MTE3>, %rwe]
+      pto.tstore ins(%t_cur : !vec) outs(%z : !tv)
+      pto.barrier <PIPE_MTE3>
+      %sn = arith.remui %cur, %c2 : index
+      %sc = arith.cmpi eq, %sn, %c1 : index
+      %se = arith.select %sc, %c1, %c0 : index
+      pto.set_flag_dyn[<PIPE_MTE3>, <PIPE_MTE2>, %se]
+    }
+    pto.wait_flag[<PIPE_MTE3>, <PIPE_MTE2>, <EVENT_ID0>] {pto.slot_boundary_owner = 0 : i64}
+    pto.wait_flag[<PIPE_MTE2>, <PIPE_MTE3>, <EVENT_ID3>] {pto.slot_boundary_owner = 1 : i64}
+    pto.barrier <PIPE_ALL>
+    pto.set_flag[<PIPE_MTE3>, <PIPE_MTE2>, <EVENT_ID1>] {pto.slot_boundary_owner = 2 : i64}
+    pto.set_flag[<PIPE_MTE2>, <PIPE_MTE3>, <EVENT_ID2>] {pto.slot_boundary_owner = 3 : i64}
+    scf.for %j = %c0 to %c4 step %c1 {
+      %cur = arith.remui %j, %c2 : index
+      %jp1 = arith.addi %j, %c1 : index
+      %nxt = arith.remui %jp1, %c2 : index
+      %t_nxt = pto.multi_tile_get %mb[%nxt] : !v2 -> !vec
+      %t_cur = pto.multi_tile_get %mb[%cur] : !v2 -> !vec
+      %wn = arith.remui %nxt, %c2 : index
+      %wc = arith.cmpi eq, %wn, %c1 : index
+      %we = arith.select %wc, %c1, %c0 : index
+      pto.wait_flag_dyn[<PIPE_MTE3>, <PIPE_MTE2>, %we]
+      pto.tload ins(%a : !tv) outs(%t_nxt : !vec)
+      %rsn = arith.remui %nxt, %c2 : index
+      %rsc = arith.cmpi eq, %rsn, %c1 : index
+      %rse = arith.select %rsc, %c3, %c2 : index
+      pto.set_flag_dyn[<PIPE_MTE2>, <PIPE_MTE3>, %rse]
+      %rwn = arith.remui %cur, %c2 : index
+      %rwc = arith.cmpi eq, %rwn, %c1 : index
+      %rwe = arith.select %rwc, %c3, %c2 : index
+      pto.wait_flag_dyn[<PIPE_MTE2>, <PIPE_MTE3>, %rwe]
+      pto.tstore ins(%t_cur : !vec) outs(%z : !tv)
+      pto.barrier <PIPE_MTE3>
+      %sn = arith.remui %cur, %c2 : index
+      %sc = arith.cmpi eq, %sn, %c1 : index
+      %se = arith.select %sc, %c1, %c0 : index
+      pto.set_flag_dyn[<PIPE_MTE3>, <PIPE_MTE2>, %se]
+    }
+    pto.wait_flag[<PIPE_MTE3>, <PIPE_MTE2>, <EVENT_ID1>] {pto.slot_boundary_owner = 2 : i64}
+    pto.wait_flag[<PIPE_MTE2>, <PIPE_MTE3>, <EVENT_ID2>] {pto.slot_boundary_owner = 3 : i64}
+    return
+  }
+}
+
+//--- h2_boundary_drain_does_not_clear_stray.pto
+!tv = !pto.partition_tensor_view<16x16xf16>
+!vec = !pto.tile_buf<vec, 16x16xf16>
+!v2 = !pto.multi_tile_buf<!vec, count=2>
+module attributes {pto.target_arch = "a3"} {
+  func.func @h2_boundary_drain_does_not_clear_stray(%a: !tv, %z: !tv) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c3 = arith.constant 3 : index
+    %c4 = arith.constant 4 : index
+    %mb = pto.alloc_multi_tile : !v2
+    pto.set_flag[<PIPE_MTE3>, <PIPE_MTE2>, <EVENT_ID0>]
+    pto.set_flag[<PIPE_MTE3>, <PIPE_MTE2>, <EVENT_ID1>] {pto.slot_boundary_owner = 0 : i64}
+    pto.set_flag[<PIPE_MTE2>, <PIPE_MTE3>, <EVENT_ID2>] {pto.slot_boundary_owner = 1 : i64}
+    scf.for %i = %c0 to %c1 step %c1 {
+      %cur = arith.remui %i, %c2 : index
+      %ip1 = arith.addi %i, %c1 : index
+      %nxt = arith.remui %ip1, %c2 : index
+      %t_nxt = pto.multi_tile_get %mb[%nxt] : !v2 -> !vec
+      %t_cur = pto.multi_tile_get %mb[%cur] : !v2 -> !vec
+      %wn = arith.remui %nxt, %c2 : index
+      %wc = arith.cmpi eq, %wn, %c1 : index
+      %we = arith.select %wc, %c1, %c0 : index
+      pto.wait_flag_dyn[<PIPE_MTE3>, <PIPE_MTE2>, %we]
+      pto.tload ins(%a : !tv) outs(%t_nxt : !vec)
+      %rsn = arith.remui %nxt, %c2 : index
+      %rsc = arith.cmpi eq, %rsn, %c1 : index
+      %rse = arith.select %rsc, %c3, %c2 : index
+      pto.set_flag_dyn[<PIPE_MTE2>, <PIPE_MTE3>, %rse]
+      %rwn = arith.remui %cur, %c2 : index
+      %rwc = arith.cmpi eq, %rwn, %c1 : index
+      %rwe = arith.select %rwc, %c3, %c2 : index
+      pto.wait_flag_dyn[<PIPE_MTE2>, <PIPE_MTE3>, %rwe]
+      pto.tstore ins(%t_cur : !vec) outs(%z : !tv)
+      pto.barrier <PIPE_MTE3>
+      %sn = arith.remui %cur, %c2 : index
+      %sc = arith.cmpi eq, %sn, %c1 : index
+      %se = arith.select %sc, %c1, %c0 : index
+      pto.set_flag_dyn[<PIPE_MTE3>, <PIPE_MTE2>, %se]
+    }
+    pto.wait_flag[<PIPE_MTE3>, <PIPE_MTE2>, <EVENT_ID0>] {pto.slot_boundary_owner = 0 : i64}
+    pto.wait_flag[<PIPE_MTE2>, <PIPE_MTE3>, <EVENT_ID3>] {pto.slot_boundary_owner = 1 : i64}
+    pto.barrier <PIPE_ALL>
+    pto.set_flag[<PIPE_MTE3>, <PIPE_MTE2>, <EVENT_ID1>] {pto.slot_boundary_owner = 2 : i64}
+    pto.set_flag[<PIPE_MTE2>, <PIPE_MTE3>, <EVENT_ID2>] {pto.slot_boundary_owner = 3 : i64}
+    scf.for %j = %c0 to %c4 step %c1 {
+      %cur = arith.remui %j, %c2 : index
+      %jp1 = arith.addi %j, %c1 : index
+      %nxt = arith.remui %jp1, %c2 : index
+      %t_nxt = pto.multi_tile_get %mb[%nxt] : !v2 -> !vec
+      %t_cur = pto.multi_tile_get %mb[%cur] : !v2 -> !vec
+      %wn = arith.remui %nxt, %c2 : index
+      %wc = arith.cmpi eq, %wn, %c1 : index
+      %we = arith.select %wc, %c1, %c0 : index
+      pto.wait_flag_dyn[<PIPE_MTE3>, <PIPE_MTE2>, %we]
+      pto.tload ins(%a : !tv) outs(%t_nxt : !vec)
+      %rsn = arith.remui %nxt, %c2 : index
+      %rsc = arith.cmpi eq, %rsn, %c1 : index
+      %rse = arith.select %rsc, %c3, %c2 : index
+      pto.set_flag_dyn[<PIPE_MTE2>, <PIPE_MTE3>, %rse]
+      %rwn = arith.remui %cur, %c2 : index
+      %rwc = arith.cmpi eq, %rwn, %c1 : index
+      %rwe = arith.select %rwc, %c3, %c2 : index
+      pto.wait_flag_dyn[<PIPE_MTE2>, <PIPE_MTE3>, %rwe]
+      pto.tstore ins(%t_cur : !vec) outs(%z : !tv)
+      pto.barrier <PIPE_MTE3>
+      %sn = arith.remui %cur, %c2 : index
+      %sc = arith.cmpi eq, %sn, %c1 : index
+      %se = arith.select %sc, %c1, %c0 : index
+      pto.set_flag_dyn[<PIPE_MTE3>, <PIPE_MTE2>, %se]
+    }
+    pto.wait_flag[<PIPE_MTE3>, <PIPE_MTE2>, <EVENT_ID1>] {pto.slot_boundary_owner = 2 : i64}
+    pto.wait_flag[<PIPE_MTE2>, <PIPE_MTE3>, <EVENT_ID2>] {pto.slot_boundary_owner = 3 : i64}
+    return
+  }
+}
+
+//--- h3_nested_uncertified_inner_carry.pto
+!tv = !pto.partition_tensor_view<16x16xf16>
+!vec = !pto.tile_buf<vec, 16x16xf16>
+!v2 = !pto.multi_tile_buf<!vec, count=2>
+module attributes {pto.target_arch = "a3"} {
+  func.func @h3_nested_uncertified_inner_carry(%a: !tv, %z: !tv) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c3 = arith.constant 3 : index
+    %c4 = arith.constant 4 : index
+    %mb = pto.alloc_multi_tile : !v2
+    scf.for %o = %c0 to %c4 step %c1 {
+      pto.set_flag[<PIPE_MTE3>, <PIPE_MTE2>, <EVENT_ID1>]
+      pto.set_flag[<PIPE_MTE2>, <PIPE_MTE3>, <EVENT_ID2>] {pto.slot_boundary_owner = 1 : i64}
+      scf.for %i = %c0 to %c1 step %c1 {
+        %cur = arith.remui %i, %c2 : index
+        %ip1 = arith.addi %i, %c1 : index
+        %nxt = arith.remui %ip1, %c2 : index
+        %t_nxt = pto.multi_tile_get %mb[%nxt] : !v2 -> !vec
+        %t_cur = pto.multi_tile_get %mb[%cur] : !v2 -> !vec
+        %wn = arith.remui %nxt, %c2 : index
+        %wc = arith.cmpi eq, %wn, %c1 : index
+        %we = arith.select %wc, %c1, %c0 : index
+        pto.wait_flag_dyn[<PIPE_MTE3>, <PIPE_MTE2>, %we]
+        pto.tload ins(%a : !tv) outs(%t_nxt : !vec)
+        %rsn = arith.remui %nxt, %c2 : index
+        %rsc = arith.cmpi eq, %rsn, %c1 : index
+        %rse = arith.select %rsc, %c3, %c2 : index
+        pto.set_flag_dyn[<PIPE_MTE2>, <PIPE_MTE3>, %rse]
+        %rwn = arith.remui %cur, %c2 : index
+        %rwc = arith.cmpi eq, %rwn, %c1 : index
+        %rwe = arith.select %rwc, %c3, %c2 : index
+        pto.wait_flag_dyn[<PIPE_MTE2>, <PIPE_MTE3>, %rwe]
+        pto.tstore ins(%t_cur : !vec) outs(%z : !tv)
+      pto.barrier <PIPE_MTE3>
+        %sn = arith.remui %cur, %c2 : index
+        %sc = arith.cmpi eq, %sn, %c1 : index
+        %se = arith.select %sc, %c1, %c0 : index
+        pto.set_flag_dyn[<PIPE_MTE3>, <PIPE_MTE2>, %se]
+      }
+      pto.wait_flag[<PIPE_MTE2>, <PIPE_MTE3>, <EVENT_ID3>] {pto.slot_boundary_owner = 1 : i64}
+    }
+    return
+  }
+}
+
+//--- m6_if_local_kill_before_loop.pto
+!tv = !pto.partition_tensor_view<16x16xf16>
+!vec = !pto.tile_buf<vec, 16x16xf16>
+!v2 = !pto.multi_tile_buf<!vec, count=2>
+module attributes {pto.target_arch = "a3"} {
+  func.func @m6_if_local_kill_before_loop(%a: !tv, %z: !tv, %cond: i1) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c3 = arith.constant 3 : index
+    %c4 = arith.constant 4 : index
+    %mb = pto.alloc_multi_tile : !v2
+    scf.if %cond {
+      pto.set_flag[<PIPE_MTE3>, <PIPE_MTE2>, <EVENT_ID0>]
+      pto.wait_flag[<PIPE_MTE3>, <PIPE_MTE2>, <EVENT_ID0>]
+    }
+    pto.set_flag[<PIPE_MTE3>, <PIPE_MTE2>, <EVENT_ID1>] {pto.slot_boundary_owner = 0 : i64}
+    pto.set_flag[<PIPE_MTE2>, <PIPE_MTE3>, <EVENT_ID2>] {pto.slot_boundary_owner = 1 : i64}
+    scf.for %i = %c0 to %c4 step %c1 {
+      %cur = arith.remui %i, %c2 : index
+      %ip1 = arith.addi %i, %c1 : index
+      %nxt = arith.remui %ip1, %c2 : index
+      %t_nxt = pto.multi_tile_get %mb[%nxt] : !v2 -> !vec
+      %t_cur = pto.multi_tile_get %mb[%cur] : !v2 -> !vec
+      %wn = arith.remui %nxt, %c2 : index
+      %wc = arith.cmpi eq, %wn, %c1 : index
+      %we = arith.select %wc, %c1, %c0 : index
+      pto.wait_flag_dyn[<PIPE_MTE3>, <PIPE_MTE2>, %we]
+      pto.tload ins(%a : !tv) outs(%t_nxt : !vec)
+      %rsn = arith.remui %nxt, %c2 : index
+      %rsc = arith.cmpi eq, %rsn, %c1 : index
+      %rse = arith.select %rsc, %c3, %c2 : index
+      pto.set_flag_dyn[<PIPE_MTE2>, <PIPE_MTE3>, %rse]
+      %rwn = arith.remui %cur, %c2 : index
+      %rwc = arith.cmpi eq, %rwn, %c1 : index
+      %rwe = arith.select %rwc, %c3, %c2 : index
+      pto.wait_flag_dyn[<PIPE_MTE2>, <PIPE_MTE3>, %rwe]
+      pto.tstore ins(%t_cur : !vec) outs(%z : !tv)
+      pto.barrier <PIPE_MTE3>
+      %sn = arith.remui %cur, %c2 : index
+      %sc = arith.cmpi eq, %sn, %c1 : index
+      %se = arith.select %sc, %c1, %c0 : index
+      pto.set_flag_dyn[<PIPE_MTE3>, <PIPE_MTE2>, %se]
+    }
+    pto.wait_flag[<PIPE_MTE3>, <PIPE_MTE2>, <EVENT_ID1>] {pto.slot_boundary_owner = 0 : i64}
+    pto.wait_flag[<PIPE_MTE2>, <PIPE_MTE3>, <EVENT_ID2>] {pto.slot_boundary_owner = 1 : i64}
+    return
+  }
+}
+
+//--- m6_post_loop_wait_does_not_clear.pto
+!tv = !pto.partition_tensor_view<16x16xf16>
+!vec = !pto.tile_buf<vec, 16x16xf16>
+!v2 = !pto.multi_tile_buf<!vec, count=2>
+module attributes {pto.target_arch = "a3"} {
+  func.func @m6_post_loop_wait_does_not_clear(%a: !tv, %z: !tv) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c3 = arith.constant 3 : index
+    %c4 = arith.constant 4 : index
+    %mb = pto.alloc_multi_tile : !v2
+    pto.set_flag[<PIPE_MTE3>, <PIPE_MTE2>, <EVENT_ID0>]
+    pto.set_flag[<PIPE_MTE3>, <PIPE_MTE2>, <EVENT_ID1>] {pto.slot_boundary_owner = 0 : i64}
+    pto.set_flag[<PIPE_MTE2>, <PIPE_MTE3>, <EVENT_ID2>] {pto.slot_boundary_owner = 1 : i64}
+    scf.for %i = %c0 to %c4 step %c1 {
+      %cur = arith.remui %i, %c2 : index
+      %ip1 = arith.addi %i, %c1 : index
+      %nxt = arith.remui %ip1, %c2 : index
+      %t_nxt = pto.multi_tile_get %mb[%nxt] : !v2 -> !vec
+      %t_cur = pto.multi_tile_get %mb[%cur] : !v2 -> !vec
+      %wn = arith.remui %nxt, %c2 : index
+      %wc = arith.cmpi eq, %wn, %c1 : index
+      %we = arith.select %wc, %c1, %c0 : index
+      pto.wait_flag_dyn[<PIPE_MTE3>, <PIPE_MTE2>, %we]
+      pto.tload ins(%a : !tv) outs(%t_nxt : !vec)
+      %rsn = arith.remui %nxt, %c2 : index
+      %rsc = arith.cmpi eq, %rsn, %c1 : index
+      %rse = arith.select %rsc, %c3, %c2 : index
+      pto.set_flag_dyn[<PIPE_MTE2>, <PIPE_MTE3>, %rse]
+      %rwn = arith.remui %cur, %c2 : index
+      %rwc = arith.cmpi eq, %rwn, %c1 : index
+      %rwe = arith.select %rwc, %c3, %c2 : index
+      pto.wait_flag_dyn[<PIPE_MTE2>, <PIPE_MTE3>, %rwe]
+      pto.tstore ins(%t_cur : !vec) outs(%z : !tv)
+      pto.barrier <PIPE_MTE3>
+      %sn = arith.remui %cur, %c2 : index
+      %sc = arith.cmpi eq, %sn, %c1 : index
+      %se = arith.select %sc, %c1, %c0 : index
+      pto.set_flag_dyn[<PIPE_MTE3>, <PIPE_MTE2>, %se]
+    }
+    pto.wait_flag[<PIPE_MTE3>, <PIPE_MTE2>, <EVENT_ID1>] {pto.slot_boundary_owner = 0 : i64}
+    pto.wait_flag[<PIPE_MTE2>, <PIPE_MTE3>, <EVENT_ID2>] {pto.slot_boundary_owner = 1 : i64}
+    pto.wait_flag[<PIPE_MTE3>, <PIPE_MTE2>, <EVENT_ID0>]
+    return
+  }
+}
+
+//--- m5_rotating_self_covered.pto
+!vec = !pto.tile_buf<vec, 16x16xf16>
+!v2 = !pto.multi_tile_buf<!vec, count=2>
+module attributes {pto.target_arch = "a3"} {
+  func.func @m5_rotating_self_covered() {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c4 = arith.constant 4 : index
+    %mb = pto.alloc_multi_tile : !v2
+    pto.set_flag[<PIPE_V>, <PIPE_V>, <EVENT_ID0>] {pto.slot_boundary_owner = 0 : i64}
+    pto.set_flag[<PIPE_V>, <PIPE_V>, <EVENT_ID1>] {pto.slot_boundary_owner = 0 : i64}
+    scf.for %i = %c0 to %c4 step %c1 {
+      %cur = arith.remui %i, %c2 : index
+      %t = pto.multi_tile_get %mb[%cur] : !v2 -> !vec
+      %wn = arith.remui %cur, %c2 : index
+      %wc = arith.cmpi eq, %wn, %c1 : index
+      %we = arith.select %wc, %c1, %c0 : index
+      pto.wait_flag_dyn[<PIPE_V>, <PIPE_V>, %we]
+      pto.tadd ins(%t, %t : !vec, !vec) outs(%t : !vec)
+      %sn = arith.remui %cur, %c2 : index
+      %sc = arith.cmpi eq, %sn, %c1 : index
+      %se = arith.select %sc, %c1, %c0 : index
+      pto.set_flag_dyn[<PIPE_V>, <PIPE_V>, %se]
+    }
+    pto.wait_flag[<PIPE_V>, <PIPE_V>, <EVENT_ID0>] {pto.slot_boundary_owner = 0 : i64}
+    pto.wait_flag[<PIPE_V>, <PIPE_V>, <EVENT_ID1>] {pto.slot_boundary_owner = 0 : i64}
+    return
+  }
+}
+
+//--- m5_invariant_slot_self_uncovered.pto
+!vec = !pto.tile_buf<vec, 16x16xf16>
+!v2 = !pto.multi_tile_buf<!vec, count=2>
+module attributes {pto.target_arch = "a3"} {
+  func.func @m5_invariant_slot_self_uncovered(%arg: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c4 = arith.constant 4 : index
+    %mb = pto.alloc_multi_tile : !v2
+    pto.set_flag[<PIPE_V>, <PIPE_V>, <EVENT_ID0>] {pto.slot_boundary_owner = 0 : i64}
+    pto.set_flag[<PIPE_V>, <PIPE_V>, <EVENT_ID1>] {pto.slot_boundary_owner = 0 : i64}
+    scf.for %i = %c0 to %c4 step %c1 {
+      %inv = arith.remui %arg, %c2 : index
+      %cur = arith.remui %i, %c2 : index
+      %t = pto.multi_tile_get %mb[%inv] : !v2 -> !vec
+      %wn = arith.remui %cur, %c2 : index
+      %wc = arith.cmpi eq, %wn, %c1 : index
+      %we = arith.select %wc, %c1, %c0 : index
+      pto.wait_flag_dyn[<PIPE_V>, <PIPE_V>, %we]
+      pto.tadd ins(%t, %t : !vec, !vec) outs(%t : !vec)
+      %sn = arith.remui %cur, %c2 : index
+      %sc = arith.cmpi eq, %sn, %c1 : index
+      %se = arith.select %sc, %c1, %c0 : index
+      pto.set_flag_dyn[<PIPE_V>, <PIPE_V>, %se]
+    }
+    pto.wait_flag[<PIPE_V>, <PIPE_V>, <EVENT_ID0>] {pto.slot_boundary_owner = 0 : i64}
+    pto.wait_flag[<PIPE_V>, <PIPE_V>, <EVENT_ID1>] {pto.slot_boundary_owner = 0 : i64}
+    return
+  }
+}

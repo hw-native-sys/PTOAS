@@ -1,0 +1,51 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a3 --pto-level=level2 --enable-insert-sync --emit-pto-ir \
+// RUN:   --mlir-print-ir-after=pto-insert-sync %s -o %t.insert.pto 2> %t.insert.log
+// RUN: ptoas --pto-arch=a3 --pto-level=level2 --enable-unified-sync --emit-pto-ir \
+// RUN:   --mlir-print-ir-after=pto-unified-sync %s -o %t.unified.pto 2> %t.unified.log
+// RUN: %python %S/Inputs/check_multi_tile_rotation_protocol.py --pressure %t.insert.log %t.unified.log
+
+// Three simultaneously live four-lane phase families exceed the eight-ID pool
+// in each direction. Keep each surviving family at four IDs. A spilled family
+// must retire all body and rotated boundary siblings, including unused lanes.
+
+!vec = !pto.tile_buf<vec, 16x16xf16>
+!ring = !pto.multi_tile_buf<!vec, count=4>
+
+module {
+  func.func @rotation_pressure(%a: !pto.partition_tensor_view<16x16xf16>,
+      %z: !pto.partition_tensor_view<16x16xf16>, %n: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c4 = arith.constant 4 : index
+    %ring0 = pto.alloc_multi_tile : !ring
+    %ring1 = pto.alloc_multi_tile : !ring
+    %ring2 = pto.alloc_multi_tile : !ring
+    scf.for %i = %c0 to %n step %c1 {
+      %next = arith.addi %i, %c2 : index
+      %write_idx = arith.remui %next, %c4 : index
+      %read_idx = arith.remui %i, %c4 : index
+      %write0 = pto.multi_tile_get %ring0[%write_idx] : !ring -> !vec
+      pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%write0 : !vec)
+      %write1 = pto.multi_tile_get %ring1[%write_idx] : !ring -> !vec
+      pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%write1 : !vec)
+      %write2 = pto.multi_tile_get %ring2[%write_idx] : !ring -> !vec
+      pto.tload ins(%a : !pto.partition_tensor_view<16x16xf16>) outs(%write2 : !vec)
+      %read0 = pto.multi_tile_get %ring0[%read_idx] : !ring -> !vec
+      pto.tstore ins(%read0 : !vec) outs(%z : !pto.partition_tensor_view<16x16xf16>)
+      %read1 = pto.multi_tile_get %ring1[%read_idx] : !ring -> !vec
+      pto.tstore ins(%read1 : !vec) outs(%z : !pto.partition_tensor_view<16x16xf16>)
+      %read2 = pto.multi_tile_get %ring2[%read_idx] : !ring -> !vec
+      pto.tstore ins(%read2 : !vec) outs(%z : !pto.partition_tensor_view<16x16xf16>)
+    }
+    return
+  }
+}

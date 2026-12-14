@@ -309,6 +309,7 @@ add_mlir_dialect_library(PTOTransforms
   InsertSync/SyncOracleExtract.cpp
   InsertSync/SyncOracleDeviceId.cpp
   InsertSync/SyncOracleGates.cpp
+  InsertSync/SyncOracleInterference.cpp
   BufidSync/BufidSyncPass.cpp
   BufidSync/BufidSyncAnalysis.cpp
   BufidSync/BufidSyncIdAlloc.cpp

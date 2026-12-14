@@ -15,6 +15,7 @@
 #define MLIR_DIALECT_PTO_TRANSFORMS_INJECTSYNC_MOVESYNCSTATE_H
  
 #include "PTO/Transforms/InsertSync/SyncCommon.h"
+#include "mlir/IR/Dominance.h"
  
 namespace mlir {
 namespace pto {
@@ -32,8 +33,11 @@ public:
 private:
   SyncIRs &syncIR_;
   SyncOperations &syncOperations_;
+  mlir::DominanceInfo dominance_;
  
 private:
+  void MoveSyncToAnchor(SyncOperation *s, unsigned targetIndex, bool insertBefore);
+
   // --- Branch (If/Else) Optimization ---
   void MoveOutBranchSync();
  

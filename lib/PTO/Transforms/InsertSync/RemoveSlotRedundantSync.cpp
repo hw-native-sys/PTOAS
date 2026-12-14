@@ -88,38 +88,6 @@ std::optional<LoopProof> getLoopProof(const LoopInstanceElement& element, const 
     return LoopProof{loop, element.beginId, element.endId, *lower, *upper, {}, {}};
 }
 
-// Accept (iv + nonnegative constant) % count, with no integer wraparound.
-// Other symbols, non-unit rotations and narrowing casts need a richer proof.
-std::optional<unsigned> getRotationOffset(Value slot, const LoopProof& proof, unsigned count)
-{
-    if (count < mlir::pto::kValue2 || count > kMaxMultiBufferCount) {
-        return std::nullopt;
-    }
-    auto rem = slot.getDefiningOp<arith::RemUIOp>();
-    if (!rem || getSignedConstant(rem.getRhs()) != count) {
-        return std::nullopt;
-    }
-    Value inner = rem.getLhs();
-    scf::ForOp loop = proof.loop;
-    Value induction = loop.getInductionVar();
-    if (inner == induction) {
-        return 0;
-    }
-    auto add = inner.getDefiningOp<arith::AddIOp>();
-    if (!add || (add.getLhs() != induction && add.getRhs() != induction)) {
-        return std::nullopt;
-    }
-    Value constant = add.getLhs() == induction ? add.getRhs() : add.getLhs();
-    auto offset = getSignedConstant(constant);
-    if (!offset || *offset < 0 || *offset > std::numeric_limits<int64_t>::max() - proof.upperBound) {
-        return std::nullopt;
-    }
-    // The guard above already excludes a zero `count`; the safe divisor is what
-    // lets the remainder be checked without a division by zero (G.EXP.22).
-    unsigned safeCount = count > 0 ? count : 1;
-    return static_cast<unsigned>(*offset % safeCount);
-}
-
 bool hasCompatibleEventScope(const SyncOperation& set, const SyncOperation& wait, const LoopProof& proof)
 {
     auto loopEnd = set.GetForEndIndex();
@@ -129,34 +97,20 @@ bool hasCompatibleEventScope(const SyncOperation& set, const SyncOperation& wait
 std::optional<unsigned> getStaticEventDistance(const SyncOperation& set, const SyncOperation& wait)
 {
     // Only ordinary, unprimed forward events provide static coverage here.
-    if (set.GetForEndIndex() || set.eventIdNum != 1 || wait.eventIdNum != 1 ||
-        set.GetSyncIRIndex() >= wait.GetSyncIRIndex()) {
+    const bool validForward = !set.needsLoopCompensation() && set.eventIdNum == 1 && wait.eventIdNum == 1 &&
+                              set.GetSyncIRIndex() < wait.GetSyncIRIndex();
+    if (!validForward) {
         return std::nullopt;
     }
     return 0;
 }
 
-std::optional<unsigned> getSlotEventDistance(const SyncOperation& set, const SyncOperation& wait,
-                                             const LoopProof& proof)
+std::optional<unsigned> getSlotEventDistance(const SyncOperation& set, const SyncOperation& wait)
 {
-    unsigned count = set.slotCount;
-    const bool hasInvalidSlotPair = !set.GetForEndIndex() || !isSlotKeyedSync(&set) || !isSlotKeyedSync(&wait) ||
-                                    count < mlir::pto::kValue2 || count > kMaxMultiBufferCount ||
-                                    wait.slotCount != count || set.eventIdNum != static_cast<int>(count) ||
-                                    set.eventIdNum != wait.eventIdNum;
-    if (hasInvalidSlotPair) {
-        return std::nullopt;
-    }
-    auto producer = getRotationOffset(set.slotSSAExpr, proof, count);
-    auto consumer = getRotationOffset(wait.slotSSAExpr, proof, count);
-    if (!producer || !consumer) {
-        return std::nullopt;
-    }
-    unsigned distance = (*producer + count - *consumer) % count;
-    if (distance == 0 && set.GetSyncIRIndex() >= wait.GetSyncIRIndex()) {
-        distance = count;
-    }
-    return distance;
+    const bool validPair = isSlotKeyedSync(&set) && isSlotKeyedSync(&wait) &&
+                           set.slotCount == wait.slotCount && set.eventIdNum == wait.eventIdNum &&
+                           set.slotBoundaryMasks && set.slotBoundaryMasks == wait.slotBoundaryMasks;
+    return validPair ? set.slotBoundaryMasks->distance : std::nullopt;
 }
 
 std::optional<unsigned> getEventDistance(const SyncOperation& set, const SyncOperation& wait, const LoopProof& proof)
@@ -167,7 +121,7 @@ std::optional<unsigned> getEventDistance(const SyncOperation& set, const SyncOpe
     if (!isSlotKeyedSync(&set) && !isSlotKeyedSync(&wait)) {
         return getStaticEventDistance(set, wait);
     }
-    return getSlotEventDistance(set, wait, proof);
+    return getSlotEventDistance(set, wait);
 }
 
 void addBarrierEdge(SyncOperation& barrier, LoopProof& proof, const SyncIRs& syncIR)
@@ -273,50 +227,6 @@ bool hasAlternatePath(const IterationEdge& candidate, const LoopProof& proof)
     return false;
 }
 
-uint32_t getPendingSlots(unsigned phase, unsigned producer, unsigned consumer, unsigned count, bool producerFirst)
-{
-    if (count < mlir::pto::kValue2 || count > kMaxMultiBufferCount) {
-        return 0;
-    }
-    // The guard above already excludes a zero `count`; the safe divisor is what
-    // lets the remainders be checked without a division by zero (G.EXP.22).
-    unsigned safeCount = count > 0 ? count : 1;
-    uint32_t mask = 0;
-    for (unsigned lane = 0; lane < count; ++lane) {
-        unsigned firstSet = (lane + 2 * count - phase - producer) % safeCount;
-        unsigned firstWait = (lane + 2 * count - phase - consumer) % safeCount;
-        bool pending = producerFirst ? firstWait < firstSet : firstWait <= firstSet;
-        if (pending) {
-            mask |= uint32_t{1} << lane;
-        }
-    }
-    return mask;
-}
-
-void setBoundaryMasks(const IterationEdge& edge, const LoopProof& proof)
-{
-    if (!edge.wait || edge.sync->uselessSync || !isSlotKeyedSync(edge.sync)) {
-        return;
-    }
-    unsigned count = edge.sync->slotCount;
-    if (count < mlir::pto::kValue2 || count > kMaxMultiBufferCount) {
-        return;
-    }
-    auto producer = getRotationOffset(edge.sync->slotSSAExpr, proof, count);
-    auto consumer = getRotationOffset(edge.wait->slotSSAExpr, proof, count);
-    if (!producer || !consumer) {
-        return;
-    }
-    unsigned start = static_cast<unsigned>(proof.lowerBound % count);
-    unsigned end = static_cast<unsigned>(proof.upperBound % count);
-    bool producerFirst = edge.source < edge.target;
-    SlotEventBoundaryMasks masks{
-        getPendingSlots(start, *producer, *consumer, count, producerFirst),
-        getPendingSlots(end, *producer, *consumer, count, producerFirst)};
-    edge.sync->slotBoundaryMasks = masks;
-    edge.wait->slotBoundaryMasks = masks;
-}
-
 } // namespace
 
 void RemoveRedundantSync::RemoveSlotRedundantSync()
@@ -333,7 +243,6 @@ void RemoveRedundantSync::RemoveSlotRedundantSync()
         if (!proof || !collectEdges(*proof, syncIR_, syncOperations_)) {
             continue;
         }
-        bool removed = false;
         for (const auto& edge : proof->edges) {
             if (!edge.wait || !isSlotKeyedSync(edge.sync) || edge.sync->uselessSync ||
                 !hasAlternatePath(edge, *proof)) {
@@ -343,12 +252,6 @@ void RemoveRedundantSync::RemoveSlotRedundantSync()
             InstanceElement::RemoveSync(syncIR_[edge.target]->pipeBefore, edge.wait);
             edge.sync->uselessSync = true;
             edge.wait->uselessSync = true;
-            removed = true;
-        }
-        if (removed) {
-            for (const auto& edge : proof->edges) {
-                setBoundaryMasks(edge, *proof);
-            }
         }
     }
 }

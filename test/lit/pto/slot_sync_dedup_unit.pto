@@ -8,6 +8,7 @@
 
 // RUN: pto-slot-sync-dedup-test | FileCheck %s
 // CHECK: PASS: 50 slot protocol cases
+// CHECK: PASS: slot sync contract checks
 // Direct SyncIR tests distinguish lifetime and token metadata that cannot be
 // independently varied through source PTO IR. End-to-end fixtures separately
 // exercise normal translation, motion, allocation, and generated code.

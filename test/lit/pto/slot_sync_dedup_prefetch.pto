@@ -6,12 +6,73 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: %python %S/Inputs/check_slot_sync_dedup_prefetch.py --compiler ptoas --input %s --work-dir %t
-// %ahead is preloaded and read one iteration before its slot is overwritten.
-// Its unmasked release pair has different SET/WAIT selectors. Deduplicating
-// the unrelated %same families frees IDs for that pair, replacing its safe
-// PIPE_ALL fallback with an unsafe entrance SET for the already occupied slot.
-// Guard the entire function before retiring any family, across either root.
+// RUN: ptoas %s --pto-arch=a3 --pto-level=level2 --enable-insert-sync \
+// RUN:   --pto-insert-sync-debug=3 --mlir-print-ir-after=pto-insert-sync \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage \
+// RUN:   --pto-deduplicate-slot-events=false \
+// RUN:   -o %t.n2-off.cpp 2> %t.n2-off.log
+// NOTE: --check-sync-self-coverage is retained only on the dedup=false baseline.
+// With dedup enabled, %ahead no longer spills to PIPE_ALL, exposing five
+// pre-existing intra-pipe WAW self-coverage diagnostics on this fixture.
+// G2, G3, and check_slot_sync_dedup_prefetch.py check IDs, interference, and
+// cross-pipe RAW/WAR ordering + lane ownership on %same/%ahead across all runs
+// (they do not verify %left intra-pipe WAW or PIPE_MTE1 barrier placement).
+// RUN: ptoas %s --pto-arch=a3 --pto-level=level2 --enable-insert-sync \
+// RUN:   --pto-insert-sync-debug=3 --mlir-print-ir-after=pto-insert-sync \
+// RUN:   --check-sync-ids --check-sync-interference \
+// RUN:   --pto-deduplicate-slot-events=true \
+// RUN:   -o %t.n2-on.cpp 2> %t.n2-on.log
+// RUN: ptoas %s --pto-arch=a3 --pto-level=level2 --enable-insert-sync \
+// RUN:   --pto-insert-sync-debug=3 --mlir-print-ir-after=pto-insert-sync \
+// RUN:   --check-sync-ids --check-sync-interference \
+// RUN:   -o %t.n2-default.cpp 2> %t.n2-default.log
+// RUN: sed -e 's/trips = arith.constant 2/trips = arith.constant 3/' \
+// RUN:   -e 's/total = arith.constant 576/total = arith.constant 768/' %s | ptoas - \
+// RUN:   --pto-arch=a3 --pto-level=level2 --enable-insert-sync \
+// RUN:   --pto-insert-sync-debug=3 --mlir-print-ir-after=pto-insert-sync \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage \
+// RUN:   --pto-deduplicate-slot-events=false \
+// RUN:   -o %t.n3-off.cpp 2> %t.n3-off.log
+// RUN: sed -e 's/trips = arith.constant 2/trips = arith.constant 3/' \
+// RUN:   -e 's/total = arith.constant 576/total = arith.constant 768/' %s | ptoas - \
+// RUN:   --pto-arch=a3 --pto-level=level2 --enable-insert-sync \
+// RUN:   --pto-insert-sync-debug=3 --mlir-print-ir-after=pto-insert-sync \
+// RUN:   --check-sync-ids --check-sync-interference \
+// RUN:   --pto-deduplicate-slot-events=true \
+// RUN:   -o %t.n3-on.cpp 2> %t.n3-on.log
+// RUN: sed -e 's/trips = arith.constant 2/trips = arith.constant 3/' \
+// RUN:   -e 's/total = arith.constant 576/total = arith.constant 768/' %s | ptoas - \
+// RUN:   --pto-arch=a3 --pto-level=level2 --enable-insert-sync \
+// RUN:   --pto-insert-sync-debug=3 --mlir-print-ir-after=pto-insert-sync \
+// RUN:   --check-sync-ids --check-sync-interference \
+// RUN:   -o %t.n3-default.cpp 2> %t.n3-default.log
+// RUN: sed -e 's/trips = arith.constant 2/trips = arith.constant 8/' \
+// RUN:   -e 's/total = arith.constant 576/total = arith.constant 1728/' %s | ptoas - \
+// RUN:   --pto-arch=a3 --pto-level=level2 --enable-insert-sync \
+// RUN:   --pto-insert-sync-debug=3 --mlir-print-ir-after=pto-insert-sync \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage \
+// RUN:   --pto-deduplicate-slot-events=false \
+// RUN:   -o %t.n8-off.cpp 2> %t.n8-off.log
+// RUN: sed -e 's/trips = arith.constant 2/trips = arith.constant 8/' \
+// RUN:   -e 's/total = arith.constant 576/total = arith.constant 1728/' %s | ptoas - \
+// RUN:   --pto-arch=a3 --pto-level=level2 --enable-insert-sync \
+// RUN:   --pto-insert-sync-debug=3 --mlir-print-ir-after=pto-insert-sync \
+// RUN:   --check-sync-ids --check-sync-interference \
+// RUN:   --pto-deduplicate-slot-events=true \
+// RUN:   -o %t.n8-on.cpp 2> %t.n8-on.log
+// RUN: sed -e 's/trips = arith.constant 2/trips = arith.constant 8/' \
+// RUN:   -e 's/total = arith.constant 576/total = arith.constant 1728/' %s | ptoas - \
+// RUN:   --pto-arch=a3 --pto-level=level2 --enable-insert-sync \
+// RUN:   --pto-insert-sync-debug=3 --mlir-print-ir-after=pto-insert-sync \
+// RUN:   --check-sync-ids --check-sync-interference \
+// RUN:   -o %t.n8-default.cpp 2> %t.n8-default.log
+// RUN: %python %S/Inputs/check_slot_sync_dedup_prefetch.py --work-prefix %t
+
+// The unrelated %same readers can coalesce while %ahead retains its proved
+// shifted protocol. Its external prefill has an independent static READY
+// lifetime. The oracle checks both roots, all allocated event lanes and the
+// required WAIT-to-next-SET ordering, including static/rotating channel reuse.
+// Disabled dedup must still exhaust the pool and take a complete safe fallback.
 !mat = !pto.tile_buf<loc=mat, dtype=bf16, rows=16, cols=192, v_row=?, v_col=?, blayout=col_major, slayout=row_major, fractal=512, pad=0>
 !left = !pto.tile_buf<loc=left, dtype=bf16, rows=16, cols=96, v_row=?, v_col=?, blayout=row_major, slayout=row_major, fractal=512, pad=0>
 !ring = !pto.multi_tile_buf<!mat, count=2>

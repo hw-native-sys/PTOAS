@@ -1,0 +1,373 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a3 --pto-level=level2 --enable-insert-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --mlir-print-ir-after=pto-insert-sync \
+// RUN:   %s -o %t.insert.pto 2> %t.insert.log
+// RUN: ptoas --pto-arch=a3 --pto-level=level2 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --mlir-print-ir-after=pto-unified-sync \
+// RUN:   %s -o %t.unified.pto 2> %t.unified.log
+// RUN: FileCheck %s --check-prefix=IF < %t.insert.log
+// RUN: FileCheck %s --check-prefix=LEFT < %t.insert.log
+// RUN: FileCheck %s --check-prefix=WHILE < %t.insert.log
+// RUN: FileCheck %s --check-prefix=WHILEIF < %t.insert.log
+// RUN: FileCheck %s --check-prefix=LEFTSEL < %t.insert.log
+// RUN: FileCheck %s --check-prefix=MIXCOUNT < %t.insert.log
+// RUN: FileCheck %s --check-prefix=MIXSCOPE < %t.insert.log
+// RUN: FileCheck %s --check-prefix=PLAINSV < %t.insert.log
+// RUN: FileCheck %s --check-prefix=PLAINSVINS < %t.insert.log
+// RUN: FileCheck %s --check-prefix=IF < %t.unified.log
+// RUN: FileCheck %s --check-prefix=LEFT < %t.unified.log
+// RUN: FileCheck %s --check-prefix=WHILE < %t.unified.log
+// RUN: FileCheck %s --check-prefix=WHILEIF < %t.unified.log
+// RUN: FileCheck %s --check-prefix=LEFTSEL < %t.unified.log
+// RUN: FileCheck %s --check-prefix=MIXCOUNT < %t.unified.log
+// RUN: FileCheck %s --check-prefix=MIXSCOPE < %t.unified.log
+// RUN: FileCheck %s --check-prefix=PLAINSV < %t.unified.log
+
+!tv = !pto.partition_tensor_view<16x16xf16>
+!tv2x32 = !pto.partition_tensor_view<2x32xf32>
+!vec = !pto.tile_buf<vec, 16x16xf16>
+!vec4x32 = !pto.tile_buf<vec, 4x32xf32>
+!vec2x32 = !pto.tile_buf<vec, 2x32xf32>
+!v2 = !pto.multi_tile_buf<!vec, count=2>
+!v4 = !pto.multi_tile_buf<!vec, count=4>
+!mat = !pto.tile_buf<mat, 16x16xf16>
+!m3 = !pto.multi_tile_buf<!mat, count=3>
+!left = !pto.tile_buf<left, 16x16xf16>
+!right = !pto.tile_buf<right, 16x16xf16>
+!acc = !pto.tile_buf<acc, 16x16xf32>
+!l2 = !pto.multi_tile_buf<!left, count=2>
+!l3 = !pto.multi_tile_buf<!left, count=3>
+
+module {
+  // A-H1: both endpoints inside the same scf.if block must upgrade the forward
+  // READY event to dynamic alongside the fully-primed dynamic WAR event.
+  // IF-LABEL: func.func @if_local_same_slot
+  // IF-NOT: pto.set_flag[<PIPE_MTE2>, <PIPE_MTE3>,
+  // IF: scf.for
+  // IF: [[IDX:%[a-zA-Z0-9_]+]] = arith.remui
+  // IF-NOT: pto.barrier <PIPE_ALL>
+  // IF: scf.if
+  // IF-NOT: {{^[[:space:]]*[}]}}
+  // IF: arith.remui [[IDX]],
+  // IF: pto.wait_flag_dyn[<PIPE_MTE3>, <PIPE_MTE2>, %{{[a-zA-Z0-9_]+}}]
+  // IF: pto.tload
+  // IF: arith.remui [[IDX]],
+  // IF: pto.set_flag_dyn[<PIPE_MTE2>, <PIPE_MTE3>, %{{[a-zA-Z0-9_]+}}]
+  // IF: arith.remui [[IDX]],
+  // IF: pto.wait_flag_dyn[<PIPE_MTE2>, <PIPE_MTE3>, %{{[a-zA-Z0-9_]+}}]
+  // IF: pto.tstore
+  // IF-NOT: {{^[[:space:]]*[}]}}
+  // IF: arith.remui [[IDX]],
+  // IF: pto.set_flag_dyn[<PIPE_MTE3>, <PIPE_MTE2>, %{{[a-zA-Z0-9_]+}}]
+  // IF: return
+  func.func @if_local_same_slot(%a: !tv, %z: !tv, %n: index, %cond: i1) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %mb = pto.alloc_multi_tile : !v2
+    scf.for %i = %c0 to %n step %c1 {
+      %idx = arith.remui %i, %c2 : index
+      %t = pto.multi_tile_get %mb[%idx] : !v2 -> !vec
+      scf.if %cond {
+        pto.tload ins(%a : !tv) outs(%t : !vec)
+        pto.tstore ins(%t : !vec) outs(%z : !tv)
+      }
+    }
+    return
+  }
+
+  // A-H2: non-MAT/VEC multi-tile rotation (left) stays static without priming a
+  // forward set-before-wait MTE1->M event outside the loop.
+  // LEFT-LABEL: func.func @left_shifted_no_double_prime
+  // LEFT-NOT: pto.set_flag[<PIPE_MTE1>, <PIPE_M>,
+  // LEFT-NOT: _flag_dyn
+  // LEFT: scf.for
+  // LEFT-NOT: _flag_dyn
+  // LEFT: pto.tmov
+  // LEFT-NOT: _flag_dyn
+  // LEFT: pto.set_flag[<PIPE_MTE1>, <PIPE_M>, <[[FWD:EVENT_ID[0-7]]]>]
+  // LEFT-NOT: _flag_dyn
+  // LEFT: pto.wait_flag[<PIPE_MTE1>, <PIPE_M>, <[[FWD]]>]
+  // LEFT-NOT: _flag_dyn
+  // LEFT: pto.tmatmul
+  // LEFT-NOT: _flag_dyn
+  // LEFT: {{^[[:space:]]*[}]}}
+  // LEFT-NOT: _flag_dyn
+  // LEFT-NOT: pto.wait_flag[<PIPE_MTE1>, <PIPE_M>,
+  // LEFT: return
+  func.func @left_shifted_no_double_prime(%src: !mat, %rhs: !right, %acc_buf: !acc) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c4 = arith.constant 4 : index
+    %mb_l = pto.alloc_multi_tile : !l2
+    scf.for %i = %c0 to %c4 step %c1 {
+      %cur = arith.remui %i, %c2 : index
+      %ip1 = arith.addi %i, %c1 : index
+      %nxt = arith.remui %ip1, %c2 : index
+      %l_nxt = pto.multi_tile_get %mb_l[%nxt] : !l2 -> !left
+      %l_cur = pto.multi_tile_get %mb_l[%cur] : !l2 -> !left
+      pto.tmov ins(%src : !mat) outs(%l_nxt : !left)
+      pto.tmatmul ins(%l_cur, %rhs : !left, !right) outs(%acc_buf : !acc)
+    }
+    return
+  }
+
+  // A-H3: fallback PIPE_ALL for a cross-region scf.while dependency must stay
+  // hoisted before a potentially zero-trip inner scf.for so transitive WAR
+  // protection for %other is not lost when %m == 0.
+  // WHILE-LABEL: func.func @while_for_barrier_reanchor
+  // WHILE-NOT: _flag_dyn
+  // WHILE: scf.while
+  // WHILE-NOT: _flag_dyn
+  // WHILE: pto.barrier <PIPE_ALL>
+  // WHILE-NEXT: scf.for
+  // WHILE: pto.tload
+  // WHILE: {{^[[:space:]]*[}]}}
+  // WHILE: pto.tload
+  // WHILE: scf.condition
+  // WHILE-NOT: _flag_dyn
+  // WHILE: pto.tadd
+  // WHILE-NOT: _flag_dyn
+  // WHILE: return
+  func.func @while_for_barrier_reanchor(
+      %a: !tv, %b: !tv, %out: !vec, %c_loop: i1, %m: index, %arg: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %mb = pto.alloc_multi_tile : !v2
+    %other = pto.alloc_tile : !vec
+    %idx = arith.remui %arg, %c2 : index
+    %t = pto.multi_tile_get %mb[%idx] : !v2 -> !vec
+    scf.while () : () -> () {
+      scf.for %j = %c0 to %m step %c1 {
+        pto.tload ins(%a : !tv) outs(%t : !vec)
+      }
+      pto.tload ins(%b : !tv) outs(%other : !vec)
+      scf.condition(%c_loop)
+    } do {
+      pto.tadd ins(%t, %other : !vec, !vec) outs(%out : !vec)
+      scf.yield
+    }
+    return
+  }
+
+  // H1: when an inner scf.for is wrapped inside scf.if inside scf.while,
+  // MoveOutBranchSync hoists the wait to IF_BEGIN. Fallback PIPE_ALL must stay
+  // anchored before scf.if rather than dropping back into the 0-trip scf.for.
+  // WHILEIF-LABEL: func.func @while_if_for_barrier_reanchor
+  // WHILEIF-NOT: _flag_dyn
+  // WHILEIF: scf.while
+  // WHILEIF: pto.barrier <PIPE_ALL>
+  // WHILEIF-NEXT: scf.if
+  // WHILEIF: scf.for
+  // WHILEIF: pto.tload
+  // WHILEIF: {{^[[:space:]]*[}]}}
+  // WHILEIF: pto.tload
+  // WHILEIF: scf.condition
+  // WHILEIF: pto.tadd
+  // WHILEIF-NOT: _flag_dyn
+  // WHILEIF: return
+  func.func @while_if_for_barrier_reanchor(
+      %a: !tv, %b: !tv, %out: !vec, %c_loop: i1, %cond: i1, %m: index, %arg: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %mb = pto.alloc_multi_tile : !v2
+    %other = pto.alloc_tile : !vec
+    %idx = arith.remui %arg, %c2 : index
+    %t = pto.multi_tile_get %mb[%idx] : !v2 -> !vec
+    scf.while () : () -> () {
+      scf.if %cond {
+        scf.for %j = %c0 to %m step %c1 {
+          pto.tload ins(%a : !tv) outs(%t : !vec)
+        }
+        pto.tload ins(%b : !tv) outs(%other : !vec)
+      }
+      scf.condition(%c_loop)
+    } do {
+      pto.tadd ins(%t, %other : !vec, !vec) outs(%out : !vec)
+      scf.yield
+    }
+    return
+  }
+
+  // M2: distinct non-MAT/VEC multi-tile slots merged via arith.select (lowered
+  // to an scf.if tile-descriptor merge pre-sync) still retain root provenance
+  // and must fall back to PIPE_ALL across scf.while regions.
+  // LEFTSEL-LABEL: func.func @while_left_select_alias
+  // LEFTSEL-NOT: _flag_dyn
+  // LEFTSEL-NOT: pto.set_flag[<PIPE_M>, <PIPE_MTE1>,
+  // LEFTSEL: scf.if %{{[a-zA-Z0-9_]+}} -> (!pto.tile_buf<left, 16x16xf16>)
+  // LEFTSEL: pto.copy_tile_descriptor
+  // LEFTSEL: scf.while
+  // LEFTSEL: pto.barrier <PIPE_ALL>
+  // LEFTSEL: pto.tmov
+  // LEFTSEL: scf.condition
+  // LEFTSEL: pto.tmatmul
+  // LEFTSEL-NOT: pto.wait_flag[<PIPE_M>, <PIPE_MTE1>,
+  // LEFTSEL-NOT: _flag_dyn
+  // LEFTSEL: return
+  func.func @while_left_select_alias(
+      %src: !mat, %rhs: !right, %acc_buf: !acc, %c_loop: i1, %p: i1, %arg: index) {
+    %c0 = arith.constant 0 : index
+    %c2 = arith.constant 2 : index
+    %mb_l = pto.alloc_multi_tile : !l2
+    %l0 = pto.multi_tile_get %mb_l[%c0] : !l2 -> !left
+    %idx = arith.remui %arg, %c2 : index
+    %l = pto.multi_tile_get %mb_l[%idx] : !l2 -> !left
+    %l_sel = arith.select %p, %l0, %l : !left
+    scf.while () : () -> () {
+      pto.tmov ins(%src : !mat) outs(%l_sel : !left)
+      scf.condition(%c_loop)
+    } do {
+      pto.tmatmul ins(%l_sel, %rhs : !left, !right) outs(%acc_buf : !acc)
+      scf.yield
+    }
+    return
+  }
+
+  func.func private @write_vec_pair(%x: !vec, %y: !vec)
+      attributes {pto.ptodsl.subkernel_helper = "simd", pto.tileop.effects = ["write", "write"]} {
+    return
+  }
+
+  func.func private @read_vec_pair(%x: !vec, %y: !vec)
+      attributes {pto.ptodsl.subkernel_helper = "cube", pto.tileop.effects = ["read", "read"]} {
+    return
+  }
+
+  func.func private @write_mat_left(%m: !mat, %l: !left)
+      attributes {pto.ptodsl.subkernel_helper = "simd", pto.tileop.effects = ["write", "write"]} {
+    return
+  }
+
+  func.func private @read_mat_left(%m: !mat, %l: !left)
+      attributes {pto.ptodsl.subkernel_helper = "cube", pto.tileop.effects = ["read", "read"]} {
+    return
+  }
+
+  // Mixed slot counts (count=2 and count=4) within the same dependency vector
+  // must stay static without priming the forward PIPE_V->PIPE_M event.
+  // MIXCOUNT-LABEL: func.func @mixed_slot_counts_no_double_prime
+  // MIXCOUNT-NOT: pto.set_flag[<PIPE_V>, <PIPE_M>,
+  // MIXCOUNT-NOT: _flag_dyn
+  // MIXCOUNT: scf.for
+  // MIXCOUNT-NOT: _flag_dyn
+  // MIXCOUNT: func.call @write_vec_pair
+  // MIXCOUNT: pto.set_flag[<PIPE_V>, <PIPE_M>, <[[MCFWD:EVENT_ID[0-7]]]>]
+  // MIXCOUNT: pto.wait_flag[<PIPE_V>, <PIPE_M>, <[[MCFWD]]>]
+  // MIXCOUNT: func.call @read_vec_pair
+  // MIXCOUNT-NOT: _flag_dyn
+  // MIXCOUNT: {{^[[:space:]]*[}]}}
+  // MIXCOUNT-NOT: pto.wait_flag[<PIPE_V>, <PIPE_M>,
+  // MIXCOUNT-NOT: _flag_dyn
+  // MIXCOUNT: return
+  func.func @mixed_slot_counts_no_double_prime() {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c4 = arith.constant 4 : index
+    %c8 = arith.constant 8 : index
+    %mb2 = pto.alloc_multi_tile : !v2
+    %mb4 = pto.alloc_multi_tile : !v4
+    scf.for %i = %c0 to %c8 step %c1 {
+      %ip1 = arith.addi %i, %c1 : index
+      %s2p = arith.remui %ip1, %c2 : index
+      %s2c = arith.remui %i, %c2 : index
+      %s4p = arith.remui %ip1, %c4 : index
+      %s4c = arith.remui %i, %c4 : index
+      %t2p = pto.multi_tile_get %mb2[%s2p] : !v2 -> !vec
+      %t2c = pto.multi_tile_get %mb2[%s2c] : !v2 -> !vec
+      %t4p = pto.multi_tile_get %mb4[%s4p] : !v4 -> !vec
+      %t4c = pto.multi_tile_get %mb4[%s4c] : !v4 -> !vec
+      func.call @write_vec_pair(%t2p, %t4p) : (!vec, !vec) -> ()
+      func.call @read_vec_pair(%t2c, %t4c) : (!vec, !vec) -> ()
+    }
+    return
+  }
+
+  // H2: mixing mat and left multi-tile deps (count=3, shifted rotation) in one
+  // dependency vector must reject dynamic admission on the reverse edge too.
+  // MIXSCOPE-LABEL: func.func @mixed_scope_mat_left_stays_static
+  // MIXSCOPE-NOT: pto.set_flag[<PIPE_V>, <PIPE_M>,
+  // MIXSCOPE-NOT: _flag_dyn
+  // MIXSCOPE: scf.for
+  // MIXSCOPE-NOT: _flag_dyn
+  // MIXSCOPE: func.call @write_mat_left
+  // MIXSCOPE: pto.set_flag[<PIPE_V>, <PIPE_M>, <[[MSFWD:EVENT_ID[0-7]]]>]
+  // MIXSCOPE: pto.wait_flag[<PIPE_V>, <PIPE_M>, <[[MSFWD]]>]
+  // MIXSCOPE: func.call @read_mat_left
+  // MIXSCOPE-NOT: _flag_dyn
+  // MIXSCOPE: {{^[[:space:]]*[}]}}
+  // MIXSCOPE-NOT: pto.wait_flag[<PIPE_V>, <PIPE_M>,
+  // MIXSCOPE-NOT: _flag_dyn
+  // MIXSCOPE: return
+  func.func @mixed_scope_mat_left_stays_static() {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c3 = arith.constant 3 : index
+    %c6 = arith.constant 6 : index
+    %mb_mat = pto.alloc_multi_tile : !m3
+    %mb_left = pto.alloc_multi_tile : !l3
+    scf.for %i = %c0 to %c6 step %c1 {
+      %sp = arith.remui %i, %c3 : index
+      %ip2 = arith.addi %i, %c2 : index
+      %sc = arith.remui %ip2, %c3 : index
+      %mp = pto.multi_tile_get %mb_mat[%sp] : !m3 -> !mat
+      %lp = pto.multi_tile_get %mb_left[%sp] : !l3 -> !left
+      %mc = pto.multi_tile_get %mb_mat[%sc] : !m3 -> !mat
+      %lc = pto.multi_tile_get %mb_left[%sc] : !l3 -> !left
+      func.call @write_mat_left(%mp, %lp) : (!mat, !left) -> ()
+      func.call @read_mat_left(%mc, %lc) : (!mat, !left) -> ()
+    }
+    return
+  }
+
+  // Plain alloc_tile multi-row subviews carry multiple baseAddresses without
+  // any multi_tile_buf descriptor and must stay off explicit-slot protocol.
+  // PLAINSV-LABEL: func.func @plain_subview_nested
+  // PLAINSV-NOT: _flag_dyn
+  // PLAINSV-NOT: pto.barrier
+  // PLAINSV: scf.for
+  // PLAINSV-NOT: _flag_dyn
+  // PLAINSV-NOT: pto.barrier
+  // PLAINSV: scf.for
+  // PLAINSV-NOT: _flag_dyn
+  // PLAINSV-NOT: pto.barrier
+  // PLAINSV: pto.tload
+  // PLAINSV-NOT: pto.barrier
+  // PLAINSV: pto.tadd
+  // PLAINSV-NOT: _flag_dyn
+  // PLAINSV-NOT: pto.barrier
+  // PLAINSV: pto.barrier <PIPE_ALL> {pto.auto_sync_tail_barrier}
+  // PLAINSV: return
+  // PLAINSVINS-LABEL: func.func @plain_subview_nested
+  // PLAINSVINS: pto.set_flag[<PIPE_V>, <PIPE_MTE2>,
+  // PLAINSVINS: scf.for
+  // PLAINSVINS: scf.for
+  // PLAINSVINS: return
+  func.func @plain_subview_nested(%src: !tv2x32) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %t = pto.alloc_tile : !vec4x32
+    %out = pto.alloc_tile : !vec2x32
+    %sv = pto.subview %t[%c0, %c0] sizes [2, 32] : !vec4x32 -> !vec2x32
+    scf.for %o = %c0 to %c2 step %c1 {
+      scf.for %i = %c0 to %c2 step %c1 {
+        pto.tload ins(%src : !tv2x32) outs(%sv : !vec2x32)
+        pto.tadd ins(%sv, %sv : !vec2x32, !vec2x32) outs(%out : !vec2x32)
+      }
+    }
+    return
+  }
+}

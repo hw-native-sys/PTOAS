@@ -6,11 +6,18 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
+#include "PTO/Support/CodeConstants.h"
 #include "PTO/Transforms/InsertSync/SyncOracleGates.h"
 #include "PTO/Transforms/InsertSync/PTOIRTranslator.h"
 #include "PTO/Transforms/InsertSync/SyncEventIdAllocation.h"
+#include "PTO/Transforms/InsertSync/SyncMacroModel.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/IR/Matchers.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include <limits>
 #include <tuple>
 
 using namespace mlir;
@@ -38,6 +45,8 @@ llvm::StringRef mlir::pto::oracle::idViolationKindName(IdViolationKind kind)
             return "event-id-collides-with-macro-hidden";
         case IdViolationKind::EventSetWaitUnbalanced:
             return "event-set-wait-unbalanced";
+        case IdViolationKind::InvalidSlotBoundary:
+            return "invalid-slot-boundary";
     }
     return "?";
 }
@@ -88,40 +97,86 @@ void checkBufId(
     }
 }
 
-} // namespace
-
-llvm::SmallVector<IdViolation> mlir::pto::oracle::checkDeviceIdLegality(
-    llvm::ArrayRef<IRSyncRecord> records, const DeviceIdLimits& limits)
+void reportDynamicEventIdError(
+    const IRSyncRecord& rec, const char* detail, llvm::SmallVectorImpl<IdViolation>& violations)
 {
-    llvm::SmallVector<IdViolation> violations;
+    violations.push_back({IdViolationKind::EventIdOutOfRange, rec.order, rec.opName, -1, detail});
+}
 
-    for (const IRSyncRecord& rec : records) {
-        if (rec.opName == "pto.set_flag" || rec.opName == "pto.wait_flag") {
-            checkIntraCoreEventId(
-                rec.eventId, rec.srcPipeType, rec.dstPipeType, limits.intraCoreEventIdNum, rec.order, rec.opName,
-                violations);
-        } else if (rec.opName == "pto.get_buf" || rec.opName == "pto.rls_buf") {
-            checkBufId(rec.bufId, rec.order, rec.opName, limits, violations);
-        } else if (rec.opName == "pto.barrier" && rec.eventId >= 0) {
-            violations.push_back(
-                {IdViolationKind::BarrierCarriesEventId, rec.order, rec.opName, rec.eventId,
-                 "a pipe barrier takes no event id"});
-        }
+Value getDynamicEventIdValue(Operation* op)
+{
+    if (auto set = dyn_cast_or_null<pto::SetFlagDynOp>(op)) {
+        return set.getEventId();
     }
+    if (auto wait = dyn_cast_or_null<pto::WaitFlagDynOp>(op)) {
+        return wait.getEventId();
+    }
+    return Value();
+}
 
+void checkDynamicEventIds(
+    const IRSyncRecord& rec, const DeviceIdLimits& limits, llvm::SmallVectorImpl<IdViolation>& violations)
+{
+    Value eventId = getDynamicEventIdValue(rec.op);
+    if (!eventId) {
+        return;
+    }
+    llvm::SmallVector<Value, mlir::pto::kValue8> worklist{eventId};
+    llvm::SmallPtrSet<Value, mlir::pto::kValue8> visited;
+    constexpr size_t kMaxSelectNodes = 64;
+    size_t expandedSelects = 0;
+    while (!worklist.empty()) {
+        Value current = worklist.pop_back_val();
+        if (!visited.insert(current).second) {
+            continue;
+        }
+        if (auto select = current.getDefiningOp<arith::SelectOp>()) {
+            if (expandedSelects >= kMaxSelectNodes) {
+                reportDynamicEventIdError(rec, "dynamic event id select DAG exceeds verification node limit",
+                                          violations);
+                return;
+            }
+            ++expandedSelects;
+            worklist.push_back(select.getTrueValue());
+            worklist.push_back(select.getFalseValue());
+            continue;
+        }
+        APInt constant;
+        if (!matchPattern(current, m_ConstantInt(&constant))) {
+            reportDynamicEventIdError(rec, "dynamic event id leaf is not a compile-time constant", violations);
+            continue;
+        }
+        constexpr unsigned kIdWidth = std::numeric_limits<int64_t>::digits + 1;
+        if (!constant.isSignedIntN(kIdWidth)) {
+            reportDynamicEventIdError(rec, "dynamic event id constant does not fit in a 64-bit signed integer",
+                                      violations);
+            continue;
+        }
+        checkIntraCoreEventId(
+            constant.getSExtValue(), rec.srcPipeType, rec.dstPipeType, limits.intraCoreEventIdNum, rec.order,
+            rec.opName, violations);
+    }
+}
+
+void checkStaticEventBalance(
+    llvm::ArrayRef<IRSyncRecord> records, const llvm::SmallPtrSetImpl<Operation*>& plannedBoundaries,
+    llvm::SmallVectorImpl<IdViolation>& violations)
+{
     // Every (direction, id) must carry as many sets as waits. A shortfall either way
     // is a hang: a wait with no set never retires, and a set with no wait leaves the
     // flag raised for whoever takes the id next.
     //
     // Rotating pairs are excluded, not overlooked: `set_flag_dyn`/`wait_flag_dyn`
     // choose their id at runtime and it is recorded as -1, so a rotating set cannot be
-    // paired with its wait. Nothing here checks a rotating id.
+    // paired with its wait by this static tally. Canonical maps are range-checked
+    // above; lane balance requires the protocol proof and independent replay.
     llvm::DenseMap<std::tuple<int, int, int64_t>, std::pair<unsigned, unsigned>> tally;
     llvm::DenseMap<std::tuple<int, int, int64_t>, unsigned> firstOrder;
     for (const IRSyncRecord& rec : records) {
         bool isSet = rec.opName == "pto.set_flag";
         bool isWait = rec.opName == "pto.wait_flag";
-        if ((!isSet && !isWait) || rec.eventId < 0) {
+        const bool countedStatic = (isSet || isWait) && rec.eventId >= 0 && !plannedBoundaries.contains(rec.op);
+        if (!countedStatic) {
             continue;
         }
         auto key = std::make_tuple(static_cast<int>(rec.srcPipeType), static_cast<int>(rec.dstPipeType), rec.eventId);
@@ -147,6 +202,43 @@ llvm::SmallVector<IdViolation> mlir::pto::oracle::checkDeviceIdLegality(
              ("direction " + std::to_string(std::get<0>(key)) + "->" + std::to_string(std::get<1>(key)) + " carries " +
               std::to_string(sets) + " set_flag and " + std::to_string(waits) + " wait_flag")});
     }
+}
+
+} // namespace
+
+llvm::SmallVector<IdViolation> mlir::pto::oracle::checkDeviceIdLegality(
+    llvm::ArrayRef<IRSyncRecord> records, const DeviceIdLimits& limits)
+{
+    llvm::SmallVector<IdViolation> violations;
+    llvm::SmallPtrSet<Operation*, kValue8> plannedBoundaries;
+    for (const auto& group : collectMatchedSlotBoundaries(records)) {
+        plannedBoundaries.insert(group.operations.begin(), group.operations.end());
+    }
+
+    for (const IRSyncRecord& rec : records) {
+        const bool invalidBoundary =
+            rec.op && rec.op->hasAttr(kSlotBoundaryOwnerAttr) && !plannedBoundaries.contains(rec.op);
+        if (invalidBoundary) {
+            violations.push_back(
+                {IdViolationKind::InvalidSlotBoundary, rec.order, rec.opName, -1,
+                 "the compiler slot boundary bundle does not match its emitted selectors and exit phase"});
+        }
+        if (rec.opName == "pto.set_flag" || rec.opName == "pto.wait_flag") {
+            checkIntraCoreEventId(
+                rec.eventId, rec.srcPipeType, rec.dstPipeType, limits.intraCoreEventIdNum, rec.order, rec.opName,
+                violations);
+        } else if (rec.opName == "pto.set_flag_dyn" || rec.opName == "pto.wait_flag_dyn") {
+            checkDynamicEventIds(rec, limits, violations);
+        } else if (rec.opName == "pto.get_buf" || rec.opName == "pto.rls_buf") {
+            checkBufId(rec.bufId, rec.order, rec.opName, limits, violations);
+        } else if (rec.opName == "pto.barrier" && rec.eventId >= 0) {
+            violations.push_back(
+                {IdViolationKind::BarrierCarriesEventId, rec.order, rec.opName, rec.eventId,
+                 "a pipe barrier takes no event id"});
+        }
+    }
+
+    checkStaticEventBalance(records, plannedBoundaries, violations);
 
     return violations;
 }
@@ -241,4 +333,153 @@ llvm::SmallVector<IdViolation> mlir::pto::oracle::checkDeviceIdLegality(
     }
 
     return violations;
+}
+
+namespace {
+struct Reservation {
+    int srcPipe;
+    int dstPipe;
+    int id;
+    unsigned begin;
+    unsigned end;
+    std::string macroName;
+};
+
+struct Live {
+    int srcPipe = -1;
+    int dstPipe = -1;
+    unsigned lo = ~0u;
+    unsigned hi = 0;
+    llvm::SmallVector<int, mlir::pto::kValue2> ids;
+};
+
+llvm::SmallVector<Reservation> macroReservations(const SyncIRs& syncIR)
+{
+    llvm::SmallVector<Reservation> reserved;
+    for (size_t i = 0; i < syncIR.size(); ++i) {
+        auto* first = dyn_cast<pto::CompoundInstanceElement>(syncIR[i].get());
+        if (!first || first->macroOpInstanceId != 0 || !first->elementOp) {
+            continue;
+        }
+        auto model = pto::getSyncMacroModel(first->elementOp);
+        if (!model || model->hiddenEvents.empty()) {
+            continue;
+        }
+        // The span is first phase -> last phase of the SAME op, then padded one index
+        // each side so an adjacent hazard ending where the call begins cannot slip by.
+        auto span = getSyncMacroSpan(syncIR, i);
+        if (!span) {
+            continue;
+        }
+        auto [begin, end] = *span;
+        for (const auto& hidden : model->hiddenEvents) {
+            for (unsigned id : hidden.eventIds) {
+                reserved.push_back(
+                    {int(hidden.srcPipe), int(hidden.dstPipe), int(id), begin, end,
+                     first->elementOp->getName().getStringRef().str()});
+            }
+        }
+    }
+    return reserved;
+}
+
+bool isLoopBeginMarker(const SyncIRs& syncIR, unsigned index)
+{
+    if (index >= syncIR.size()) {
+        return false;
+    }
+    auto* loop = dyn_cast<LoopInstanceElement>(syncIR[index].get());
+    return loop && loop->getLoopKind() == KindOfLoop::LOOP_BEGIN;
+}
+
+unsigned incSaturated(unsigned value)
+{
+    return value < std::numeric_limits<unsigned>::max() ? value + 1 : value;
+}
+
+llvm::MapVector<unsigned, Live> liveMacroHazards(const SyncIRs& syncIR, llvm::ArrayRef<SyncOpRecord> records)
+{
+    using TYPE = SyncOperation::TYPE;
+    llvm::MapVector<unsigned, Live> byHazard;
+    for (const SyncOpRecord& r : records) {
+        TYPE type = static_cast<TYPE>(r.typeCode);
+        const bool isEvent = type == TYPE::SET_EVENT || type == TYPE::WAIT_EVENT;
+        const bool skipRecord = r.eventIds.empty() || !isEvent;
+        if (skipRecord) {
+            continue;
+        }
+        const bool isComp = r.isCompensation && r.compensationOf >= 0;
+        const unsigned key = isComp ? static_cast<unsigned>(r.compensationOf) : r.syncIndex;
+        Live& L = byHazard[key];
+        L.srcPipe = r.srcPipe;
+        L.dstPipe = r.dstPipe;
+        unsigned recStart = r.irIndex;
+        const bool loopBeginWait = type == TYPE::WAIT_EVENT && isLoopBeginMarker(syncIR, r.irIndex);
+        unsigned recEnd = loopBeginWait ? incSaturated(r.irIndex) : r.irIndex;
+        if (r.carrierBeginId) {
+            recStart = std::min(recStart, *r.carrierBeginId);
+        }
+        if (r.carrierEndId) {
+            recEnd = std::max(recEnd, incSaturated(*r.carrierEndId));
+        }
+        L.lo = std::min(L.lo, recStart);
+        L.hi = std::max(L.hi, recEnd);
+        for (int id : r.eventIds) {
+            if (!llvm::is_contained(L.ids, id)) {
+                L.ids.push_back(id);
+            }
+        }
+    }
+    for (auto& entry : byHazard) {
+        Live& L = entry.second;
+        if (L.lo != ~0u && L.hi <= L.lo) {
+            L.hi = incSaturated(L.lo);
+        }
+    }
+    return byHazard;
+}
+} // namespace
+
+llvm::SmallVector<IdViolation> mlir::pto::oracle::checkMacroHiddenEventCollisions(
+    const SyncIRs& syncIR, llvm::ArrayRef<SyncOpRecord> records)
+{
+    llvm::SmallVector<IdViolation> violations;
+    auto reserved = macroReservations(syncIR);
+    if (reserved.empty()) {
+        return violations;
+    }
+    auto byHazard = liveMacroHazards(syncIR, records);
+    for (const auto& entry : byHazard) {
+        const Live& L = entry.second;
+        for (const Reservation& R : reserved) {
+            if (L.srcPipe != R.srcPipe || L.dstPipe != R.dstPipe || L.hi <= R.begin || R.end <= L.lo) {
+                continue;
+            }
+            for (int id : L.ids) {
+                if (id != R.id) {
+                    continue;
+                }
+                violations.push_back(
+                    {IdViolationKind::EventIdCollidesWithMacroHidden, entry.first, "set/wait", id,
+                     ("event id " + std::to_string(id) + " on direction " + std::to_string(R.srcPipe) + "->" +
+                      std::to_string(R.dstPipe) + " is reserved by `" + R.macroName + "` over SyncIR [" +
+                      std::to_string(R.begin) + ", " + std::to_string(R.end) + "); this hazard holds it over [" +
+                      std::to_string(L.lo) + ", " + std::to_string(L.hi) +
+                      "), so the library's own wait can be satisfied by this producer")});
+            }
+        }
+    }
+    return violations;
+}
+
+void mlir::pto::oracle::printIdViolations(
+    llvm::raw_ostream& os, llvm::StringRef funcName, llvm::StringRef view, size_t recordCount,
+    llvm::ArrayRef<IdViolation> violations)
+{
+    os << "[sync-gate:g3] func=" << funcName << " view=" << view << " records=" << recordCount
+       << " violations=" << violations.size() << (violations.empty() ? " OK" : "") << "\n";
+    for (const IdViolation& v : violations) {
+        os << "  !! #" << v.order << " " << v.opName << " kind=" << idViolationKindName(v.kind) << " id=" << v.id
+           << " : " << v.detail << "\n";
+    }
 }

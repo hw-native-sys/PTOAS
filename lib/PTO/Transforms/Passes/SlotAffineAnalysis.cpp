@@ -12,42 +12,52 @@
 
 #include "PTO/Support/CodeConstants.h"
 #include "PTO/IR/PTO.h"
+#include "PTO/IR/PTOMultiBuffer.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/Operation.h"
+#include "llvm/Support/MathExtras.h"
 
 using namespace mlir;
 
 namespace mlir {
 namespace pto {
 
-Value findMultiTileSlotExpr(Value v) {
-  int hops = 0;
-  while (v && hops++ < mlir::pto::kValue32) {
-    Operation *op = v.getDefiningOp();
-    if (!op) {
-      return {};
-    }
-    if (auto get = dyn_cast<pto::MultiTileGetOp>(op)) {
-      return get.getSlot();
-    }
-    if (auto subview = dyn_cast<pto::SubViewOp>(op)) {
-      v = subview.getSource();
-      continue;
-    }
-    if (auto reshape = dyn_cast<pto::TReshapeOp>(op)) {
-      v = reshape.getSrc();
-      continue;
-    }
-    if (auto bitcast = dyn_cast<pto::BitcastOp>(op)) {
-      v = bitcast.getSrc();
-      continue;
+pto::MultiTileGetOp findMultiTileGetOp(Value v)
+{
+    int hops = 0;
+    while (v && hops++ < mlir::pto::kValue32) {
+        Operation* op = v.getDefiningOp();
+        if (!op) {
+            return {};
+        }
+        if (auto get = dyn_cast<pto::MultiTileGetOp>(op)) {
+            return get;
+        }
+        if (auto subview = dyn_cast<pto::SubViewOp>(op)) {
+            v = subview.getSource();
+            continue;
+        }
+        if (auto reshape = dyn_cast<pto::TReshapeOp>(op)) {
+            v = reshape.getSrc();
+            continue;
+        }
+        if (auto bitcast = dyn_cast<pto::BitcastOp>(op)) {
+            v = bitcast.getSrc();
+            continue;
+        }
+        return {};
     }
     return {};
-  }
-  return {};
+}
+
+Value findMultiTileSlotExpr(Value v)
+{
+    auto get = findMultiTileGetOp(v);
+    return get ? get.getSlot() : Value();
 }
 
 namespace {
@@ -228,6 +238,158 @@ SlotRelation compareSlotSSA(Value a, Value b, uint32_t N) {
 
   int64_t diff = pyMod(fa.innerOffset - fb.innerOffset, N);
   return diff == 0 ? SlotRelation::kEqual : SlotRelation::kDisjoint;
+}
+
+namespace {
+
+struct SlotRemainder {
+    Value dividend;
+    unsigned modulus;
+    bool isSigned;
+};
+
+static std::optional<SlotRemainder> getSlotRemainder(Value slot, unsigned count)
+{
+    Value dividend;
+    Value divisor;
+    bool isSigned = false;
+    if (auto rem = slot.getDefiningOp<arith::RemUIOp>()) {
+        dividend = rem.getLhs();
+        divisor = rem.getRhs();
+    } else if (auto rem = slot.getDefiningOp<arith::RemSIOp>()) {
+        dividend = rem.getLhs();
+        divisor = rem.getRhs();
+        isSigned = true;
+    } else {
+        return std::nullopt;
+    }
+    APInt modulus;
+    const bool valid = matchPattern(divisor, m_ConstantInt(&modulus)) && modulus.isStrictlyPositive() &&
+                       modulus.ule(count);
+    if (!valid) {
+        return std::nullopt;
+    }
+    return SlotRemainder{dividend, static_cast<unsigned>(modulus.getLimitedValue(count)), isSigned};
+}
+
+static std::optional<APInt> getIVOffset(Value value, Value iv)
+{
+    if (value == iv) {
+        return APInt(IndexType::kInternalStorageBitWidth, 0);
+    }
+    APInt offset;
+    if (auto sub = value.getDefiningOp<arith::SubIOp>()) {
+        const bool plainSub = sub.getOverflowFlags() == arith::IntegerOverflowFlags::none;
+        const bool valid = plainSub && sub.getLhs() == iv && matchPattern(sub.getRhs(), m_ConstantInt(&offset));
+        return valid ? std::optional<APInt>(-offset) : std::nullopt;
+    }
+    auto add = value.getDefiningOp<arith::AddIOp>();
+    const bool plainAdd = add && add.getOverflowFlags() == arith::IntegerOverflowFlags::none;
+    if (!plainAdd) {
+        return std::nullopt;
+    }
+    Value nonIV = add.getLhs() == iv ? add.getRhs() : add.getLhs();
+    const bool hasIV = add.getLhs() == iv || add.getRhs() == iv;
+    const bool hasOffset = hasIV && matchPattern(nonIV, m_ConstantInt(&offset));
+    if (hasOffset) {
+        return offset;
+    }
+    return std::nullopt;
+}
+
+static bool hasNonnegativeDividend(Value value, scf::ForOp loop)
+{
+    APInt constant;
+    if (matchPattern(value, m_ConstantInt(&constant))) {
+        return !constant.isNegative();
+    }
+    auto offset = getIVOffset(value, loop.getInductionVar());
+    APInt lower;
+    const bool nonnegativeIV = loop.getInductionVar().getType().isIndex() && !loop->hasAttr("unsignedCmp") &&
+                               matchPattern(loop.getLowerBound(), m_ConstantInt(&lower)) && !lower.isNegative();
+    if (!offset || !nonnegativeIV) {
+        return false;
+    }
+    if (offset->isZero()) {
+        return true;
+    }
+    // With step one the last possible IV is no larger than signed UB minus one.
+    if (!matchPattern(loop.getStep(), m_One())) {
+        return false;
+    }
+    APInt upper = APInt::getSignedMaxValue(lower.getBitWidth());
+    if (APInt bound; matchPattern(loop.getUpperBound(), m_ConstantInt(&bound))) {
+        upper = bound;
+    }
+    if (upper.sle(lower)) {
+        return true;
+    }
+    bool lowOverflow = false;
+    bool highOverflow = false;
+    APInt low = lower.sadd_ov(*offset, lowOverflow);
+    (void)(upper - 1).sadd_ov(*offset, highOverflow);
+    return !lowOverflow && !highOverflow && !low.isNegative();
+}
+
+static std::optional<SlotRotation> proveSlotRotation(
+    const SlotRemainder& producer, const SlotRemainder& consumer, scf::ForOp loop, unsigned count)
+{
+    APInt lower;
+    const bool canonicalLoop = loop.getInductionVar().getType().isIndex() && !loop->hasAttr("unsignedCmp") &&
+                               matchPattern(loop.getStep(), m_One()) &&
+                               matchPattern(loop.getLowerBound(), m_ConstantInt(&lower)) && !lower.isNegative();
+    const bool compatible = canonicalLoop && producer.modulus == count && consumer.modulus == count;
+    if (!compatible) {
+        return std::nullopt;
+    }
+    const bool powerOfTwo = llvm::isPowerOf2_32(count);
+    if (!powerOfTwo) {
+        APInt upper;
+        const bool bounded = matchPattern(loop.getUpperBound(), m_ConstantInt(&upper));
+        const bool nonnegative = bounded && hasNonnegativeDividend(producer.dividend, loop) &&
+                                 hasNonnegativeDividend(consumer.dividend, loop);
+        if (!nonnegative) {
+            return std::nullopt;
+        }
+    }
+    auto producerOffset = getIVOffset(producer.dividend, loop.getInductionVar());
+    auto consumerOffset = getIVOffset(consumer.dividend, loop.getInductionVar());
+    if (!producerOffset || !consumerOffset) {
+        return std::nullopt;
+    }
+    auto phase = [count](const APInt& value) {
+        APInt modulus(value.getBitWidth(), count);
+        APInt remainder = value.srem(modulus);
+        if (remainder.isNegative()) {
+            remainder += modulus;
+        }
+        return static_cast<unsigned>(remainder.getLimitedValue(count));
+    };
+    return SlotRotation{phase(*producerOffset), phase(*consumerOffset), phase(lower)};
+}
+
+} // namespace
+
+std::optional<EventSlotSelectorProof> proveEventSlotSelectors(
+    Value producer, Value consumer, scf::ForOp loop, unsigned count)
+{
+    if (!producer || !consumer || !loop || count < kPtoMultiBufferMinNum || count > kPtoMultiBufferMaxNum) {
+        return std::nullopt;
+    }
+    auto set = getSlotRemainder(producer, count);
+    auto wait = getSlotRemainder(consumer, count);
+    const bool validSet = set && (!set->isSigned || hasNonnegativeDividend(set->dividend, loop));
+    const bool validWait = wait && (!wait->isSigned || hasNonnegativeDividend(wait->dividend, loop));
+    if (!validSet || !validWait) {
+        return std::nullopt;
+    }
+    if (auto rotation = proveSlotRotation(*set, *wait, loop, count)) {
+        return EventSlotSelectorProof{rotation};
+    }
+    if (set->modulus == wait->modulus && set->dividend == wait->dividend) {
+        return EventSlotSelectorProof{};
+    }
+    return std::nullopt;
 }
 
 } // namespace pto

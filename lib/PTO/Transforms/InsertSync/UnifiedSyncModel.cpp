@@ -80,21 +80,23 @@ static void joinHazardClusters(Hazard &h, const SyncOperation *setOp, const MemI
   llvm::sort(h.bufferClusters); // determinism
 }
 
-static void setHazardFacts(Hazard &h, const SyncOperation *setOp, const SyncOperation *waitOp, const SyncIRs &syncIR,
-                           const MemInfoToClusters &memInfoToClusters) {
+static void setHazardFacts(
+    Hazard& h, const SyncOperation* setOp, const SyncOperation* waitOp, const SyncIRs& syncIR,
+    const MemInfoToClusters& memInfoToClusters)
+{
   // --- 2. Interval, in SyncIR-index space --------------------------------
-  // Forward hazard: the tight [set, wait) range. A barrier is a point.
+  // Ordinary forward hazard: the tight [set, wait) range. A barrier is a point.
   //
-  // Loop-carried hazard: the CARRYING loop, not the raw [set, wait), which
-  // inverts because the wait is satisfied by the previous iteration.
+  // Carried hazards and slot-keyed forward hazards own their IDs across the
+  // carrying loop. A pipe can issue work past another pipe's outstanding wait.
   //
   // `endId + 1` is load-bearing. `Interval` is half-open, so [beginId, endId)
   // would exclude position endId, which is where this hazard's own tail-wait
   // sits; the colourer would then see a hazard starting at endId as disjoint
   // and reuse the id while the two collide on one SyncIR element.
   unsigned start = setOp->GetSyncIRIndex();
-  unsigned end = waitOp ? waitOp->GetSyncIRIndex() : start;
-  if (setOp->GetForEndIndex().has_value()) {
+  unsigned end = waitOp ? getForwardEventLifetimeEnd(syncIR, *waitOp) : start;
+  if (setOp->usesLoopEventLifetime()) {
     const auto *loopEl = llvm::dyn_cast<LoopInstanceElement>(syncIR[setOp->GetForEndIndex().value()].get());
     if (loopEl) {
       start = loopEl->beginId;
@@ -585,7 +587,8 @@ unsigned hoistAnchorFor(const SyncIRs &syncIR, const LoopInstanceElement &loopEl
 
 } // namespace
 
-unsigned mlir::pto::unified::synthesizeLoopCompensation(SyncModel &model, SyncOperations &syncOps, SyncIRs &syncIR) {
+unsigned mlir::pto::unified::synthesizeLoopCompensation(SyncModel& model, SyncOperations& syncOps, SyncIRs& syncIR)
+{
   unsigned synthesised = 0;
 
   // One pass, one pair per loop-carried hazard, no retry or reallocation.
@@ -594,7 +597,7 @@ unsigned mlir::pto::unified::synthesizeLoopCompensation(SyncModel &model, SyncOp
       continue;
     }
     SyncOperation *inSet = h.setOp();
-    if (!inSet->GetForEndIndex().has_value()) {
+        if (!inSet->needsLoopCompensation()) {
       continue; // forward hazard: its 2 ops are already sufficient
     }
 
@@ -623,11 +626,17 @@ unsigned mlir::pto::unified::synthesizeLoopCompensation(SyncModel &model, SyncOp
     //
     // The anchor is computed BEFORE the op is built, because a SyncOperation
     // records its own SyncIR index and the hazard's interval must agree with it.
-    const unsigned headAnchor = hoistAnchorFor(syncIR, *loopEl, *inSet);
+        const unsigned headAnchor =
+            inSet->hasExplicitSlotProtocol ? loopEl->beginId : hoistAnchorFor(syncIR, *loopEl, *inSet);
 
-    auto headSet = std::make_unique<SyncOperation>(inSet->GetType(), inSet->GetSrcPipe(), inSet->GetDstPipe(),
-                                                   groupIndex, headAnchor, inSet->GetForEndIndex());
+        auto headSet = std::make_unique<SyncOperation>(
+            inSet->GetType(), inSet->GetSrcPipe(), inSet->GetDstPipe(), groupIndex, headAnchor,
+            inSet->GetForEndIndex());
     headSet->compensationOf = static_cast<int>(inSet->GetSyncIndex());
+        headSet->boundaryPolicy = inSet->boundaryPolicy;
+        headSet->hasExplicitSlotProtocol = inSet->hasExplicitSlotProtocol;
+    headSet->slotBoundaryMasks = inSet->slotBoundaryMasks;
+    headSet->slotCount = inSet->slotCount;
     headSet->depRootBuffers = inSet->depRootBuffers;
     headSet->depMemInfos = inSet->depMemInfos;
     headSet->eventIdNum = inSet->eventIdNum;
@@ -978,7 +987,9 @@ EventColorResult mlir::pto::unified::colorEventIds(SyncModel &model) {
   // groups each direction into a contiguous run below.
   llvm::SmallVector<Hazard *> haz;
   for (Hazard &h : model.hazards) {
-    if (h.isBarrier()) {
+    // Skip structurally-lone barriers and hazards already spilled to PIPE_ALL before colouring.
+    const bool isBarrier = h.isBarrier() || h.mechanism() == SyncOperation::MECHANISM::BARRIER;
+    if (isBarrier) {
       continue;
     }
     // Routed to the token protocol, so it must NOT take an event id -- a buffer

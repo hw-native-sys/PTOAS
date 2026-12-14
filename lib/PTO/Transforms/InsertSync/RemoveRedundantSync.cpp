@@ -28,77 +28,95 @@ namespace {
 
 constexpr size_t kSetWaitSyncPairSize = 2;
 
+void sortSyncPairsForRemoval(std::vector<std::pair<SyncOperation*, SyncOperation*>>& syncOps)
+{
+    std::sort(
+        syncOps.begin(), syncOps.end(),
+        [](std::pair<SyncOperation*, SyncOperation*> syncPair1, std::pair<SyncOperation*, SyncOperation*> syncPair2) {
+            auto* syncOp1 = syncPair1.first;
+            auto* syncOp2 = syncPair2.first;
+            bool hasLoop1 = syncOp1->needsLoopCompensation() && syncOp1->GetForEndIndex().has_value();
+            bool hasLoop2 = syncOp2->needsLoopCompensation() && syncOp2->GetForEndIndex().has_value();
+            if (hasLoop1 && hasLoop2) {
+                const bool differentLoopEnds = syncOp1->GetForEndIndex().value() != syncOp2->GetForEndIndex().value();
+                if (differentLoopEnds) {
+                    return syncOp1->GetForEndIndex().value() > syncOp2->GetForEndIndex().value();
+                } else {
+                    return syncOp1->GetSyncIndex() > syncOp2->GetSyncIndex();
+                }
+            }
+            if (hasLoop1 || hasLoop2) {
+                return hasLoop1 && !hasLoop2;
+            }
+            return syncOp1->GetSyncIndex() > syncOp2->GetSyncIndex();
+        });
+}
+
 } // namespace
 
-void RemoveRedundantSync::Run() {
-  // 1. 收集所有成对的同步指令 (Set/Wait)
-  std::vector<std::pair<SyncOperation *, SyncOperation *>> syncOps;
-  for (auto &syncPair : syncOperations_) {
-    // 只有成对的 (Set, Wait) 才能进行此类消除，Barrier 不适用
-    if (syncPair.size() == kSetWaitSyncPairSize) {
-      auto *setFlag = syncPair[0].get();
-      auto *waitFlag = syncPair[1].get();
-      syncOps.push_back(std::make_pair(setFlag, waitFlag));
-    }
-  }
-
-  // 2. 排序：优先处理范围较小的或者是 Loop 内部的，
-  // 这样如果它们被保留，可以用来消除外部更大的。
-  // (这里采用简单且稳定的排序策略，确保处理顺序可预测)
-  std::sort(syncOps.begin(), syncOps.end(),
-       [](std::pair<SyncOperation *, SyncOperation *> syncPair1,
-          std::pair<SyncOperation *, SyncOperation *> syncPair2) {
-         auto *syncOp1 = syncPair1.first;
-         auto *syncOp2 = syncPair2.first;
-         bool hasLoop1 = syncOp1->GetForEndIndex().has_value();
-         bool hasLoop2 = syncOp2->GetForEndIndex().has_value();
-         if (hasLoop1 && hasLoop2) {
-           if (syncOp1->GetForEndIndex().value() != syncOp2->GetForEndIndex().value()) {
-             return syncOp1->GetForEndIndex().value() > syncOp2->GetForEndIndex().value();
-           } else {
-             return syncOp1->GetSyncIndex() > syncOp2->GetSyncIndex();
-           }
-         }
-         if (hasLoop1 || hasLoop2) {
-           return hasLoop1 && !hasLoop2;
-         }
-         return syncOp1->GetSyncIndex() > syncOp2->GetSyncIndex();
-       });
-
-  // 3. 逐个检查并移除冗余
-  for (auto [setFlag, waitFlag] : syncOps) {
-    if (setFlag->isCompensation || waitFlag->isCompensation) {
-      continue;
+void RemoveRedundantSync::Run()
+{
+    // 1. 收集所有成对的同步指令 (Set/Wait)
+    std::vector<std::pair<SyncOperation*, SyncOperation*>> syncOps;
+    for (auto& syncPair : syncOperations_) {
+        // 只有成对的 (Set, Wait) 才能进行此类消除，Barrier 不适用
+        const bool isSetWaitPair = syncPair.size() == kSetWaitSyncPairSize;
+        if (isSetWaitPair) {
+            auto* setFlag = syncPair[0].get();
+            auto* waitFlag = syncPair[1].get();
+            const bool livePair = !setFlag->uselessSync && !waitFlag->uselessSync && setFlag->isSyncSetType() &&
+                                  waitFlag->isSyncWaitType();
+            if (!livePair) {
+                continue;
+            }
+            syncOps.push_back(std::make_pair(setFlag, waitFlag));
+        }
     }
 
-    bool useless = CheckAllSync(setFlag, waitFlag);
-    if (useless) {
-      // 标记为冗余 (虽然这里是物理移除)
+    // 2. 排序：优先处理范围较小的或者是 Loop 内部的，
+    // 这样如果它们被保留，可以用来消除外部更大的。
+    // (这里采用简单且稳定的排序策略，确保处理顺序可预测)
+    sortSyncPairsForRemoval(syncOps);
 
-      // 从 SyncIR 中移除 Set
-      auto &pipeAfter = syncIR_[setFlag->GetSyncIRIndex()]->pipeAfter;
-      auto it0 = std::find(pipeAfter.begin(), pipeAfter.end(), setFlag);
-      if (it0 != pipeAfter.end()) {
-        pipeAfter.erase(it0);
-      }
+    // 3. 逐个检查并移除冗余
+    for (auto [setFlag, waitFlag] : syncOps) {
+        if (setFlag->isCompensation || waitFlag->isCompensation) {
+            continue;
+        }
 
-      // 从 SyncIR 中移除 Wait
-      auto &pipeBefore = syncIR_[waitFlag->GetSyncIRIndex()]->pipeBefore;
-      auto it1 = std::find(pipeBefore.begin(), pipeBefore.end(), waitFlag);
-      if (it1 != pipeBefore.end()) {
-        pipeBefore.erase(it1);
-      }
+        bool useless = CheckAllSync(setFlag, waitFlag);
+        if (useless) {
+            // 标记为冗余 (虽然这里是物理移除)
 
-      // 标记对象本身，避免 EventID 分配时分配给它
-      setFlag->uselessSync = true;
-      waitFlag->uselessSync = true;
+            // 从 SyncIR 中移除 Set
+            auto& pipeAfter = syncIR_[setFlag->GetSyncIRIndex()]->pipeAfter;
+            auto it0 = std::find(pipeAfter.begin(), pipeAfter.end(), setFlag);
+            if (it0 != pipeAfter.end()) {
+                pipeAfter.erase(it0);
+            }
+
+            // 从 SyncIR 中移除 Wait
+            auto& pipeBefore = syncIR_[waitFlag->GetSyncIRIndex()]->pipeBefore;
+            auto it1 = std::find(pipeBefore.begin(), pipeBefore.end(), waitFlag);
+            if (it1 != pipeBefore.end()) {
+                pipeBefore.erase(it1);
+            }
+
+            // 标记对象本身，避免 EventID 分配时分配给它
+            setFlag->uselessSync = true;
+            waitFlag->uselessSync = true;
+        }
     }
-  }
-  RemoveSlotRedundantSync();
+    RemoveSlotRedundantSync();
 }
 
 bool RemoveRedundantSync::CheckAllSync(const SyncOperation *setFlag,
                                        const SyncOperation *waitFlag) {
+    if (setFlag->slotBoundaryMasks) {
+        // Planned slot edges need an alternate path at their exact iteration
+        // distance. RemoveSlotRedundantSync checks that distance.
+        return false;
+    }
   // syncFinder 用于跟踪在当前范围内，哪些 SyncIndex 的 Set 已经被看到了。
   // 如果随后看到了对应的 Wait，说明找到了一对完整的内部同步。
   SmallVector<bool> syncFinder(syncOperations_.size(), false);
@@ -107,7 +125,8 @@ bool RemoveRedundantSync::CheckAllSync(const SyncOperation *setFlag,
   unsigned int end = waitFlag->GetSyncIRIndex();
   auto forEndIndex = setFlag->GetForEndIndex();
 
-  if (begin < end) {
+  bool forward = setFlag->hasExplicitSlotProtocol ? !setFlag->needsLoopCompensation() : begin < end;
+  if (forward) {
     // 普通的前向依赖
     return CheckRepeatSync(begin, end, syncFinder, setFlag);
   } else {
@@ -226,71 +245,74 @@ bool RemoveRedundantSync::CheckLoopBetween(LoopInstanceElement *loopElement,
   return false;
 }
 
-bool RemoveRedundantSync::CanMatchedSync(SmallVector<bool> &syncFinder,
-                                         SyncOperation *relatedSync,
-                                         const SyncOperation *setFlag) const {
-  // STATIC set/wait flags serialize a pipe pair, not a particular root buffer.
-  // A complete inner pair on the same pipe pair can cover an outer pair even
-  // when the memory dependency roots differ.
-  //
-  // A slot-keyed pair (set_flag_dyn / wait_flag_dyn) is the exception: it
-  // rendezvouses on the event lane `slotSSAExpr % slotCount`, so it orders only
-  // the accesses that land on that lane. It may therefore BE covered by a
-  // whole-pipe pair -- which is strictly stronger -- but it may never PROVIDE
-  // coverage for another pair. Letting it do so drops the guard on every access
-  // that resolves to a different slot (issue #1118).
-  if (isSlotKeyedSync(relatedSync)) {
-    return false;
-  }
-
-  bool isWait = (relatedSync->GetType() == SyncOperation::TYPE::WAIT_EVENT);
-  bool isSet = (relatedSync->GetType() == SyncOperation::TYPE::SET_EVENT);
-
-  // 支持 BlockSync 模式的检查
-  if (syncAnalysisMode_ == SyncAnalysisMode::BLOCKSYNC) {
-      isWait = isWait ||
-               (relatedSync->GetType() == SyncOperation::TYPE::SYNC_BLOCK_WAIT);
-      isSet = isSet ||
-              (relatedSync->GetType() == SyncOperation::TYPE::SYNC_BLOCK_SET);
-  }
-
-  if (!isWait && !isSet) {
-    return false;
-  }
-  if (relatedSync->GetSyncIndex() == setFlag->GetSyncIndex()) {
-    return false;
-  }
-  if (relatedSync->eventIdNum > setFlag->eventIdNum) {
-    return false;
-  }
-  if (relatedSync->isCompensation || setFlag->isCompensation) {
-    return false;
-  }
-
-  // Pipe 检查：内部同步必须也是解决同样的 Src -> Dst 依赖
-  if (relatedSync->GetSrcPipe() != setFlag->GetSrcPipe()) {
-    return false;
-  }
-  if (relatedSync->GetDstPipe() != setFlag->GetDstPipe()) {
-    return false;
-  }
-
-  // 2. 状态机逻辑
-  // 如果遇到了 Set，记录下来
-  if (isSet) {
-    checkCondition(relatedSync->GetSyncIndex() < syncFinder.size(), "Index OOB");
-    syncFinder[relatedSync->GetSyncIndex()] = true;
-  }
-
-  // 如果遇到了 Wait，且对应的 Set 之前已经遇到过 (syncFinder=true)
-  // 说明我们在 [Begin, End] 范围内找到了一对完整的、同 Pipe 的同步 (Inner Pair)。
-  // 这对 Inner Pair 保证了顺序，因此外部的 Pair 是冗余的。
-  if (isWait) {
-    checkCondition(relatedSync->GetSyncIndex() < syncFinder.size(), "Index OOB");
-    if (syncFinder[relatedSync->GetSyncIndex()]) {
-      return true; // Found redundant!
+bool RemoveRedundantSync::CanMatchedSync(
+    SmallVector<bool>& syncFinder, SyncOperation* relatedSync, const SyncOperation* setFlag) const
+{
+    // STATIC set/wait flags serialize a pipe pair, not a particular root buffer.
+    // A complete inner pair on the same pipe pair can cover an outer pair even
+    // when the memory dependency roots differ.
+    //
+    // A slot-keyed pair (set_flag_dyn / wait_flag_dyn) is the exception: it
+    // rendezvouses on the event lane `slotSSAExpr % slotCount`, so it orders only
+    // the accesses that land on that lane. It may therefore BE covered by a
+    // whole-pipe pair -- which is strictly stronger -- but it may never PROVIDE
+    // coverage for another pair. Letting it do so drops the guard on every access
+    // that resolves to a different slot (issue #1118).
+    const bool carriedProtocol = relatedSync->hasExplicitSlotProtocol && relatedSync->needsLoopCompensation();
+    const bool cannotProvideCoverage = relatedSync->uselessSync || isSlotKeyedSync(relatedSync) || carriedProtocol;
+    if (cannotProvideCoverage) {
+        return false;
     }
-  }
 
-  return false;
+    bool isWait = (relatedSync->GetType() == SyncOperation::TYPE::WAIT_EVENT);
+    bool isSet = (relatedSync->GetType() == SyncOperation::TYPE::SET_EVENT);
+
+    // 支持 BlockSync 模式的检查
+    if (syncAnalysisMode_ == SyncAnalysisMode::BLOCKSYNC) {
+        isWait = isWait || (relatedSync->GetType() == SyncOperation::TYPE::SYNC_BLOCK_WAIT);
+        isSet = isSet || (relatedSync->GetType() == SyncOperation::TYPE::SYNC_BLOCK_SET);
+    }
+
+    if (!isWait && !isSet) {
+        return false;
+    }
+    const bool sameSyncIndex = relatedSync->GetSyncIndex() == setFlag->GetSyncIndex();
+    if (sameSyncIndex) {
+        return false;
+    }
+    if (relatedSync->eventIdNum > setFlag->eventIdNum) {
+        return false;
+    }
+    if (relatedSync->isCompensation || setFlag->isCompensation) {
+        return false;
+    }
+
+    // Pipe 检查：内部同步必须也是解决同样的 Src -> Dst 依赖
+    const bool differentSrcPipe = relatedSync->GetSrcPipe() != setFlag->GetSrcPipe();
+    if (differentSrcPipe) {
+        return false;
+    }
+    const bool differentDstPipe = relatedSync->GetDstPipe() != setFlag->GetDstPipe();
+    if (differentDstPipe) {
+        return false;
+    }
+
+    // 2. 状态机逻辑
+    // 如果遇到了 Set，记录下来
+    if (isSet) {
+        checkCondition(relatedSync->GetSyncIndex() < syncFinder.size(), "Index OOB");
+        syncFinder[relatedSync->GetSyncIndex()] = true;
+    }
+
+    // 如果遇到了 Wait，且对应的 Set 之前已经遇到过 (syncFinder=true)
+    // 说明我们在 [Begin, End] 范围内找到了一对完整的、同 Pipe 的同步 (Inner Pair)。
+    // 这对 Inner Pair 保证了顺序，因此外部的 Pair 是冗余的。
+    if (isWait) {
+        checkCondition(relatedSync->GetSyncIndex() < syncFinder.size(), "Index OOB");
+        if (syncFinder[relatedSync->GetSyncIndex()]) {
+            return true; // Found redundant!
+        }
+    }
+
+    return false;
 }
