@@ -334,9 +334,11 @@ jobs:
             --output "${archive}" \
             "https://codeload.github.com/hw-native-sys/pto-isa/tar.gz/${revision}"
           tar -xzf "${archive}" --strip-components=1 -C "${isa_dir}"
+          CXX="${PTOAS_CMAKE_CXX_COMPILER}" python3 test/linx/Runtime/test_run_cpu_sim.py
           python3 test/linx/Runtime/run_cpu_sim.py \
             --ptoas "${PTOAS_VENV}/bin/ptoas" \
             --pto-isa-root "${isa_dir}" \
+            --pto-isa-revision "${revision}" \
             --cxx "${PTOAS_CMAKE_CXX_COMPILER}" \
             --output-dir "${RUNNER_TEMP}/linx-cpu-sim/results"
 

@@ -24,10 +24,17 @@ python3 test/linx/Runtime/run_cpu_sim.py \
   --output-dir "$LINX_OUTPUT_DIR"
 ```
 
-The runner uses the manifest's C++ standard, preprocessor definitions and
-compiler flags. Set `--cxx` to use a different host compiler. To register a new
-suite, add `<suite>/main.cpp` and a `cases` entry mapping each generated C++
-filename included by that driver to its repository-relative `.pto` input.
+Each invocation writes under `suites/run-*/<suite>/` in the output directory.
+It copies the suite driver beside that run's generated C++, so quoted includes
+resolve against the current run. Existing output files, including executables
+from manual runs, stay in place.
+
+The runner logs the PTO-ISA revision, PTOAS and host compiler versions, and the
+commands it executes with the manifest's flags. A Git checkout supplies its
+HEAD. When using a source archive, pass its commit with `--pto-isa-revision`.
+Set `--cxx` to use a different host compiler. To register a new suite, add
+`<suite>/main.cpp` and a `cases` entry mapping each generated C++ filename
+included by that driver to its repository-relative `.pto` input.
 
 The vadd case checks 4096 results across contiguous and padded row strides,
 unchanged input buffers, output row gaps, and the output tail guard.
