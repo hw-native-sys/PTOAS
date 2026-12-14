@@ -6,39 +6,39 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// RUN: ptoas --pto-arch=a5 %s -o - | FileCheck %s --implicit-check-not='pto::comm::Scatter' --implicit-check-not='ptoas_urma_scatter' --implicit-check-not='TGET_ASYNC'
+// RUN: ptoas --pto-arch=a5 %s -o - | FileCheck %s --implicit-check-not='ptoas_urma_get' --implicit-check-not='GatherDestination' --implicit-check-not='TGET_ASYNC'
 // RUN: pto-test-opt --cse --canonicalize --pto-test-async-effects %s | FileCheck %s --check-prefix=IR
-// RUN: ptoas --pto-arch=a5 --emit-pto-ir --mlir-print-ir-after=pto-plan-memory %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=PLAN
+// RUN: ptoas --pto-arch=a5 --pto-level=level2 --emit-pto-ir --mlir-print-ir-after=pto-plan-memory %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=PLAN
 
 module attributes {pto.target_arch = "a5"} {
-  func.func @gather(%workspace: !pto.ptr<i8, gm>, %dsts: !pto.ptr<i8, gm>,
-                    %segs: !pto.ptr<i8, gm>, %nd: ui32, %ns: ui32) -> i1
+  func.func @gather(%workspace: !pto.ptr<i8, gm>, %dst: !pto.ptr<i8, gm>,
+                    %segs: !pto.ptr<i8, gm>, %peer: ui32, %ns: ui32) -> i1
       attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
     %session, %init = pto.comm.build_urma_session
         workspace(%workspace : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
     %prefix, %staged = pto.comm.tput_async_gather
-        destinations(%dsts, %nd : !pto.ptr<i8, gm>, ui32)
+        dst(%dst : !pto.ptr<i8, gm>)
         segments(%segs, %ns : !pto.ptr<i8, gm>, ui32)
-        session(%session : !pto.async_session<urma>)
+        peer(%peer : ui32) session(%session : !pto.async_session<urma>)
         {cqe_policy = #pto.urma_cqe_policy<no_cqe>,
          submit_mode = #pto.async_submit_mode<defer>, batch_size = 4 : ui32}
         -> !pto.async_event<urma>, i1
-    %final, %published = pto.comm.tput_async_gather session(%session : !pto.async_session<urma>)
+    %final, %published = pto.comm.tput_async_gather peer(%peer : ui32) session(%session : !pto.async_session<urma>)
         {cqe_policy = #pto.urma_cqe_policy<final>,
          submit_mode = #pto.async_submit_mode<defer_and_submit>}
         -> !pto.async_event<urma>, i1
     %ready = pto.comm.test_async_event(%final, %session : !pto.async_event<urma>, !pto.async_session<urma>) -> i1
     %done = pto.comm.wait_async_event(%final, %session : !pto.async_event<urma>, !pto.async_session<urma>) -> i1
     %default, %accepted = pto.comm.tput_async_gather
-        destinations(%dsts, %nd : !pto.ptr<i8, gm>, ui32)
+        dst(%dst : !pto.ptr<i8, gm>)
         segments(%segs, %ns : !pto.ptr<i8, gm>, ui32)
-        session(%session : !pto.async_session<urma>) -> !pto.async_event<urma>, i1
+        peer(%peer : ui32) session(%session : !pto.async_session<urma>) -> !pto.async_event<urma>, i1
     %next = pto.comm.wait_async_event(%default, %session : !pto.async_event<urma>, !pto.async_session<urma>) -> i1
     return %published : i1
   }
 
-  func.func @gather_scratch(%workspace: !pto.ptr<i8, gm>, %dsts: !pto.ptr<i8, gm>,
-                            %segs: !pto.ptr<i8, gm>, %nd: ui32, %ns: ui32)
+  func.func @gather_scratch(%workspace: !pto.ptr<i8, gm>, %dst: !pto.ptr<i8, gm>,
+                            %segs: !pto.ptr<i8, gm>, %peer: ui32, %ns: ui32)
       attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
     %scratch = pto.alloc_tile : !pto.tile_buf<vec, 1x1280xi8>
     %session, %init = pto.comm.build_urma_session
@@ -48,60 +48,80 @@ module attributes {pto.target_arch = "a5"} {
     %zero = arith.constant 0 : i16
     pto.tci ins(%zero : i16) outs(%other : !pto.tile_buf<vec, 1x640xi16>)
     %event, %ok = pto.comm.tput_async_gather
-        destinations(%dsts, %nd : !pto.ptr<i8, gm>, ui32)
+        dst(%dst : !pto.ptr<i8, gm>)
         segments(%segs, %ns : !pto.ptr<i8, gm>, ui32)
-        session(%session : !pto.async_session<urma>) scratch(%scratch : !pto.tile_buf<vec, 1x1280xi8>)
+        peer(%peer : ui32) session(%session : !pto.async_session<urma>) scratch(%scratch : !pto.tile_buf<vec, 1x1280xi8>)
         -> !pto.async_event<urma>, i1
     %done = pto.comm.wait_async_event(%event, %session : !pto.async_event<urma>, !pto.async_session<urma>) -> i1
     return
   }
 
-  func.func @gather_vector_section(%workspace: !pto.ptr<i8, gm>) {
+  func.func @gather_vector_section(%workspace: !pto.ptr<i8, gm>, %peer: ui32) {
     pto.section.vector {
       %session, %init = pto.comm.build_urma_session
           workspace(%workspace : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
-      %event, %posted = pto.comm.tput_async_gather session(%session : !pto.async_session<urma>)
+      %event, %posted = pto.comm.tput_async_gather peer(%peer : ui32) session(%session : !pto.async_session<urma>)
           {cqe_policy = #pto.urma_cqe_policy<final>, submit_mode = #pto.async_submit_mode<defer_and_submit>}
           -> !pto.async_event<urma>, i1
       %done = pto.comm.wait_async_event(%event, %session : !pto.async_event<urma>, !pto.async_session<urma>) -> i1
     }
     return
   }
+
+  func.func @gather_once(%workspace: !pto.ptr<i8, gm>, %peer: ui32) -> i1
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %session, %init = pto.comm.build_urma_session workspace(%workspace : !pto.ptr<i8, gm>)
+        -> !pto.async_session<urma>, i1
+    %event, %posted = pto.comm.tput_async_gather peer(%peer : ui32) session(%session : !pto.async_session<urma>)
+        {submit_mode = #pto.async_submit_mode<defer_and_submit>} -> !pto.async_event<urma>, i1
+    return %posted : i1
+  }
 }
 
-// CHECK: #error "PTOAS URMA Gather/Scatter requires A5 (NPU_ARCH 3510) with URMA support"
-// CHECK: ptoas_urma_prepare(
-// CHECK: if (!session.valid || session.engine != pto::comm::DmaEngine::URMA ||
-// CHECK: remoteCount == 0u || segmentCount == 0u
+// CHECK: #error "PTOAS URMA async communication requires A5 (NPU_ARCH 3510) with URMA support"
+// CHECK: ptoas_urma_configure_session(
+// CHECK: if (!session.valid || session.engine != pto::comm::DmaEngine::URMA)
 // CHECK: return false;
 // CHECK: session.cfg.urma.cqePolicy = Policy;
 // CHECK-NEXT: session.submitMode = SubmitMode;
 // CHECK-NEXT: session.batchSize = BatchSize;
 // CHECK: ptoas_urma_gather(
-// CHECK: return pto::comm::AsyncEvent::Failed(pto::comm::DmaEngine::URMA);
+// CHECK: if ((segmentCount != 0u && (dst == nullptr || segments == nullptr)) ||
+// CHECK-NEXT: !ptoas_urma_configure_session<Policy, SubmitMode, BatchSize>(session)) {
+// CHECK-NEXT: return pto::comm::AsyncEvent::Failed(pto::comm::DmaEngine::URMA);
 // CHECK: return pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(
+// CHECK-NEXT: dst, reinterpret_cast<__gm__ const pto::comm::GatherSegment*>(segments), segmentCount, session, peer);
 // CHECK-LABEL: bool gather(
+// CHECK-SAME: uint32_t [[PEER:v[0-9]+]], uint32_t [[COUNT:v[0-9]+]])
 // CHECK: pto::comm::AsyncSession [[SESSION:[a-zA-Z_][a-zA-Z_0-9]*]]
-// CHECK: bool {{.*}} = pto::comm::BuildAsyncSession<pto::comm::DmaEngine::URMA>({{[^,]+}}, [[SESSION]]);
-// CHECK: ptoas_urma_gather<true, pto::comm::urma::UrmaCqePolicy::NoCqe, pto::comm::AsyncSubmitMode::DEFER, 4u>
-// CHECK: pto::comm::AsyncEvent [[FINAL:[a-zA-Z_][a-zA-Z_0-9]*]] = ptoas_urma_gather<false, pto::comm::urma::UrmaCqePolicy::Final, pto::comm::AsyncSubmitMode::DEFER_AND_SUBMIT, UINT32_MAX>
+// CHECK: {{.*}} = pto::comm::BuildAsyncSession<pto::comm::DmaEngine::URMA>({{[^,]+}}, [[SESSION]]);
+// CHECK: ptoas_urma_gather<pto::comm::urma::UrmaCqePolicy::NoCqe, pto::comm::AsyncSubmitMode::DEFER, 4u>
+// CHECK-SAME: , [[COUNT]], [[PEER]], [[SESSION]]);
+// CHECK: __gm__ uint8_t* [[EMPTY:v[0-9]+]] = nullptr;
+// CHECK: uint32_t [[ZERO:v[0-9]+]] = 0u;
+// CHECK: pto::comm::AsyncEvent [[FINAL:[a-zA-Z_][a-zA-Z_0-9]*]] = ptoas_urma_gather<pto::comm::urma::UrmaCqePolicy::Final, pto::comm::AsyncSubmitMode::DEFER_AND_SUBMIT, UINT32_MAX>
+// CHECK-SAME: ([[EMPTY]], [[EMPTY]], [[ZERO]], [[PEER]], [[SESSION]]);
 // CHECK: [[FINAL]].Test([[SESSION]])
 // CHECK: [[FINAL]].Wait([[SESSION]])
-// CHECK: ptoas_urma_gather<true, pto::comm::urma::UrmaCqePolicy::OneCqe, pto::comm::AsyncSubmitMode::IMMEDIATE, UINT32_MAX>
-// CHECK: return ![[FINAL]].postFailed;
+// CHECK: ptoas_urma_gather<pto::comm::urma::UrmaCqePolicy::OneCqe, pto::comm::AsyncSubmitMode::IMMEDIATE, UINT32_MAX>
+// CHECK: return {{.*}}!{{.*}}[[FINAL]].postFailed{{.*}};
 // CHECK-LABEL: void gather_scratch(
-// CHECK: bool {{.*}} = pto::comm::BuildAsyncSession<pto::comm::DmaEngine::URMA>({{[^,]+}}, {{[^,]+}}, {{[^,]+}});
+// CHECK: {{.*}} = pto::comm::BuildAsyncSession<pto::comm::DmaEngine::URMA>({{[^,]+}}, {{[^,]+}}, {{[^,]+}});
 // CHECK-LABEL: void gather_vector_section(
-// CHECK: ptoas_urma_gather<false, pto::comm::urma::UrmaCqePolicy::Final
+// CHECK: ptoas_urma_gather<pto::comm::urma::UrmaCqePolicy::Final
+// CHECK-LABEL: bool gather_once(
+// CHECK: pto::comm::AsyncSession [[SINGLE:v[0-9]+]] = {};
+// CHECK: ptoas_urma_gather<pto::comm::urma::UrmaCqePolicy::OneCqe, pto::comm::AsyncSubmitMode::DEFER_AND_SUBMIT, UINT32_MAX>
+// CHECK-SAME: , [[SINGLE]]);
 
 // IR-LABEL: func.func @gather(
-// IR: pto.comm.tput_async_gather destinations
+// IR: pto.comm.tput_async_gather dst
 // IR-SAME: #pto.urma_cqe_policy<no_cqe>
-// IR: pto.comm.tput_async_gather session
+// IR: pto.comm.tput_async_gather peer
 // IR-SAME: #pto.urma_cqe_policy<final>
 // IR: pto.comm.test_async_event
 // IR: pto.comm.wait_async_event
-// IR: pto.comm.tput_async_gather destinations
+// IR: pto.comm.tput_async_gather dst
 
 // PLAN-LABEL: func.func @gather_scratch(
 // PLAN-DAG: %[[OTHER_ADDR:[^ ]+]] = arith.constant 1280 : i64

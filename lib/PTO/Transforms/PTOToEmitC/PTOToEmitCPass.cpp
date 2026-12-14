@@ -783,7 +783,7 @@ struct EmitPTOManualPass
     bool debugHeader = false;
     bool urmaSession = false;
     bool urmaGather = false;
-    bool urmaScatter = false;
+    bool urmaGet = false;
   };
 
   static void setHelperFlagsForOp(Operation *op, HelperFlags &flags) {
@@ -793,8 +793,8 @@ struct EmitPTOManualPass
     if (isa<pto::TPutAsyncGatherOp>(op)) {
       flags.urmaGather = true;
     }
-    if (isa<pto::TGetAsyncScatterOp>(op)) {
-      flags.urmaScatter = true;
+    if (auto get = dyn_cast<pto::TGetAsyncOp>(op); get && get.isUrma()) {
+      flags.urmaGet = true;
     }
     if (isa<mlir::pto::AssertOp>(op)) {
       flags.debugHeader = true;
@@ -875,93 +875,119 @@ struct EmitPTOManualPass
   }
 
   // Emit the optional runtime helper snippets needed by this module.
-  static void emitUrmaPrepareHelper(OpBuilder& builder, Location loc)
+  static void emitUrmaConfigureHelper(OpBuilder &builder, Location loc)
   {
       builder.create<emitc::VerbatimOp>(loc, builder.getStringAttr(R"cpp(
 #if defined(__CCE_AICORE__)
-          template <
-              bool HasPayload, pto::comm::urma::UrmaCqePolicy Policy, pto::comm::AsyncSubmitMode SubmitMode,
-              uint32_t BatchSize>
-          static AICORE inline bool ptoas_urma_prepare(
-              __gm__ const uint8_t* remotes, uint32_t remoteCount, __gm__ const uint8_t* segments,
-              uint32_t segmentCount, pto::comm::AsyncSession& session)
-          {
-              if (!session.valid || session.engine != pto::comm::DmaEngine::URMA ||
-                  (HasPayload &&
-                   (remoteCount == 0u || segmentCount == 0u || remotes == nullptr || segments == nullptr))) {
-                  return false;
-              }
-              session.cfg.urma.cqePolicy = Policy;
-              session.submitMode = SubmitMode;
-              session.batchSize = BatchSize;
-              return true;
-          }
+template <pto::comm::urma::UrmaCqePolicy Policy, pto::comm::AsyncSubmitMode SubmitMode, uint32_t BatchSize>
+static AICORE inline bool ptoas_urma_configure_session(pto::comm::AsyncSession& session) {
+    // Check the active configuration before writing to the union.
+    if (!session.valid || session.engine != pto::comm::DmaEngine::URMA) {
+        return false;
+    }
+    session.cfg.urma.cqePolicy = Policy;
+    session.submitMode = SubmitMode;
+    session.batchSize = BatchSize;
+    return true;
+}
 #endif
       )cpp"));
   }
 
-  static void emitUrmaGatherHelper(OpBuilder& builder, Location loc)
+  static void emitUrmaGatherHelper(OpBuilder &builder, Location loc)
   {
       builder.create<emitc::VerbatimOp>(loc, builder.getStringAttr(R"cpp(
 #if defined(__CCE_AICORE__)
-          template <
-              bool HasPayload, pto::comm::urma::UrmaCqePolicy Policy, pto::comm::AsyncSubmitMode SubmitMode,
-              uint32_t BatchSize>
-          static AICORE inline pto::comm::AsyncEvent ptoas_urma_gather(
-              __gm__ const uint8_t* remotes, uint32_t remoteCount, __gm__ const uint8_t* segments,
-              uint32_t segmentCount, pto::comm::AsyncSession& session)
-          {
-              if (!ptoas_urma_prepare<HasPayload, Policy, SubmitMode, BatchSize>(
-                      remotes, remoteCount, segments, segmentCount, session)) {
-                  return pto::comm::AsyncEvent::Failed(pto::comm::DmaEngine::URMA);
-              }
-              return pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(
-                  reinterpret_cast<__gm__ const pto::comm::GatherDestination*>(remotes), remoteCount,
-                  reinterpret_cast<__gm__ const pto::comm::GatherSegment*>(segments), segmentCount, session);
-          }
+template <pto::comm::urma::UrmaCqePolicy Policy, pto::comm::AsyncSubmitMode SubmitMode, uint32_t BatchSize>
+static AICORE inline pto::comm::AsyncEvent ptoas_urma_gather(
+    __gm__ uint8_t* dst, __gm__ const uint8_t* segments, uint32_t segmentCount, uint32_t peer,
+    pto::comm::AsyncSession& session) {
+    if ((segmentCount != 0u && (dst == nullptr || segments == nullptr)) ||
+        !ptoas_urma_configure_session<Policy, SubmitMode, BatchSize>(session)) {
+        return pto::comm::AsyncEvent::Failed(pto::comm::DmaEngine::URMA);
+    }
+    return pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::URMA>(
+        dst, reinterpret_cast<__gm__ const pto::comm::GatherSegment*>(segments), segmentCount, session, peer);
+}
 #endif
       )cpp"));
   }
 
-  static void emitUrmaScatterHelper(OpBuilder& builder, Location loc)
-  {
-      builder.create<emitc::VerbatimOp>(loc, builder.getStringAttr(R"cpp(
+  static constexpr const char kUrmaGetHelpers[] = R"cpp(
 #if defined(__CCE_AICORE__)
-          template <
-              bool HasPayload, pto::comm::urma::UrmaCqePolicy Policy, pto::comm::AsyncSubmitMode SubmitMode,
-              uint32_t BatchSize>
-          static AICORE inline pto::comm::AsyncEvent ptoas_urma_scatter(
-              __gm__ const uint8_t* remotes, uint32_t remoteCount, __gm__ const uint8_t* segments,
-              uint32_t segmentCount, pto::comm::AsyncSession& session)
-          {
-              if (!ptoas_urma_prepare<HasPayload, Policy, SubmitMode, BatchSize>(
-                      remotes, remoteCount, segments, segmentCount, session)) {
-                  return pto::comm::AsyncEvent::Failed(pto::comm::DmaEngine::URMA);
-              }
-              return pto::comm::TGET_ASYNC<pto::comm::DmaEngine::URMA>(
-                  reinterpret_cast<__gm__ const pto::comm::ScatterSegment*>(segments), segmentCount,
-                  reinterpret_cast<__gm__ const pto::comm::ScatterSource*>(remotes), remoteCount, session);
-          }
+#if defined(_DEBUG)
+template <typename Global>
+static AICORE inline auto ptoas_urma_pack_get_view(Global& view) {
+    using FlatShape = pto::Shape<1, 1, 1, 1, pto::DYNAMIC>;
+    using FlatStride = pto::Stride<pto::DYNAMIC, pto::DYNAMIC, pto::DYNAMIC, pto::DYNAMIC, pto::DYNAMIC>;
+    const auto length = view.GetShape(pto::GlobalTensorDim::DIM_4);
+    const auto stride = length == 0 ? 1 : view.GetStride(pto::GlobalTensorDim::DIM_4);
+    return pto::GlobalTensor<typename Global::RawDType, FlatShape, FlatStride, Global::layout>(
+        view.data(), FlatShape(1, 1, 1, 1, length), FlatStride(length, length, length, length, stride));
+}
 #endif
-      )cpp"));
+
+template <pto::comm::urma::UrmaCqePolicy Policy, pto::comm::AsyncSubmitMode SubmitMode, uint32_t BatchSize,
+          typename GlobalDst, typename GlobalSrc>
+static AICORE inline pto::comm::AsyncEvent ptoas_urma_get(
+    GlobalDst& dst, GlobalSrc& src, uint32_t peer, pto::comm::AsyncSession& session) {
+    const int64_t dstLength = dst.GetShape(pto::GlobalTensorDim::DIM_4);
+    const int64_t srcLength = src.GetShape(pto::GlobalTensorDim::DIM_4);
+    const bool badRange = dstLength < 0 || srcLength < 0 ||
+                          dstLength > INT32_MAX || srcLength > INT32_MAX ||
+                          dstLength < srcLength;
+    const bool badDstStride = dstLength > 0 && dst.GetStride(pto::GlobalTensorDim::DIM_4) != 1;
+    const bool badSrcStride = srcLength > 0 && src.GetStride(pto::GlobalTensorDim::DIM_4) != 1;
+    if (badRange || badDstStride || badSrcStride) {
+        return pto::comm::AsyncEvent::Failed(pto::comm::DmaEngine::URMA);
+    }
+    if (!ptoas_urma_configure_session<Policy, SubmitMode, BatchSize>(session)) {
+        return pto::comm::AsyncEvent::Failed(pto::comm::DmaEngine::URMA);
+    }
+#if defined(_DEBUG)
+    // The native assertion requires packed leading strides even for singleton axes.
+    auto packedDst = ptoas_urma_pack_get_view(dst);
+    auto packedSrc = ptoas_urma_pack_get_view(src);
+    return pto::comm::TGET_ASYNC<pto::comm::DmaEngine::URMA>(packedDst, packedSrc, session, peer);
+#else
+    return pto::comm::TGET_ASYNC<pto::comm::DmaEngine::URMA>(dst, src, session, peer);
+#endif
+}
+
+template <pto::comm::urma::UrmaCqePolicy Policy, pto::comm::AsyncSubmitMode SubmitMode, uint32_t BatchSize>
+static AICORE inline pto::comm::AsyncEvent ptoas_urma_get_commit(
+    uint32_t peer, pto::comm::AsyncSession& session) {
+    using EmptyShape = pto::Shape<1, 1, 1, 1, pto::DYNAMIC>;
+    using EmptyStride = pto::Stride<pto::DYNAMIC, pto::DYNAMIC, pto::DYNAMIC, pto::DYNAMIC, 1>;
+    pto::GlobalTensor<uint8_t, EmptyShape, EmptyStride> emptyDst(
+        nullptr, EmptyShape(1, 1, 1, 1, 0), EmptyStride(0, 0, 0, 0, 1));
+    auto emptySrc = emptyDst;
+    return ptoas_urma_get<Policy, SubmitMode, BatchSize>(emptyDst, emptySrc, peer, session);
+}
+#endif
+      )cpp";
+
+  static void emitUrmaGetHelpers(OpBuilder &builder, Location loc)
+  {
+      builder.create<emitc::VerbatimOp>(loc, builder.getStringAttr(kUrmaGetHelpers));
   }
 
-  static void emitUrmaHelpers(OpBuilder& builder, Location loc, const HelperFlags& flags)
+  static void emitUrmaHelpers(OpBuilder &builder, Location loc, const HelperFlags &flags)
   {
       builder.create<emitc::VerbatimOp>(loc, builder.getStringAttr(R"cpp(
 #if defined(__CPU_SIM) || (defined(__CCE_AICORE__) && (!defined(PTO_URMA_SUPPORTED) || \
                                                                  !defined(__NPU_ARCH__) || (__NPU_ARCH__ != 3510)))
-#error "PTOAS URMA Gather/Scatter requires A5 (NPU_ARCH 3510) with URMA support"
+#error "PTOAS URMA async communication requires A5 (NPU_ARCH 3510) with URMA support"
 #endif
       )cpp"));
-      if (flags.urmaGather || flags.urmaScatter) {
-          emitUrmaPrepareHelper(builder, loc);
+      if (flags.urmaGather || flags.urmaGet) {
+          emitUrmaConfigureHelper(builder, loc);
       }
       if (flags.urmaGather) {
           emitUrmaGatherHelper(builder, loc);
       }
-      if (flags.urmaScatter) {
-          emitUrmaScatterHelper(builder, loc);
+      if (flags.urmaGet) {
+          emitUrmaGetHelpers(builder, loc);
       }
   }
 
@@ -1043,7 +1069,7 @@ static AICORE inline void PTOAS__TRANDOM(
     if (flags.convTileInit) {
       emitConvTileInitHelper(builder, loc);
     }
-    if (flags.urmaSession || flags.urmaGather || flags.urmaScatter) {
+    if (flags.urmaSession || flags.urmaGather || flags.urmaGet) {
       emitUrmaHelpers(builder, loc, flags);
     }
   }

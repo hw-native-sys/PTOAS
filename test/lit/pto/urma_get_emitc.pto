@@ -1,0 +1,233 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+
+// RUN: ptoas --pto-arch=a5 %s -o - | FileCheck %s --implicit-check-not=ScatterSegment --implicit-check-not=ScatterSource --implicit-check-not=ptoas_urma_get_length
+// RUN: pto-test-opt --canonicalize --cse --pto-test-async-effects %s | pto-test-opt | FileCheck %s --check-prefix=IR
+// RUN: ptoas --pto-arch=a5 --emit-pto-ir --mlir-print-ir-after=pto-plan-memory %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=PLAN
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @ordered_batch(%workspace: !pto.ptr<i8, gm>, %a: !pto.ptr<f32, gm>,
+                           %b: !pto.ptr<f32, gm>, %remote: !pto.ptr<f32, gm>,
+                           %len: index, %peer: ui32) -> i1
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %one = arith.constant 1 : index
+    %dst_a = pto.make_tensor_view %a, shape = [%len], strides = [%one]
+        {layout = #pto.layout<nd>} : !pto.tensor_view<?xf32>
+    %dst_b = pto.make_tensor_view %b, shape = [%len], strides = [%one] : !pto.tensor_view<?xf32>
+    %src = pto.make_tensor_view %remote, shape = [%len], strides = [%one] : !pto.tensor_view<?xf32>
+    %session, %init = pto.comm.build_urma_session workspace(%workspace : !pto.ptr<i8, gm>)
+        -> !pto.async_session<urma>, i1
+    %a_event, %a_post = pto.comm.tget_async(%dst_a, %src, %session
+        : !pto.tensor_view<?xf32>, !pto.tensor_view<?xf32>, !pto.async_session<urma>)
+        peer(%peer : ui32) {submit_mode = #pto.async_submit_mode<defer>, batch_size = 2 : ui32}
+        -> !pto.async_event<urma>, i1
+    %b_event, %b_post = pto.comm.tget_async(%dst_b, %src, %session
+        : !pto.tensor_view<?xf32>, !pto.tensor_view<?xf32>, !pto.async_session<urma>)
+        peer(%peer : ui32) {submit_mode = #pto.async_submit_mode<defer>, batch_size = 2 : ui32}
+        -> !pto.async_event<urma>, i1
+    %a_done = pto.comm.wait_async_event(%a_event, %session : !pto.async_event<urma>, !pto.async_session<urma>) -> i1
+    %b_done = pto.comm.wait_async_event(%b_event, %session : !pto.async_event<urma>, !pto.async_session<urma>) -> i1
+    %done = arith.andi %a_done, %b_done : i1
+    return %done : i1
+  }
+
+  func.func @commit_and_default(%workspace: !pto.ptr<i8, gm>, %a: !pto.ptr<f32, gm>,
+                                %b: !pto.ptr<f32, gm>, %remote: !pto.ptr<f32, gm>,
+                                %peer: ui32) -> i1
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %one = arith.constant 1 : index
+    %n = arith.constant 128 : index
+    %scratch = pto.alloc_tile : !pto.tile_buf<vec, 1x1280xi8>
+    %dst_a = pto.make_tensor_view %a, shape = [%n], strides = [%one] : !pto.tensor_view<128xf32>
+    %dst_b = pto.make_tensor_view %b, shape = [%n], strides = [%one] : !pto.tensor_view<128xf32>
+    %src = pto.make_tensor_view %remote, shape = [%n], strides = [%one] : !pto.tensor_view<128xf32>
+    %session, %init = pto.comm.build_urma_session workspace(%workspace : !pto.ptr<i8, gm>)
+        scratch(%scratch : !pto.tile_buf<vec, 1x1280xi8>) -> !pto.async_session<urma>, i1
+    %other = pto.alloc_tile : !pto.tile_buf<vec, 1x640xi16>
+    %zero = arith.constant 0 : i16
+    pto.tci ins(%zero : i16) outs(%other : !pto.tile_buf<vec, 1x640xi16>)
+    %prefix, %staged = pto.comm.tget_async(%dst_a, %src, %session
+        : !pto.tensor_view<128xf32>, !pto.tensor_view<128xf32>, !pto.async_session<urma>)
+        peer(%peer : ui32) scratch(%scratch : !pto.tile_buf<vec, 1x1280xi8>)
+        {cqe_policy = #pto.urma_cqe_policy<no_cqe>, submit_mode = #pto.async_submit_mode<defer>}
+        -> !pto.async_event<urma>, i1
+    %final, %posted = pto.comm.tget_async(%session : !pto.async_session<urma>)
+        peer(%peer : ui32) scratch(%scratch : !pto.tile_buf<vec, 1x1280xi8>)
+        {cqe_policy = #pto.urma_cqe_policy<final>}
+        -> !pto.async_event<urma>, i1
+    %complete = pto.comm.wait_async_event(%final, %session : !pto.async_event<urma>, !pto.async_session<urma>) -> i1
+    %reused = pto.alloc_tile : !pto.tile_buf<vec, 1x640xi16>
+    pto.tci ins(%zero : i16) outs(%reused : !pto.tile_buf<vec, 1x640xi16>)
+    %event, %ok = pto.comm.tget_async(%dst_b, %src, %session
+        : !pto.tensor_view<128xf32>, !pto.tensor_view<128xf32>, !pto.async_session<urma>)
+        peer(%peer : ui32) -> !pto.async_event<urma>, i1
+    %done = pto.comm.wait_async_event(%event, %session : !pto.async_event<urma>, !pto.async_session<urma>) -> i1
+    %pass = arith.andi %complete, %done : i1
+    %result = arith.andi %pass, %posted : i1
+    return %result : i1
+  }
+
+  func.func @mixed_put_get(%workspace: !pto.ptr<i8, gm>, %dst_ptr: !pto.ptr<f32, gm>,
+                            %src_ptr: !pto.ptr<f32, gm>, %remote: !pto.ptr<i8, gm>,
+                            %segments: !pto.ptr<i8, gm>, %count: ui32, %peer: ui32) -> i1
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %n = arith.constant 64 : index
+    %dst_view = pto.make_tensor_view %dst_ptr, shape = [%n], strides = [%one] : !pto.tensor_view<64xf32>
+    %src = pto.make_tensor_view %src_ptr, shape = [%n], strides = [%one] : !pto.tensor_view<64xf32>
+    %dst = pto.partition_view %dst_view, offsets = [%zero], sizes = [%n]
+        : !pto.tensor_view<64xf32> -> !pto.partition_tensor_view<64xf32>
+    %session, %init = pto.comm.build_urma_session workspace(%workspace : !pto.ptr<i8, gm>)
+        -> !pto.async_session<urma>, i1
+    %prefix, %staged = pto.comm.tput_async_gather dst(%remote : !pto.ptr<i8, gm>)
+        segments(%segments, %count : !pto.ptr<i8, gm>, ui32)
+        peer(%peer : ui32) session(%session : !pto.async_session<urma>)
+        {cqe_policy = #pto.urma_cqe_policy<no_cqe>, submit_mode = #pto.async_submit_mode<defer>}
+        -> !pto.async_event<urma>, i1
+    %event, %posted = pto.comm.tget_async(%dst, %src, %session
+        : !pto.partition_tensor_view<64xf32>, !pto.tensor_view<64xf32>, !pto.async_session<urma>)
+        peer(%peer : ui32)
+        {cqe_policy = #pto.urma_cqe_policy<final>, submit_mode = #pto.async_submit_mode<defer_and_submit>}
+        -> !pto.async_event<urma>, i1
+    %done = pto.comm.wait_async_event(%event, %session : !pto.async_event<urma>, !pto.async_session<urma>) -> i1
+    return %done : i1
+  }
+
+  func.func @get_vector_section(%workspace: !pto.ptr<i8, gm>, %peer: ui32) {
+    pto.section.vector {
+      %session, %init = pto.comm.build_urma_session workspace(%workspace : !pto.ptr<i8, gm>)
+          -> !pto.async_session<urma>, i1
+      %event, %posted = pto.comm.tget_async(%session : !pto.async_session<urma>) peer(%peer : ui32)
+          {cqe_policy = #pto.urma_cqe_policy<final>, submit_mode = #pto.async_submit_mode<defer_and_submit>}
+          -> !pto.async_event<urma>, i1
+      %done = pto.comm.wait_async_event(%event, %session : !pto.async_event<urma>, !pto.async_session<urma>) -> i1
+      %flush, %flushed = pto.comm.tget_async(%session : !pto.async_session<urma>) peer(%peer : ui32)
+          {submit_mode = #pto.async_submit_mode<defer_and_submit>} -> !pto.async_event<urma>, i1
+      %drained = pto.comm.wait_async_event(%flush, %session : !pto.async_event<urma>, !pto.async_session<urma>) -> i1
+    }
+    return
+  }
+
+  func.func @empty_view(%ws: !pto.ptr<i8, gm>, %ptr: !pto.ptr<f32, gm>, %peer: ui32, %n: index)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %zero = arith.constant 0 : index
+    %two = arith.constant 2 : index
+    %s, %init = pto.comm.build_urma_session workspace(%ws : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
+    %dst = pto.make_tensor_view %ptr, shape = [%n], strides = [%two] : !pto.tensor_view<?xf32>
+    %src = pto.make_tensor_view %ptr, shape = [%zero], strides = [%two] : !pto.tensor_view<?xf32>
+    %e, %ok = pto.comm.tget_async(%dst, %src, %s
+        : !pto.tensor_view<?xf32>, !pto.tensor_view<?xf32>, !pto.async_session<urma>)
+        peer(%peer : ui32) -> !pto.async_event<urma>, i1
+    return
+  }
+
+  func.func @dn_partitions(%ws: !pto.ptr<i8, gm>, %p: ui32, %dst: !pto.tensor_view<1x32xf32, #pto.layout<dn>>,
+                           %base: !pto.tensor_view<1x64xf32>, %dn: !pto.tensor_view<1x64xf32, #pto.layout<dn>>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %s, %init = pto.comm.build_urma_session workspace(%ws : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %width = arith.constant 32 : index
+    %typed = pto.partition_view %base, offsets = [%zero, %zero], sizes = [%one, %width]
+        : !pto.tensor_view<1x64xf32> -> !pto.partition_tensor_view<1x32xf32, #pto.layout<dn>>
+    %e0, %ok0 = pto.comm.tget_async(%dst, %typed, %s
+        : !pto.tensor_view<1x32xf32, #pto.layout<dn>>, !pto.partition_tensor_view<1x32xf32, #pto.layout<dn>>,
+          !pto.async_session<urma>) peer(%p : ui32) -> !pto.async_event<urma>, i1
+    %inherited = pto.partition_view %dn, offsets = [%zero, %zero], sizes = [%one, %width]
+        : !pto.tensor_view<1x64xf32, #pto.layout<dn>> -> !pto.partition_tensor_view<1x32xf32>
+    %e1, %ok1 = pto.comm.tget_async(%dst, %inherited, %s
+        : !pto.tensor_view<1x32xf32, #pto.layout<dn>>, !pto.partition_tensor_view<1x32xf32>, !pto.async_session<urma>)
+        peer(%p : ui32) -> !pto.async_event<urma>, i1
+    return
+  }
+}
+
+// CHECK: if (!session.valid || session.engine != pto::comm::DmaEngine::URMA)
+// CHECK-NEXT: return false;
+// CHECK: session.cfg.urma.cqePolicy = Policy;
+// CHECK-NEXT: session.submitMode = SubmitMode;
+// CHECK-NEXT: session.batchSize = BatchSize;
+// CHECK: const auto stride = length == 0 ? 1 : view.GetStride(pto::GlobalTensorDim::DIM_4);
+// CHECK: FlatStride(length, length, length, length, stride)
+// CHECK: const int64_t dstLength = dst.GetShape(pto::GlobalTensorDim::DIM_4);
+// CHECK-NEXT: const int64_t srcLength = src.GetShape(pto::GlobalTensorDim::DIM_4);
+// CHECK-NEXT: const bool badRange = dstLength < 0 || srcLength < 0 ||
+// CHECK-NEXT: dstLength > INT32_MAX || srcLength > INT32_MAX ||
+// CHECK-NEXT: dstLength < srcLength;
+// CHECK-NEXT: const bool badDstStride = dstLength > 0 && dst.GetStride(pto::GlobalTensorDim::DIM_4) != 1;
+// CHECK-NEXT: const bool badSrcStride = srcLength > 0 && src.GetStride(pto::GlobalTensorDim::DIM_4) != 1;
+// CHECK-NEXT: if (badRange || badDstStride || badSrcStride) {
+// CHECK-NEXT: return pto::comm::AsyncEvent::Failed(pto::comm::DmaEngine::URMA);
+// CHECK: return pto::comm::TGET_ASYNC<pto::comm::DmaEngine::URMA>(dst, src, session, peer);
+// CHECK: EmptyShape(1, 1, 1, 1, 0), EmptyStride(0, 0, 0, 0, 1)
+// CHECK: return ptoas_urma_get<Policy, SubmitMode, BatchSize>(emptyDst, emptySrc, peer, session);
+
+// CHECK-LABEL: bool ordered_batch(
+// CHECK: Shape<1, 1, 1, 1, -1>
+// CHECK: pto::comm::AsyncEvent [[A:[a-zA-Z_][a-zA-Z_0-9]*]] = ptoas_urma_get<pto::comm::urma::UrmaCqePolicy::OneCqe, pto::comm::AsyncSubmitMode::DEFER, 2u>
+// CHECK-NOT: .Wait(
+// CHECK: pto::comm::AsyncEvent [[B:[a-zA-Z_][a-zA-Z_0-9]*]] = ptoas_urma_get<pto::comm::urma::UrmaCqePolicy::OneCqe, pto::comm::AsyncSubmitMode::DEFER, 2u>
+// CHECK: [[A]].Wait(
+// CHECK: [[B]].Wait(
+
+// CHECK-LABEL: bool commit_and_default(
+// CHECK: ptoas_urma_get<pto::comm::urma::UrmaCqePolicy::NoCqe, pto::comm::AsyncSubmitMode::DEFER, UINT32_MAX>
+// CHECK: pto::comm::AsyncEvent [[FINAL:[a-zA-Z_][a-zA-Z_0-9]*]] = ptoas_urma_get_commit<pto::comm::urma::UrmaCqePolicy::Final, pto::comm::AsyncSubmitMode::IMMEDIATE, UINT32_MAX>
+// CHECK: [[FINAL]].Wait(
+// CHECK: pto::comm::AsyncEvent [[DEFAULT:[a-zA-Z_][a-zA-Z_0-9]*]] = ptoas_urma_get<pto::comm::urma::UrmaCqePolicy::OneCqe, pto::comm::AsyncSubmitMode::IMMEDIATE, UINT32_MAX>
+// CHECK: [[DEFAULT]].Wait(
+// CHECK: [[FINAL]].postFailed
+
+// CHECK-LABEL: bool mixed_put_get(
+// CHECK: ptoas_urma_gather<pto::comm::urma::UrmaCqePolicy::NoCqe, pto::comm::AsyncSubmitMode::DEFER, UINT32_MAX>({{.*}}, [[SHARED:[a-zA-Z_0-9]+]]);
+// CHECK: pto::comm::AsyncEvent [[PAYLOAD_FINAL:[a-zA-Z_][a-zA-Z_0-9]*]] = ptoas_urma_get<pto::comm::urma::UrmaCqePolicy::Final, pto::comm::AsyncSubmitMode::DEFER_AND_SUBMIT, UINT32_MAX>({{.*}}, [[SHARED]]);
+// CHECK: [[PAYLOAD_FINAL]].Wait([[SHARED]])
+
+// CHECK-LABEL: void get_vector_section(
+// CHECK: ptoas_urma_get_commit<pto::comm::urma::UrmaCqePolicy::Final
+// CHECK: .Wait(
+// CHECK: ptoas_urma_get_commit<pto::comm::urma::UrmaCqePolicy::OneCqe, pto::comm::AsyncSubmitMode::DEFER_AND_SUBMIT
+// CHECK: .Wait(
+
+// CHECK-LABEL: void empty_view(
+// CHECK: ptoas_urma_get<pto::comm::urma::UrmaCqePolicy::OneCqe, pto::comm::AsyncSubmitMode::IMMEDIATE, UINT32_MAX>
+// CHECK-LABEL: void dn_partitions(
+// CHECK-SAME: pto::Layout::DN> [[DST:v[0-9]+]],
+// CHECK: pto::Layout::DN> [[TYPED:v[0-9]+]] = GlobalTensor
+// CHECK: ptoas_urma_get<{{.*}}>([[DST]], [[TYPED]],
+// CHECK: pto::Layout::DN> [[INHERITED:v[0-9]+]] = GlobalTensor
+// CHECK: ptoas_urma_get<{{.*}}>([[DST]], [[INHERITED]],
+
+// IR-LABEL: func.func @ordered_batch(
+// IR: pto.comm.tget_async({{.*}}!pto.tensor_view<?xf32>{{.*}}) peer(
+// IR-SAME: batch_size = 2 : ui32
+// IR: pto.comm.tget_async(
+// IR: pto.comm.wait_async_event
+// IR-LABEL: func.func @commit_and_default(
+// IR: pto.comm.tget_async({{.*}}) peer({{.*}}) scratch(
+// IR-SAME: #pto.urma_cqe_policy<no_cqe>
+// IR: pto.comm.tget_async(%{{[^ ]+}} : !pto.async_session<urma>) peer(
+// IR-SAME: #pto.urma_cqe_policy<final>
+
+// PLAN-LABEL: func.func @commit_and_default(
+// PLAN-DAG: %[[OTHER_ADDR:[^ ]+]] = arith.constant 1280 : i64
+// PLAN-DAG: %[[SCRATCH_ADDR:[^ ]+]] = arith.constant 0 : i64
+// PLAN: %[[SCRATCH:[^ ]+]] = pto.alloc_tile addr = %[[SCRATCH_ADDR]]
+// PLAN: pto.comm.build_urma_session
+// PLAN-SAME: scratch(%[[SCRATCH]] :
+// PLAN: pto.alloc_tile addr = %[[OTHER_ADDR]]
+// PLAN: pto.tci
+// PLAN: pto.comm.tget_async
+// PLAN-SAME: scratch(%[[SCRATCH]] :
+// PLAN: pto.comm.wait_async_event
+// PLAN: pto.alloc_tile addr = %[[SCRATCH_ADDR]]
+// PLAN: pto.tci
+// PLAN: pto.comm.tget_async
+// PLAN-NOT: scratch(

@@ -7,7 +7,7 @@
 // See LICENSE in the root of the software repository for the full text of the License.
 
 // Included by PTO.cpp as part of the PTO IR implementation translation unit.
-// Shared URMA checks cover Gather PUT and Scatter GET sessions and events.
+// Shared URMA checks cover gather PUT and contiguous GET sessions and events.
 
 static bool getTensorLikeElementAndShape(Type ty, Type &elementType,
                                          ArrayRef<int64_t> &shape) {
@@ -219,111 +219,85 @@ LogicalResult pto::BuildUrmaSessionOp::verify() {
   // PTO-ISA also checks sizeof(UrmaGatherSimtScratch) in its device builder.
   constexpr uint64_t kGatherSimtScratchBytes = 1184;
   if (Value scratch = getScratch()) {
-    return verifyAsyncSessionScratch(getOperation(), scratch,
-                                     kGatherSimtScratchBytes);
+        if (failed(verifyAsyncSessionScratch(getOperation(), scratch, kGatherSimtScratchBytes))) {
+            return failure();
+        }
+        auto tile = cast<pto::TileBufType>(scratch.getType());
+        const bool hasTwoDimensions = tile.getShape().size() == mlir::pto::kValue2;
+        if (hasTwoDimensions) {
+            return verifyTileBufLayoutConstraints(getOperation(), tile, "scratch");
+        }
   }
   return success();
 }
 
-static bool isKnownZeroUrmaCount(Value value)
+static LogicalResult verifyUrmaCommit(Operation *op, pto::UrmaCqePolicy policy, pto::AsyncSubmitMode mode)
 {
-    // Arith integer constants are signless. A same-width cast supplies ui32
-    // without changing the count's bits.
-    while (auto conversion = value.getDefiningOp<mlir::UnrealizedConversionCastOp>()) {
-        const auto inputs = conversion.getInputs();
-        const auto results = conversion.getResults();
-        const bool singleInput = llvm::hasSingleElement(inputs);
-        const bool singleResult = llvm::hasSingleElement(results);
-        if (!singleInput || !singleResult) {
-            break;
-        }
-        Value input = inputs.front();
-        auto inputType = dyn_cast<IntegerType>(input.getType());
-        auto resultType = dyn_cast<IntegerType>(value.getType());
-        if (!inputType || !resultType) {
-            break;
-        }
-        const unsigned inputWidth = inputType.getWidth();
-        if (inputWidth != resultType.getWidth()) {
-            break;
-        }
-        value = input;
+    const bool publishes = mode == pto::AsyncSubmitMode::Immediate || mode == pto::AsyncSubmitMode::DeferAndSubmit;
+    const bool final = policy == pto::UrmaCqePolicy::Final && publishes;
+    const bool flush = policy == pto::UrmaCqePolicy::OneCqe && mode == pto::AsyncSubmitMode::DeferAndSubmit;
+    if (!final && !flush) {
+        return op->emitOpError("requires final with immediate or defer_and_submit, or one_cqe with defer_and_submit "
+                               "for a payload-free commit");
     }
-    llvm::APInt count;
-    return matchPattern(value, mlir::m_ConstantInt(&count)) && count.isZero();
+    return success();
 }
 
-template <typename TransferOp>
-static LogicalResult verifyUrmaDescriptorPayload(
-    TransferOp op, Value remotes, Value remoteCount, StringRef kind, StringRef remoteName)
+static LogicalResult verifyUrmaTransferBase(Operation *op, Value session, pto::AsyncEventType eventType,
+                                            pto::AsyncSubmitMode mode, IntegerAttr batchSize)
 {
-    Value segments = op.getSegments();
-    Value segmentCount = op.getSegmentCount();
-    if (!remotes && !remoteCount && !segments && !segmentCount) {
-        const auto policy = op.getCqePolicy();
-        const auto mode = op.getSubmitMode();
-        if (policy != pto::UrmaCqePolicy::Final || mode != pto::AsyncSubmitMode::DeferAndSubmit) {
-            return op.emitOpError("requires final and defer_and_submit for empty ") << kind;
-        }
-        return success();
-    }
-    if (!remotes || !remoteCount || !segments || !segmentCount) {
-        return op.emitOpError("expects both descriptor pointers and both counts");
-    }
-    const bool zeroRemotes = isKnownZeroUrmaCount(remoteCount);
-    const bool zeroSegments = isKnownZeroUrmaCount(segmentCount);
-    if (zeroRemotes || zeroSegments) {
-        return op.emitOpError("expects positive descriptor counts for payload ") << kind;
-    }
-    if (failed(verifyUrmaBytePointer(op.getOperation(), remotes, remoteName))) {
-        return failure();
-    }
-    return verifyUrmaBytePointer(op.getOperation(), segments, "segments");
-}
-
-template <typename TransferOp>
-static LogicalResult verifyUrmaDescriptorTransfer(TransferOp op)
-{
-    const auto sessionEngine = op.getSession().getType().getEngine();
-    const auto eventEngine = op.getEvent().getType().getEngine();
+    const auto sessionEngine = cast<pto::AsyncSessionType>(session.getType()).getEngine();
+    const auto eventEngine = eventType.getEngine();
     if (sessionEngine != pto::DmaEngine::Urma || eventEngine != pto::DmaEngine::Urma) {
-        return op.emitOpError("expects !pto.async_session<urma> and !pto.async_event<urma>");
+        return op->emitOpError("expects !pto.async_session<urma> and !pto.async_event<urma>");
     }
-    if (failed(verifyUrmaExecutionScope(op.getOperation()))) {
+    if (failed(verifyUrmaExecutionScope(op))) {
         return failure();
     }
-    pto::BuildUrmaSessionOp builder = op.getSession().template getDefiningOp<pto::BuildUrmaSessionOp>();
-    const auto parent = op.getOperation()->template getParentOfType<func::FuncOp>();
-    const bool isLocalBuilder = builder && builder->getParentOfType<func::FuncOp>() == parent;
-    if (!isLocalBuilder) {
-        return op.emitOpError("requires a session from build_urma_session in the same function");
+    auto builder = session.getDefiningOp<pto::BuildUrmaSessionOp>();
+    if (!builder || builder->getParentOfType<func::FuncOp>() != op->getParentOfType<func::FuncOp>()) {
+        return op->emitOpError("requires a session from build_urma_session in the same function");
     }
-    const Value builderScratch = builder.getScratch();
-    if (builderScratch != op.getScratch()) {
-        return op.emitOpError("requires the same scratch operand as build_urma_session");
+    const bool deferred = mode != pto::AsyncSubmitMode::Immediate;
+    const bool zeroBatchSize = batchSize && batchSize.getValue().isZero();
+    if (deferred && zeroBatchSize) {
+        return op->emitOpError("requires nonzero batch_size for deferred submission");
     }
-    auto batchSize = op.getBatchSizeAttr();
-    const bool deferred = op.getSubmitMode() != pto::AsyncSubmitMode::Immediate;
-    if (deferred && batchSize && batchSize.getValue().isZero()) {
-        return op.emitOpError("requires nonzero batch_size for deferred submission");
+    return success();
+}
+
+static LogicalResult verifyUrmaScratch(Operation *op, Value session, Value scratch)
+{
+    auto builder = session.getDefiningOp<pto::BuildUrmaSessionOp>();
+    const bool mismatch = builder && builder.getScratch() != scratch;
+    if (mismatch) {
+        return op->emitOpError("requires the same scratch operand as build_urma_session");
     }
     return success();
 }
 
 LogicalResult pto::TPutAsyncGatherOp::verify()
 {
-    if (failed(verifyUrmaDescriptorTransfer(*this))) {
+    if (failed(verifyUrmaTransferBase(getOperation(), getSession(), getEvent().getType(), getSubmitMode(),
+                                      getBatchSizeAttr()))) {
         return failure();
     }
-    return verifyUrmaDescriptorPayload(*this, getDestinations(), getDestinationCount(), "Gather", "destinations");
-}
-
-LogicalResult pto::TGetAsyncScatterOp::verify()
-{
-    if (failed(verifyUrmaDescriptorTransfer(*this))) {
+    if (failed(verifyUrmaScratch(getOperation(), getSession(), getScratch()))) {
         return failure();
     }
-    return verifyUrmaDescriptorPayload(*this, getSources(), getSourceCount(), "Scatter", "sources");
+    Value dst = getDst();
+    Value segments = getSegments();
+    Value count = getSegmentCount();
+    if (!dst && !segments && !count) {
+        return verifyUrmaCommit(getOperation(), getCqePolicy(), getSubmitMode());
+    }
+    if (!dst || !segments || !count) {
+        return emitOpError("expects dst, segments and segment count together");
+    }
+    if (failed(verifyUrmaBytePointer(getOperation(), dst, "dst"))) {
+        return failure();
+    }
+    return verifyUrmaBytePointer(getOperation(), segments, "segments");
 }
 
 static LogicalResult verifyAsyncEventSession(Operation* op, Value event, Value session)
@@ -340,18 +314,15 @@ static LogicalResult verifyAsyncEventSession(Operation* op, Value event, Value s
         return failure();
     }
     auto gather = event.getDefiningOp<pto::TPutAsyncGatherOp>();
-    auto scatter = event.getDefiningOp<pto::TGetAsyncScatterOp>();
-    Operation* submit = event.getDefiningOp();
-    Value submittingSession = gather ? gather.getSession() : scatter ? scatter.getSession() : Value();
-    const auto parent = op->getParentOfType<func::FuncOp>();
-    const bool matchesSubmission =
-        submit && submit->getParentOfType<func::FuncOp>() == parent && submittingSession == session;
-    if (!matchesSubmission) {
-        return op->emitOpError("requires a Gather or Scatter event and its submitting session in the same function");
+    auto get = event.getDefiningOp<pto::TGetAsyncOp>();
+    Value submittingSession = gather ? gather.getSession() : get ? get.getSession() : Value();
+    if (submittingSession != session ||
+        event.getDefiningOp()->getParentOfType<func::FuncOp>() != op->getParentOfType<func::FuncOp>()) {
+        return op->emitOpError("requires a URMA event and its submitting session in the same function");
     }
-    const auto policy = gather ? gather.getCqePolicy() : scatter.getCqePolicy();
+    auto policy = gather ? gather.getCqePolicy() : get.getEffectiveCqePolicy();
     if (policy == pto::UrmaCqePolicy::NoCqe) {
-        return op->emitOpError("cannot wait on or test a no_cqe Gather or Scatter event");
+        return op->emitOpError("cannot wait on or test a no_cqe URMA event");
     }
     return success();
 }
@@ -387,8 +358,236 @@ LogicalResult TPutAsyncOp::verify() {
   return verifyAsyncTransferOp(getOperation(), getDst(), getSrc());
 }
 
-LogicalResult TGetAsyncOp::verify() {
-  return verifyAsyncTransferOp(getOperation(), getDst(), getSrc());
+static ParseResult parseAsyncGetOperand(OpAsmParser &parser, StringRef keyword, OperationState &result, bool &present)
+{
+    present = succeeded(parser.parseOptionalKeyword(keyword));
+    if (!present) {
+        return success();
+    }
+    OpAsmParser::UnresolvedOperand operand;
+    Type type;
+    const auto parseFailed =
+        parser.parseLParen() || parser.parseOperand(operand) || parser.parseColonType(type) || parser.parseRParen();
+    if (parseFailed) {
+        return failure();
+    }
+    return parser.resolveOperand(operand, type, result.operands);
+}
+
+ParseResult TGetAsyncOp::parse(OpAsmParser &parser, OperationState &result)
+{
+    auto loc = parser.getCurrentLocation();
+    SmallVector<OpAsmParser::UnresolvedOperand, 3> operands;
+    SmallVector<Type, 3> types;
+    const auto parseOperandsFailed = parser.parseLParen() || parser.parseOperandList(operands) ||
+                                     parser.parseColonTypeList(types) || parser.parseRParen();
+    if (parseOperandsFailed) {
+        return failure();
+    }
+    const auto operandCount = operands.size();
+    const bool hasPayload = operandCount == 3;
+    if (!hasPayload && operandCount != 1) {
+        return parser.emitError(loc, "expected (dst, src, session) or (session)");
+    }
+    bool hasPeer = false;
+    bool hasScratch = false;
+    const auto parseClausesFailed = parser.resolveOperands(operands, types, loc, result.operands) ||
+                                    parseAsyncGetOperand(parser, "peer", result, hasPeer) ||
+                                    parseAsyncGetOperand(parser, "scratch", result, hasScratch) ||
+                                    parser.parseOptionalAttrDict(result.attributes) || parser.parseArrow() ||
+                                    parser.parseTypeList(result.types);
+    if (parseClausesFailed) {
+        return failure();
+    }
+    result.addAttribute("operandSegmentSizes",
+                        parser.getBuilder().getDenseI32ArrayAttr({hasPayload, hasPayload, 1, hasPeer, hasScratch}));
+    return success();
+}
+
+void TGetAsyncOp::print(OpAsmPrinter &printer)
+{
+    Value dst = getDst();
+    Value src = getSrc();
+    const bool hasPayload = static_cast<bool>(dst);
+    if (hasPayload != static_cast<bool>(src)) {
+        // MLIR has already printed the operation name before calling this printer.
+        constexpr bool printOpName = false;
+        printer.printGenericOp(getOperation(), printOpName);
+        return;
+    }
+    printer << '(';
+    if (hasPayload) {
+        printer << dst << ", " << src << ", ";
+    }
+    printer << getSession() << " : ";
+    if (hasPayload) {
+        printer << dst.getType() << ", " << src.getType() << ", ";
+    }
+    printer << getSession().getType() << ')';
+    if (Value peer = getPeer()) {
+        printer << " peer(" << peer << " : " << peer.getType() << ')';
+    }
+    if (Value scratch = getScratch()) {
+        printer << " scratch(" << scratch << " : " << scratch.getType() << ')';
+    }
+    printer.printOptionalAttrDict((*this)->getAttrs(), {"operandSegmentSizes"});
+    printer << " -> ";
+    llvm::interleaveComma(getResultTypes(), printer, [&](Type type) { printer << type; });
+}
+
+static int64_t getUrmaGetViewLength(Value view, int64_t size)
+{
+    if (!ShapedType::isDynamic(size)) {
+        return size;
+    }
+    if (auto partition = view.getDefiningOp<PartitionViewOp>()) {
+        return getConstIndexValue(partition.getSizes().back()).value_or(size);
+    }
+    if (auto make = view.getDefiningOp<MakeTensorViewOp>()) {
+        return getConstIndexValue(make.getShape().back()).value_or(size);
+    }
+    return size;
+}
+
+static FailureOr<int64_t> verifyUrmaGetView(Operation *op, Value value, StringRef name)
+{
+    auto shape = getGlobalLikeShape(op, value.getType(), name);
+    if (failed(shape)) {
+        return failure();
+    }
+    const bool logical1D = llvm::all_of(ArrayRef<int64_t>(*shape).drop_back(), [](int64_t dim) { return dim == 1; });
+    const auto rank = shape->size();
+    if (!logical1D || rank > mlir::pto::kValue5) {
+        return op->emitOpError() << "expects " << name << " to be logically one-dimensional with rank at most 5";
+    }
+    int64_t size = getUrmaGetViewLength(value, shape->back());
+    const bool staticSize = !ShapedType::isDynamic(size);
+    if (staticSize && (size < 0 || size > INT32_MAX)) {
+        return op->emitOpError() << "expects " << name << " length in [0, INT32_MAX] or dynamic";
+    }
+    while (auto partition = value.getDefiningOp<PartitionViewOp>()) {
+        value = partition.getSource();
+    }
+    if (auto make = value.getDefiningOp<MakeTensorViewOp>()) {
+        auto lastStride = getConstIndexValue(make.getStrides().back());
+        if (staticSize && size != 0 && lastStride && *lastStride != 1) {
+            return op->emitOpError() << "expects " << name << " to have a unit last stride";
+        }
+    }
+    return size;
+}
+
+// Match the GlobalTensor layout used by EmitC for views and partitions.
+static Attribute getUrmaGetViewLayout(Value view)
+{
+    MLIRContext *ctx = view.getContext();
+    pto::ConvLayoutAttr convLayout;
+    pto::LayoutAttr layout;
+    while (view) {
+        auto tensor = dyn_cast<TensorViewType>(view.getType());
+        Attribute typeLayout = tensor ? tensor.getLayout() : cast<PartitionTensorViewType>(view.getType()).getLayout();
+        if (!convLayout) {
+            convLayout = dyn_cast_or_null<pto::ConvLayoutAttr>(typeLayout);
+        }
+        if (!layout) {
+            layout = dyn_cast_or_null<pto::LayoutAttr>(typeLayout);
+            auto *def = view.getDefiningOp();
+            if (!layout && def) {
+                layout = def->getAttrOfType<pto::LayoutAttr>("layout");
+            }
+        }
+        auto partition = view.getDefiningOp<PartitionViewOp>();
+        view = partition ? partition.getSource() : Value{};
+    }
+    if (convLayout) {
+        return convLayout;
+    }
+    return layout ? layout : pto::LayoutAttr::get(ctx, Layout::ND);
+}
+
+static LogicalResult verifyUrmaGetPayload(Operation *op, Value dst, Value src)
+{
+    auto dstSize = verifyUrmaGetView(op, dst, "dst");
+    if (failed(dstSize)) {
+        return failure();
+    }
+    auto srcSize = verifyUrmaGetView(op, src, "src");
+    if (failed(srcSize)) {
+        return failure();
+    }
+    Type dstElement = getElemTy(dst.getType());
+    Type srcElement = getElemTy(src.getType());
+    if (dstElement != srcElement) {
+        return op->emitOpError("expects src and dst to have the same element type");
+    }
+    Attribute dstLayout = getUrmaGetViewLayout(dst);
+    Attribute srcLayout = getUrmaGetViewLayout(src);
+    auto dstStorage = dyn_cast<pto::LayoutAttr>(dstLayout);
+    auto srcStorage = dyn_cast<pto::LayoutAttr>(srcLayout);
+    const bool packedDst = dstStorage && pto::isMxLayout(dstStorage.getLayout());
+    const bool packedSrc = srcStorage && pto::isMxLayout(srcStorage.getLayout());
+    if (packedDst || packedSrc) {
+        return op->emitOpError("does not support packed MX layouts for URMA GET");
+    }
+    if (dstLayout != srcLayout) {
+        return op->emitOpError() << "expects src and dst layouts to match, got src " << srcLayout << " and dst "
+                                 << dstLayout;
+    }
+    const bool staticSizes = !ShapedType::isDynamic(*dstSize) && !ShapedType::isDynamic(*srcSize);
+    if (staticSizes && *dstSize < *srcSize) {
+        return op->emitOpError("expects dst to have at least as many elements as src");
+    }
+    return success();
+}
+
+static LogicalResult verifySdmaGet(TGetAsyncOp op)
+{
+    Value dst = op.getDst();
+    Value src = op.getSrc();
+    const bool hasPostStatus = static_cast<bool>(op.getPostOk());
+    if (!dst || !src || hasPostStatus) {
+        return op.emitOpError("expects SDMA dst, src and exactly one event result");
+    }
+    const bool hasUrmaControls =
+        op.getPeer() || op.getScratch() || op.getCqePolicyAttr() || op.getSubmitModeAttr() || op.getBatchSizeAttr();
+    if (hasUrmaControls) {
+        return op.emitOpError("does not support peer, scratch or URMA submission attributes for SDMA");
+    }
+    return verifyAsyncTransferOp(op.getOperation(), dst, src);
+}
+
+LogicalResult TGetAsyncOp::verify()
+{
+    const auto sessionEngine = getSession().getType().getEngine();
+    const auto eventEngine = getEvent().getType().getEngine();
+    if (sessionEngine != eventEngine) {
+        return emitOpError("requires matching async event and session engine types");
+    }
+    if (!isUrma()) {
+        return verifySdmaGet(*this);
+    }
+    const bool hasUrmaOperands = getPeer() && getPostOk();
+    if (!hasUrmaOperands) {
+        return emitOpError("requires peer and a post status result for URMA");
+    }
+    const auto mode = getEffectiveSubmitMode();
+    if (failed(verifyUrmaTransferBase(getOperation(), getSession(), getEvent().getType(), mode,
+                                      getBatchSizeAttr()))) {
+        return failure();
+    }
+    Value scratch = getScratch();
+    if (scratch && failed(verifyUrmaScratch(getOperation(), getSession(), scratch))) {
+        return failure();
+    }
+    Value dst = getDst();
+    Value src = getSrc();
+    if (!dst && !src) {
+        return verifyUrmaCommit(getOperation(), getEffectiveCqePolicy(), mode);
+    }
+    if (!dst || !src) {
+        return emitOpError("expects dst and src together");
+    }
+    return verifyUrmaGetPayload(getOperation(), dst, src);
 }
 
 static LogicalResult verifyCommTransferOp(Operation *op, Value dst, Value src,

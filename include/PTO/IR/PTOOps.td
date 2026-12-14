@@ -2226,7 +2226,7 @@ def BuildAsyncSessionOp : PTO_Op<"comm.build_async_session", [
 def BuildUrmaSessionOp : PTO_Op<"comm.build_urma_session", [
     DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
 ]> {
-  let summary = "Build a peer-independent URMA Gather/Scatter session";
+  let summary = "Build a peer-independent URMA transfer session";
   let arguments = (ins PtrType:$workspace, Optional<TileBufType>:$scratch);
   let results = (outs AsyncSessionType:$session, I1:$initOk);
   let hasVerifier = 1;
@@ -2241,12 +2241,12 @@ def TPutAsyncGatherOp : PTO_Op<"comm.tput_async_gather", [
     AttrSizedOperandSegments,
     DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
 ]> {
-  let summary = "Submit ordered GM segments to one or more remote URMA destinations";
+  let summary = "Submit ordered GM segments to a contiguous remote URMA destination";
   let arguments = (ins
-      Optional<PtrType>:$destinations,
-      Optional<UI32>:$destinationCount,
+      Optional<PtrType>:$dst,
       Optional<PtrType>:$segments,
       Optional<UI32>:$segmentCount,
+      UI32:$peer,
       AsyncSessionType:$session,
       Optional<TileBufType>:$scratch,
       DefaultValuedAttr<PTO_UrmaCqePolicyAttr,
@@ -2258,41 +2258,10 @@ def TPutAsyncGatherOp : PTO_Op<"comm.tput_async_gather", [
   let results = (outs AsyncEventType:$event, I1:$postOk);
   let hasVerifier = 1;
   let assemblyFormat = [{
-    (`destinations` `(` $destinations^ `,` $destinationCount `:`
-        qualified(type($destinations)) `,` type($destinationCount) `)`
+    (`dst` `(` $dst^ `:` qualified(type($dst)) `)`
      `segments` `(` $segments `,` $segmentCount `:`
         qualified(type($segments)) `,` type($segmentCount) `)`)?
-    `session` `(` $session `:` qualified(type($session)) `)`
-    (`scratch` `(` $scratch^ `:` qualified(type($scratch)) `)`)?
-    attr-dict `->` qualified(type($event)) `,` type($postOk)
-  }];
-}
-
-def TGetAsyncScatterOp : PTO_Op<"comm.tget_async_scatter", [
-    AttrSizedOperandSegments,
-    DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
-]> {
-  let summary = "Read contiguous remote URMA sources into ordered local GM segments";
-  let arguments = (ins
-      Optional<PtrType>:$sources,
-      Optional<UI32>:$sourceCount,
-      Optional<PtrType>:$segments,
-      Optional<UI32>:$segmentCount,
-      AsyncSessionType:$session,
-      Optional<TileBufType>:$scratch,
-      DefaultValuedAttr<PTO_UrmaCqePolicyAttr,
-                        "::mlir::pto::UrmaCqePolicy::OneCqe">:$cqe_policy,
-      DefaultValuedAttr<PTO_AsyncSubmitModeAttr,
-                        "::mlir::pto::AsyncSubmitMode::Immediate">:$submit_mode,
-      OptionalAttr<UI32Attr>:$batch_size
-  );
-  let results = (outs AsyncEventType:$event, I1:$postOk);
-  let hasVerifier = 1;
-  let assemblyFormat = [{
-    (`sources` `(` $sources^ `,` $sourceCount `:`
-        qualified(type($sources)) `,` type($sourceCount) `)`
-     `segments` `(` $segments `,` $segmentCount `:`
-        qualified(type($segments)) `,` type($segmentCount) `)`)?
+    `peer` `(` $peer `:` type($peer) `)`
     `session` `(` $session `:` qualified(type($session)) `)`
     (`scratch` `(` $scratch^ `:` qualified(type($scratch)) `)`)?
     attr-dict `->` qualified(type($event)) `,` type($postOk)
@@ -2321,23 +2290,34 @@ def TPutAsyncOp : PTO_Op<"comm.tput_async", [
 }
 
 def TGetAsyncOp : PTO_Op<"comm.tget_async", [
+    AttrSizedOperandSegments,
     DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
 ]> {
   let summary = "Asynchronous remote read from remote GM to local GM";
 
   let arguments = (ins
-      PTOCommType:$dst,
-      PTOCommType:$src,
-      PTO_LegacyAsyncSession:$session
+      Optional<PTOCommType>:$dst,
+      Optional<PTOCommType>:$src,
+      AsyncSessionType:$session,
+      Optional<UI32>:$peer,
+      Optional<TileBufType>:$scratch,
+      OptionalAttr<PTO_UrmaCqePolicyAttr>:$cqe_policy,
+      OptionalAttr<PTO_AsyncSubmitModeAttr>:$submit_mode,
+      OptionalAttr<UI32Attr>:$batch_size
   );
-
-  let results = (outs PTO_LegacyAsyncEvent:$event);
+  let results = (outs AsyncEventType:$event, Optional<I1>:$postOk);
   let hasVerifier = 1;
-
-  let assemblyFormat = [{
-    `(` $dst `,` $src `,` $session `:`
-        type($dst) `,` type($src) `,` qualified(type($session)) `)`
-    attr-dict `->` qualified(type($event))
+  let hasCustomAssemblyFormat = 1;
+  let extraClassDeclaration = [{
+    bool isUrma() {
+      return getSession().getType().getEngine() == ::mlir::pto::DmaEngine::Urma;
+    }
+    ::mlir::pto::UrmaCqePolicy getEffectiveCqePolicy() {
+      return getCqePolicy().value_or(::mlir::pto::UrmaCqePolicy::OneCqe);
+    }
+    ::mlir::pto::AsyncSubmitMode getEffectiveSubmitMode() {
+      return getSubmitMode().value_or(::mlir::pto::AsyncSubmitMode::Immediate);
+    }
   }];
 }
 

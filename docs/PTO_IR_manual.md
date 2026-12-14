@@ -10900,7 +10900,7 @@ This section documents PTO communication primitives. PTOAS currently exposes:
 - Synchronous signal ops: `pto.comm.tnotify`, `pto.comm.twait`, `pto.comm.ttest`
 - Synchronous collective ops: `pto.comm.tbroadcast`, `pto.comm.tgather`, `pto.comm.tscatter`, `pto.comm.treduce`
 - Asynchronous communication/session ops: `pto.comm.build_async_session`, `pto.comm.tput_async`, `pto.comm.tget_async`, `pto.comm.wait_async_event`, `pto.comm.test_async_event`
-- A5 URMA descriptor ops: `pto.comm.build_urma_session`, `pto.comm.tput_async_gather`, `pto.comm.tget_async_scatter`
+- A5 URMA ops: `pto.comm.build_urma_session`, `pto.comm.tput_async_gather`, `pto.comm.tget_async`
 
 ##### `pto.comm.build_async_session` - Create Async DMA Session
 
@@ -10964,83 +10964,74 @@ This section documents PTO communication primitives. PTOAS currently exposes:
 
 ##### `pto.comm.tget_async` - Asynchronous Remote Read
 
-**Summary:** Starts an asynchronous remote read from remote GM to local GM and returns an async event handle.
+Starts a contiguous read from remote GM into local GM. The session type selects the DMA engine.
 
-**Arguments:**
-
-| Name | Type | Description |
-|------|------|-------------|
-| `dst` | `pto.tensor_view` / `pto.partition_tensor_view` | Local destination buffer |
-| `src` | `pto.tensor_view` / `pto.partition_tensor_view` | Remote source buffer |
-| `session` | `!pto.async_session` | Async DMA session |
-
-**Results:** `!pto.async_event`
-
-**Constraints & Verification:**
-
-- Same operand constraints as `pto.comm.tput_async`.
-- `session` must be compatible with the transfer workspace and staging configuration.
-
-**Basic Example:**
+**SDMA syntax**
 
 ```mlir
 %event = pto.comm.tget_async(%dst, %src, %session : !pto.partition_tensor_view<128xf32>, !pto.partition_tensor_view<128xf32>, !pto.async_session) -> !pto.async_event
 ```
 
+The views must have the same element type and static shape and form a packed logical 1D transfer. SDMA returns one event.
+
+**A5 URMA syntax**
+
+```text
+pto.comm.tget_async (dst, src, session : dst-type, src-type, !pto.async_session<urma>)
+    peer(peer : ui32) [scratch(tile : tile-type)] [attr-dict] -> !pto.async_event<urma>, i1
+
+pto.comm.tget_async (session : !pto.async_session<urma>)
+    peer(peer : ui32) [scratch(tile : tile-type)] attr-dict -> !pto.async_event<urma>, i1
+```
+
+Use `!pto.tensor_view` or `!pto.partition_tensor_view` with matching element types and layouts. Each view has rank 1 to 5 and static leading dimensions of 1. A nonempty view needs unit stride along the last dimension. Leading strides may retain the row pitch of a parent view. Packed MX layouts are unsupported. The last dimension is a static or dynamic element count in `[0, INT32_MAX]`. For a nonempty transfer, the destination must hold at least as many elements as the source and both GM addresses must be valid.
+
+The operation reads `src[0:src_length]` from the selected peer into `dst[0:src_length]`. To read multiple disjoint segments, issue one contiguous GET per segment on the same session. A zero-element source submits no read. PTO-ISA still applies the selected queue publication and CQE policy. The `scratch` clause is optional for GET even when the session builder has scratch. If supplied, it must match the builder’s tile.
+
+```mlir
+%event, %posted = pto.comm.tget_async(%dst, %src, %session
+    : !pto.tensor_view<?xf32>, !pto.tensor_view<?xf32>, !pto.async_session<urma>)
+    peer(%peer : ui32) -> !pto.async_event<urma>, i1
+%done = pto.comm.wait_async_event(%event, %session : !pto.async_event<urma>, !pto.async_session<urma>) -> i1
+```
+
 ---
 
-##### `pto.comm.build_urma_session` / `pto.comm.tput_async_gather` / `pto.comm.tget_async_scatter` - A5 URMA Transfers
+##### `pto.comm.build_urma_session` / `pto.comm.tput_async_gather` - A5 URMA Transfers
 
-URMA Gather PUT writes ordered local GM segments into contiguous remote GM destinations. Scatter GET reads contiguous remote GM sources into ordered local GM destination segments. Each remote descriptor selects a peer rank and gives the number of consecutive segments to consume from the segment table.
+URMA requires an A5 AIV kernel or vector section with the EmitC backend. Initialize the workspace with PTO-ISA's `UrmaWorkspaceManager`. The builder returns the shared `!pto.async_session<urma>` and an `i1` initialization status. Use the session created by `pto.comm.build_urma_session` in the same function for every submission. GET and Gather PUT update the same mutable session object.
 
-These operations require the EmitC backend and an A5 (3510) AIV kernel or vector section. The host must initialize the GM workspace with PTO-ISA's `UrmaWorkspaceManager`. The destination and segment operands point to arrays of PTO-ISA `GatherDestination` and `GatherSegment` respectively. Scatter's `sources` and `segments` operands point to arrays of `ScatterSource` and `ScatterSegment`. All descriptor pointers have type `!pto.ptr<i8, gm>`; their layout and alignment follow PTO-ISA. Each count has type `ui32` and counts descriptors, rather than bytes. Both counts must be positive for a payload call. Scatter requires PTO-ISA with [!2114](https://gitcode.com/cann/pto-isa/pull/2114); the default dependency also includes its CPU-SIM compatibility fix.
+If the builder binds a VEC scratch tile, pass that same tile explicitly to each Gather PUT so memory planning sees its use. Otherwise omit `scratch`. The tile needs at least 1184 bytes of static storage and must satisfy its layout's alignment requirements.
 
-Gather and Scatter runtime helpers are emitted independently. A module that only builds a URMA session or performs Gather PUT does not reference Scatter types or `TGET_ASYNC`, preserving compatibility with Gather-capable PTO-ISA revisions before !2114.
+Gather PUT concatenates the designated local GM segments in descriptor order into one contiguous remote GM destination. `dst` is a remote byte address for the selected `ui32` peer rank. `segments` addresses a GM array of PTO-ISA `GatherSegment` records. The records hold local addresses and lengths in bytes. `segmentCount` is a `ui32` descriptor count. A count of zero submits no payload. The destination and descriptor array pointers use `!pto.ptr<i8, gm>`. Keep descriptors, payload buffers, and workspace valid through completion.
 
-| Scatter descriptor | Fields | Meaning |
-|--------------------|--------|---------|
-| `ScatterSource` | `addr`, `segCount`, `peer` | Contiguous remote GM source, number of destination segments consumed, source rank |
-| `ScatterSegment` | `addr`, `length` | Local GM destination and length in bytes |
+```text
+pto.comm.build_urma_session workspace(workspace : !pto.ptr<i8, gm>)
+    [scratch(tile : tile-type)] -> !pto.async_session<urma>, i1
 
-Sources consume disjoint consecutive slices of the segment table, with the sum of `segCount` equal to `segmentCount`. For each source, the remote read offset starts at zero and advances by each destination segment's byte length. Descriptor arrays must remain stable until completion; payload and workspace lifetimes must also cover completion. Outstanding destination ranges must not overlap. PTO-ISA validates peer IDs, registered memory ranges and segment lengths at submission.
-
-```mlir
-%session, %init_ok = pto.comm.build_urma_session
-    workspace(%workspace : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
-%event, %post_ok = pto.comm.tput_async_gather
-    destinations(%dsts, %nd : !pto.ptr<i8, gm>, ui32)
-    segments(%segs, %ns : !pto.ptr<i8, gm>, ui32)
-    session(%session : !pto.async_session<urma>) -> !pto.async_event<urma>, i1
-%done = pto.comm.wait_async_event(
-    %event, %session : !pto.async_event<urma>, !pto.async_session<urma>) -> i1
+pto.comm.tput_async_gather [dst(dst : !pto.ptr<i8, gm>) segments(segments, segmentCount : !pto.ptr<i8, gm>, ui32)]
+    peer(peer : ui32) session(session : !pto.async_session<urma>)
+    [scratch(tile : tile-type)] [attr-dict] -> !pto.async_event<urma>, i1
 ```
 
-The same session supports Scatter GET:
+URMA GET and gather PUT configure these attributes per call and can share one session.
+
+| Attribute | Default | Values and behavior |
+|-----------|---------|---------------------|
+| `cqe_policy` | `#pto.urma_cqe_policy<one_cqe>` | `one_cqe` requests an individual completion. `no_cqe` adds the payload to a prefix tracked by a later `final`. `final` requests completion for that prefix and any payload on the final call. |
+| `submit_mode` | `#pto.async_submit_mode<immediate>` | `immediate` publishes immediately. `defer` stages work and publishes at the batch threshold. `defer_and_submit` stages any payload and publishes pending work on the selected queue scope. |
+| `batch_size` | `UINT32_MAX` | A `ui32` threshold on staged operations. With `PER_PEER` queue layout, the count spans all jetties for the selected peer. With `SHARED_POOL`, the count is per shared jetty. Use a positive value with either deferred mode. |
+
+Check the initialization and post status results for success. The post status reports submission acceptance. Use Wait or Test with the same session to observe completion after publication. Only events with a completion target may be waited on or tested. Wait and Test leave publication to submissions.
+
+A payload-free commit omits both views for GET or both payload clauses for gather PUT and still specifies the peer. Use `final` with `immediate` or `defer_and_submit` to close a `no_cqe` prefix before issuing `one_cqe` on its queues. Use `one_cqe` with `defer_and_submit` to publish an underfilled batch of staged `one_cqe` operations. The latter returns an event for the published work. A per-peer workspace commits the selected peer's queues. A shared-pool workspace commits the shared queues.
 
 ```mlir
-%get_event, %get_ok = pto.comm.tget_async_scatter
-    sources(%srcs, %source_count : !pto.ptr<i8, gm>, ui32)
-    segments(%dst_segments, %segment_count : !pto.ptr<i8, gm>, ui32)
-    session(%session : !pto.async_session<urma>) -> !pto.async_event<urma>, i1
-%read_done = pto.comm.wait_async_event(
-    %get_event, %session : !pto.async_event<urma>, !pto.async_session<urma>) -> i1
+%event, %posted = pto.comm.tget_async(%session : !pto.async_session<urma>)
+    peer(%peer : ui32)
+    {cqe_policy = #pto.urma_cqe_policy<final>, submit_mode = #pto.async_submit_mode<defer_and_submit>}
+    -> !pto.async_event<urma>, i1
 ```
-
-For example, one source with `segCount = 2` and destination lengths of 4096 and 8192 bytes reads remote bytes `[0, 4096)` into the first local segment and `[4096, 12288)` into the second. Consume those results only after successful Wait or Test.
-
-Check `init_ok` and `post_ok` before depending on the transfer. `post_ok` reports submission acceptance; Wait/Test reports completion. Both examples use the default `one_cqe` and `immediate` policies, independently of the previous call's policy. The table lists the optional attributes.
-
-| Attribute | Values | Behavior |
-|-----------|--------|----------|
-| `cqe_policy` | `#pto.urma_cqe_policy<one_cqe>`, `<no_cqe>`, `<final>` | `one_cqe` gives this operation a completion event. `no_cqe` adds payload to a prefix whose completion is tracked by a subsequent `final`. |
-| `submit_mode` | `#pto.async_submit_mode<immediate>`, `<defer>`, `<defer_and_submit>` | Publish immediately, defer per queue, or publish all staged operations. |
-| `batch_size` | `ui32`, defaults to `UINT32_MAX` | Nonzero per-queue threshold for deferred submission. |
-
-Both descriptor clauses may be omitted for an empty `final` with `defer_and_submit`. If there is no open `no_cqe` prefix, the call can still publish staged work and return a successful empty event. Keep the original `one_cqe` events for that work and wait on them after publishing. In general, only wait once on an event with a completion target, and only after the relevant queues have been published. Use the same session that produced the event. A `no_cqe` payload event cannot be used with Wait or Test.
-
-PUT and GET can share one session and batch. Both use the policies above, including an empty `final` of either operation to publish staged work. Wait/Test does not publish a deferred batch.
-
-For SIMT submission, optionally provide `scratch(%tile : !pto.tile_buf<vec, 1x1280xi8>)` to the builder and every Gather/Scatter using that session, after the workspace and session clauses respectively. The same VEC tile must be used throughout, with at least 1184 bytes of static storage. PTO-ISA chooses the submission path. The host and device must keep payload buffers and the workspace valid through completion.
 
 ---
 
@@ -11058,7 +11049,8 @@ For SIMT submission, optionally provide `scratch(%tile : !pto.tile_buf<vec, 1x12
 **Constraints & Verification:**
 
 - SDMA and prefetch use `!pto.async_event` and `!pto.async_session`.
-- URMA Gather/Scatter uses `!pto.async_event<urma>` and `!pto.async_session<urma>`. Pass the event directly from Gather or Scatter and the session that produced it.
+- URMA GET and gather PUT use `!pto.async_event<urma>` and `!pto.async_session<urma>`. Wait and Test take the event directly from the submission and the same session in the same function.
+- A `no_cqe` event has no completion target. Wait on or test the corresponding `final` event instead.
 
 **Basic Example:**
 

@@ -6,9 +6,20 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
+#if defined(_DEBUG)
+// A5 uses a test-only logging stub. The PTO-ISA assertion still calls trap().
+namespace cce {
+template <typename... Args>
+__aicore__ inline void printf(Args...)
+{}
+} // namespace cce
+#endif
+
 #include <pto/pto-inst.hpp>
 
+#if !defined(PTOAS_URMA_DEVICE_CHECK)
 #include "common.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -24,7 +35,6 @@
 
 namespace {
 constexpr size_t kBufferBytes = 2 * 1024 * 1024;
-constexpr size_t kDestinationsOffset = 64;
 constexpr size_t kSegmentsOffset = 256;
 constexpr size_t kPayloadOffset = 4096;
 constexpr size_t kReceiveOffset = 1024 * 1024;
@@ -38,11 +48,20 @@ constexpr size_t kMaxSegments = 25;
 constexpr uint32_t kMinSegmentBytes = 4 * 1024;
 constexpr uint32_t kMaxSegmentBytes = 2 * kMinSegmentBytes;
 constexpr size_t kCanaryBytes = 64;
+constexpr size_t kGetBytes = 512;
+constexpr size_t kGetCount = 5;
+constexpr size_t kGetStride = kGetBytes + kCanaryBytes;
+constexpr size_t kGetPeerBytes = kGetCount * kGetStride;
 constexpr int kMinRanks = 2;
 constexpr size_t kMaxRanks = 3;
 constexpr uint8_t kSentinel = 0xff;
+constexpr int32_t kTransferPassed = 1;
+constexpr int32_t kGatherFailed = 2;
+constexpr int32_t kGetFailed = 3;
 constexpr std::array kSegmentCounts{2U, 12U, 13U, 25U};
 
+static_assert(kGetCount * kGetBytes <= kMinSegmentBytes);
+static_assert((kMaxRanks - 1) * kGetPeerBytes <= kReceiveStride);
 static_assert(kPayloadOffset + (kMaxRanks - 1) * kMaxSegments * kSegmentStride <= kReceiveOffset);
 static_assert(kMaxSegments * kMaxSegmentBytes + kCanaryBytes <= kReceiveStride);
 static_assert(kReceiveOffset + kReceiveRegionCount * kReceiveStride <= kBufferBytes);
@@ -62,57 +81,52 @@ __global__ AICORE void launchGather(__gm__ uint8_t *buffer,
                                     uint32_t destinationCount,
                                     uint32_t segmentsPerPeer, bool batch) {
 #if defined(__CCE_AICORE__)
-  static_assert(kDestinationsOffset % alignof(pto::comm::GatherDestination) == 0);
-  static_assert(kSegmentsOffset % alignof(pto::comm::GatherSegment) == 0);
-  static_assert(kDestinationsOffset + kReceiveRegionCount * (kMaxRanks - 1) *
-                                          sizeof(pto::comm::GatherDestination) <= kSegmentsOffset);
-  static_assert(kSegmentsOffset + (kMaxRanks - 1) * kMaxSegments * sizeof(pto::comm::GatherSegment) <= kPayloadOffset);
-  auto *destinations = reinterpret_cast<__gm__ pto::comm::GatherDestination *>(buffer + kDestinationsOffset);
-  auto *segments = reinterpret_cast<__gm__ pto::comm::GatherSegment *>(buffer + kSegmentsOffset);
-  auto *status = reinterpret_cast<__gm__ int32_t *>(buffer);
-  for (uint32_t target = 0; target < destinationCount; ++target) {
-    const uint32_t peer = target + 1;
-    const uint64_t remote = pto::comm::urma::UrmaPeerMrBaseAddr(workspace, peer);
-    // Each policy writes its own receive region so later writes cannot mask a
-    // missing transfer from an earlier policy.
-    for (size_t region = 0; region < kReceiveRegionCount; ++region) {
-      const size_t index = region * destinationCount + target;
-      destinations[index].addr =
-          reinterpret_cast<__gm__ uint8_t *>(remote + kReceiveOffset + region * kReceiveStride);
-      destinations[index].segCount = segmentsPerPeer;
-      destinations[index].peer = peer;
+    static_assert(kSegmentsOffset % alignof(pto::comm::GatherSegment) == 0);
+    static_assert(kSegmentsOffset + kMaxSegments * sizeof(pto::comm::GatherSegment) <= kPayloadOffset);
+    auto *segments = reinterpret_cast<__gm__ pto::comm::GatherSegment *>(buffer + kSegmentsOffset);
+    auto *segmentBytes = reinterpret_cast<__gm__ int8_t *>(segments);
+    auto *workspaceBytes = reinterpret_cast<__gm__ int8_t *>(workspace);
+    auto *status = reinterpret_cast<__gm__ int32_t *>(buffer);
+    *status = kTransferPassed;
+    for (uint32_t target = 0; target < destinationCount; ++target) {
+        const uint32_t peer = target + 1;
+        const uint64_t remote = pto::comm::urma::UrmaPeerMrBaseAddr(workspace, peer);
+        auto *receive = reinterpret_cast<__gm__ int8_t *>(remote + kReceiveOffset);
+        auto *immediate = receive + kImmediateReceiveIndex * kReceiveStride;
+        for (uint32_t segment = 0; segment < segmentsPerPeer; ++segment) {
+            const size_t i = target * segmentsPerPeer + segment;
+            segments[segment].addr = buffer + kPayloadOffset + i * kSegmentStride;
+            segments[segment].length = deviceSegmentLength(segment);
+        }
+        pto::comm::urma::DcciCachelines(buffer + kSegmentsOffset, segmentsPerPeer * sizeof(*segments));
+        dsb(DSB_DDR);
+        int32_t posted;
+        if (batch) {
+            posted = urma_batch(workspaceBytes, receive + kPrefixReceiveIndex * kReceiveStride,
+                                receive + kDeferredReceiveIndex * kReceiveStride, immediate, segmentBytes,
+                                peer, segmentsPerPeer, 0U);
+        } else {
+            posted = urma_immediate(workspaceBytes, immediate, segmentBytes, peer, segmentsPerPeer);
+        }
+        if (posted != kTransferPassed) {
+            *status = kGatherFailed;
+            break;
+        }
+        auto *local = reinterpret_cast<__gm__ int8_t *>(buffer + kReceiveOffset + target * kGetPeerBytes);
+        if (urma_get_modes(workspaceBytes, local, immediate, peer, kGetBytes, kGetStride) != kTransferPassed) {
+            *status = kGetFailed;
+            break;
+        }
     }
-    for (uint32_t segment = 0; segment < segmentsPerPeer; ++segment) {
-      const size_t i = target * segmentsPerPeer + segment;
-      segments[i].addr = buffer + kPayloadOffset + i * kSegmentStride;
-      segments[i].length = deviceSegmentLength(segment);
-    }
-  }
-  const uint32_t segmentCount = destinationCount * segmentsPerPeer;
-  pto::comm::urma::DcciCachelines(buffer + kDestinationsOffset,
-                                 kReceiveRegionCount * destinationCount * sizeof(*destinations));
-  pto::comm::urma::DcciCachelines(buffer + kSegmentsOffset, segmentCount * sizeof(*segments));
-  dsb(DSB_DDR);
-  auto *workspaceBytes = reinterpret_cast<__gm__ int8_t *>(workspace);
-  auto *segmentBytes = reinterpret_cast<__gm__ int8_t *>(buffer + kSegmentsOffset);
-  auto *immediateBytes =
-      reinterpret_cast<__gm__ int8_t *>(destinations + kImmediateReceiveIndex * destinationCount);
-  if (batch) {
-    auto *prefixBytes =
-        reinterpret_cast<__gm__ int8_t *>(destinations + kPrefixReceiveIndex * destinationCount);
-    auto *deferredBytes =
-        reinterpret_cast<__gm__ int8_t *>(destinations + kDeferredReceiveIndex * destinationCount);
-    *status = urma_batch(workspaceBytes, prefixBytes, deferredBytes, immediateBytes, segmentBytes,
-                         destinationCount, segmentCount, 0U);
-  } else {
-    *status = urma_immediate(workspaceBytes, immediateBytes, segmentBytes, destinationCount, segmentCount);
-  }
-  pto::comm::urma::DcciCachelines(buffer, sizeof(*status));
-  dsb(DSB_DDR);
-  pipe_barrier(PIPE_ALL);
+    pto::comm::urma::DcciCachelines(buffer, sizeof(*status));
+    dsb(DSB_DDR);
+    pipe_barrier(PIPE_ALL);
 #endif
 }
 
+#if defined(PTOAS_URMA_DEVICE_CHECK)
+} // namespace
+#else
 bool allRanksPassed(bool ok, int ranks) {
   const uint8_t local = ok;
   std::array<uint8_t, kMaxRanks> results{};
@@ -176,6 +190,32 @@ uint8_t payloadByte(size_t offset) {
   return static_cast<uint8_t>((offset + kPayloadSeed) % kPayloadPeriod);
 }
 
+bool verifyGetResults(uint8_t *buffer, uint32_t segmentsPerPeer, int ranks)
+{
+    for (int peer = 1; peer < ranks; ++peer) {
+        std::array<uint8_t, kGetPeerBytes> received{};
+        const size_t target = peer - 1;
+        auto *local = buffer + kReceiveOffset + target * kGetPeerBytes;
+        const auto copyStatus =
+            aclrtMemcpy(received.data(), received.size(), local, received.size(), ACL_MEMCPY_DEVICE_TO_HOST);
+        if (copyStatus != ACL_SUCCESS) {
+            return false;
+        }
+        const size_t payloadOffset = target * segmentsPerPeer * kSegmentStride;
+        for (size_t segment = 0; segment < kGetCount; ++segment) {
+            for (size_t byte = 0; byte < kGetStride; ++byte) {
+                const uint8_t expected =
+                    byte < kGetBytes ? payloadByte(payloadOffset + segment * kGetBytes + byte) : kSentinel;
+                if (received[segment * kGetStride + byte] != expected) {
+                    std::cerr << "URMA GET mismatch for peer " << peer << ", segment " << segment << '\n';
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
 bool runCase(const UrmaTestContext &context, uint32_t segmentsPerPeer, bool batch) {
   const int rank = context.rankId;
   const int ranks = context.nRanks;
@@ -205,7 +245,7 @@ bool runCase(const UrmaTestContext &context, uint32_t segmentsPerPeer, bool batc
     int32_t status = 0;
     return sync == 0 &&
            aclrtMemcpy(&status, sizeof(status), buffer, sizeof(status), ACL_MEMCPY_DEVICE_TO_HOST) == ACL_SUCCESS &&
-           status == 1;
+           status == kTransferPassed && verifyGetResults(buffer, segmentsPerPeer, ranks);
   }
   std::vector<uint8_t> expected;
   for (uint32_t segment = 0; segment < segmentsPerPeer; ++segment) {
@@ -240,7 +280,7 @@ bool runCases(const UrmaTestContext &context) {
     for (uint32_t segments : kSegmentCounts) {
       const bool ok = runCase(context, segments, batch);
       if (!ok) {
-        std::cerr << "Rank " << context.rankId << ": Gather failed, segments="
+        std::cerr << "Rank " << context.rankId << ": URMA transfer failed, segments="
                   << segments << ", batch=" << batch << '\n';
       }
       const bool allOk = allRanksPassed(ok, context.nRanks);
@@ -283,3 +323,5 @@ int main(int argc, char **argv) {
   CommMpiFinalize();
   return pass ? 0 : 1;
 }
+
+#endif // PTOAS_URMA_DEVICE_CHECK

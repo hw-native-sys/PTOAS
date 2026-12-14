@@ -5,7 +5,7 @@
 // THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
-// Async session lowering, including shared URMA Gather PUT / Scatter GET emission.
+// Async session lowering, including URMA Gather PUT and contiguous GET emission.
 //===----------------------------------------------------------------------===//
 
 #include "../PTOToEmitCEmitters.h"
@@ -235,6 +235,21 @@ struct PTOBuildAsyncSessionToEmitC
   }
 };
 
+// Keep side-effecting calls at their IR position when FormExpressions runs.
+static Value emitOrderedUrmaCall(ConversionPatternRewriter &rewriter, Location loc, Type resultType, StringRef callee,
+                                 ValueRange args)
+{
+    auto expression = rewriter.create<emitc::ExpressionOp>(loc, resultType);
+    expression.setDoNotInline(true);
+    OpBuilder::InsertionGuard guard(rewriter);
+    rewriter.createBlock(&expression.getRegion());
+    Value result =
+        rewriter.create<emitc::CallOpaqueOp>(loc, TypeRange{resultType}, callee, ArrayAttr{}, ArrayAttr{}, args)
+            .getResult(0);
+    rewriter.create<emitc::YieldOp>(loc, result);
+    return expression.getResult();
+}
+
 struct PTOBuildUrmaSessionToEmitC
     : public OpConversionPattern<BuildUrmaSessionOp> {
   using OpConversionPattern::OpConversionPattern;
@@ -261,12 +276,8 @@ struct PTOBuildUrmaSessionToEmitC
       args.push_back(*tile);
     }
     args.push_back(session);
-    Value initOk = rewriter
-        .create<emitc::CallOpaqueOp>(
-            loc, TypeRange{boolTy},
-            "pto::comm::BuildAsyncSession<pto::comm::DmaEngine::URMA>",
-            ArrayAttr{}, ArrayAttr{}, args)
-        .getResult(0);
+    Value initOk = emitOrderedUrmaCall(
+        rewriter, loc, boolTy, "pto::comm::BuildAsyncSession<pto::comm::DmaEngine::URMA>", args);
     rewriter.replaceOp(op, ValueRange{session, initOk});
     return success();
   }
@@ -296,60 +307,79 @@ static StringRef asyncSubmitModeToken(AsyncSubmitMode mode) {
   llvm_unreachable("invalid async submit mode");
 }
 
-template <typename TransferOp>
-static std::string urmaTransferCallee(TransferOp op, bool isGet)
+static std::string urmaTransferCallee(StringRef helper, UrmaCqePolicy policy, AsyncSubmitMode mode,
+                                      IntegerAttr batchSize)
 {
-    auto size = op.getBatchSizeAttr();
-    std::string batchSize = size ? std::to_string(size.getValue().getZExtValue()) + "u" : "UINT32_MAX";
-    return (llvm::Twine(isGet ? "ptoas_urma_scatter<" : "ptoas_urma_gather<") +
-            (op.getSegments() ? "true, " : "false, ") + urmaCqePolicyToken(op.getCqePolicy()) + ", " +
-            asyncSubmitModeToken(op.getSubmitMode()) + ", " + batchSize + ">")
+    std::string batch = batchSize ? std::to_string(batchSize.getValue().getZExtValue()) + "u" : "UINT32_MAX";
+    return (llvm::Twine(helper) + urmaCqePolicyToken(policy) + ", " + asyncSubmitModeToken(mode) + ", " + batch + ">")
         .str();
 }
 
 template <typename TransferOp>
-struct PTOUrmaTransferToEmitC : public OpConversionPattern<TransferOp> {
-    using OpConversionPattern<TransferOp>::OpConversionPattern;
+static LogicalResult emitUrmaTransfer(TransferOp op, const TypeConverter &converter,
+                                      ConversionPatternRewriter &rewriter, StringRef callee, ValueRange args)
+{
+    Location loc = op.getLoc();
+    Type eventTy = converter.convertType(op.getEvent().getType());
+    Type boolTy = converter.convertType(op.getPostOk().getType());
+    if (!eventTy || !boolTy) {
+        return rewriter.notifyMatchFailure(op, "failed to convert URMA event or post status type");
+    }
+    Value event = emitOrderedUrmaCall(rewriter, loc, eventTy, callee, args);
+    Value postFailed = rewriter.create<emitc::MemberOp>(loc, boolTy, rewriter.getStringAttr("postFailed"), event);
+    Value postOk = rewriter.create<emitc::LogicalNotOp>(loc, boolTy, postFailed);
+    rewriter.replaceOp(op, ValueRange{event, postOk});
+    return success();
+}
 
-    LogicalResult matchAndRewrite(
-        TransferOp op, typename TransferOp::Adaptor adaptor, ConversionPatternRewriter& rewriter) const override
+struct PTOUrmaGatherToEmitC : public OpConversionPattern<TPutAsyncGatherOp> {
+    using OpConversionPattern::OpConversionPattern;
+
+    LogicalResult matchAndRewrite(TPutAsyncGatherOp op, OpAdaptor adaptor,
+                                  ConversionPatternRewriter &rewriter) const override
     {
         Location loc = op.getLoc();
-        auto* ctx = rewriter.getContext();
-        auto eventTy = this->getTypeConverter()->convertType(op.getEvent().getType());
-        auto boolTy = this->getTypeConverter()->convertType(op.getPostOk().getType());
-        constexpr bool isGet = std::is_same_v<TransferOp, TGetAsyncScatterOp>;
-        Value remotes;
-        Value remoteCount;
-        if constexpr (isGet) {
-            remotes = adaptor.getSources();
-            remoteCount = adaptor.getSourceCount();
-        } else {
-            remotes = adaptor.getDestinations();
-            remoteCount = adaptor.getDestinationCount();
-        }
-        SmallVector<Value> args;
-        if (remotes) {
-            args = {
-                castToGMBytePointer(rewriter, loc, remotes), remoteCount,
-                castToGMBytePointer(rewriter, loc, adaptor.getSegments()), adaptor.getSegmentCount()};
+        auto *ctx = rewriter.getContext();
+        Value dst = adaptor.getDst();
+        Value segments = adaptor.getSegments();
+        Value count = adaptor.getSegmentCount();
+        const bool hasPayload = static_cast<bool>(dst);
+        if (hasPayload) {
+            dst = castToGMBytePointer(rewriter, loc, dst);
+            segments = castToGMBytePointer(rewriter, loc, segments);
         } else {
             auto ptrTy = emitc::PointerType::get(emitc::OpaqueType::get(ctx, "__gm__ uint8_t"));
-            Value null = makeEmitCOpaqueConstant(rewriter, loc, ptrTy, "nullptr");
+            dst = segments = makeEmitCOpaqueConstant(rewriter, loc, ptrTy, "nullptr");
             auto countTy = emitc::OpaqueType::get(ctx, "uint32_t");
-            Value zero = makeEmitCOpaqueConstant(rewriter, loc, countTy, "0u");
-            args = {null, zero, null, zero};
+            count = makeEmitCOpaqueConstant(rewriter, loc, countTy, "0u");
         }
+        std::string callee = urmaTransferCallee("ptoas_urma_gather<",
+                                                op.getCqePolicy(), op.getSubmitMode(), op.getBatchSizeAttr());
+        return emitUrmaTransfer(op, *getTypeConverter(), rewriter, callee,
+                                ValueRange{dst, segments, count, adaptor.getPeer(), adaptor.getSession()});
+    }
+};
+
+struct PTOUrmaGetToEmitC : public OpConversionPattern<TGetAsyncOp> {
+    using OpConversionPattern::OpConversionPattern;
+
+    LogicalResult matchAndRewrite(TGetAsyncOp op, OpAdaptor adaptor, ConversionPatternRewriter &rewriter) const override
+    {
+        if (!op.isUrma()) {
+            return failure();
+        }
+        SmallVector<Value, 4> args;
+        const bool hasPayload = static_cast<bool>(op.getDst());
+        if (hasPayload) {
+            args.push_back(peelGlobalTensorConversionBridge(adaptor.getDst()));
+            args.push_back(peelGlobalTensorConversionBridge(adaptor.getSrc()));
+        }
+        args.push_back(adaptor.getPeer());
         args.push_back(adaptor.getSession());
-        Value event = rewriter
-                          .create<emitc::CallOpaqueOp>(
-                              loc, TypeRange{eventTy}, urmaTransferCallee(op, isGet), ArrayAttr{}, ArrayAttr{}, args)
-                          .getResult(0);
-        Value postFailed =
-            rewriter.create<emitc::MemberOp>(loc, boolTy, rewriter.getStringAttr("postFailed"), event).getResult();
-        Value postOk = rewriter.create<emitc::LogicalNotOp>(loc, boolTy, postFailed).getResult();
-        rewriter.replaceOp(op, ValueRange{event, postOk});
-        return success();
+        std::string callee =
+            urmaTransferCallee(hasPayload ? "ptoas_urma_get<" : "ptoas_urma_get_commit<", op.getEffectiveCqePolicy(),
+                               op.getEffectiveSubmitMode(), op.getBatchSizeAttr());
+        return emitUrmaTransfer(op, *getTypeConverter(), rewriter, callee, args);
     }
 };
 
@@ -363,6 +393,11 @@ struct PTOAsyncTransferToEmitC : public OpConversionPattern<AsyncOp> {
 
   LogicalResult matchAndRewrite(AsyncOp op, typename AsyncOp::Adaptor adaptor,
                                 ConversionPatternRewriter &rewriter) const override {
+    if constexpr (std::is_same_v<AsyncOp, TGetAsyncOp>) {
+        if (op.isUrma()) {
+            return failure();
+        }
+    }
     Value dst = peelGlobalTensorConversionBridge(adaptor.getDst());
     Value src = peelGlobalTensorConversionBridge(adaptor.getSrc());
     Type convertedDstTy =
@@ -403,6 +438,11 @@ struct PTOAsyncEventToEmitC : public OpConversionPattern<AsyncEventOp> {
     if (!resultTy)
       return rewriter.notifyMatchFailure(op, "failed to convert async event result type");
 
+    if (op.getEvent().getType().getEngine() == DmaEngine::Urma) {
+        const Value args[] = {adaptor.getEvent(), adaptor.getSession()};
+        rewriter.replaceOp(op, emitOrderedUrmaCall(rewriter, op.getLoc(), resultTy, callee, args));
+        return success();
+    }
     rewriter.replaceOpWithNewOp<emitc::CallOpaqueOp>(
         op, TypeRange{resultTy}, callee, ArrayAttr{}, ArrayAttr{},
         ValueRange{adaptor.getEvent(),
@@ -418,10 +458,7 @@ void populateScalarMiscAsyncSessionPatterns(RewritePatternSet &patterns,
                         PTOArch targetArch) {
   patterns.add<PTOBuildAsyncSessionToEmitC>(typeConverter, ctx);
   if (targetArch == PTOArch::A5) {
-    patterns.add<PTOBuildUrmaSessionToEmitC,
-                 PTOUrmaTransferToEmitC<TPutAsyncGatherOp>,
-                 PTOUrmaTransferToEmitC<TGetAsyncScatterOp>>(
-        typeConverter, ctx);
+    patterns.add<PTOBuildUrmaSessionToEmitC, PTOUrmaGatherToEmitC, PTOUrmaGetToEmitC>(typeConverter, ctx);
   }
   patterns.add<PTOAsyncTransferToEmitC<pto::TPutAsyncOp>>(typeConverter, ctx,
       "pto::comm::TPUT_ASYNC<pto::comm::DmaEngine::SDMA>");

@@ -7,27 +7,28 @@
 // See LICENSE in the root of the software repository for the full text of the License.
 
 // RUN: split-file %s %t
-// RUN: ptoas --pto-arch=a5 %t/scatter.pto -o - | FileCheck %s --check-prefix=SCATTER --implicit-check-not='pto::comm::Gather' --implicit-check-not='ptoas_urma_gather' --implicit-check-not='TPUT_ASYNC'
-// RUN: ptoas --pto-arch=a5 %t/session.pto -o - | FileCheck %s --check-prefix=SESSION --implicit-check-not='ptoas_urma_' --implicit-check-not='pto::comm::Scatter' --implicit-check-not='pto::comm::Gather'
+// RUN: ptoas --pto-arch=a5 %t/get.pto -o - | FileCheck %s --check-prefix=GET --implicit-check-not='pto::comm::Gather' --implicit-check-not='ptoas_urma_gather' --implicit-check-not='TPUT_ASYNC'
+// RUN: ptoas --pto-arch=a5 %t/session.pto -o - | FileCheck %s --check-prefix=SESSION --implicit-check-not='ptoas_urma_' --implicit-check-not='pto::comm::Gather'
+// RUN: ptoas --pto-arch=a5 %t/sdma.pto -o - | FileCheck %s --check-prefix=SDMA --implicit-check-not='ptoas_urma_' --implicit-check-not='#error "PTOAS URMA'
 
-//--- scatter.pto
+//--- get.pto
 module attributes {pto.target_arch = "a5"} {
-  func.func @scatter_only(%workspace: !pto.ptr<i8, gm>) -> i1
+  func.func @get_only(%workspace: !pto.ptr<i8, gm>, %peer: ui32) -> i1
       attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
     %session, %init = pto.comm.build_urma_session
       workspace(%workspace : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
-    %event, %ok = pto.comm.tget_async_scatter session(%session : !pto.async_session<urma>)
+    %event, %ok = pto.comm.tget_async(%session : !pto.async_session<urma>) peer(%peer : ui32)
       {cqe_policy = #pto.urma_cqe_policy<final>, submit_mode = #pto.async_submit_mode<defer_and_submit>}
       -> !pto.async_event<urma>, i1
     return %ok : i1
   }
 }
-// SCATTER: ptoas_urma_prepare(
-// SCATTER: ptoas_urma_scatter(
-// SCATTER: pto::comm::TGET_ASYNC<pto::comm::DmaEngine::URMA>(
-// SCATTER: pto::comm::ScatterSegment
-// SCATTER: pto::comm::ScatterSource
-// SCATTER-LABEL: bool scatter_only(
+// GET: ptoas_urma_configure_session(
+// GET: ptoas_urma_get(
+// GET: pto::comm::TGET_ASYNC<pto::comm::DmaEngine::URMA>(
+// GET: ptoas_urma_get_commit(
+// GET-LABEL: bool get_only(
+// GET: ptoas_urma_get_commit<pto::comm::urma::UrmaCqePolicy::Final
 
 //--- session.pto
 module attributes {pto.target_arch = "a5"} {
@@ -38,6 +39,24 @@ module attributes {pto.target_arch = "a5"} {
     return %init : i1
   }
 }
-// SESSION: #error "PTOAS URMA Gather/Scatter requires A5
+// SESSION: !defined(__NPU_ARCH__) || (__NPU_ARCH__ != 3510)
+// SESSION-NEXT: #error "PTOAS URMA async communication requires A5 (NPU_ARCH 3510) with URMA support"
 // SESSION-LABEL: bool session_only(
 // SESSION: pto::comm::BuildAsyncSession<pto::comm::DmaEngine::URMA>
+
+//--- sdma.pto
+module {
+  func.func @sdma_get(%dst: !pto.partition_tensor_view<128xf32>,
+                      %src: !pto.partition_tensor_view<128xf32>, %workspace: !pto.ptr<i8, gm>) {
+    %scratch = pto.alloc_tile : !pto.tile_buf<vec, 1x256xi8>
+    %session = pto.comm.build_async_session(%scratch, %workspace : !pto.tile_buf<vec, 1x256xi8>, !pto.ptr<i8, gm>)
+        -> !pto.async_session
+    %event = pto.comm.tget_async(%dst, %src, %session
+        : !pto.partition_tensor_view<128xf32>, !pto.partition_tensor_view<128xf32>, !pto.async_session)
+        -> !pto.async_event
+    %done = pto.comm.wait_async_event(%event, %session : !pto.async_event, !pto.async_session) -> i1
+    return
+  }
+}
+// SDMA-LABEL: void sdma_get(
+// SDMA: pto::comm::TGET_ASYNC<pto::comm::DmaEngine::SDMA>(

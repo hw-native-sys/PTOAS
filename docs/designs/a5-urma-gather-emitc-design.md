@@ -1,13 +1,27 @@
 # A5 URMA Gather 高层 IR 与 EmitC 实现设计
 
-- 状态：待评审，尚未实现
+- 初版设计状态：待评审
 - 目标仓库：`cann/pto-as`
 - 上游接口：[cann/pto-isa!2058](https://gitcode.com/cann/pto-isa/pull/2058)，合入提交 `9085fb4c7913cf5a8de424f275971a60c40a2bc5`
 - PTOAS 设计基线：`gitcode/master` 的 `8717f33fb`
 
-> 本文中的 PTO IR 新类型、新 op、新属性和示例语法均为**拟议接口**，不代表当前
-> PTOAS 已经支持。本文只做 PTOAS 接入设计，不重复设计 PTO-ISA 的 SQE 分组、队列选择、
-> SIMT 填写、门铃或 CQE 回收算法。
+## 当前接口
+
+PTO-ISA 的连续 URMA GET 入口接收两个 GM 张量、共享 session 和显式 peer。PTOAS 通过
+`pto.comm.tget_async` 的 session 类型选择 SDMA 或 URMA。URMA 接收静态或动态长度的
+连续逻辑一维视图，返回 `!pto.async_event<urma>` 和 `i1` post 状态。多段读取拆成
+同一 session 上的多次连续 GET。
+
+Gather PUT 接收一个远端字节地址、`GatherSegment` 数组、段数和显式 peer。就地更新同一个
+session 的 CQE 和提交属性。空负载提交支持 `final` 配合 `immediate` 或
+`defer_and_submit`，也支持 `one_cqe` 配合 `defer_and_submit`。GET 将零长度视图直接交给
+PTO-ISA，Gather PUT 也接受零段数。GET 可省略 scratch。Gather PUT 必须显式传入构造 session 时绑定的同一块 scratch。
+
+同一函数内，连续 GET 和 Gather PUT 直接复用 `build_urma_session` 创建的可变 session。
+Wait 和 Test 使用提交操作返回的 event 及其原 session。`no_cqe` 前缀由后续 `final` 事件确认完成。
+EmitC 将 URMA 提交和等待保留为独立语句，保证批量请求按 IR 顺序提交。
+
+下文记录初版 Gather PUT 的设计，其中的描述符签名和 IR 示例属于初版接口。
 
 ## 1. 背景与问题定义
 

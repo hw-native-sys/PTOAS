@@ -9,7 +9,7 @@
 // RUN: pto-test-opt --split-input-file --verify-diagnostics %s
 
 module attributes {pto.target_arch = "a3"} {
-  func.func @a3(%workspace: !pto.ptr<i8, gm>)
+  func.func @a3(%workspace: !pto.ptr<i8, gm>, %peer: ui32)
       attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
     // expected-error @+1 {{requires the A5 target}}
     %s, %ok = pto.comm.build_urma_session workspace(%workspace : !pto.ptr<i8, gm>)
@@ -21,12 +21,12 @@ module attributes {pto.target_arch = "a3"} {
 // -----
 
 module attributes {pto.target_arch = "a5"} {
-  func.func @empty_requires_final(%workspace: !pto.ptr<i8, gm>)
+  func.func @empty_requires_final(%workspace: !pto.ptr<i8, gm>, %peer: ui32)
       attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
     %s, %init = pto.comm.build_urma_session workspace(%workspace : !pto.ptr<i8, gm>)
         -> !pto.async_session<urma>, i1
-    // expected-error @+1 {{requires final and defer_and_submit for empty Gather}}
-    %event, %ok = pto.comm.tput_async_gather session(%s : !pto.async_session<urma>)
+    // expected-error @+1 {{requires final with immediate or defer_and_submit, or one_cqe with defer_and_submit for a payload-free commit}}
+    %event, %ok = pto.comm.tput_async_gather peer(%peer : ui32) session(%s : !pto.async_session<urma>)
         -> !pto.async_event<urma>, i1
     return
   }
@@ -35,29 +35,12 @@ module attributes {pto.target_arch = "a5"} {
 // -----
 
 module attributes {pto.target_arch = "a5"} {
-  func.func @static_zero(%workspace: !pto.ptr<i8, gm>, %desc: !pto.ptr<i8, gm>, %n: ui32)
-      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
-    %s, %init = pto.comm.build_urma_session workspace(%workspace : !pto.ptr<i8, gm>)
-        -> !pto.async_session<urma>, i1
-    %zero = arith.constant 0 : i32
-    %count = builtin.unrealized_conversion_cast %zero : i32 to ui32
-    // expected-error @+1 {{expects positive descriptor counts for payload Gather}}
-    %event, %ok = pto.comm.tput_async_gather destinations(%desc, %count : !pto.ptr<i8, gm>, ui32)
-        segments(%desc, %n : !pto.ptr<i8, gm>, ui32) session(%s : !pto.async_session<urma>)
-        -> !pto.async_event<urma>, i1
-    return
-  }
-}
-
-// -----
-
-module attributes {pto.target_arch = "a5"} {
-  func.func @zero_batch_size(%workspace: !pto.ptr<i8, gm>)
+  func.func @zero_batch_size(%workspace: !pto.ptr<i8, gm>, %peer: ui32)
       attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
     %s, %init = pto.comm.build_urma_session workspace(%workspace : !pto.ptr<i8, gm>)
         -> !pto.async_session<urma>, i1
     // expected-error @+1 {{requires nonzero batch_size for deferred submission}}
-    %event, %ok = pto.comm.tput_async_gather session(%s : !pto.async_session<urma>)
+    %event, %ok = pto.comm.tput_async_gather peer(%peer : ui32) session(%s : !pto.async_session<urma>)
         {cqe_policy = #pto.urma_cqe_policy<final>,
          submit_mode = #pto.async_submit_mode<defer_and_submit>, batch_size = 0 : ui32}
         -> !pto.async_event<urma>, i1
@@ -80,13 +63,13 @@ module attributes {pto.target_arch = "a5"} {
 // -----
 
 module attributes {pto.target_arch = "a5"} {
-  func.func @wrong_scratch(%workspace: !pto.ptr<i8, gm>,
+  func.func @wrong_scratch(%workspace: !pto.ptr<i8, gm>, %peer: ui32,
                           %scratch: !pto.tile_buf<vec, 1x1280xi8>, %other: !pto.tile_buf<vec, 1x1280xi8>)
       attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
     %s, %init = pto.comm.build_urma_session workspace(%workspace : !pto.ptr<i8, gm>)
         scratch(%scratch : !pto.tile_buf<vec, 1x1280xi8>) -> !pto.async_session<urma>, i1
     // expected-error @+1 {{requires the same scratch operand as build_urma_session}}
-    %event, %ok = pto.comm.tput_async_gather session(%s : !pto.async_session<urma>)
+    %event, %ok = pto.comm.tput_async_gather peer(%peer : ui32) session(%s : !pto.async_session<urma>)
         scratch(%other : !pto.tile_buf<vec, 1x1280xi8>)
         {cqe_policy = #pto.urma_cqe_policy<final>, submit_mode = #pto.async_submit_mode<defer_and_submit>}
         -> !pto.async_event<urma>, i1
@@ -97,14 +80,31 @@ module attributes {pto.target_arch = "a5"} {
 // -----
 
 module attributes {pto.target_arch = "a5"} {
-  func.func @wrong_urma_session(%workspace: !pto.ptr<i8, gm>, %other: !pto.async_session<urma>)
+  func.func @missing_bound_scratch(%workspace: !pto.ptr<i8, gm>, %peer: ui32,
+                                   %scratch: !pto.tile_buf<vec, 1x1280xi8>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %s, %init = pto.comm.build_urma_session workspace(%workspace : !pto.ptr<i8, gm>)
+        scratch(%scratch : !pto.tile_buf<vec, 1x1280xi8>) -> !pto.async_session<urma>, i1
+    // expected-error @+1 {{requires the same scratch operand as build_urma_session}}
+    %event, %ok = pto.comm.tput_async_gather peer(%peer : ui32) session(%s : !pto.async_session<urma>)
+        {cqe_policy = #pto.urma_cqe_policy<final>} -> !pto.async_event<urma>, i1
+    return
+  }
+}
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @wrong_urma_session(%workspace: !pto.ptr<i8, gm>, %peer: ui32)
       attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
     %s, %init = pto.comm.build_urma_session workspace(%workspace : !pto.ptr<i8, gm>)
         -> !pto.async_session<urma>, i1
-    %event, %ok = pto.comm.tput_async_gather session(%s : !pto.async_session<urma>)
+    %event, %ok = pto.comm.tput_async_gather peer(%peer : ui32) session(%s : !pto.async_session<urma>)
         {cqe_policy = #pto.urma_cqe_policy<final>, submit_mode = #pto.async_submit_mode<defer_and_submit>}
         -> !pto.async_event<urma>, i1
-    // expected-error @+1 {{requires a Gather or Scatter event and its submitting session in the same function}}
+    %other, %initialized = pto.comm.build_urma_session workspace(%workspace : !pto.ptr<i8, gm>)
+        -> !pto.async_session<urma>, i1
+    // expected-error @+1 {{requires a URMA event and its submitting session}}
     %done = pto.comm.wait_async_event(%event, %other : !pto.async_event<urma>, !pto.async_session<urma>) -> i1
     return
   }
@@ -128,10 +128,10 @@ module attributes {pto.target_arch = "a5"} {
       attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
     %s, %init = pto.comm.build_urma_session workspace(%workspace : !pto.ptr<i8, gm>)
         -> !pto.async_session<urma>, i1
-    %event, %ok = pto.comm.tput_async_gather destinations(%desc, %n : !pto.ptr<i8, gm>, ui32)
-        segments(%desc, %n : !pto.ptr<i8, gm>, ui32) session(%s : !pto.async_session<urma>)
+    %event, %ok = pto.comm.tput_async_gather dst(%desc : !pto.ptr<i8, gm>)
+        segments(%desc, %n : !pto.ptr<i8, gm>, ui32) peer(%n : ui32) session(%s : !pto.async_session<urma>)
         {cqe_policy = #pto.urma_cqe_policy<no_cqe>} -> !pto.async_event<urma>, i1
-    // expected-error @+1 {{cannot wait on or test a no_cqe Gather or Scatter event}}
+    // expected-error @+1 {{cannot wait on or test a no_cqe URMA event}}
     %done = pto.comm.wait_async_event(%event, %s : !pto.async_event<urma>, !pto.async_session<urma>) -> i1
     return
   }
@@ -140,7 +140,7 @@ module attributes {pto.target_arch = "a5"} {
 // -----
 
 module attributes {pto.target_arch = "a5"} {
-  func.func @cube(%workspace: !pto.ptr<i8, gm>) attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @cube(%workspace: !pto.ptr<i8, gm>, %peer: ui32) attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
     // expected-error @+1 {{requires an AIV kernel function or vector section}}
     %s, %ok = pto.comm.build_urma_session workspace(%workspace : !pto.ptr<i8, gm>)
         -> !pto.async_session<urma>, i1
@@ -151,7 +151,7 @@ module attributes {pto.target_arch = "a5"} {
 // -----
 
 module attributes {pto.target_arch = "a5"} {
-  func.func @vector_section_in_cube(%workspace: !pto.ptr<i8, gm>)
+  func.func @vector_section_in_cube(%workspace: !pto.ptr<i8, gm>, %peer: ui32)
       attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
     pto.section.vector {
       // expected-error @+1 {{requires an AIV kernel function or vector section}}
@@ -165,12 +165,24 @@ module attributes {pto.target_arch = "a5"} {
 // -----
 
 module attributes {pto.target_arch = "a5"} {
-  func.func @simt(%workspace: !pto.ptr<i8, gm>) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @simt(%workspace: !pto.ptr<i8, gm>, %peer: ui32) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
     pto.section.simt <<<32, 1, 1>>> {
       // expected-error @+1 {{is not supported in SIMT execution scope}}
       %s, %ok = pto.comm.build_urma_session workspace(%workspace : !pto.ptr<i8, gm>)
           -> !pto.async_session<urma>, i1
     }
+    return
+  }
+}
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @unaligned_builder_scratch(%ws: !pto.ptr<i8, gm>, %scratch: !pto.tile_buf<vec, 1x1185xi8>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    // expected-error @+1 {{expects scratch row-major none_box tile row byte size (cols * sizeof(dtype)) to be 32-byte aligned}}
+    %session, %ok = pto.comm.build_urma_session workspace(%ws : !pto.ptr<i8, gm>)
+        scratch(%scratch : !pto.tile_buf<vec, 1x1185xi8>) -> !pto.async_session<urma>, i1
     return
   }
 }

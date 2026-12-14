@@ -293,10 +293,8 @@ void pto::BuildUrmaSessionOp::getEffects(MemoryEffectList &effects) {
   }
 }
 
-template <typename TransferOp>
-static void addUrmaDescriptorTransferEffects(TransferOp op, MemoryEffectList& effects)
+template <typename TransferOp> static void addUrmaTransferEffects(TransferOp op, MemoryEffectList &effects)
 {
-    addGroupEffects(effects, op.getSegmentsMutable(), MemoryEffects::Read::get());
     addReadWriteEffects(effects, op.getSessionMutable());
     addOptionalReadWriteEffects(effects, op.getScratchMutable());
     for (OpResult result : op.getOperation()->getResults()) {
@@ -305,16 +303,11 @@ static void addUrmaDescriptorTransferEffects(TransferOp op, MemoryEffectList& ef
     addAsyncMemoryEffects(effects);
 }
 
-void pto::TPutAsyncGatherOp::getEffects(MemoryEffectList& effects)
+void pto::TPutAsyncGatherOp::getEffects(MemoryEffectList &effects)
 {
-    addGroupEffects(effects, getDestinationsMutable(), MemoryEffects::Read::get());
-    addUrmaDescriptorTransferEffects(*this, effects);
-}
-
-void pto::TGetAsyncScatterOp::getEffects(MemoryEffectList& effects)
-{
-    addGroupEffects(effects, getSourcesMutable(), MemoryEffects::Read::get());
-    addUrmaDescriptorTransferEffects(*this, effects);
+    addGroupEffects(effects, getDstMutable(), MemoryEffects::Write::get());
+    addGroupEffects(effects, getSegmentsMutable(), MemoryEffects::Read::get());
+    addUrmaTransferEffects(*this, effects);
 }
 
 void TPutAsyncOp::getEffects(
@@ -324,11 +317,11 @@ void TPutAsyncOp::getEffects(
                           getSessionMutable(), getOperation()->getOpResult(0));
 }
 
-void TGetAsyncOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
-        &effects) {
-  addAsyncTransferEffects(effects, getDstMutable(), getSrcMutable(),
-                          getSessionMutable(), getOperation()->getOpResult(0));
+void TGetAsyncOp::getEffects(MemoryEffectList &effects)
+{
+    addGroupEffects(effects, getDstMutable(), MemoryEffects::Write::get());
+    addGroupEffects(effects, getSrcMutable(), MemoryEffects::Read::get());
+    addUrmaTransferEffects(*this, effects);
 }
 
 void TPutOp::getEffects(

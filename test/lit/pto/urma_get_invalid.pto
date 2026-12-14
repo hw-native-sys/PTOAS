@@ -1,0 +1,426 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+
+// RUN: pto-test-opt --split-input-file --verify-diagnostics %s
+// RUN: not pto-test-opt --split-input-file --mlir-print-op-on-diagnostic %s 2>&1 | FileCheck %s --check-prefix=MALFORMED
+
+func.func @sdma_explicit_default(%view: !pto.tensor_view<128xf32>, %s: !pto.async_session) {
+  // expected-error @+1 {{does not support peer, scratch or URMA submission attributes for SDMA}}
+  %event = pto.comm.tget_async(%view, %view, %s : !pto.tensor_view<128xf32>, !pto.tensor_view<128xf32>, !pto.async_session)
+      {cqe_policy = #pto.urma_cqe_policy<one_cqe>} -> !pto.async_event
+  return
+}
+
+// -----
+
+func.func @sdma_peer(%view: !pto.tensor_view<128xf32>, %s: !pto.async_session, %peer: ui32) {
+  // expected-error @+1 {{does not support peer, scratch or URMA submission attributes for SDMA}}
+  %event = pto.comm.tget_async(%view, %view, %s : !pto.tensor_view<128xf32>, !pto.tensor_view<128xf32>, !pto.async_session)
+      peer(%peer : ui32) -> !pto.async_event
+  return
+}
+
+// -----
+
+func.func @sdma_post_status(%view: !pto.tensor_view<128xf32>, %s: !pto.async_session) {
+  // expected-error @+1 {{expects SDMA dst, src and exactly one event result}}
+  %event, %ok = pto.comm.tget_async(%view, %view, %s
+      : !pto.tensor_view<128xf32>, !pto.tensor_view<128xf32>, !pto.async_session) -> !pto.async_event, i1
+  return
+}
+
+// -----
+
+func.func @sdma_without_payload(%s: !pto.async_session) {
+  // expected-error @+1 {{expects SDMA dst, src and exactly one event result}}
+  %event = pto.comm.tget_async(%s : !pto.async_session) -> !pto.async_event
+  return
+}
+
+// -----
+
+func.func @mismatched_engines(%s: !pto.async_session<urma>, %peer: ui32) {
+  // expected-error @+1 {{requires matching async event and session engine types}}
+  %event, %ok = pto.comm.tget_async(%s : !pto.async_session<urma>) peer(%peer : ui32) -> !pto.async_event, i1
+  return
+}
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @unbound_session(%s: !pto.async_session<urma>, %peer: ui32)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    // expected-error @+1 {{requires a session from build_urma_session in the same function}}
+    %ev, %ok = pto.comm.tget_async(%s : !pto.async_session<urma>) peer(%peer : ui32)
+        {cqe_policy = #pto.urma_cqe_policy<final>} -> !pto.async_event<urma>, i1
+    return
+  }
+}
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @missing_peer(%ws: !pto.ptr<i8, gm>) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %s, %init = pto.comm.build_urma_session workspace(%ws : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
+    // expected-error @+1 {{requires peer and a post status result for URMA}}
+    %ev, %ok = pto.comm.tget_async(%s : !pto.async_session<urma>)
+        {cqe_policy = #pto.urma_cqe_policy<final>, submit_mode = #pto.async_submit_mode<defer_and_submit>}
+        -> !pto.async_event<urma>, i1
+    return
+  }
+}
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @missing_post_status(%ws: !pto.ptr<i8, gm>, %peer: ui32)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %s, %init = pto.comm.build_urma_session workspace(%ws : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
+    // expected-error @+1 {{requires peer and a post status result for URMA}}
+    %ev = pto.comm.tget_async(%s : !pto.async_session<urma>) peer(%peer : ui32) -> !pto.async_event<urma>
+    return
+  }
+}
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @missing_src(%ws: !pto.ptr<i8, gm>, %peer: ui32, %dst: !pto.tensor_view<32xf32>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %s, %init = pto.comm.build_urma_session workspace(%ws : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
+    // expected-error @+1 {{expects dst and src together}}
+    %ev, %ok = "pto.comm.tget_async"(%dst, %s, %peer) <{operandSegmentSizes = array<i32: 1, 0, 1, 1, 0>}>
+        : (!pto.tensor_view<32xf32>, !pto.async_session<urma>, ui32) -> (!pto.async_event<urma>, i1)
+    return
+  }
+}
+// MALFORMED: error: 'pto.comm.tget_async' op expects dst and src together
+// MALFORMED: note: see current operation: {{.*}}"pto.comm.tget_async"(%{{[^,]+}}, %{{[^,]+}}, %{{[^)]+}})
+// MALFORMED-SAME: operandSegmentSizes = array<i32: 1, 0, 1, 1, 0>
+// MALFORMED-SAME: : (!pto.tensor_view<32xf32>, !pto.async_session<urma>, ui32)
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @missing_dst(%ws: !pto.ptr<i8, gm>, %peer: ui32, %src: !pto.tensor_view<32xf32>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %s, %init = pto.comm.build_urma_session workspace(%ws : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
+    // expected-error @+1 {{expects dst and src together}}
+    %ev, %ok = "pto.comm.tget_async"(%src, %s, %peer) <{operandSegmentSizes = array<i32: 0, 1, 1, 1, 0>}>
+        : (!pto.tensor_view<32xf32>, !pto.async_session<urma>, ui32) -> (!pto.async_event<urma>, i1)
+    return
+  }
+}
+// MALFORMED: error: 'pto.comm.tget_async' op expects dst and src together
+// MALFORMED: note: see current operation: {{.*}}"pto.comm.tget_async"(%{{[^,]+}}, %{{[^,]+}}, %{{[^)]+}})
+// MALFORMED-SAME: operandSegmentSizes = array<i32: 0, 1, 1, 1, 0>
+// MALFORMED-SAME: : (!pto.tensor_view<32xf32>, !pto.async_session<urma>, ui32)
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @short_destination(%ws: !pto.ptr<i8, gm>, %peer: ui32,
+                                %dst: !pto.tensor_view<16xf32>, %src: !pto.tensor_view<32xf32>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %s, %init = pto.comm.build_urma_session workspace(%ws : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
+    // expected-error @+1 {{expects dst to have at least as many elements as src}}
+    %ev, %ok = pto.comm.tget_async(%dst, %src, %s : !pto.tensor_view<16xf32>, !pto.tensor_view<32xf32>, !pto.async_session<urma>)
+        peer(%peer : ui32) -> !pto.async_event<urma>, i1
+    return
+  }
+}
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @no_cqe_test(%ws: !pto.ptr<i8, gm>, %peer: ui32, %view: !pto.partition_tensor_view<?xf32>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %s, %init = pto.comm.build_urma_session workspace(%ws : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
+    %ev, %ok = pto.comm.tget_async(%view, %view, %s
+        : !pto.partition_tensor_view<?xf32>, !pto.partition_tensor_view<?xf32>, !pto.async_session<urma>)
+        peer(%peer : ui32) {cqe_policy = #pto.urma_cqe_policy<no_cqe>}
+        -> !pto.async_event<urma>, i1
+    // expected-error @+1 {{cannot wait on or test a no_cqe URMA event}}
+    %done = pto.comm.test_async_event(%ev, %s : !pto.async_event<urma>, !pto.async_session<urma>) -> i1
+    return
+  }
+}
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @empty_without_final(%ws: !pto.ptr<i8, gm>, %peer: ui32)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %s, %init = pto.comm.build_urma_session workspace(%ws : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
+    // expected-error @+1 {{requires final with immediate or defer_and_submit, or one_cqe with defer_and_submit for a payload-free commit}}
+    %ev, %ok = pto.comm.tget_async(%s : !pto.async_session<urma>) peer(%peer : ui32)
+        -> !pto.async_event<urma>, i1
+    return
+  }
+}
+
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @non_1d_view(%ws: !pto.ptr<i8, gm>, %peer: ui32,
+                       %dst: !pto.tensor_view<2x16xf32>, %src: !pto.tensor_view<32xf32>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %s, %init = pto.comm.build_urma_session workspace(%ws : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
+    // expected-error @+1 {{expects dst to be logically one-dimensional with rank at most 5}}
+    %ev, %ok = pto.comm.tget_async(%dst, %src, %s
+        : !pto.tensor_view<2x16xf32>, !pto.tensor_view<32xf32>, !pto.async_session<urma>)
+        peer(%peer : ui32) -> !pto.async_event<urma>, i1
+    return
+  }
+}
+
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @excessive_rank(%ws: !pto.ptr<i8, gm>, %peer: ui32,
+                       %dst: !pto.tensor_view<32xf32>, %src: !pto.tensor_view<1x1x1x1x1x32xf32>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %s, %init = pto.comm.build_urma_session workspace(%ws : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
+    // expected-error @+1 {{expects src to be logically one-dimensional with rank at most 5}}
+    %ev, %ok = pto.comm.tget_async(%dst, %src, %s
+        : !pto.tensor_view<32xf32>, !pto.tensor_view<1x1x1x1x1x32xf32>, !pto.async_session<urma>)
+        peer(%peer : ui32) -> !pto.async_event<urma>, i1
+    return
+  }
+}
+
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @length_exceeds_i32(%ws: !pto.ptr<i8, gm>, %peer: ui32,
+                       %dst: !pto.tensor_view<2147483648xf32>, %src: !pto.tensor_view<32xf32>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %s, %init = pto.comm.build_urma_session workspace(%ws : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
+    // expected-error @+1 {{expects dst length in [0, INT32_MAX] or dynamic}}
+    %ev, %ok = pto.comm.tget_async(%dst, %src, %s
+        : !pto.tensor_view<2147483648xf32>, !pto.tensor_view<32xf32>, !pto.async_session<urma>)
+        peer(%peer : ui32) -> !pto.async_event<urma>, i1
+    return
+  }
+}
+
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @element_type_mismatch(%ws: !pto.ptr<i8, gm>, %peer: ui32,
+                       %dst: !pto.tensor_view<32xf32>, %src: !pto.tensor_view<32xf16>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %s, %init = pto.comm.build_urma_session workspace(%ws : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
+    // expected-error @+1 {{expects src and dst to have the same element type}}
+    %ev, %ok = pto.comm.tget_async(%dst, %src, %s
+        : !pto.tensor_view<32xf32>, !pto.tensor_view<32xf16>, !pto.async_session<urma>)
+        peer(%peer : ui32) -> !pto.async_event<urma>, i1
+    return
+  }
+}
+
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @default_vs_explicit_dn(%ws: !pto.ptr<i8, gm>, %peer: ui32,
+                       %dst: !pto.tensor_view<?xf32, #pto.layout<dn>>, %src: !pto.tensor_view<?xf32>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %s, %init = pto.comm.build_urma_session workspace(%ws : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
+    // expected-error @+1 {{expects src and dst layouts to match, got src #pto.layout<nd> and dst #pto.layout<dn>}}
+    %ev, %ok = pto.comm.tget_async(%dst, %src, %s
+        : !pto.tensor_view<?xf32, #pto.layout<dn>>, !pto.tensor_view<?xf32>, !pto.async_session<urma>)
+        peer(%peer : ui32) -> !pto.async_event<urma>, i1
+    return
+  }
+}
+
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @explicit_layout_mismatch(%ws: !pto.ptr<i8, gm>, %peer: ui32,
+                       %dst: !pto.tensor_view<?xf32, #pto.layout<nd>>, %src: !pto.tensor_view<?xf32, #pto.layout<dn>>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %s, %init = pto.comm.build_urma_session workspace(%ws : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
+    // expected-error @+1 {{expects src and dst layouts to match, got src #pto.layout<dn> and dst #pto.layout<nd>}}
+    %ev, %ok = pto.comm.tget_async(%dst, %src, %s
+        : !pto.tensor_view<?xf32, #pto.layout<nd>>, !pto.tensor_view<?xf32, #pto.layout<dn>>, !pto.async_session<urma>)
+        peer(%peer : ui32) -> !pto.async_event<urma>, i1
+    return
+  }
+}
+
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @conv_layout_mismatch(%ws: !pto.ptr<i8, gm>, %peer: ui32,
+                       %dst: !pto.tensor_view<1x1x1x32xf32, #pto.conv_layout<nchw>>, %src: !pto.tensor_view<1x1x1x32xf32, #pto.conv_layout<nhwc>>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %s, %init = pto.comm.build_urma_session workspace(%ws : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
+    // expected-error @+1 {{expects src and dst layouts to match, got src #pto.conv_layout<nhwc> and dst #pto.conv_layout<nchw>}}
+    %ev, %ok = pto.comm.tget_async(%dst, %src, %s
+        : !pto.tensor_view<1x1x1x32xf32, #pto.conv_layout<nchw>>, !pto.tensor_view<1x1x1x32xf32, #pto.conv_layout<nhwc>>, !pto.async_session<urma>)
+        peer(%peer : ui32) -> !pto.async_event<urma>, i1
+    return
+  }
+}
+
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @zero_batch_size(%ws: !pto.ptr<i8, gm>, %peer: ui32,
+                       %dst: !pto.tensor_view<32xf32>, %src: !pto.tensor_view<32xf32>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %s, %init = pto.comm.build_urma_session workspace(%ws : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
+    // expected-error @+1 {{requires nonzero batch_size for deferred submission}}
+    %ev, %ok = pto.comm.tget_async(%dst, %src, %s
+        : !pto.tensor_view<32xf32>, !pto.tensor_view<32xf32>, !pto.async_session<urma>)
+        peer(%peer : ui32) {submit_mode = #pto.async_submit_mode<defer>, batch_size = 0 : ui32} -> !pto.async_event<urma>, i1
+    return
+  }
+}
+
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @partition_inherits_conv_layout(%ws: !pto.ptr<i8, gm>, %peer: ui32,
+                       %dst: !pto.tensor_view<1x1x1x32xf32>,
+                       %base: !pto.tensor_view<1x1x1x32xf32, #pto.conv_layout<nhwc>>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.partition_view %base, offsets = [%c0, %c0, %c0, %c0], sizes = [%c1, %c1, %c1, %c32]
+        : !pto.tensor_view<1x1x1x32xf32, #pto.conv_layout<nhwc>> -> !pto.partition_tensor_view<1x1x1x32xf32>
+    %s, %init = pto.comm.build_urma_session workspace(%ws : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
+    // expected-error @+1 {{expects src and dst layouts to match, got src #pto.conv_layout<nhwc> and dst #pto.layout<nd>}}
+    %ev, %ok = pto.comm.tget_async(%dst, %src, %s
+        : !pto.tensor_view<1x1x1x32xf32>, !pto.partition_tensor_view<1x1x1x32xf32>, !pto.async_session<urma>)
+        peer(%peer : ui32) -> !pto.async_event<urma>, i1
+    return
+  }
+}
+
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @wrong_scratch(%ws: !pto.ptr<i8, gm>, %peer: ui32,
+                       %dst: !pto.tensor_view<32xf32>, %src: !pto.tensor_view<32xf32>,
+                       %scratch: !pto.tile_buf<vec, 1x1280xi8>, %other: !pto.tile_buf<vec, 1x1280xi8>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %s, %init = pto.comm.build_urma_session workspace(%ws : !pto.ptr<i8, gm>)
+        scratch(%scratch : !pto.tile_buf<vec, 1x1280xi8>) -> !pto.async_session<urma>, i1
+    // expected-error @+1 {{requires the same scratch operand as build_urma_session}}
+    %ev, %ok = pto.comm.tget_async(%dst, %src, %s
+        : !pto.tensor_view<32xf32>, !pto.tensor_view<32xf32>, !pto.async_session<urma>)
+        peer(%peer : ui32) scratch(%other : !pto.tile_buf<vec, 1x1280xi8>) -> !pto.async_event<urma>, i1
+    return
+  }
+}
+
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @wait_on_wrong_session(%ws: !pto.ptr<i8, gm>, %peer: ui32,
+                       %dst: !pto.tensor_view<32xf32>, %src: !pto.tensor_view<32xf32>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %s, %init = pto.comm.build_urma_session workspace(%ws : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
+    %other, %other_init = pto.comm.build_urma_session workspace(%ws : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
+    %ev, %ok = pto.comm.tget_async(%dst, %src, %s
+        : !pto.tensor_view<32xf32>, !pto.tensor_view<32xf32>, !pto.async_session<urma>)
+        peer(%peer : ui32) -> !pto.async_event<urma>, i1
+    // expected-error @+1 {{requires a URMA event and its submitting session}}
+    %done = pto.comm.wait_async_event(%ev, %other : !pto.async_event<urma>, !pto.async_session<urma>) -> i1
+    return
+  }
+}
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @packed_mx(%ws: !pto.ptr<i8, gm>, %peer: ui32,
+                       %view: !pto.tensor_view<1x16x!pto.f8E8M0, #pto.layout<mx_a_nd>>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %s, %init = pto.comm.build_urma_session workspace(%ws : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
+    // expected-error @+1 {{does not support packed MX layouts for URMA GET}}
+    %ev, %ok = pto.comm.tget_async(%view, %view, %s
+        : !pto.tensor_view<1x16x!pto.f8E8M0, #pto.layout<mx_a_nd>>,
+          !pto.tensor_view<1x16x!pto.f8E8M0, #pto.layout<mx_a_nd>>, !pto.async_session<urma>)
+        peer(%peer : ui32) -> !pto.async_event<urma>, i1
+    return
+  }
+}
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @nonunit_dst_stride(%ws: !pto.ptr<i8, gm>, %peer: ui32, %ptr: !pto.ptr<f32, gm>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %s, %init = pto.comm.build_urma_session workspace(%ws : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
+    %n = arith.constant 32 : index
+    %two = arith.constant 2 : index
+    %one = arith.constant 1 : index
+    %view = pto.make_tensor_view %ptr, shape = [%n], strides = [%two] : !pto.tensor_view<32xf32>
+    %packed = pto.make_tensor_view %ptr, shape = [%n], strides = [%one] : !pto.tensor_view<32xf32>
+    // expected-error @+1 {{expects dst to have a unit last stride}}
+    %ev, %ok = pto.comm.tget_async(%view, %packed, %s
+        : !pto.tensor_view<32xf32>, !pto.tensor_view<32xf32>, !pto.async_session<urma>)
+        peer(%peer : ui32) -> !pto.async_event<urma>, i1
+    return
+  }
+}
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @nonunit_src_stride(%ws: !pto.ptr<i8, gm>, %peer: ui32, %ptr: !pto.ptr<f32, gm>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %s, %init = pto.comm.build_urma_session workspace(%ws : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
+    %n = arith.constant 32 : index
+    %one = arith.constant 1 : index
+    %two = arith.constant 2 : index
+    %packed = pto.make_tensor_view %ptr, shape = [%n], strides = [%one] : !pto.tensor_view<32xf32>
+    %view = pto.make_tensor_view %ptr, shape = [%n], strides = [%two] : !pto.tensor_view<32xf32>
+    // expected-error @+1 {{expects src to have a unit last stride}}
+    %other, %posted = pto.comm.tget_async(%packed, %view, %s
+        : !pto.tensor_view<32xf32>, !pto.tensor_view<32xf32>, !pto.async_session<urma>)
+        peer(%peer : ui32) -> !pto.async_event<urma>, i1
+    return
+  }
+}
+
+// -----
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @partition_type_dn(%ws: !pto.ptr<i8, gm>, %p: ui32, %dst: !pto.tensor_view<1x32xf32>,
+                               %base: !pto.tensor_view<1x64xf32>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %s, %init = pto.comm.build_urma_session workspace(%ws : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %width = arith.constant 32 : index
+    %src = pto.partition_view %base, offsets = [%zero, %zero], sizes = [%one, %width]
+        : !pto.tensor_view<1x64xf32> -> !pto.partition_tensor_view<1x32xf32, #pto.layout<dn>>
+    // expected-error @+1 {{expects src and dst layouts to match, got src #pto.layout<dn> and dst #pto.layout<nd>}}
+    %e, %ok = pto.comm.tget_async(%dst, %src, %s
+        : !pto.tensor_view<1x32xf32>, !pto.partition_tensor_view<1x32xf32, #pto.layout<dn>>, !pto.async_session<urma>)
+        peer(%p : ui32) -> !pto.async_event<urma>, i1
+    return
+  }
+}

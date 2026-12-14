@@ -1101,15 +1101,13 @@ private:
 
   LogicalResult validateEmissionOperationSurface() {
     WalkResult walkResult = helper.getModule().walk([](Operation *op) {
-      if (isa<BuildUrmaSessionOp, TPutAsyncGatherOp, TGetAsyncScatterOp>(op)) {
-        op->emitOpError("is not supported by the VPTO backend; URMA Gather/Scatter requires EmitC");
-        return WalkResult::interrupt();
-      }
       if (isa<BuildAsyncSessionOp, TPutAsyncOp, TGetAsyncOp,
-              WaitAsyncEventOp, TestAsyncEventOp>(op)) {
-        op->emitOpError()
-            << "is not supported by the VPTO backend; async SDMA session "
-               "operations currently require the EmitC backend";
+              WaitAsyncEventOp, TestAsyncEventOp, BuildUrmaSessionOp, TPutAsyncGatherOp>(op)) {
+        auto get = dyn_cast<TGetAsyncOp>(op);
+        const bool requiresUrma = isa<BuildUrmaSessionOp, TPutAsyncGatherOp>(op) || (get && get.isUrma());
+        op->emitOpError(requiresUrma ? "is not supported by the VPTO backend; URMA async communication requires EmitC"
+                                     : "is not supported by the VPTO backend; async SDMA session operations "
+                                       "currently require the EmitC backend");
         return WalkResult::interrupt();
       }
 

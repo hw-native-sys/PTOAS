@@ -1032,6 +1032,39 @@ if "TScatter" not in __all__:
     __all__.append("TScatter")
 
 
+_GeneratedTGetAsyncOp = TGetAsyncOp
+
+
+def _has_explicit_get_results(args, kwargs):
+    return "event" in kwargs or (bool(args) and isinstance(args[0], _ods_ir.Type))
+
+
+class TGetAsyncOp(_GeneratedTGetAsyncOp):
+    """Keep inferred SDMA results alongside the explicit URMA builder."""
+
+    def __init__(self, *args, **kwargs):
+        if _has_explicit_get_results(args, kwargs):
+            super().__init__(*args, **kwargs)
+        else:
+            self._init_sdma(*args, **kwargs)
+
+    def _init_sdma(self, dst, src, session, *, loc=None, ip=None):
+        event = AsyncEventType.get(_ods_get_default_loc_context(loc))
+        super().__init__(event, None, session, dst=dst, src=src, loc=loc, ip=ip)
+
+
+def comm_tget_async(*args, **kwargs):
+    """Infer the legacy SDMA event or return the explicitly requested results."""
+    if _has_explicit_get_results(args, kwargs):
+        return _pto_ops_gen.comm_tget_async(*args, **kwargs)
+    return TGetAsyncOp(*args, **kwargs).result
+
+
+TGetAsync = TGetAsyncOp
+if "TGetAsync" not in __all__:
+    __all__.append("TGetAsync")
+
+
 # -----------------------------------------------------------------------------
 # Op aliases without "Op" suffix (user-facing)
 # -----------------------------------------------------------------------------
