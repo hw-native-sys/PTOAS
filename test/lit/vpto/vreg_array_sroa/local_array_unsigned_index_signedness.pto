@@ -1,0 +1,79 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt '--pass-pipeline=builtin.module(func.func(vmi-vreg-array-sroa))' %s | FileCheck %s
+
+// Division and remainder are the only folded index operations whose value depends
+// on signedness, and `pto.divi` / `pto.remi` choose the semantics with an
+// attribute rather than with the operation. An `index` operand carries no
+// signedness of its own, so folding both spellings as signed names a different
+// slot -- and because both slots are inside the array, nothing downstream can
+// notice the substitution.
+//
+// Both slots below hold a different load, so the promoted store says which slot
+// the fold picked. Reading `-1 / -2` as unsigned is `UINT64_MAX / (UINT64_MAX -
+// 1)` = 1, so the store must see the second load; `UINT64_MAX % 3` is 0, so the
+// remainder case must see the first one.
+
+module {
+  func.func @unsigned_div(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %a = pto.declare_local_array -> !pto.local_array<2x!pto.vmi.vreg<64xf32>>
+    %x = pto.vmi.vload %src[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    %y = pto.vmi.vload %src[%c1] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c0], %x
+        : !pto.local_array<2x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c1], %y
+        : !pto.local_array<2x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    %n = pto.constant -1 : index
+    %d = pto.constant -2 : index
+    %slot = pto.divi %n, %d unsigned : index
+    %r = pto.local_array_get %a[%slot]
+        : !pto.local_array<2x!pto.vmi.vreg<64xf32>> -> !pto.vmi.vreg<64xf32>
+    pto.vmi.vstore %r, %dst[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
+    return
+  }
+
+  func.func @unsigned_rem(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %a = pto.declare_local_array -> !pto.local_array<2x!pto.vmi.vreg<64xf32>>
+    %x = pto.vmi.vload %src[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    %y = pto.vmi.vload %src[%c1] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c0], %x
+        : !pto.local_array<2x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c1], %y
+        : !pto.local_array<2x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    %n = pto.constant -1 : index
+    %d = pto.constant 3 : index
+    %slot = pto.remi %n, %d unsigned : index
+    %r = pto.local_array_get %a[%slot]
+        : !pto.local_array<2x!pto.vmi.vreg<64xf32>> -> !pto.vmi.vreg<64xf32>
+    pto.vmi.vstore %r, %dst[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+// The unsigned quotient is 1, so slot 1 -- the second load -- feeds the store.
+// CHECK-LABEL: func.func @unsigned_div
+// CHECK-DAG: %[[C0:.*]] = arith.constant 0 : index
+// CHECK-DAG: %[[C1:.*]] = arith.constant 1 : index
+// CHECK-DAG: %[[X:.*]] = pto.vmi.vload %arg0[%[[C0]]]
+// CHECK-DAG: %[[Y:.*]] = pto.vmi.vload %arg0[%[[C1]]]
+// CHECK: pto.vmi.vstore %[[Y]], %arg1[%[[C0]]]
+
+// UINT64_MAX % 3 is 0, so slot 0 -- the first load -- feeds the store, and the
+// access is not reported as an out-of-range constant.
+// CHECK-LABEL: func.func @unsigned_rem
+// CHECK-DAG: %[[RC0:.*]] = arith.constant 0 : index
+// CHECK-DAG: %[[RC1:.*]] = arith.constant 1 : index
+// CHECK-DAG: %[[RX:.*]] = pto.vmi.vload %arg0[%[[RC0]]]
+// CHECK-DAG: %[[RY:.*]] = pto.vmi.vload %arg0[%[[RC1]]]
+// CHECK: pto.vmi.vstore %[[RX]], %arg1[%[[RC0]]]
+// CHECK-NOT: pto.local_array

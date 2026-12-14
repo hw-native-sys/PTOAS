@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt '--pass-pipeline=builtin.module(func.func(vmi-vreg-array-sroa))' %s | FileCheck %s
+
+// A declaration outside the loop with slots read, updated and written back inside
+// it: the loop's trip count is a runtime value, so no unroll can fold the index --
+// the slot has to travel through the loop's SSA interface instead.  Each carried
+// slot becomes an `iter_arg` initialised with the value it had before the loop,
+// which is also what a zero-trip loop returns; the reads are replaced by the
+// block arguments and the yield carries this iteration's final value.  A read
+// after the loop takes the loop result, not the value from before it.
+
+module {
+  func.func @slot_in_serial_loop(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>,
+                                 %count: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %a = pto.declare_local_array -> !pto.local_array<2x!pto.vmi.vreg<64xf32>>
+    %init = pto.vmi.vload %src[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c0], %init
+        : !pto.local_array<2x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c1], %init
+        : !pto.local_array<2x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    scf.for %j = %c0 to %count step %c1 {
+      %x = pto.local_array_get %a[%c0]
+          : !pto.local_array<2x!pto.vmi.vreg<64xf32>> -> !pto.vmi.vreg<64xf32>
+      %y = pto.vmi.vload %src[%j] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+      pto.vmi.vstore %x, %dst[%j] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
+      pto.local_array_set %a[%c0], %y
+          : !pto.local_array<2x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+      %q = pto.local_array_get %a[%c1]
+          : !pto.local_array<2x!pto.vmi.vreg<64xf32>> -> !pto.vmi.vreg<64xf32>
+      pto.local_array_set %a[%c1], %y
+          : !pto.local_array<2x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+      pto.vmi.vstore %q, %dst[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
+    }
+    %final = pto.local_array_get %a[%c0]
+        : !pto.local_array<2x!pto.vmi.vreg<64xf32>> -> !pto.vmi.vreg<64xf32>
+    pto.vmi.vstore %final, %dst[%c2] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+// Both slots are carried, so the loop exposes two vreg results.
+// CHECK-LABEL: func.func @slot_in_serial_loop
+// CHECK: %[[LOOP:.*]]:2 = scf.for {{.*}} iter_args({{.*}}) -> (!pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>)
+// CHECK: scf.yield
+// The read after the loop observes the loop result.
+// CHECK: pto.vmi.vstore %[[LOOP]]#0
+// CHECK-NOT: pto.local_array

@@ -1405,9 +1405,42 @@ def VMIVRegArraySROA : Pass<"vmi-vreg-array-sroa", "mlir::func::FuncOp"> {
     vreg values, and layout assignment solves each element with the same
     relations it uses for any other value.
 
+    Slot state travels through the structured operations between the declaration
+    and the accesses instead of assuming one straight-line block. `pto.vecscope`
+    executes once per parent execution and captures implicitly, so the state is
+    copied into it: reads inside see the enclosing values, while a write inside
+    it only updates that copy and is dropped when the scope ends. A slot written
+    inside one is therefore only readable inside it or in a nested scope. A
+    scope nested in a loop is not carried by that loop: the write only exists
+    inside the scope, so a live slot used before the scope's own top-level write
+    would have to cross the back edge and is reported instead of folded to the
+    live-in value.  A nested loop in that position does not make the use safe: it
+    may run zero times and its `iter_arg` starts from the live-in value.  A loop's
+    result therefore keeps the provenance it had before the loop. `scf.for` gains
+    one `iter_arg` per slot its body writes
+    outside any nested scope, initialised with the value the slot held before the
+    loop -- which is what a zero-trip loop returns -- and the loop results update
+    the state after it. A declaration may therefore live inside a loop body: its
+    state starts unwritten on every iteration and does not thread through that
+    loop. An access under any other region (e.g. `scf.if`) needs the branches
+    merged, which this pass does not do yet, and is reported.
+
+    An explicit `pto.unroll = "full"` hint on such a loop is consumed here and is
+    not subject to `max-auto-unroll`: the hint asks for the loop to be removed,
+    which is exactly what the index needs, and `pto-unroll-loops` runs after this
+    pass, so waiting for it would leave the index unfolded. A full hint is still
+    bounded by `kMaxPromotedElements`: a larger trip count can still name valid
+    slots (e.g. `a[q % 4]`), but folding it would clone the body without bound, so
+    the limit is reported instead of exhausting the compiler. `pto.unroll_factor`
+    and
+    `pto.unroll = "enable"` stay with that pass -- a partial unroll cannot fold
+    the index -- and a loop that keeps one is reported together with the hint it
+    carries.
+
     The constructs it cannot promote are reported here instead of reaching the
     backend: an index no unroll can fold, an array that escapes, a rank above
-    one, and a read before the first write.
+    one, a read before the first write, a slot a loop writes without a value
+    before the loop, and an access this pass cannot carry.
   }];
   let constructor = "mlir::pto::createVMIVRegArraySROAPass()";
   let options = [

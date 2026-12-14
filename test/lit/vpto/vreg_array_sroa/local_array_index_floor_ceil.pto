@@ -1,0 +1,249 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+
+// RUN: pto-test-opt '--pass-pipeline=builtin.module(func.func(vmi-vreg-array-sroa))' %s | FileCheck %s
+
+// The index folder evaluates every division the front end can emit for an index:
+// `pto.floordiv` / `pto.ceildiv` (signedness attribute) and the `arith` floor,
+// ceiling and unsigned spellings.  `5 // 2` is a common way to write a constant
+// slot in PTODSL, and missing the operation turned it into a dynamic index.
+// Negative operands make floor, ceiling and truncation name different slots, and
+// every function captures its own loads so a wrong choice fails the check.
+
+module {
+  func.func @floor_signed(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c3 = arith.constant 3 : index
+    %c4 = arith.constant 4 : index
+    %a = pto.declare_local_array -> !pto.local_array<4x!pto.vmi.vreg<64xf32>>
+    %v0 = pto.vmi.vload %src[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    %v1 = pto.vmi.vload %src[%c1] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    %v2 = pto.vmi.vload %src[%c2] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    %v3 = pto.vmi.vload %src[%c3] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c0], %v0 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c1], %v1 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c2], %v2 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c3], %v3 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    %n = pto.constant -5 : index
+    %d = pto.constant 2 : index
+    %q = pto.floordiv %n, %d signed : index
+    %slot = arith.addi %q, %c4 : index
+    %r = pto.local_array_get %a[%slot] : !pto.local_array<4x!pto.vmi.vreg<64xf32>> -> !pto.vmi.vreg<64xf32>
+    pto.vmi.vstore %r, %dst[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
+    return
+  }
+
+  func.func @ceil_signed(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c3 = arith.constant 3 : index
+    %a = pto.declare_local_array -> !pto.local_array<4x!pto.vmi.vreg<64xf32>>
+    %v0 = pto.vmi.vload %src[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    %v1 = pto.vmi.vload %src[%c1] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    %v2 = pto.vmi.vload %src[%c2] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    %v3 = pto.vmi.vload %src[%c3] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c0], %v0 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c1], %v1 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c2], %v2 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c3], %v3 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    %n = pto.constant -5 : index
+    %d = pto.constant -2 : index
+    %slot = pto.ceildiv %n, %d signed : index
+    %r = pto.local_array_get %a[%slot] : !pto.local_array<4x!pto.vmi.vreg<64xf32>> -> !pto.vmi.vreg<64xf32>
+    pto.vmi.vstore %r, %dst[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
+    return
+  }
+
+  func.func @div_signed(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c3 = arith.constant 3 : index
+    %a = pto.declare_local_array -> !pto.local_array<4x!pto.vmi.vreg<64xf32>>
+    %v0 = pto.vmi.vload %src[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    %v1 = pto.vmi.vload %src[%c1] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    %v2 = pto.vmi.vload %src[%c2] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    %v3 = pto.vmi.vload %src[%c3] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c0], %v0 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c1], %v1 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c2], %v2 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c3], %v3 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    %n = pto.constant -5 : index
+    %d = pto.constant -2 : index
+    %slot = pto.divi %n, %d signed : index
+    %r = pto.local_array_get %a[%slot] : !pto.local_array<4x!pto.vmi.vreg<64xf32>> -> !pto.vmi.vreg<64xf32>
+    pto.vmi.vstore %r, %dst[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
+    return
+  }
+
+  func.func @floor_unsigned(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c3 = arith.constant 3 : index
+    %a = pto.declare_local_array -> !pto.local_array<4x!pto.vmi.vreg<64xf32>>
+    %v0 = pto.vmi.vload %src[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    %v1 = pto.vmi.vload %src[%c1] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    %v2 = pto.vmi.vload %src[%c2] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    %v3 = pto.vmi.vload %src[%c3] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c0], %v0 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c1], %v1 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c2], %v2 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c3], %v3 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    %n = pto.constant 5 : index
+    %d = pto.constant 2 : index
+    %slot = pto.floordiv %n, %d unsigned : index
+    %r = pto.local_array_get %a[%slot] : !pto.local_array<4x!pto.vmi.vreg<64xf32>> -> !pto.vmi.vreg<64xf32>
+    pto.vmi.vstore %r, %dst[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
+    return
+  }
+
+  func.func @ceil_unsigned(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c3 = arith.constant 3 : index
+    %a = pto.declare_local_array -> !pto.local_array<4x!pto.vmi.vreg<64xf32>>
+    %v0 = pto.vmi.vload %src[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    %v1 = pto.vmi.vload %src[%c1] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    %v2 = pto.vmi.vload %src[%c2] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    %v3 = pto.vmi.vload %src[%c3] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c0], %v0 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c1], %v1 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c2], %v2 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c3], %v3 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    %n = pto.constant 5 : index
+    %d = pto.constant 2 : index
+    %slot = pto.ceildiv %n, %d unsigned : index
+    %r = pto.local_array_get %a[%slot] : !pto.local_array<4x!pto.vmi.vreg<64xf32>> -> !pto.vmi.vreg<64xf32>
+    pto.vmi.vstore %r, %dst[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
+    return
+  }
+
+  func.func @arith_signed(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c3 = arith.constant 3 : index
+    %a = pto.declare_local_array -> !pto.local_array<4x!pto.vmi.vreg<64xf32>>
+    %v0 = pto.vmi.vload %src[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    %v1 = pto.vmi.vload %src[%c1] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    %v2 = pto.vmi.vload %src[%c2] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    %v3 = pto.vmi.vload %src[%c3] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c0], %v0 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c1], %v1 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c2], %v2 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c3], %v3 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    %n = pto.constant 5 : index
+    %d = pto.constant 2 : index
+    %q = arith.floordivsi %n, %d : index
+    %slot = arith.ceildivsi %q, %d : index
+    %r = pto.local_array_get %a[%slot] : !pto.local_array<4x!pto.vmi.vreg<64xf32>> -> !pto.vmi.vreg<64xf32>
+    pto.vmi.vstore %r, %dst[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
+    return
+  }
+
+  func.func @arith_unsigned(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c3 = arith.constant 3 : index
+    %a = pto.declare_local_array -> !pto.local_array<4x!pto.vmi.vreg<64xf32>>
+    %v0 = pto.vmi.vload %src[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    %v1 = pto.vmi.vload %src[%c1] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    %v2 = pto.vmi.vload %src[%c2] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    %v3 = pto.vmi.vload %src[%c3] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c0], %v0 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c1], %v1 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c2], %v2 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c3], %v3 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    %n = pto.constant 9 : index
+    %d = pto.constant 4 : index
+    %q = arith.divui %n, %d : index
+    %slot = arith.remui %q, %c3 : index
+    %r = pto.local_array_get %a[%slot] : !pto.local_array<4x!pto.vmi.vreg<64xf32>> -> !pto.vmi.vreg<64xf32>
+    pto.vmi.vstore %r, %dst[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
+    return
+  }
+
+  func.func @arith_ceildivui(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c3 = arith.constant 3 : index
+    %a = pto.declare_local_array -> !pto.local_array<4x!pto.vmi.vreg<64xf32>>
+    %v0 = pto.vmi.vload %src[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    %v1 = pto.vmi.vload %src[%c1] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    %v2 = pto.vmi.vload %src[%c2] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    %v3 = pto.vmi.vload %src[%c3] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c0], %v0 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c1], %v1 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c2], %v2 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c3], %v3 : !pto.local_array<4x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    %n = pto.constant 5 : index
+    %d = arith.constant 2 : index
+    %slot = arith.ceildivui %n, %d : index
+    %r = pto.local_array_get %a[%slot] : !pto.local_array<4x!pto.vmi.vreg<64xf32>> -> !pto.vmi.vreg<64xf32>
+    pto.vmi.vstore %r, %dst[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @floor_signed
+// CHECK-DAG: %[[FS0:.*]] = pto.vmi.vload %{{.*}}[%c0]
+// CHECK-DAG: %[[FS1:.*]] = pto.vmi.vload %{{.*}}[%c1]
+// CHECK-DAG: %[[FS2:.*]] = pto.vmi.vload %{{.*}}[%c2]
+// CHECK-DAG: %[[FS3:.*]] = pto.vmi.vload %{{.*}}[%c3]
+// CHECK: pto.vmi.vstore %[[FS1]], %{{.*}}[%c0]
+// CHECK-LABEL: func.func @ceil_signed
+// CHECK-DAG: %[[CS0:.*]] = pto.vmi.vload %{{.*}}[%c0]
+// CHECK-DAG: %[[CS1:.*]] = pto.vmi.vload %{{.*}}[%c1]
+// CHECK-DAG: %[[CS2:.*]] = pto.vmi.vload %{{.*}}[%c2]
+// CHECK-DAG: %[[CS3:.*]] = pto.vmi.vload %{{.*}}[%c3]
+// CHECK: pto.vmi.vstore %[[CS3]], %{{.*}}[%c0]
+// CHECK-LABEL: func.func @div_signed
+// CHECK-DAG: %[[DS0:.*]] = pto.vmi.vload %{{.*}}[%c0]
+// CHECK-DAG: %[[DS1:.*]] = pto.vmi.vload %{{.*}}[%c1]
+// CHECK-DAG: %[[DS2:.*]] = pto.vmi.vload %{{.*}}[%c2]
+// CHECK-DAG: %[[DS3:.*]] = pto.vmi.vload %{{.*}}[%c3]
+// CHECK: pto.vmi.vstore %[[DS2]], %{{.*}}[%c0]
+// CHECK-LABEL: func.func @floor_unsigned
+// CHECK-DAG: %[[FU0:.*]] = pto.vmi.vload %{{.*}}[%c0]
+// CHECK-DAG: %[[FU1:.*]] = pto.vmi.vload %{{.*}}[%c1]
+// CHECK-DAG: %[[FU2:.*]] = pto.vmi.vload %{{.*}}[%c2]
+// CHECK-DAG: %[[FU3:.*]] = pto.vmi.vload %{{.*}}[%c3]
+// CHECK: pto.vmi.vstore %[[FU2]], %{{.*}}[%c0]
+// CHECK-LABEL: func.func @ceil_unsigned
+// CHECK-DAG: %[[CU0:.*]] = pto.vmi.vload %{{.*}}[%c0]
+// CHECK-DAG: %[[CU1:.*]] = pto.vmi.vload %{{.*}}[%c1]
+// CHECK-DAG: %[[CU2:.*]] = pto.vmi.vload %{{.*}}[%c2]
+// CHECK-DAG: %[[CU3:.*]] = pto.vmi.vload %{{.*}}[%c3]
+// CHECK: pto.vmi.vstore %[[CU3]], %{{.*}}[%c0]
+// CHECK-LABEL: func.func @arith_signed
+// CHECK-DAG: %[[AS0:.*]] = pto.vmi.vload %{{.*}}[%c0]
+// CHECK-DAG: %[[AS1:.*]] = pto.vmi.vload %{{.*}}[%c1]
+// CHECK-DAG: %[[AS2:.*]] = pto.vmi.vload %{{.*}}[%c2]
+// CHECK-DAG: %[[AS3:.*]] = pto.vmi.vload %{{.*}}[%c3]
+// CHECK: pto.vmi.vstore %[[AS1]], %{{.*}}[%c0]
+// CHECK-LABEL: func.func @arith_unsigned
+// CHECK-DAG: %[[AU0:.*]] = pto.vmi.vload %{{.*}}[%c0]
+// CHECK-DAG: %[[AU1:.*]] = pto.vmi.vload %{{.*}}[%c1]
+// CHECK-DAG: %[[AU2:.*]] = pto.vmi.vload %{{.*}}[%c2]
+// CHECK-DAG: %[[AU3:.*]] = pto.vmi.vload %{{.*}}[%c3]
+// CHECK: pto.vmi.vstore %[[AU2]], %{{.*}}[%c0]
+// CHECK-LABEL: func.func @arith_ceildivui
+// CHECK-DAG: %[[AC0:.*]] = pto.vmi.vload %{{.*}}[%c0]
+// CHECK-DAG: %[[AC1:.*]] = pto.vmi.vload %{{.*}}[%c1]
+// CHECK-DAG: %[[AC2:.*]] = pto.vmi.vload %{{.*}}[%c2]
+// CHECK-DAG: %[[AC3:.*]] = pto.vmi.vload %{{.*}}[%c3]
+// CHECK: pto.vmi.vstore %[[AC3]], %{{.*}}[%c0]
+// CHECK-NOT: pto.local_array

@@ -20,14 +20,20 @@ SROA 处理（§2.2）；把 `pto.constant` 标成 `ConstantLike`（§2.3）。
 
 ## 1. 需求与边界
 
-PTODSL 侧 `a = pto.alloc_buffer((Q,), pto.vmi.vreg_type(L, dtype))`，允许 `a[i]`、
-`a[i] = value` 及等价的 `pto.load/store`，`i` 可以是运行时统一标量；读取产生完整
-vreg 的值快照。首版边界：
+PTODSL 侧 `a = pto.alloc_buffer((Q,), pto.vmi.vreg_type(L, dtype))`，用下标读写：
+`a[i]`、`a[i] = value`，读取产生完整 vreg 的值快照。首版边界：
 
+- **只支持下标语法。** 通用 `pto.load/store` 把参数当指针或可寻址 Buffer 解析
+  （`ptodsl/ptodsl/_scalar.py` 的 `resolve_address_access` + `buffer_type`），数组句柄
+  两者都不是，因此不接受句柄，会报
+  `AttributeError: '_VRegArrayHandle' object has no attribute 'type'`。要读/写就写
+  `a[i]`；把等价接口加到 `pto.load/store` 是一个独立变更，不阻塞本需求。
+- 下标必须能折成编译期常量：字面量、可展开循环的归纳变量，以及它们的常量算术组合。
+  折不了的下标（kernel 参数、运行时 trip count 的循环）在本目标上没有可用降级形态
+  （§2.2），在提升处报诊断。
 - 固定正数长度的一维局部数组，不传出所在函数；
 - 元素在首次读取前由调用方写入，不做自动初始化；
-- 运行时下标由调用方保证落在 `[0, Q)`，越界不做检查（会写到相邻栈槽，不是 trap）；
-- 下标检查只在编译期常量可判定时诊断；
+- 下标折成常量后统一做范围检查；不存在运行时下标，因此没有运行时越界路径。
 - Python 列表的动态下标不属于本需求（保持静态槽位语义，给专门诊断）。
 
 | 下标形态 | 结果 |
@@ -76,8 +82,10 @@ SSA 值（`vmi-vreg-array-sroa`），并在同一处对折不了的下标报诊�
 - **提升之后不能接 canonicalizer**：`scf.if` 会被折回 `arith.select`，而布局关系表里
   没有 `arith.select`（`VMI-UNSUPPORTED: no legal VMI layout relation is registered
   for arith.select`）。
-- 物理 vreg 元素（`!pto.vreg`）的数组不走这个 pass，仍由 A5 emitter 落成 alloca +
-  GEP + 对齐 load/store，作为「下游确需栈」时的既有路径保留。
+- 逻辑 vreg（`!pto.vmi.vreg`）与物理 vreg（`!pto.vreg`）元素都走这个 pass：两者都是
+  256 字节宽，动态地址同样落不成指令，因此统一提升成逐元素 SSA 值
+  （`LocalArrayType::hasVRegElement()`）。标量元素的数组仍留在栈上，由 A5 emitter
+  落成 alloca + GEP + 对齐 load/store。
 
 ### 2.3 为什么不把 `pto.constant` 标成 `ConstantLike`
 
@@ -99,8 +107,14 @@ SSA 值（`vmi-vreg-array-sroa`），并在同一处对折不了的下标报诊�
    `vmi-vreg-array-sroa` 调 `loopUnrollByFactor` 之前。作用域只有「即将被删掉的
    循环」，其他 IR 一个字节不动。
 2. `getConstantIndex(Value, depth)`（`VMIVRegArraySROA.cpp`）直接读 `pto.constant`，
-   并对 `arith`/`pto` 的 `add/sub/mul/div/rem` 做常量表达式求值（PTO 的整数算子没有
-   `fold()`，`Q - 1 - q` 展开后仍是那个形状）。深度上限 8，除零返回不可折。
+   并对 `arith`/`pto` 的 `add/sub/mul/div/rem`（含 `floordiv`/`ceildiv`）做常量表达式
+   求值（PTO 的整数算子没有 `fold()`，`Q - 1 - q` 展开后仍是那个形状）。深度上限 8，
+   除零返回不可折；`INT64_MIN / -1`（以及对应的取余）在 IR 里是未定义行为，同样不折。
+   `div`/`rem`/`floordiv`/`ceildiv` 是唯一依赖符号性的算子：`arith` 用不同 op 表达
+   两种语义，而 `pto.divi` / `pto.remi` / `pto.floordiv` / `pto.ceildiv` 用一个 op 加
+   `signedness` 属性，`index` 操作数本身不带符号性，所以求值必须读该属性（无符号走
+   `udiv`/`urem`，有符号按符号做 floor/ceil 修正）。折错不会报错：`-1 / -2` 是 0 而
+   无符号是 1，两个槽位都在数组内，越界检查看不出来。
 
 总量约 65 行、3 个文件，**测试改动 0 行**。将来若要全局语义，`ConstantLike` 可以
 作为独立变更提，届时那 49 个文件的改写才是它的正题而不是附带损害。
@@ -147,19 +161,66 @@ DSL 是 tracing 式：函数真的执行并发出 op，所以「数组」不是 
 下标」的 `scf.for`，逐个尝试展开后重跑 `applyPatternsAndFoldGreedily`，直到下标折叠
 成常量或再也展不开。
 
-- `max-auto-unroll`（默认 16）限制本 pass 自动展开的常量 trip count；`0` 关闭自动
-  展开，负值不限。超过上限的数组循环要靠前置的 `pto-unroll-loops`（它在 VMI 之前
-  运行）用显式 `pto.unroll_factor` 属性先展开——本 pass 不读该属性，只认展开后的
-  形态。
-- 展开前用 `materializeConstantBounds` 把该循环的边界写成 `arith.constant`，
-  MLIR 的 unroll 工具才算得出 trip count（§2.3）。
+- `max-auto-unroll`（默认 16）限制本 pass **自己决策**展开的常量 trip count；`0`
+  关闭自动展开，负值不限。
+- 显式 `pto.unroll = "full"` 由本 pass **自己消费**，并绕过上面那条上限：该提示的
+  含义就是「这个循环必须消失」，而元素下标正需要这一点。`pto-unroll-loops` 在流水线
+  里其实排在数组提升**之后**（`prepareVPTOForEmission`，见
+  `tools/ptoas/ptoas_pipeline.cpp`），指望它先展开行不通。
+- 但「full」也不是无上限：trip count 超过 `kMaxPromotedElements`（1024）时拒绝展开，
+  诊断会给出该 trip count 与上限。这是个硬资源上限，防止一个写错的提示让本 pass
+  克隆循环体到编译器耗尽内存；下标本身（如 `a[q % 4]`）在这种 trip count 下仍可能
+  合法，所以报告的是上限而不是「下标无效」。
+- `pto.unroll_factor` 与 `pto.unroll = "enable"` 仍归 `pto-unroll-loops`：部分展开
+  不会把下标变成常量，`enable` 只喂给下游代价模型。这类循环留在原地，诊断会指名它
+  带的是哪种提示，而不是只重复「请展开外层循环」。
+- 是否展开先按本 pass 的常量折叠算出 trip count，**不修改 IR**；只有决定展开之后
+  才用 `materializeConstantBounds` 把该循环的边界写成 `arith.constant`，MLIR 的
+  unroll 工具才算得出 trip count（§2.3）。留下不展开的循环保持原样。
 
-**Phase 2：提升。** **必须在 Phase 1 之后重新收集声明**：循环内声明的数组只有在该
-循环被展开后才落到 entry block，展开前收集的句柄会指向已删除的 op。收集完再逐个
-校验：不逃逸、长度正且不超过 `kMaxPromotedElements`（1024，每元素一个 SSA 值，
-不设上限的合法巨型数组会耗尽编译器内存）、读前有写；然后沿块把
-`local_array_get/set` 换成 SSA 值（`SlotState` 记录每个槽位的当前值与是否已写），
-最后删掉 `declare`。
+**Phase 2：提升。** 两段：**先分析，再改写**。
+
+**2a 分析（不动 IR）。** **必须在 Phase 1 之后重新收集当前 IR 中的声明**：Phase 1 的展开
+可能克隆或删除声明，展开之前收集的句柄会指向已删除的 op。声明落在循环体内并不要求该
+循环被展开（见 §2b 最后一段）。对每个数组校验：
+rank-1、长度正且不超过 `kMaxPromotedElements`（1024，每元素一个 SSA 值）、所有 user
+都是 `local_array_get/set`、每个下标可折成常量且落在 `[0, Q)`、访问链上除了
+`scf.for` 与 `pto.vecscope` 不跨其它区域、**写在 `pto.vecscope` 内的槽位只在该 scope
+或其嵌套 scope 内被读**（scope 没有 result，值出不去；写在 scope 外的值可以流入）。
+这条判据只看**控制流上可能先于该读执行**的写：同一块内位置在读取之后的写、以及落在
+读取所在区域之外的写都不算，否则「先在外层读、后进 scope 写」这种合法顺序会被误报。
+结构性拒绝都在替换任何访问之前完成。依赖遍历顺序的状态错误（读在第一次写之前、被
+携带的槽位在循环前未写）在 2b 走到该访问时报告，pass 随失败结束，不会产出 IR。
+
+**2b 改写（按结构化操作传递 `SlotState`）。** `SlotState` 记录每个槽位的当前值与
+是否已写，随块顺序遍历前进；遇到区域操作时按它的语义处理，而不是把所有 block 当成
+同一条指令流：
+
+- `pto.vecscope`：父执行恰好一次、隐式捕获、无 result，所以 state **按值带进**：
+  scope 内的读看到外面的值，scope 内的写只更新这份副本、离开 scope 即丢弃。因此写在
+  scope 内的槽位值只能在 scope 或其嵌套 scope 内读，反向形态在 2a 就报错。嵌套的
+  scope 逐层复制同样的语义。
+- scope 位于循环内时还要多看一眼：如果槽位在进入 scope 时已有值（live-in）、且
+  scope 内会写该槽位，那么**每条执行路径上**的第一次访问都必须是写。判定按块顺序递归
+  下沉，而不是把区域操作当成一个整体使用点：语句是该槽位的无条件写就结束该路径；语句
+  是该槽位的读就报错；遇到嵌套 `scf.for` 时按「首轮从 live-in 开始」递归检查循环体
+  （循环可能零次迭代，其结果可能是 live-in，所以循环本身不算覆盖）；遇到嵌套
+  `pto.vecscope` 时递归检查它的块（读仍看到 live-in，写在自己结束时丢弃）。因此
+  「循环体每轮先写后读、循环之后不再读」这种形态是可提升的：没有任何路径能读到
+  live-in。判断由改写阶段完成（它知道每个槽位在 scope 入口的 live-in 状态与「本轮
+  是否已写」）。循环结果也不再无条件标成「本轮产生」：零次迭代时它就是 `init_arg`，
+  所以保留循环前的标记，避免把 live-in 读放过去。
+- `scf.for`：循环体写到的每个槽位追加一个 `iter_arg`，初值取循环前的当前值——这也
+  正是零次迭代时的结果；体内首次 `get` 换成对应 block argument，`set` 更新本轮
+  state，`scf.yield` 追加上本轮最终值，循环之后用新 `scf.for` 的结果更新外层 state。
+  首版要求被携带的槽位在循环入口已写入（否则零次迭代没有值可用），V6 的 `-inf`
+  填充满足这一点。
+- 其它区域（`scf.if` 等）：2a 已拒绝，不需要把两条分支的状态合并。
+
+声明因此**不再要求落在函数入口块**：它只要支配其访问即可（SSA 天然保证）。声明在
+循环体内（V6 §3.1 的 token 循环）时，state 从「各槽位未写」开始，且**不接到该循环的
+`iter_args`**——下一轮会重新声明并重新写入。这也是 §2a 只要求「重新收集声明」而不要求
+「声明所在的循环必须被展开」的原因：动态 token 循环原地保留，提升照常进行。
 
 `collectLoopsForAccess` **只收集 vreg 元素数组的访问**：标量数组的栈访问是本目标
 支持的形态，为它展开循环只会放大已经能编译的代码。
@@ -167,15 +228,16 @@ DSL 是 tracing 式：函数真的执行并发出 op，所以「数组」不是 
 元素类型不限逻辑 `!pto.vmi.vreg` 与物理 `!pto.vreg`：两者都是 256 字节宽，动态
 地址同样不可访问，因此统一提升（`LocalArrayType::hasVRegElement()`）。
 
-残留不可折的访问在**第一次**遇到时诊断；能折成常量但越界的访问单独报告
-`index N is out of range [0, Q)`（只有展开后才变成常量的下标会走到这里，verifier
-阶段它还是运行时的值）：
+不可折的下标、越界常量，以及首版不支持的形态各自诊断：
 
 ```
-function-local vreg array index must be a compile-time constant here, but it is %x;
-this target has no 2048-bit access at a dynamic address (the C++ toolchain rejects
-the same construct). Use a constant index, or unroll the enclosing loop so the
-index folds
+function-local vreg array index must be a compile-time constant here, but it is %x; ...
+function-local vreg array index N is out of range [0, Q)
+function-local vreg array: an element access inside 'scf.if' is not supported yet;
+  only pto.vecscope and scf.for can carry one
+function-local vreg array element N is written inside a pto.vecscope that does not contain this read; ...
+function-local vreg array element N is used before this pto.vecscope writes it, and the scope sits inside a loop; ...
+function-local vreg array element N is written inside a loop but not before it; ...
 ```
 
 ### 3.4 布局契约
@@ -206,19 +268,22 @@ index folds
    携带编译期常量下标；折不了的下标在提升处报错，而不是漏到后端崩溃。
 2. **不依赖全局折叠**：`pto.constant` 不是 `ConstantLike`；常量识别只发生在
    `materializeConstantBounds`（即将展开的循环）与 `getConstantIndex`（本 pass）里。
-3. **可验证性**：提升条件只依赖局部信息（单块函数、常量下标、数组不逃逸、读前有写）。
+3. **可验证性**：提升条件只依赖局部信息（常量下标、数组不逃逸、读前有写、访问链只
+   经过 `scf.for` / `pto.vecscope`、同一槽位不跨 scope），且全部在改写前检查完。
 4. **语义保真**：`local_array_get` 返回快照；`local_array_set` 只影响同数组后续读。
 5. **折叠按 IR 语义**：常量下标用 `APInt(64)` 折叠（回绕、除零与 `INT64_MIN / -1`
    不可折），不在 `int64_t` 上做可能溢出的有符号运算。
-6. **声明可以在循环里**：先展开、再收集声明，句柄不会指向被删除的 op。
+6. **声明可以在循环里**：Phase 1 的展开可能克隆或删除声明，所以 Phase 2 重新收集当前
+   IR 中的声明，句柄不会指向被删除的 op；声明所在的外层循环本身可以保留，每次迭代
+   从「各槽位未写」开始。
 7. **零新增 op**：逻辑与物理数组共用一套类型/操作，差异只在元素类型。
 
 ## 5. 验收（实测）
 
 | 项 | 结果 |
 | --- | --- |
-| lit（数组特性新增） | 9 个：`pto/local_array_vreg_{roundtrip,invalid}`、`vpto/local_array_{short_vector_llvm,runtime_index_rejected,vmi_vreg_llvm,vreg_llvm,declared_in_loop,index_overflow,unrolled_index_out_of_range}` |
-| 全量 lit | **2821 / 2821 通过**（2827 discovered，5 excluded，1 unsupported） |
+| lit（数组特性新增） | 12 个：`pto/local_array_vreg_{roundtrip,invalid}`、`vpto/local_array_{short_vector_llvm,runtime_index_rejected,vmi_vreg_llvm,vreg_llvm,declared_in_loop,index_overflow,unrolled_index_out_of_range}`、`vpto/vreg_array_sroa/local_array_{outer_read_before_scope_write,scope_inner_loop_write_then_read,scope_write_superseded_before_read}` |
+| 全量 lit | **2866 / 2866 通过**（2867 discovered，1 unsupported） |
 | PTODSL 单元测试 | `test_vreg_array.py` 14 个 + `test_vreg_array_ast_rewrite.py` 9 个，全过（Q=2/4，lanes 64/128） |
 | 提升效果 | lit 的常量下标用例（Q=2，lanes 4/128）提升后 `alloca` = 0、`getelementptr` = 0；运行时下标用例按预期报诊断 |
 | 设备侧数值 | `test/vpto/cases/vmi_new/vreg-array-slots`：Q=4，lanes=64/128，逆序写回后与 numpy **逐位相等**，真机 PASS |
@@ -235,7 +300,7 @@ vreg 值。
 | P2 | PTODSL 前端（handle + get/set + 诊断 + `ast_rewrite` 支持） | 完成 |
 | P3 | 逻辑→物理 1→N 拆分与物理元素端到端到 LLVM | 完成 |
 | P4 | `vmi-vreg-array-sroa`：索引循环展开 + 提升 + 诊断（含 `materializeConstantBounds` / `getConstantIndex`） | 完成 |
-| P5 | 验收：9 个 lit + 23 个 DSL 测试 + 1 个真机 ST；全量 lit 2821/2821 | 完成 |
+| P5 | 验收：12 个 lit + 23 个 DSL 测试 + 1 个真机 ST；全量 lit 2866/2866 | 完成 |
 
 ## 7. 后续可做
 

@@ -1,0 +1,31 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: not pto-test-opt '--pass-pipeline=builtin.module(func.func(vmi-vreg-array-sroa))' %s 2>&1 | FileCheck %s
+
+// Only `scf.for` and `pto.vecscope` can carry a slot value today.  An access
+// under `scf.if` needs the two branches merged, which is a different piece of SSA
+// construction than threading a loop, so it is reported instead of being walked
+// as if the block were a straight line.
+
+module {
+  func.func @unsupported_region(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>,
+                                %cond: i1) {
+    %c0 = arith.constant 0 : index
+    %v = pto.vmi.vload %src[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    %a = pto.declare_local_array -> !pto.local_array<2x!pto.vmi.vreg<64xf32>>
+    scf.if %cond {
+      pto.local_array_set %a[%c0], %v
+          : !pto.local_array<2x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    }
+    return
+  }
+}
+
+// CHECK: error: function-local vreg array: an element access inside 'scf.if' is not supported yet
+// CHECK-SAME: only pto.vecscope and scf.for can carry one

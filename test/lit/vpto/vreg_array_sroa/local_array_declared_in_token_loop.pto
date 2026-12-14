@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt '--pass-pipeline=builtin.module(func.func(vmi-vreg-array-sroa))' %s | FileCheck %s
+
+// A declaration inside a token loop body whose slots are only used inside one
+// `pto.vecscope`: every token re-declares the array and re-initialises it, so the
+// state starts unwritten on each iteration and must not thread through the token
+// loop's `iter_args`.  `pto.vecscope` executes once and captures implicitly, so
+// the slot values stay inside it and the scope needs no result.
+
+module {
+  func.func @declared_in_token_loop(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>,
+                                    %tokens: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    scf.for %t = %c0 to %tokens step %c1 {
+      %a = pto.declare_local_array -> !pto.local_array<2x!pto.vmi.vreg<64xf32>>
+      pto.vecscope {
+        %v = pto.vmi.vload %src[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+        pto.local_array_set %a[%c0], %v
+            : !pto.local_array<2x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+        pto.local_array_set %a[%c1], %v
+            : !pto.local_array<2x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+        %r = pto.local_array_get %a[%c1]
+            : !pto.local_array<2x!pto.vmi.vreg<64xf32>> -> !pto.vmi.vreg<64xf32>
+        pto.vmi.vstore %r, %dst[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
+      }
+    }
+    return
+  }
+}
+
+// The token loop keeps its shape: a runtime bound and no iter_args.
+// CHECK-LABEL: func.func @declared_in_token_loop
+// CHECK: scf.for %{{.*}} = %{{.*}} to %{{.*}} step %{{.*}} {
+// CHECK: pto.vecscope {
+// CHECK-NOT: pto.local_array

@@ -1,0 +1,30 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+
+// RUN: not pto-test-opt '--pass-pipeline=builtin.module(func.func(vmi-vreg-array-sroa))' %s 2>&1 | FileCheck %s
+
+// A malformed hint must fail here rather than read as "no hint": the loop feeds
+// an array index, so this pass is the first one that looks at it.
+
+module {
+  func.func @invalid_hint(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>,
+                          %count: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %a = pto.declare_local_array -> !pto.local_array<2x!pto.vmi.vreg<64xf32>>
+    scf.for %j = %c0 to %count step %c1 {
+      %v = pto.vmi.vload %src[%j] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+      pto.local_array_set %a[%j], %v
+          : !pto.local_array<2x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    } {pto.unroll = "sometimes"}
+    return
+  }
+}
+
+// CHECK: error: unknown 'pto.unroll' value 'sometimes'

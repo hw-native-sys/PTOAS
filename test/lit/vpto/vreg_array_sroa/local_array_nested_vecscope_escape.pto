@@ -1,0 +1,34 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: not pto-test-opt '--pass-pipeline=builtin.module(func.func(vmi-vreg-array-sroa))' %s 2>&1 | FileCheck %s
+
+// A write in an inner scope read in the enclosing one: the inner scope has no
+// results, so there is no value to read.  The pass must report this instead of
+// leaving a use of a value defined in a nested region behind.
+
+module {
+  func.func @nested_scope_escape(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) {
+    %c0 = arith.constant 0 : index
+    %a = pto.declare_local_array -> !pto.local_array<2x!pto.vmi.vreg<64xf32>>
+    pto.vecscope {
+      pto.vecscope {
+        %v = pto.vmi.vload %src[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+        pto.local_array_set %a[%c0], %v
+            : !pto.local_array<2x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+      }
+      %r = pto.local_array_get %a[%c0]
+          : !pto.local_array<2x!pto.vmi.vreg<64xf32>> -> !pto.vmi.vreg<64xf32>
+      pto.vmi.vstore %r, %dst[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
+    }
+    return
+  }
+}
+
+// CHECK: error: function-local vreg array element 0 is written inside a pto.vecscope that does not contain this read
+// CHECK-SAME: a vector scope has no results, so the value cannot leave it

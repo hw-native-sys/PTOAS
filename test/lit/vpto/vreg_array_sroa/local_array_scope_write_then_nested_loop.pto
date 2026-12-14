@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+
+// RUN: pto-test-opt '--pass-pipeline=builtin.module(func.func(vmi-vreg-array-sroa))' %s | FileCheck %s
+
+// An unconditional write at the top of the scope runs before any nested loop, so
+// the live-in value is irrelevant: a zero-trip inner loop returns that write, and
+// a loop with iterations returns its last write.  Both are what the source reads,
+// so this shape stays promotable.
+
+module {
+  func.func @scope_write_then_nested_loop(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>,
+                                          %outer: index, %inner: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %a = pto.declare_local_array -> !pto.local_array<2x!pto.vmi.vreg<64xf32>>
+    %init = pto.vmi.vload %src[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c0], %init
+        : !pto.local_array<2x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    scf.for %o = %c0 to %outer step %c1 {
+      pto.vecscope {
+        %x0 = pto.vmi.vload %src[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+        pto.local_array_set %a[%c0], %x0
+            : !pto.local_array<2x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+        scf.for %j = %c0 to %inner step %c1 {
+          %y = pto.vmi.vload %src[%j] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+          pto.local_array_set %a[%c0], %y
+              : !pto.local_array<2x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+        }
+        %x = pto.local_array_get %a[%c0]
+            : !pto.local_array<2x!pto.vmi.vreg<64xf32>> -> !pto.vmi.vreg<64xf32>
+        pto.vmi.vstore %x, %dst[%o] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
+      }
+    }
+    return
+  }
+}
+
+// The inner loop starts from the top-level write, so its result (zero or more
+// iterations) is the value the source reads after the loop.
+// CHECK-LABEL: func.func @scope_write_then_nested_loop
+// CHECK: pto.vecscope {
+// CHECK: %[[WRITE:.*]] = pto.vmi.vload
+// CHECK: %[[LOOP:.*]] = scf.for {{.*}} iter_args(%[[INNER:.*]] = %[[WRITE]]) -> (!pto.vmi.vreg<64xf32>)
+// CHECK: pto.vmi.vstore %[[LOOP]]
+// CHECK-NOT: pto.local_array

@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: not pto-test-opt '--pass-pipeline=builtin.module(func.func(vmi-vreg-array-sroa))' %s 2>&1 | FileCheck %s
+
+// The promotion consumes `pto.unroll = "full"`, so a full hint that is still in
+// the way means the loop has no static trip count -- a header `for token in
+// pto.range(num_tokens)` around the array. Nothing can be unrolled there, and the
+// diagnostic must name that reason rather than advise the caller to unroll a loop
+// they already marked.
+
+module {
+  func.func @full_dynamic_trip(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>,
+                               %n: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %a = pto.declare_local_array -> !pto.local_array<2x!pto.vmi.vreg<64xf32>>
+    scf.for %q = %c0 to %n step %c1 {
+      %v = pto.vmi.vload %src[%q] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+      pto.local_array_set %a[%q], %v
+          : !pto.local_array<2x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    } {pto.unroll = "full"}
+    return
+  }
+}
+
+// CHECK: error: function-local vreg array index must be a compile-time constant here
+// CHECK-SAME: its trip count is not a compile-time constant

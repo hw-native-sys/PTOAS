@@ -1,0 +1,37 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: not pto-test-opt '--pass-pipeline=builtin.module(func.func(vmi-vreg-array-sroa))' %s 2>&1 | FileCheck %s
+
+// Companion negative case for local_array_full_unroll_hint_beats_limit.pto: a
+// 32-slot array indexed by an unhinted loop stays above the automatic unroll cap,
+// so the promotion still reports the dynamic index. Honouring an explicit "full"
+// must not remove that policy, otherwise every large array loop silently inflates
+// the IR before layout assignment.
+
+module {
+  func.func @auto_unroll_limit(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c32 = arith.constant 32 : index
+    %a = pto.declare_local_array -> !pto.local_array<32x!pto.vmi.vreg<4xf32>>
+    scf.for %q = %c0 to %c32 step %c1 {
+      %v = pto.vmi.vload %src[%q] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<4xf32>
+      pto.local_array_set %a[%q], %v
+          : !pto.local_array<32x!pto.vmi.vreg<4xf32>>, !pto.vmi.vreg<4xf32>
+    }
+    scf.for %q = %c0 to %c32 step %c1 {
+      %v = pto.local_array_get %a[%q]
+          : !pto.local_array<32x!pto.vmi.vreg<4xf32>> -> !pto.vmi.vreg<4xf32>
+      pto.vmi.vstore %v, %dst[%q] : !pto.vmi.vreg<4xf32>, !pto.ptr<f32, ub>, index
+    }
+    return
+  }
+}
+
+// CHECK: error: function-local vreg array index must be a compile-time constant here

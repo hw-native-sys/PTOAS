@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt '--pass-pipeline=builtin.module(func.func(vmi-vreg-array-sroa))' %s | FileCheck %s
+
+// A value written before `pto.vecscope` flows into it: the scope captures it
+// implicitly, so a read inside the scope uses the value directly.  Only writes
+// inside the scope are dropped, which is why the reverse direction is rejected.
+
+module {
+  func.func @outer_write_inner_read(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>) {
+    %c0 = arith.constant 0 : index
+    %a = pto.declare_local_array -> !pto.local_array<2x!pto.vmi.vreg<64xf32>>
+    %v = pto.vmi.vload %src[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+    pto.local_array_set %a[%c0], %v
+        : !pto.local_array<2x!pto.vmi.vreg<64xf32>>, !pto.vmi.vreg<64xf32>
+    pto.vecscope {
+      %r = pto.local_array_get %a[%c0]
+          : !pto.local_array<2x!pto.vmi.vreg<64xf32>> -> !pto.vmi.vreg<64xf32>
+      pto.vmi.vstore %r, %dst[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
+    }
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @outer_write_inner_read
+// CHECK: %[[V:.*]] = pto.vmi.vload
+// CHECK: pto.vecscope {
+// CHECK: pto.vmi.vstore %[[V]]
+// CHECK-NOT: pto.local_array
