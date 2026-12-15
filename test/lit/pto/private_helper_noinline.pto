@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: ptoas --pto-arch=a5 %t/vector.pto -o - | FileCheck %s --check-prefix=VECTOR
+// RUN: ptoas --pto-arch=a5 %t/cube.pto -o - | FileCheck %s --check-prefix=CUBE
+
+// VECTOR-DAG: static AICORE __attribute__((noinline)) int32_t retained_vec(
+// VECTOR-DAG: static AICORE int32_t default_vec(
+// VECTOR: extern "C" __global__ AICORE void vector_entry(
+// VECTOR: = default_vec(retained_vec(
+
+// CUBE: static AICORE __attribute__((noinline)) int32_t retained_cube(
+// CUBE: extern "C" __global__ AICORE void cube_entry(
+// CUBE: = retained_cube(
+
+//--- vector.pto
+module attributes {pto.target_arch = "a5"} {
+  func.func @vector_entry(%p: !pto.ptr<i32>, %x: i32) attributes {pto.entry, pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a = func.call @retained_vec(%x) : (i32) -> i32
+    %b = func.call @default_vec(%a) : (i32) -> i32
+    %i = arith.constant 0 : index
+    pto.store %b, %p[%i] : !pto.ptr<i32>, index, i32
+    return
+  }
+
+  func.func private @retained_vec(%x: i32) -> i32 attributes {no_inline, pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %one = arith.constant 1 : i32
+    %r = arith.addi %x, %one : i32
+    return %r : i32
+  }
+
+  func.func private @default_vec(%x: i32) -> i32 attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %two = arith.constant 2 : i32
+    %r = arith.muli %x, %two : i32
+    return %r : i32
+  }
+}
+
+//--- cube.pto
+module attributes {pto.target_arch = "a5"} {
+  func.func @cube_entry(%p: !pto.ptr<i32>, %x: i32) attributes {pto.entry, pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %r = func.call @retained_cube(%x) : (i32) -> i32
+    %i = arith.constant 0 : index
+    pto.store %r, %p[%i] : !pto.ptr<i32>, index, i32
+    return
+  }
+
+  func.func private @retained_cube(%x: i32) -> i32 attributes {no_inline, pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %one = arith.constant 1 : i32
+    %r = arith.addi %x, %one : i32
+    return %r : i32
+  }
+}

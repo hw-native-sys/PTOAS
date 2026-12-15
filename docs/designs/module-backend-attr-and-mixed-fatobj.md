@@ -149,6 +149,9 @@ module. It declares a symbol that must be resolved outside the current child. A
 function with a body defines the symbol in the current child module; it is
 exported only when it is public.
 
+On the EmitC path, a private definition marked `no_inline` carries
+`__attribute__((noinline))` in the generated AICore C++.
+
 For `pto.kernel` functions, symbol visibility is not the import/export
 contract. A `pto.kernel` function is a launched device entry and follows the
 backend's kernel ABI. Users write kernel function names without `_mix_aiv` or

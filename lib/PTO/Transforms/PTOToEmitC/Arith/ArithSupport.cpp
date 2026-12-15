@@ -358,7 +358,10 @@ void applyFuncSpecifiers(func::FuncOp op,
     specifiers.push_back("__global__ AICORE");
     emitcFunc.setSpecifiersAttr(rewriter.getStrArrayAttr(specifiers));
   } else if (op.isPrivate()) {
-    emitcFunc.setSpecifiersAttr(rewriter.getStrArrayAttr({"static", "AICORE"}));
+    SmallVector<StringRef, 3> specifiers{"static", "AICORE"};
+    if (op->hasAttr("no_inline"))
+      specifiers.push_back("__attribute__((noinline))");
+    emitcFunc.setSpecifiersAttr(rewriter.getStrArrayAttr(specifiers));
   } else if (pto::hasExternalArtifactVisibility(op)) {
     emitcFunc.setSpecifiersAttr(
         rewriter.getStrArrayAttr({"extern \"C\"", "AICORE"}));
