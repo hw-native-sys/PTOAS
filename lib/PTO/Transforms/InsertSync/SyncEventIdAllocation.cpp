@@ -843,7 +843,8 @@ static bool isCompatibleWidenCandidate(const SyncOperation* setSame, const SyncO
                           (setSame->GetSrcPipe() == setSync->GetSrcPipe());
     bool sameLoopScope = (setSame->GetForEndIndex() == setSync->GetForEndIndex());
     const bool isSlotSensitive =
-        setSame->hasExplicitSlotProtocol || isSlotKeyedSync(setSame) || setSame->slotBoundaryMasks;
+        setSame->hasExplicitSlotProtocol || isSlotKeyedSync(setSame) || setSame->slotBoundaryMasks ||
+        setSame->hasTPopDependency();
     if (!isSameTypeSync || !sameLoopScope || isSlotSensitive || setSame->uselessSync || setSame->eventIds.empty()) {
         return false;
     }
@@ -854,7 +855,8 @@ SyncOperation* SyncEventIdAllocation::FindWidenSync(const SyncOperation* setSync
 {
     // The slot proof and its boundary masks depend on these exact endpoints.
     const bool hasSlotContract =
-        setSync->hasExplicitSlotProtocol || isSlotKeyedSync(setSync) || setSync->slotBoundaryMasks;
+        setSync->hasExplicitSlotProtocol || isSlotKeyedSync(setSync) || setSync->slotBoundaryMasks ||
+        setSync->hasTPopDependency();
     if (hasSlotContract) {
         return nullptr;
     }

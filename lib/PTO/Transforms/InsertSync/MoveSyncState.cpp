@@ -169,11 +169,7 @@ LogicalResult MoveSyncState::FinalizeTPopEventPlacement(func::FuncOp func) {
   Attachments attached;
   SmallVector<std::pair<SyncOperation *, SyncOperation *>> releases;
   for (auto [id, group] : llvm::enumerate(syncOperations_)) {
-    bool fifo = llvm::any_of(group, [](const auto &sync) {
-      return llvm::any_of(sync->depMemInfos, [](const BaseMemInfo *info) {
-        return info && info->tpop.pop;
-      });
-    });
+    bool fifo = llvm::any_of(group, [](const auto &sync) { return sync->hasTPopDependency(); });
     if (!fifo) {
       continue;
     }

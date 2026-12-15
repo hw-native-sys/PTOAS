@@ -18,7 +18,15 @@ FLAG = re.compile(
     r"pto\.(set|wait)_flag\[<(PIPE_\w+)>, <(PIPE_\w+)>, <EVENT_ID(\d+)>\]"
 )
 READERS = {"pto.tadd": "PIPE_V", "pto.tstore": "PIPE_MTE3"}
-SLOTS = {"optional": 2, "loop": 3, "mixed": 3, "alternate": 1, "variable": 4}
+SLOTS = {
+    "linear": 3,
+    "optional": 2,
+    "loop": 3,
+    "mixed": 3,
+    "alternate": 1,
+    "variable": 4,
+    "bounded": 4,
+}
 
 
 def region(lines, op):
@@ -36,11 +44,17 @@ def arm(lines, take):
 
 
 def paths(lines, mode):
+    if mode == "linear":
+        yield "three slots", lines, ["PIPE_V"] * 3
+        return
     if mode == "optional":
         for take in (False, True):
             yield f"take={take}", arm(lines, take), ["PIPE_V"] * (2 + take)
         return
     head, body, tail = region(lines, "scf.for ")
+    if mode == "bounded":
+        yield "trips=4", head + body * 4 + tail, ["PIPE_V"] * 4
+        return
     if mode == "variable":
         # Stress every sequence of two- and four-pop trips, even when the
         # fixture's predicate only selects the longer arm once. Only the
@@ -74,11 +88,12 @@ def paths(lines, mode):
             yield f"first={first} trips={trips}", head + trace + tail, readers
 
 
-def replay(lines, readers, slots, *, check_ack=False):
+def replay(lines, readers, slots):
     # A flag carries everything known complete on its source pipeline at set.
     # A prime carries no previous read, even when its id matches a later set.
     flags = {}
     last_wait = {}
+    unacknowledged = None
     done = defaultdict(set)
     reads = []
     pops = 0
@@ -105,15 +120,16 @@ def replay(lines, readers, slots, *, check_ack=False):
                 # Reusing a one-bit event requires the previous wait to
                 # reach the source via a return handshake or full barrier.
                 if key in last_wait and last_wait[key] not in done[src]:
-                    raise ValueError(f"unacknowledged event reuse: {key}")
+                    # Keep walking so an omitted release can also expose
+                    # the specific overwritten read in a later trip.
+                    unacknowledged = unacknowledged or key
                 flags[key] = done[src].copy()
             else:
                 if key not in flags:
                     raise ValueError(f"wait without set: {key}")
                 done[dst].update(flags.pop(key))
-                if check_ack:
-                    last_wait[key] = ("wait", sequence)
-                    done[dst].add(last_wait[key])
+                last_wait[key] = ("wait", sequence)
+                done[dst].add(last_wait[key])
         elif op.startswith("pto.tpop("):
             if pops >= slots:
                 prev = pops - slots
@@ -134,18 +150,20 @@ def replay(lines, readers, slots, *, check_ack=False):
             reads[-1] = pipe
     if flags:
         raise ValueError(f"undrained events: {list(flags)}")
+    if unacknowledged:
+        raise ValueError(f"unacknowledged event reuse: {unacknowledged}")
     if reads != readers or pops != len(readers):
         raise ValueError(f"unexpected trace: {pops} pops and readers {reads}")
 
 
 def check(path, mode):
-    func = "variable" if mode == "variable" else "consumer"
+    func = {"bounded": "bounded_wrap", "variable": "variable"}.get(mode, "consumer")
     consumer = path.read_text().split(f"func.func @{func}(", 1)[1].splitlines()[1:]
     lines = consumer[: next(i for i, s in enumerate(consumer) if s.strip() == "return")]
     failures = []
     for name, trace, readers in paths(lines, mode):
         try:
-            replay(trace, readers, SLOTS[mode], check_ack=mode == "alternate")
+            replay(trace, readers, SLOTS[mode])
         except ValueError as error:
             failures.append(f"{name}: {error}")
     if failures:

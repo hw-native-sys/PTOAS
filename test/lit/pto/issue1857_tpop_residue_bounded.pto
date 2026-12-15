@@ -6,21 +6,27 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// Four slots and one receive per trip. Distance four is infeasible at
-// exactly four trips but the fifth receive must wait for the first read.
+// The ready bit is reused on each trip, even without a slot overwrite.
+// Four trips need an acknowledgment but have no WAR. The fifth trip also
+// overwrites the first slot, at distance four.
 // RUN: sed 's/arith.constant 4 : index/arith.constant 5 : index/' %s > %t.five.pto
 // RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --emit-pto-ir \
-// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %s \
-// RUN:   | FileCheck %s --check-prefix=FOUR --implicit-check-not='<PIPE_V>, <PIPE_MTE2>'
-// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --emit-pto-ir \
-// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %s \
-// RUN:   | FileCheck %s --check-prefix=FOUR --implicit-check-not='<PIPE_V>, <PIPE_MTE2>'
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage --check-addr-reuse-war \
+// RUN:   %s -o %t.insert.pto 2>&1 | FileCheck %s --check-prefix=FOUR --implicit-check-not='[tpop-reuse-war]'
+// RUN: python3 %S/Inputs/check_issue1857_paths.py %t.insert.pto --bounded
 // RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --emit-pto-ir \
-// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %t.five.pto \
-// RUN:   | FileCheck %s --check-prefix=FIVE
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage --check-addr-reuse-war \
+// RUN:   %t.five.pto 2>&1 | FileCheck %s --check-prefix=FIVE
 // RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --emit-pto-ir \
-// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %t.five.pto \
-// RUN:   | FileCheck %s --check-prefix=FIVE
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage --check-addr-reuse-war \
+// RUN:   %s -o %t.unified.pto 2>&1 | FileCheck %s --check-prefix=FOUR --implicit-check-not='[tpop-reuse-war]'
+// RUN: python3 %S/Inputs/check_issue1857_paths.py %t.unified.pto --bounded
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage --check-addr-reuse-war \
+// RUN:   %t.five.pto 2>&1 | FileCheck %s --check-prefix=FIVE
+// RUN: sed '/<PIPE_V>, <PIPE_MTE2>/d' %t.insert.pto > %t.no-ack.pto
+// RUN: not python3 %S/Inputs/check_issue1857_paths.py %t.no-ack.pto --bounded 2>&1 | FileCheck %s --check-prefix=NO-ACK
+// NO-ACK: trips=4: unacknowledged event reuse: ('PIPE_MTE2', 'PIPE_V',
 
 // Perturb the pre-allocation SyncIR. A successful unmodified run ensures
 // that a rejected mutation cannot be explained by a missing test pair.
@@ -62,14 +68,8 @@ module {
   }
 }
 
-// FOUR-LABEL: func.func @bounded_wrap(
-// FOUR: scf.for
-// FOUR: pto.tpop(
-// FOUR: pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <[[READY:EVENT_ID[0-9]+]]>]
-// FOUR: pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <[[READY]]>]
-// FOUR: pto.tadd ins
-// FOUR: return
-
+// FOUR: [sync-gate:g1-self] func=bounded_wrap
+// FIVE: [tpop-reuse-war] func=bounded_wrap {{.*}} read=#1 write=#0 distance=4 covered=yes
 // FIVE-LABEL: func.func @bounded_wrap(
 // FIVE: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[WAR:EVENT_ID[0-9]+]]>]
 // FIVE: scf.for

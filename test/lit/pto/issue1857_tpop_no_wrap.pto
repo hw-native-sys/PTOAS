@@ -9,6 +9,12 @@
 // Three slots for three pops. Verify no reverse
 // event is emitted before the first actual slot reuse.
 // RUN: sed '/^    .*fourth transaction/d; s/slot_num = 4,/slot_num = 3,/' %S/issue1857_tpop_linear.pto > %t.full.pto
+// The three forward ready events have no return acknowledgment. Assign
+// distinct IDs until the source can observe consumption of the first one.
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --emit-pto-ir %t.full.pto -o %t.insert.pto
+// RUN: python3 %S/Inputs/check_issue1857_paths.py %t.insert.pto --linear
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --emit-pto-ir %t.full.pto -o %t.unified.pto
+// RUN: python3 %S/Inputs/check_issue1857_paths.py %t.unified.pto --linear
 // RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync %t.full.pto | FileCheck %S/issue1857_tpop_linear.pto --check-prefixes=CHECK,FULL --implicit-check-not='flag(PIPE_V, PIPE_MTE2,'
 // RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync %t.full.pto | FileCheck %S/issue1857_tpop_linear.pto --check-prefixes=CHECK,FULL --implicit-check-not='flag(PIPE_V, PIPE_MTE2,'
 // The default local queue depth is the GM depth. Exercise the A2 path too.

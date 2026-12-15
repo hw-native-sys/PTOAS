@@ -475,6 +475,7 @@ public:
   bool isSyncSetType() const;
   bool isSyncWaitType() const;
   bool isBarrierType() const;
+  bool hasTPopDependency() const;
  
   static std::string TypeName(TYPE t);
   static std::string MechanismName(MECHANISM m);
@@ -702,7 +703,8 @@ public:
 using SyncIRs = SmallVector<std::unique_ptr<InstanceElement>>;
 using SyncOperations = SmallVector<SmallVector<std::unique_ptr<SyncOperation>>>;
 
-/// Include a hoisted wait's loop-entry marker in its half-open lifetime.
+/// Include a hoisted wait's loop-entry marker and any outstanding FIFO
+/// acknowledgment in the half-open lifetime of the event ID.
 unsigned getForwardEventLifetimeEnd(const SyncIRs& syncIR, const SyncOperation& wait);
 
 /// Settle affected static protocols after motion and before redundancy pruning.

@@ -481,20 +481,49 @@ bool InsertSyncAnalysis::HasForwardOrder(
 void InsertSyncAnalysis::InsertTPopBackEdges(const LoopInstanceElement &loop) {
   auto accesses = loopAccesses(syncIR_, loop);
   auto trips = TPopSlotAnalysis::tripCount(loop.elementOp);
+  if (trips && *trips <= 1) {
+    return;
+  }
   SmallVector<TPopBackEdge, 4> edges;
   DepBaseMemInfoPairVec deps;
+  // Even a non-wrapping ring reuses the ready bit of a static TPOP
+  // on its next execution. Acknowledge the wait before re-signalling
+  // that bit. Only the innermost repeating loop owns the handshake.
+  auto needsReadyAck = [&](const LoopAccess &reader, const LoopAccess &recv) {
+    Operation *pop = recv.op->elementOp;
+    const bool ordered = recv.op->GetIndex() < reader.op->GetIndex();
+    if (!recv.touchesPop || !ordered || !isa_and_nonnull<TPopOp>(pop)) {
+      return false;
+    }
+    for (auto *p = pop->getParentOp(); p && p != loop.elementOp; p = p->getParentOp()) {
+      const bool repeating = isa<scf::WhileOp>(p) ||
+          (isa<scf::ForOp>(p) && TPopSlotAnalysis::tripCount(p).value_or(2) > 1);
+      if (repeating) {
+        return false;
+      }
+    }
+    return llvm::any_of(recv.op->pipeAfter, [&](const SyncOperation *ready) {
+      const bool forward = ready->isSyncSetType() && !ready->GetForEndIndex();
+      if (!forward) {
+        return false;
+      }
+      const auto &pair = syncOperations_[ready->GetSyncIndex()];
+      return pair.size() == kValue2 && pair.back()->GetSyncIRIndex() == reader.op->GetIndex();
+    });
+  };
   auto check = [&](const LoopAccess &front, const LoopAccess &now) {
     if (IsNoNeedToInsertSync(now.op, front.op, true)) {
       return;
     }
     deps.clear();
-    if (!IsMemInfoHasDependency(now.op, front.op, deps,
-                                IterationRelation::Carried, loop.elementOp)) {
+    bool ack = needsReadyAck(front, now);
+    auto relation = ack ? IterationRelation::Same : IterationRelation::Carried;
+    if (!IsMemInfoHasDependency(now.op, front.op, deps, relation, loop.elementOp)) {
       return;
     }
     // Dependency discovery stores (destination, source). A distance of
     // exactly n would first overwrite the source on the absent (n+1)st trip.
-    if (trips) {
+    if (trips && !ack) {
       llvm::erase_if(deps, [&](const auto &pair) {
         return isTPopDependency(pair) &&
                MemoryDependentAnalyzer::firstCarriedDistance(

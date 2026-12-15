@@ -1071,6 +1071,51 @@ bool mlir::pto::hasSameIterationForwardAck(
     return canReachTargetPipe(syncIR, hops, startPipe, targetPipe, start);
 }
 
+bool SyncOperation::hasTPopDependency() const
+{
+    return llvm::any_of(depMemInfos, [](const BaseMemInfo* info) { return info && info->tpop.pop; });
+}
+
+// Textual order alone does not let the source re-signal a one-bit flag.
+// Look for a return handshake on the wait's own path. A later set at
+// the return wait's anchor executes after that wait, so the end is exclusive.
+static unsigned getTPopAckEnd(const SyncIRs& ir, const SyncOperation& wait)
+{
+    const unsigned start = wait.GetSyncIRIndex();
+    Operation* op = getSyncAnchor(ir, start);
+    Block* block = op ? getSyncExecutionBlock(op) : nullptr;
+    llvm::SmallDenseSet<unsigned> returns;
+    auto inverse = [&](const SyncOperation* sync) {
+        return !sync->uselessSync && !sync->GetForEndIndex() && sync->compensationOf < 0 &&
+               sync->GetSrcPipe() == wait.GetDstPipe() && sync->GetDstPipe() == wait.GetSrcPipe() &&
+               sync->eventIdNum == 1;
+    };
+    for (unsigned i = start; i < ir.size(); ++i) {
+        Operation* anchor = getSyncAnchor(ir, i);
+        const bool inDomain = anchor && getSyncExecutionBlock(anchor) == block;
+        if (!inDomain) {
+            continue;
+        }
+        if (i > start) {
+            for (const auto* sync : ir[i]->pipeBefore) {
+                const bool barrier = !sync->uselessSync && sync->isBarrierType() &&
+                                     sync->GetSrcPipe() == PipelineType::PIPE_ALL;
+                const bool ack = inverse(sync) && sync->isSyncWaitType() && returns.contains(sync->GetSyncIndex());
+                if (barrier || ack) {
+                    return i;
+                }
+            }
+        }
+        for (const auto* sync : ir[i]->pipeAfter) {
+            const bool signal = inverse(sync) && sync->isSyncSetType();
+            if (signal) {
+                returns.insert(sync->GetSyncIndex());
+            }
+        }
+    }
+    return ir.size();
+}
+
 unsigned mlir::pto::getForwardEventLifetimeEnd(const SyncIRs& syncIR, const SyncOperation& wait)
 {
     const unsigned index = wait.GetSyncIRIndex();
@@ -1078,6 +1123,10 @@ unsigned mlir::pto::getForwardEventLifetimeEnd(const SyncIRs& syncIR, const Sync
     const bool eventWait = wait.GetType() == SyncOperation::TYPE::WAIT_EVENT;
     if (!inRange || !eventWait) {
         return index;
+    }
+    const bool fifo = !wait.GetForEndIndex() && wait.hasTPopDependency();
+    if (fifo) {
+        return getTPopAckEnd(syncIR, wait);
     }
     auto* loop = dyn_cast<LoopInstanceElement>(syncIR[index].get());
     const bool sharedEntry = loop && loop->getLoopKind() == KindOfLoop::LOOP_BEGIN;

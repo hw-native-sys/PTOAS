@@ -51,8 +51,9 @@
 // TWO: pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <[[ACK:EVENT_ID[0-9]+]]>]
 // TWO: pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <[[ACK]]>]
 // TWO: pto.tadd ins
-// TWO: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[WAR]]>]
 // TWO: pto.tpop(
+// TWO: pto.tadd ins
+// TWO: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[WAR]]>]
 // THREE-DAG: read=#1 write=#3 distance=1 covered=yes
 // THREE-DAG: read=#4 write=#0 distance=2 covered=yes
 // THREE: func.func @consumer(
