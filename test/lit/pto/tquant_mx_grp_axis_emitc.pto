@@ -189,6 +189,117 @@ module {
       {quant_type = #pto<quant_type MXFP8>}
     return
   }
+
+  func.func @nd_flat_bf16_nv_fp8(
+      %src: !pto.tile_buf<vec, 16x64xbf16>, %dst: !pto.tile_buf<vec, 16x64xi8>,
+      %exp: !pto.tile_buf<vec, 1x32xui8>, %max: !pto.tile_buf<vec, 1x64xbf16, valid=1x32>,
+      %scaling: !pto.tile_buf<vec, 1x128xbf16, valid=1x32>) {
+    pto.tquant.mx ins(%src : !pto.tile_buf<vec, 16x64xbf16>)
+      outs(%dst, %exp, %max, %scaling : !pto.tile_buf<vec, 16x64xi8>,
+        !pto.tile_buf<vec, 1x32xui8>, !pto.tile_buf<vec, 1x64xbf16, valid=1x32>,
+        !pto.tile_buf<vec, 1x128xbf16, valid=1x32>)
+      {quant_type = #pto<quant_type MXFP8>, quantScaleAlg = #pto<quant_scale_alg nv>}
+    return
+  }
+
+  func.func @nd_flat_f16_nv_fp4(
+      %src: !pto.tile_buf<vec, 16x64xf16>, %dst: !pto.tile_buf<vec, 16x32x!pto.f4E2M1x2>,
+      %exp: !pto.tile_buf<vec, 1x32xui8>, %max: !pto.tile_buf<vec, 1x64xf16, valid=1x32>,
+      %scaling: !pto.tile_buf<vec, 1x128xf16, valid=1x32>) {
+    pto.tquant.mx ins(%src : !pto.tile_buf<vec, 16x64xf16>)
+      outs(%dst, %exp, %max, %scaling : !pto.tile_buf<vec, 16x32x!pto.f4E2M1x2>,
+        !pto.tile_buf<vec, 1x32xui8>, !pto.tile_buf<vec, 1x64xf16, valid=1x32>,
+        !pto.tile_buf<vec, 1x128xf16, valid=1x32>)
+      {quant_type = #pto<quant_type MXFP4_E2M1>, quantScaleAlg = #pto<quant_scale_alg nv>}
+    return
+  }
+
+  func.func @nd_canonical_bf16_fp8_padded_src(
+      %src: !pto.tile_buf<vec, 16x128xbf16, valid=16x64>,
+      %dst: !pto.tile_buf<vec, 16x128xi8, valid=16x64>,
+      %exp: !pto.tile_buf<vec, 16x32xui8, valid=16x2>,
+      %max: !pto.tile_buf<vec, 1x32xbf16>, %scaling: !pto.tile_buf<vec, 1x32xbf16>) {
+    pto.tquant.mx ins(%src : !pto.tile_buf<vec, 16x128xbf16, valid=16x64>)
+      outs(%dst, %exp, %max, %scaling : !pto.tile_buf<vec, 16x128xi8, valid=16x64>,
+        !pto.tile_buf<vec, 16x32xui8, valid=16x2>,
+        !pto.tile_buf<vec, 1x32xbf16>, !pto.tile_buf<vec, 1x32xbf16>)
+      {quant_type = #pto<quant_type MXFP8>}
+    return
+  }
+
+  func.func @nd_canonical_bf16_fp8_four_groups(
+      %src: !pto.tile_buf<vec, 4x32xbf16>, %dst: !pto.tile_buf<vec, 4x32xi8>,
+      %exp: !pto.tile_buf<vec, 4x32xui8, valid=4x1>,
+      %max: !pto.tile_buf<vec, 1x16xbf16, valid=1x4>,
+      %scaling: !pto.tile_buf<vec, 1x16xbf16, valid=1x4>) {
+    pto.tquant.mx ins(%src : !pto.tile_buf<vec, 4x32xbf16>)
+      outs(%dst, %exp, %max, %scaling : !pto.tile_buf<vec, 4x32xi8>,
+        !pto.tile_buf<vec, 4x32xui8, valid=4x1>,
+        !pto.tile_buf<vec, 1x16xbf16, valid=1x4>, !pto.tile_buf<vec, 1x16xbf16, valid=1x4>)
+      {quant_type = #pto<quant_type MXFP8>}
+    return
+  }
+
+  // IR boundary case for a tight exponent stride at eight groups.
+  func.func @nd_canonical_bf16_fp8_eight_groups(
+      %src: !pto.tile_buf<vec, 8x32xbf16>, %dst: !pto.tile_buf<vec, 8x32xi8>,
+      %exp: !pto.tile_buf<vec, 8x1xui8>,
+      %max: !pto.tile_buf<vec, 1x16xbf16, valid=1x8>, %scaling: !pto.tile_buf<vec, 1x16xbf16, valid=1x8>) {
+    pto.tquant.mx ins(%src : !pto.tile_buf<vec, 8x32xbf16>)
+      outs(%dst, %exp, %max, %scaling : !pto.tile_buf<vec, 8x32xi8>,
+        !pto.tile_buf<vec, 8x1xui8>,
+        !pto.tile_buf<vec, 1x16xbf16, valid=1x8>, !pto.tile_buf<vec, 1x16xbf16, valid=1x8>)
+      {quant_type = #pto<quant_type MXFP8>}
+    return
+  }
+
+  func.func @nd_canonical_f16_nv_fp4_two_groups(
+      %src: !pto.tile_buf<vec, 2x64xf16, valid=2x32>,
+      %dst: !pto.tile_buf<vec, 2x32x!pto.f4E2M1x2, valid=2x16>,
+      %exp: !pto.tile_buf<vec, 2x32xui8, valid=2x1>,
+      %max: !pto.tile_buf<vec, 1x16xf16, valid=1x2>,
+      %scaling: !pto.tile_buf<vec, 1x16xf16, valid=1x2>) {
+    pto.tquant.mx ins(%src : !pto.tile_buf<vec, 2x64xf16, valid=2x32>)
+      outs(%dst, %exp, %max, %scaling : !pto.tile_buf<vec, 2x32x!pto.f4E2M1x2, valid=2x16>,
+        !pto.tile_buf<vec, 2x32xui8, valid=2x1>,
+        !pto.tile_buf<vec, 1x16xf16, valid=1x2>, !pto.tile_buf<vec, 1x16xf16, valid=1x2>)
+      {quant_type = #pto<quant_type MXFP4_E2M1>, quantScaleAlg = #pto<quant_scale_alg nv>}
+    return
+  }
+  // IR boundary case with a tight exponent stride above 256 valid source columns.
+  func.func @nd_canonical_bf16_fp8_wide_src(
+      %src: !pto.tile_buf<vec, 2x288xbf16>, %dst: !pto.tile_buf<vec, 2x288xi8>,
+      %exp: !pto.tile_buf<vec, 2x9xui8>, %max: !pto.tile_buf<vec, 1x32xbf16, valid=1x18>,
+      %scaling: !pto.tile_buf<vec, 1x32xbf16, valid=1x18>) {
+    pto.tquant.mx ins(%src : !pto.tile_buf<vec, 2x288xbf16>)
+      outs(%dst, %exp, %max, %scaling : !pto.tile_buf<vec, 2x288xi8>,
+        !pto.tile_buf<vec, 2x9xui8>, !pto.tile_buf<vec, 1x32xbf16, valid=1x18>, !pto.tile_buf<vec, 1x32xbf16, valid=1x18>)
+      {quant_type = #pto<quant_type MXFP8>}
+    return
+  }
+
+  func.func @dn_interleave_f32_ocp_fp8(
+      %src: !pto.tile_buf<vec, 64x64xf32>, %dst: !pto.tile_buf<vec, 64x64xi8>,
+      %exp: !pto.tile_buf<vec, 1x128xui8>, %max: !pto.tile_buf<vec, 2x64xf32>,
+      %scaling: !pto.tile_buf<vec, 2x64xf32>) {
+    pto.tquant.mx ins(%src : !pto.tile_buf<vec, 64x64xf32>)
+      outs(%dst, %exp, %max, %scaling : !pto.tile_buf<vec, 64x64xi8>,
+        !pto.tile_buf<vec, 1x128xui8>, !pto.tile_buf<vec, 2x64xf32>, !pto.tile_buf<vec, 2x64xf32>)
+      {quant_type = #pto<quant_type MXFP8>, grpAxis = #pto<mx_group_axis axis0>, interleave = true}
+    return
+  }
+
+  func.func @dn_interleave_f32_nv_fp8(
+      %src: !pto.tile_buf<vec, 64x32xf32>, %dst: !pto.tile_buf<vec, 64x32xi8>,
+      %exp: !pto.tile_buf<vec, 1x64xui8>, %max: !pto.tile_buf<vec, 1x96xf32>,
+      %scaling: !pto.tile_buf<vec, 1x96xf32>) {
+    pto.tquant.mx ins(%src : !pto.tile_buf<vec, 64x32xf32>)
+      outs(%dst, %exp, %max, %scaling : !pto.tile_buf<vec, 64x32xi8>,
+        !pto.tile_buf<vec, 1x64xui8>, !pto.tile_buf<vec, 1x96xf32>, !pto.tile_buf<vec, 1x96xf32>)
+      {quant_type = #pto<quant_type MXFP8>, grpAxis = #pto<mx_group_axis axis0>,
+       quantScaleAlg = #pto<quant_scale_alg nv>, interleave = true}
+    return
+  }
 }
 
 // EMITC: TQUANT<1, pto::MxQuantAlg::OcpMxFp8E4M3>(
@@ -215,4 +326,22 @@ module {
 // EMITC: TQUANT<1, pto::MxQuantAlg::OcpMxFp8E4M3>(
 // EMITC-LABEL: tquant_mx_axis1_b16_scaling_capacity(
 // EMITC: TQUANT<1, pto::MxQuantAlg::OcpMxFp8E4M3>(
+// EMITC-LABEL: void nd_flat_bf16_nv_fp8(
+// EMITC: TQUANT<1, pto::MxQuantAlg::NvMxFp8E4M3>(
+// EMITC-LABEL: void nd_flat_f16_nv_fp4(
+// EMITC: TQUANT<1, pto::MxQuantAlg::NvMxFp4E2M1>(
+// EMITC-LABEL: void nd_canonical_bf16_fp8_padded_src(
+// EMITC: TQUANT<1, pto::MxQuantAlg::OcpMxFp8E4M3>(
+// EMITC-LABEL: void nd_canonical_bf16_fp8_four_groups(
+// EMITC: TQUANT<1, pto::MxQuantAlg::OcpMxFp8E4M3>(
+// EMITC-LABEL: void nd_canonical_bf16_fp8_eight_groups(
+// EMITC: TQUANT<1, pto::MxQuantAlg::OcpMxFp8E4M3>(
+// EMITC-LABEL: void nd_canonical_f16_nv_fp4_two_groups(
+// EMITC: TQUANT<1, pto::MxQuantAlg::NvMxFp4E2M1>(
+// EMITC-LABEL: void nd_canonical_bf16_fp8_wide_src(
+// EMITC: TQUANT<1, pto::MxQuantAlg::OcpMxFp8E4M3>(
+// EMITC-LABEL: void dn_interleave_f32_ocp_fp8(
+// EMITC: TQUANT<0, pto::MxQuantAlg::OcpMxFp8E4M3, true>(
+// EMITC-LABEL: void dn_interleave_f32_nv_fp8(
+// EMITC: TQUANT<0, pto::MxQuantAlg::NvMxFp8E4M3, true>(
 // A3-REJECT: tquant.mx is only supported on A5

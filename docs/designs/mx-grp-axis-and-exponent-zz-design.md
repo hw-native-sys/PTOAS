@@ -1621,6 +1621,9 @@ descendant 更新、ancestor/non-fast-forward 拒绝、未知 SHA 拒绝和跨 r
 
 ### 13.3 当前支持边界
 
+本节记录本文基线 pin 的支持边界。后续 A5 支持范围与 scratch 契约见
+[`pto.tquant.mx` 手册](../PTO_IR_manual.md#ptotquantmx---mx-quantize-tile)及 [#1812](https://github.com/hw-native-sys/PTOAS/issues/1812)。
+
 目标 PTO-ISA revision 下，下列组合由 verifier 明确拒绝：
 
 1. axis1 canonical 2D 且 source 为 f16/bf16；

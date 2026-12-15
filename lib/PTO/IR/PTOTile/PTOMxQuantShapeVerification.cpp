@@ -12,6 +12,11 @@ constexpr int64_t kMxQuantGroupSize = 32;
 constexpr int64_t kMxInterleaveRowMultiple = 64;
 constexpr int64_t kMxFp4PackFactor = 2;
 constexpr int64_t kMxVectorBytes = 256;
+constexpr int64_t kMxB16CanonicalMinFp8DirectMaxGroups = 8;
+constexpr int64_t kMxB16CanonicalSmallFp8ExpMinCols = 32;
+constexpr int64_t kMxB16CanonicalSmallFp8ExpAlignBytes = 16;
+constexpr int64_t kMxB16DintlvElems = 256;
+constexpr int64_t kMxB16CanonicalMaxAlignGroups = 16;
 
 static LogicalResult mxRequireGroupedShape(TQuantMxOp op, const TQuantMxA5 &s,
                                            StringRef name, Type type,
@@ -164,10 +169,6 @@ static LogicalResult verifyTQuantMxAxis0Aux(TQuantMxOp op, const TQuantMxA5& s)
             return op.emitOpError("expects interleaved exp physical cols to be align32(2 * src physical cols)");
         }
     }
-    const bool f32Interleave = s.srcElem.isF32() && op.getInterleave();
-    if (f32Interleave) {
-        return op.emitOpError("does not support FP32 interleave with the pinned pto-isa revision");
-    }
     // The last group starts at the source pitch and may read past its last valid column.
     const int64_t scalesPerLoad = kMxVectorBytes / getElemByteSize(s.srcElem);
     const bool b16Nv = !s.srcElem.isF32() && op.getQuantScaleAlg() == pto::QuantScaleAlg::NV;
@@ -196,14 +197,13 @@ static LogicalResult verifyTQuantMxAxis0(TQuantMxOp op,
 static LogicalResult verifyTQuantMxAxis1FlatWorkspace(TQuantMxOp op, const TQuantMxA5& s)
 {
     const bool isF32 = s.srcElem.isF32();
-    const bool unsupportedNV = !isF32 && op.getQuantScaleAlg() != pto::QuantScaleAlg::OCP;
-    if (unsupportedNV) {
-        return op.emitOpError("does not support axis1 flat B16 NV quantization with the pinned pto-isa revisions");
-    }
-    // Stage 2 loads a full 256-byte vector of maxima, including the tail.
-    const int64_t maximaPerLoad = kMxVectorBytes / getElemByteSize(s.srcElem);
+    const bool b16Nv = !isF32 && op.getQuantScaleAlg() == pto::QuantScaleAlg::NV;
+    const int64_t groupsPerVector = kMxVectorBytes / getElemByteSize(s.srcElem);
+    // The B16 NV path loads half a vector of maxima, including the tail.
+    const int64_t maximaPerLoad = b16Nv ? groupsPerVector / 2 : groupsPerVector;
     auto maxElements = mxAlignTo(s.groups, maximaPerLoad);
-    const StringRef maxName = isF32 ? "axis1 flat f32 max" : "axis1 flat B16 OCP max";
+    const StringRef b16MaxName = b16Nv ? "axis1 flat B16 NV max" : "axis1 flat B16 OCP max";
+    const StringRef maxName = isF32 ? "axis1 flat f32 max" : b16MaxName;
     if (!maxElements) {
         return op.emitOpError("cannot compute axis1 flat max capacity without overflow");
     }
@@ -211,13 +211,15 @@ static LogicalResult verifyTQuantMxAxis1FlatWorkspace(TQuantMxOp op, const TQuan
         return failure();
     }
     if (!isF32) {
-        // The flat MXFP8 path reads B16 scales in 16-byte groups.
-        constexpr int64_t b16ScalesPerLoad = 8;
-        auto scaleElements = mxAlignTo(s.groups, b16ScalesPerLoad);
+        // OCP reads scales in 16-byte groups. Keep a full-vector capacity floor for NV.
+        constexpr int64_t kMxB16OcpScalesPerLoad = 8;
+        const int64_t scalingAlignment = b16Nv ? groupsPerVector : kMxB16OcpScalesPerLoad;
+        const StringRef scalingName = b16Nv ? "axis1 flat B16 NV scaling" : "axis1 flat B16 OCP scaling";
+        auto scaleElements = mxAlignTo(s.groups, scalingAlignment);
         if (!scaleElements) {
-            return op.emitOpError("cannot compute axis1 flat B16 OCP scaling capacity without overflow");
+            return op.emitOpError() << "cannot compute " << scalingName << " capacity without overflow";
         }
-        return mxRequireWorkspace(op, "axis1 flat B16 OCP scaling", op.getScaling(), *scaleElements);
+        return mxRequireWorkspace(op, scalingName, op.getScaling(), *scaleElements);
     }
     auto srcElems = mxCheckedMul(s.srcPhysicalRows, s.srcPhysicalCols);
     auto validElems = mxCheckedMul(s.srcRows, s.srcPhysicalCols);
@@ -248,14 +250,49 @@ static LogicalResult verifyTQuantMxAxis1Flat(TQuantMxOp op, const TQuantMxA5& s)
     return verifyTQuantMxAxis1FlatWorkspace(op, s);
 }
 
+static LogicalResult verifyTQuantMxAxis1CanonicalB16ExpStaging(
+    TQuantMxOp op, const TQuantMxA5& s, int64_t lastExpRowOffset)
+{
+    // Each exp element is one byte. The staging window starts 16 bytes into each row.
+    if (s.expPhysical[1] < kMxB16CanonicalSmallFp8ExpMinCols ||
+        s.expPhysical[1] % kMxB16CanonicalSmallFp8ExpAlignBytes != 0) {
+        return op.emitOpError(
+            "expects axis1 canonical 2D B16 MXFP8 with fewer than 8 groups "
+            "to use exp physical cols >= 32 and a multiple of 16 for pto-isa scale staging");
+    }
+    const auto storage = pto::getVecTileStorage(op.getExp());
+    if (storage.baseAlignmentBytes < kMxB16CanonicalSmallFp8ExpAlignBytes) {
+        return op.emitOpError("expects exp base to be 16-byte aligned for axis1 canonical 2D B16 MXFP8 scale staging");
+    }
+    auto expRequired = mxCheckedAdd(lastExpRowOffset, kMxB16CanonicalSmallFp8ExpMinCols);
+    if (!expRequired) {
+        return op.emitOpError("cannot compute axis1 canonical exp staging capacity without overflow");
+    }
+    return mxRequireCapacity(op, "exp", s.expTy, *expRequired);
+}
+
+static LogicalResult verifyTQuantMxAxis1CanonicalB16Scratch(
+    TQuantMxOp op, const TQuantMxA5& s, int64_t lastExpRowOffset)
+{
+    if (!s.isMxFp4 && s.groups < kMxB16CanonicalMinFp8DirectMaxGroups &&
+        failed(verifyTQuantMxAxis1CanonicalB16ExpStaging(op, s, lastExpRowOffset))) {
+        return failure();
+    }
+    // The single-pass B16 reduction pads max writes to one 32-byte block boundary.
+    auto maxElements = s.srcCols <= kMxB16DintlvElems
+        ? mxAlignTo(s.groups, kMxB16CanonicalMaxAlignGroups) : std::optional<int64_t>(s.groups);
+    if (!maxElements) {
+        return op.emitOpError("cannot compute axis1 canonical B16 max capacity without overflow");
+    }
+    const bool validWorkspace = succeeded(mxRequireWorkspace(op, "max", op.getMax(), *maxElements)) &&
+                                succeeded(mxRequireWorkspace(op, "scaling", op.getScaling(), s.groups));
+    return success(validWorkspace);
+}
+
 static LogicalResult verifyTQuantMxAxis1Canonical(TQuantMxOp op, const TQuantMxA5& s)
 {
     if (s.expValid[0] == 1) {
         return op.emitOpError("expects legacy flat exp to use physical rows == 1");
-    }
-    const bool isB16 = s.srcElem.isF16() || s.srcElem.isBF16();
-    if (isB16) {
-        return op.emitOpError("does not support axis1 canonical 2D B16 quantization with the pinned pto-isa revision");
     }
     const int64_t groupsPerRow = s.srcCols / kMxQuantGroupSize;
     const SmallVector<int64_t, kExpectedTileRank> canonicalShape = {s.srcRows, groupsPerRow};
@@ -272,6 +309,9 @@ static LogicalResult verifyTQuantMxAxis1Canonical(TQuantMxOp op, const TQuantMxA
     }
     if (failed(mxRequireCapacity(op, "exp", s.expTy, *expRequired))) {
         return failure();
+    }
+    if (!s.srcElem.isF32()) {
+        return verifyTQuantMxAxis1CanonicalB16Scratch(op, s, *expPrefix);
     }
     // F32 MXFP8 handles groups in pairs with no padding between workspace rows.
     auto workElements = mxCheckedAdd(s.groups, groupsPerRow % 2);

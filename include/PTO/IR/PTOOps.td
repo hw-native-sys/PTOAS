@@ -5930,12 +5930,16 @@ def TQuantMxOp : PTO_TOp<"tquant.mx", [
   OpPipeInterface,
   DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
 ]> {
-  let summary = "TQUANT MX: Quantize a vec tile into MXFP8/MXFP4 and materialize exp/max/scaling tiles.";
+  let summary = "TQUANT MX: Produce MXFP8/MXFP4 values and shared exponents using scratch tiles.";
 
   let description = [{
-    A5-only MX quantization form. Quantizes `src` into `dst` and additionally
-    materializes the auxiliary `exp`, `max`, and `scaling` tiles required by
-    PTO-ISA MX quantization.
+    A5-only MX quantization form. Writes quantized values to `dst` and shared
+    exponents to `exp`. The `max` and `scaling` operands are write-only scratch
+    tiles with unspecified contents after the operation.
+
+    For axis1 canonical 2D MXFP8 with a B16 source and fewer than eight
+    groups, `exp` uses row padding for scratch. Its physical column count
+    must be at least 32 and a multiple of 16, with a 16-byte-aligned base.
 
     The legacy fused form with `exp_zz` and `storeMode` is deprecated. Use a
     separate `pto.tmov` with a non-scaling X-to-ZZ temporary tile when an
