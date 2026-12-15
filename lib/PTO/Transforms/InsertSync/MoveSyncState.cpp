@@ -165,8 +165,9 @@ LogicalResult checkAttachments(func::FuncOp func, const SyncIRs &ir,
 
 } // namespace
 
-LogicalResult MoveSyncState::VerifyTPopEventPlacement(func::FuncOp func) const {
+LogicalResult MoveSyncState::FinalizeTPopEventPlacement(func::FuncOp func) {
   Attachments attached;
+  SmallVector<std::pair<SyncOperation *, SyncOperation *>> releases;
   for (auto [id, group] : llvm::enumerate(syncOperations_)) {
     bool fifo = llvm::any_of(group, [](const auto &sync) {
       return llvm::any_of(sync->depMemInfos, [](const BaseMemInfo *info) {
@@ -181,8 +182,8 @@ LogicalResult MoveSyncState::VerifyTPopEventPlacement(func::FuncOp func) const {
     if (!complete) {
       return func.emitError() << "incomplete TPOP event pair #" << id;
     }
-    const auto &set = *group[0];
-    const auto &wait = *group[1];
+    auto &set = *group[0];
+    auto &wait = *group[1];
     if (!set.uselessSync) {
       StringRef error = checkTPopPair(syncIR_, set, wait);
       if (!error.empty()) {
@@ -190,11 +191,22 @@ LogicalResult MoveSyncState::VerifyTPopEventPlacement(func::FuncOp func) const {
                                 << set.GetSyncIRIndex() << ", wait @" << wait.GetSyncIRIndex()
                                 << "): " << error;
       }
+      if (set.GetForEndIndex()) {
+        releases.emplace_back(&set, &wait);
+      }
     }
     attached.try_emplace(&set, false);
     attached.try_emplace(&wait, false);
   }
-  return checkAttachments(func, syncIR_, attached);
+  if (failed(checkAttachments(func, syncIR_, attached))) {
+    return failure();
+  }
+  for (auto [set, wait] : releases) {
+    if (failed(enforceTPopForwardAck(syncIR_, syncOperations_, *set, *wait, func))) {
+      return failure();
+    }
+  }
+  return success();
 }
 
 // ============================================================================

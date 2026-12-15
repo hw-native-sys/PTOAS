@@ -301,7 +301,7 @@ private:
             return failure();
         }
 
-        if (failed(syncMove.VerifyTPopEventPlacement(func))) {
+        if (failed(syncMove.FinalizeTPopEventPlacement(func))) {
             return failure();
         }
 

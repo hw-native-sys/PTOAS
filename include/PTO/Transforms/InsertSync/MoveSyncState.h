@@ -32,7 +32,7 @@ public:
 
   /// Check the final static FIFO handshakes after motion and pruning, before
   /// either allocator synthesizes the loop's initial set and final wait.
-  LogicalResult VerifyTPopEventPlacement(func::FuncOp func) const;
+  LogicalResult FinalizeTPopEventPlacement(func::FuncOp func);
  
 private:
   SyncIRs &syncIR_;

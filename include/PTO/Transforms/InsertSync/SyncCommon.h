@@ -712,6 +712,10 @@ LogicalResult finalizeSlotSyncProtocols(SyncIRs& syncIR, SyncOperations& syncOpe
 /// ack with a PIPE_ALL barrier.
 LogicalResult enforcePrimedSlotForwardAcks(SyncIRs& syncIR, SyncOperations& syncOperations, func::FuncOp func);
 
+/// Ensure a static FIFO release cannot re-signal a still-live prime.
+LogicalResult enforceTPopForwardAck(SyncIRs& ir, const SyncOperations& operations, SyncOperation& set,
+                                    SyncOperation& wait, func::FuncOp func);
+
 /// Return true if a primed rotating slot release brackets an unkeyed single-ID static inverse forward pair lacking a
 /// covering static reverse sync on the same loop.
 bool needsDegradeForUnkeyedInverseForward(

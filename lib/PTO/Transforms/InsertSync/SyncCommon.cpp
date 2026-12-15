@@ -966,6 +966,59 @@ LogicalResult mlir::pto::enforcePrimedSlotForwardAcks(
     return degradeUnackedPrimedSlotPairs(syncIR, syncOperations, emptyKeyed, func);
 }
 
+LogicalResult mlir::pto::enforceTPopForwardAck(SyncIRs& ir, const SyncOperations& operations,
+                                               SyncOperation& set, SyncOperation& wait, func::FuncOp func)
+{
+    if (hasSameIterationForwardAck(ir, operations, set, wait)) {
+        return success();
+    }
+    // A reader can precede the overwrite in static order. Its release
+    // wait may then sit *after* the receive's ready signal. Extend the
+    // bracket to that signal, so re-setting the release bit causally
+    // follows consumption of the previous bit on every trip.
+    Block* domain = getSyncExecutionBlock(ir[wait.GetSyncIRIndex()]->elementOp);
+    std::optional<unsigned> latest;
+    for (const auto& pair : operations) {
+        const bool isPair = pair.size() == kValue2;
+        if (!isPair) {
+            continue;
+        }
+        const auto& ready = *pair[0];
+        const auto& use = *pair[1];
+        const bool inverse = ready.GetSrcPipe() == set.GetDstPipe() && ready.GetDstPipe() == set.GetSrcPipe();
+        if (!inverse || !isCompatibleForwardAckHop(ready, use, set, wait, {})) {
+            continue;
+        }
+        unsigned s = ready.GetSyncIRIndex();
+        unsigned w = use.GetSyncIRIndex();
+        // The flattened order is also valid through a single-block
+        // fusion region. Exclude optional branches and nested loops.
+        const bool ordered = s < w && w <= set.GetSyncIRIndex() && isa<CompoundInstanceElement>(ir[s].get());
+        const bool emitted = ordered && isEmittedSyncSlot(ir, s, &ready, false) && isEmittedSyncSlot(ir, w, &use, true);
+        if (!emitted) {
+            continue;
+        }
+        Operation* producer = getSyncAnchor(ir, s);
+        Operation* reader = getSyncAnchor(ir, w);
+        const bool inDomain = producer && reader && getSyncExecutionBlock(producer) == domain &&
+                              getSyncExecutionBlock(reader) == domain;
+        if (inDomain) {
+            latest = std::max(s, latest.value_or(0));
+        }
+    }
+    if (!latest) {
+        // In particular, a forward handshake in just one arm cannot
+        // acknowledge an unconditional release on the other arm.
+        return replaceStaticProtocolWithBarrier(ir, set, wait, func);
+    }
+    if (*latest < wait.GetSyncIRIndex()) {
+        detachSync(ir, wait);
+        wait.SetSyncIRIndex(*latest);
+        ir[*latest]->pipeBefore.push_back(&wait);
+    }
+    return success();
+}
+
 bool mlir::pto::needsDegradeForUnkeyedInverseForward(
     const SyncIRs& syncIR, const SyncOperations& operations, const SyncOperation& set, const SyncOperation& wait)
 {

@@ -74,18 +74,25 @@ def paths(lines, mode):
             yield f"first={first} trips={trips}", head + trace + tail, readers
 
 
-def replay(lines, readers, slots):
+def replay(lines, readers, slots, *, check_ack=False):
     # A flag carries everything known complete on its source pipeline at set.
     # A prime carries no previous read, even when its id matches a later set.
     flags = {}
+    last_wait = {}
     done = defaultdict(set)
     reads = []
     pops = 0
-    for raw in lines:
+    for sequence, raw in enumerate(lines):
         op = raw.strip()
         if op.startswith(("scf.", "} else")):
             raise ValueError(f"unexpected control flow: {op}")
-        if op.startswith(("pto.set_flag", "pto.wait_flag")):
+        if op.startswith("pto.barrier <PIPE_ALL>"):
+            # Every pipe sees all earlier work. A barrier leaves pending
+            # flags intact, so it cannot stand in for a matching wait.
+            completed = set().union(*done.values())
+            for pipe in {"PIPE_MTE2", *READERS.values()}:
+                done[pipe].update(completed)
+        elif op.startswith(("pto.set_flag", "pto.wait_flag")):
             match = FLAG.fullmatch(op)
             if not match:
                 raise ValueError(f"unsupported flag: {op}")
@@ -94,11 +101,19 @@ def replay(lines, readers, slots):
             if kind == "set":
                 if key in flags:
                     raise ValueError(f"second set before wait: {key}")
+                # On independent pipes a textual wait can lag the next set.
+                # Reusing a one-bit event requires the previous wait to
+                # reach the source via a return handshake or full barrier.
+                if key in last_wait and last_wait[key] not in done[src]:
+                    raise ValueError(f"unacknowledged event reuse: {key}")
                 flags[key] = done[src].copy()
             else:
                 if key not in flags:
                     raise ValueError(f"wait without set: {key}")
                 done[dst].update(flags.pop(key))
+                if check_ack:
+                    last_wait[key] = ("wait", sequence)
+                    done[dst].add(last_wait[key])
         elif op.startswith("pto.tpop("):
             if pops >= slots:
                 prev = pops - slots
@@ -130,7 +145,7 @@ def check(path, mode):
     failures = []
     for name, trace, readers in paths(lines, mode):
         try:
-            replay(trace, readers, SLOTS[mode])
+            replay(trace, readers, SLOTS[mode], check_ack=mode == "alternate")
         except ValueError as error:
             failures.append(f"{name}: {error}")
     if failures:

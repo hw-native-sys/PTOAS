@@ -1670,6 +1670,26 @@ void PTOIRTranslator::DropAmbiguousPosition(Value result)
     }
 }
 
+// At loop entry UpdateFusionRegionOpInfo has not visited the backedge yet.
+// Follow the same result-to-yield mapping without translating the body twice.
+static Value getFusionYieldSource(Value tile)
+{
+    auto group = tile.getDefiningOp<pto::FusionRegionOp>();
+    if (!group) {
+        return {};
+    }
+    auto yield = dyn_cast<pto::YieldOp>(group.getBody().front().getTerminator());
+    if (!yield) {
+        return {};
+    }
+    for (auto [output, source] : llvm::zip(group.getOutputs(), yield.getValues())) {
+        if (output == tile) {
+            return source;
+        }
+    }
+    return {};
+}
+
 // Collect every root reachable along init and backedge paths before visiting
 // the loop body. The union is a fixed point even for cyclic iter_args: each
 // descriptor contributes its own bindings and source edges exactly once.
@@ -1706,6 +1726,10 @@ bool PTOIRTranslator::UpdateCarriedTileInfo(Value result)
         }
         if (auto alloc = tile.getDefiningOp<AllocTileOp>()) {
             appendUniqueMemInfo(candidates, getAllocTileInfo(alloc)->clone(result));
+            continue;
+        }
+        if (Value source = getFusionYieldSource(tile)) {
+            pending.push_back(source);
             continue;
         }
         // A view on a not-yet-visited backedge may accumulate a different

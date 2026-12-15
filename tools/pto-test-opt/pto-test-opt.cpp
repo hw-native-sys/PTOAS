@@ -91,7 +91,7 @@ struct TestTPopPlacementPass
         return signalPassFailure();
       }
     }
-    if (failed(motion.VerifyTPopEventPlacement(func))) {
+    if (failed(motion.FinalizeTPopEventPlacement(func))) {
       signalPassFailure();
     }
   }

@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage \
+// RUN:   --dump-sync-coverage %s -o %t.insert 2>&1 | FileCheck %s
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage \
+// RUN:   --dump-sync-coverage %s -o %t.unified 2>&1 | FileCheck %s
+
+// Only the second fusion result carries the popped tile. The initial
+// allocation has no overlapping bytes and is never read on the first trip.
+!vec = !pto.tile_buf<vec, 16x16xf32>
+module {
+  func.func @fusion_carried(%gm: !pto.ptr<f32>, %n: index)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %base = arith.constant 4096 : i32
+    %out = arith.constant 8192 : i64
+    %other = arith.constant 9216 : i64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %pipe = pto.initialize_l2g2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2, local_slot_num = 1,
+        flag_base = 0, nosplit = true} (%gm : !pto.ptr<f32>, %base : i32) -> !pto.pipe
+    %init = pto.alloc_tile addr = %other : !vec
+    %dst = pto.alloc_tile addr = %out : !vec
+    %res = scf.for %i = %c0 to %n step %c1 iter_args(%prev = %init) -> (!vec) {
+      %hasPrev = arith.cmpi sgt, %i, %c0 : index
+      scf.if %hasPrev {
+        pto.tadd ins(%prev, %prev : !vec, !vec) outs(%dst : !vec)
+        pto.tfree(%pipe : !pto.pipe) {split = 0}
+      }
+      %a = pto.declare_tile -> !vec
+      pto.tpop(%a, %pipe : !vec, !pto.pipe) {split = 0}
+      %r:2 = pto.fusion_region {
+        %copy = pto.copy_tile_descriptor %a : !vec
+        pto.yield(%dst, %copy) : (!vec, !vec) -> ()
+      } : !vec, !vec
+      scf.yield %r#1 : !vec
+    }
+    %hasLast = arith.cmpi sgt, %n, %c0 : index
+    scf.if %hasLast {
+      pto.tfree(%pipe : !pto.pipe) {split = 0}
+    }
+    return
+  }
+}
+
+// TADD (#0) must finish before TPOP (#2) overwrites the only slot.
+// That TPOP must finish before the next trip's TADD reads the slot.
+// CHECK: [sync-cov] func=fusion_carried anchors=
+// CHECK-SAME: edges={{[0-9,-]*}}0-2{{[, ]}}
+// CHECK-SAME: bedges={{[0-9,@-]*}}2-0@1{{[, ]}}

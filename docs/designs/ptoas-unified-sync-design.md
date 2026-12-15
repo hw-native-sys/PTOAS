@@ -71,8 +71,8 @@ Functions that already contain explicit synchronization (`pto.set_flag`,
 
 ### Flags
 
-Ten user-facing flags ship with the pass. The first two drive it; the rest are the
-oracle described under **Oracle gates**.
+The first two flags control the allocator. The others report diagnostics or
+run the checks described under **Oracle gates**.
 
 | flag | purpose |
 |---|---|
@@ -85,6 +85,7 @@ oracle described under **Oracle gates**.
 | `--check-sync-interference` | gate G2, non-interference |
 | `--check-sync-coverage=<file>` | gate G1, differential coverage against a reference profile |
 | `--check-sync-self-coverage` | gate G1-self, absolute coverage against the dependence analysis |
+| `--check-addr-reuse-war` | Report shared allocation addresses under UnifiedSync. On A2/A3, both sync backends also report confirmed or possible local TPOP slot reuse and whether synchronization covers each read before overwrite. The report alone does not fail compilation. |
 | `--check-sync-count-floor=<file>` | gate G4, sync-count floor against a reference profile |
 
 Three further flags exist for tests and triage. All three are `cl::Hidden`, so they
