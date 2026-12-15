@@ -20,6 +20,7 @@
 #include "PTO/IR/PTOTypeUtils.h"
 #include "PTO/Support/CodeConstants.h"
 #include "PTO/Transforms/InsertSync/SyncCommon.h"
+#include "PTO/Transforms/InsertSync/TPopSlotAnalysis.h"
 #include "PTO/Transforms/SlotAffineAnalysis.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -31,6 +32,7 @@
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/ErrorHandling.h"
 #include <algorithm>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -56,6 +58,30 @@ namespace {
 
 static constexpr uint64_t kVectorRegisterSizeInBytes = 256U;
 static constexpr unsigned kPipeVPruneMinRepeat = 16U;
+
+static bool isTPopAccess(const BaseMemInfo *info) {
+  return info && info->tpop.pop;
+}
+
+static bool isTPopDependency(
+    const std::pair<const BaseMemInfo *, const BaseMemInfo *> &pair) {
+  return isTPopAccess(pair.first) || isTPopAccess(pair.second);
+}
+
+// A while condition executes one more time than its after region. An
+// unconditional event pair cannot straddle that boundary, even if the two
+// operations are adjacent in the flattened SyncIR.
+static bool crossesWhileCondition(Operation *src, Operation *dst) {
+  for (auto loop = src->getParentOfType<scf::WhileOp>(); loop;
+       loop = loop->getParentOfType<scf::WhileOp>()) {
+    const bool fromCondition = loop.getBefore().isAncestor(src->getParentRegion());
+    const bool toCondition = loop.getBefore().isAncestor(dst->getParentRegion());
+    if (fromCondition != toCondition && loop->isAncestor(dst)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 static bool hasReadWriteScratchDependency(
     Operation *op, const DepBaseMemInfoPairVec &dependencies) {
@@ -312,6 +338,7 @@ void InsertSyncAnalysis::DealWithLoopSync(LoopInstanceElement *nowElement) {
       backSyncIr.emplace_back(placeHolderElement->Clone());
     }
   }
+  InsertTPopBackEdges(*nowElement);
 }
 
 void InsertSyncAnalysis::InsertBackForSync(
@@ -337,6 +364,194 @@ void InsertSyncAnalysis::InsertBackForSync(
   // Insert sync between original and copied commands to model loop-carried deps.
   InsertSeqSync(nowCompound, syncIR_, nowCompound->GetIndex(), loopElement->endId,
                 syncRecordList, loopElement->endId);
+}
+
+namespace {
+
+// The outermost structured operation containing an access in one trip.
+// Its boundaries execute once even when the access is conditional or sits
+// inside a zero-trip inner loop. An unguarded access is its own boundary.
+struct LoopAccess {
+  CompoundInstanceElement *op;
+  unsigned begin;
+  unsigned end;
+  Block *block;
+  bool touchesPop;
+};
+
+static SmallVector<LoopAccess> loopAccesses(const SyncIRs &ir,
+                                           const LoopInstanceElement &loop) {
+  SmallVector<LoopAccess> accesses;
+  unsigned begin = 0, end = 0;
+  for (unsigned i = loop.beginId + 1; i < loop.endId; ++i) {
+    if (i > end) {
+      begin = end = i;
+      if (auto *branch = dyn_cast<BranchInstanceElement>(ir[i].get())) {
+        end = branch->endId;
+      } else if (auto *inner = dyn_cast<LoopInstanceElement>(ir[i].get())) {
+        end = inner->endId;
+      }
+    }
+    auto *op = dyn_cast<CompoundInstanceElement>(ir[i].get());
+    if (!op) {
+      continue;
+    }
+    bool pop = llvm::any_of(op->defVec, isTPopAccess) ||
+               llvm::any_of(op->useVec, isTPopAccess);
+    auto *anchor = ir[begin]->elementOp;
+    accesses.push_back({op, begin, end,
+                        anchor ? getSyncExecutionBlock(anchor) : nullptr, pop});
+  }
+  return accesses;
+}
+
+// A single static pair orders all accesses on a pipeline, regardless of
+// buffer root. Keep distinct directions (e.g. V and MTE3 readers) separate.
+struct TPopBackEdge {
+  const LoopAccess *src;
+  const LoopAccess *dst;
+  DepBaseMemInfoPairVec deps;
+  llvm::DenseSet<const BaseMemInfo *> buffers;
+
+  TPopBackEdge(const LoopAccess &front, const LoopAccess &now)
+      : src(&front), dst(&now) {}
+
+  void include(const LoopAccess &front, const LoopAccess &now,
+               const DepBaseMemInfoPairVec &pairs) {
+    if (front.end > src->end) {
+      src = &front;
+    }
+    if (now.begin < dst->begin) {
+      dst = &now;
+    }
+    // Keep all physical witnesses for event allocation and prime motion.
+    // Repeated sites need at most one copy of each access.
+    for (const auto &pair : pairs) {
+      if (!isTPopDependency(pair)) {
+        continue;
+      }
+      bool newDst = buffers.insert(pair.first).second;
+      bool newSrc = buffers.insert(pair.second).second;
+      if (newDst || newSrc) {
+        deps.push_back(pair);
+      }
+    }
+  }
+};
+
+} // namespace
+
+bool InsertSyncAnalysis::HasForwardOrder(
+    const CompoundInstanceElement &front,
+    const CompoundInstanceElement &now) const {
+  // Reuse this proof only at the receive itself. Two derived accesses
+  // without a receive anchor need their own carried coverage.
+  auto isReceive = [](Operation *op) {
+    auto pop = dyn_cast_or_null<pto::TPopOp>(op);
+    return pop && isa<pto::TileBufType>(pop.getTile().getType());
+  };
+  bool received = isReceive(front.elementOp) || isReceive(now.elementOp);
+  if (!received) {
+    return false;
+  }
+  // A static handshake on either endpoint's own path orders the earlier
+  // trip's source before the later trip's target. Require both ends in the
+  // same block: a conditional wait or a set outside the loop cannot prove it.
+  auto orders = [&](const SyncOperation *sync) {
+    const bool samePipes = sync->GetSrcPipe() == front.kPipeValue &&
+                           sync->GetDstPipe() == now.kPipeValue;
+    const bool isForward = !sync->GetForEndIndex() && !isSlotKeyedSync(sync);
+    if (!isForward || !samePipes) {
+      return false;
+    }
+    const auto &group = syncOperations_[sync->GetSyncIndex()];
+    const bool pair = group.size() == 2 && group.front()->isSyncSetType() &&
+                      group.back()->isSyncWaitType();
+    if (!pair) {
+      return false;
+    }
+    auto *set = syncIR_[group.front()->GetSyncIRIndex()]->elementOp;
+    auto *wait = syncIR_[group.back()->GetSyncIRIndex()]->elementOp;
+    return set && wait && getSyncExecutionBlock(set) == getSyncExecutionBlock(wait);
+  };
+  return llvm::any_of(front.pipeAfter, orders) ||
+         llvm::any_of(now.pipeBefore, orders);
+}
+
+void InsertSyncAnalysis::InsertTPopBackEdges(const LoopInstanceElement &loop) {
+  auto accesses = loopAccesses(syncIR_, loop);
+  auto trips = TPopSlotAnalysis::tripCount(loop.elementOp);
+  SmallVector<TPopBackEdge, 4> edges;
+  DepBaseMemInfoPairVec deps;
+  auto check = [&](const LoopAccess &front, const LoopAccess &now) {
+    if (IsNoNeedToInsertSync(now.op, front.op, true)) {
+      return;
+    }
+    deps.clear();
+    if (!IsMemInfoHasDependency(now.op, front.op, deps,
+                                IterationRelation::Carried, loop.elementOp)) {
+      return;
+    }
+    // Dependency discovery stores (destination, source). A distance of
+    // exactly n would first overwrite the source on the absent (n+1)st trip.
+    if (trips) {
+      llvm::erase_if(deps, [&](const auto &pair) {
+        return isTPopDependency(pair) &&
+               MemoryDependentAnalyzer::firstCarriedDistance(
+                   pair.second, pair.first, loop.elementOp) >= *trips;
+      });
+    }
+    bool touchesPop = llvm::any_of(deps, isTPopDependency);
+    if (!touchesPop || HasForwardOrder(*front.op, *now.op)) {
+      return;
+    }
+    auto match = [&](const TPopBackEdge &edge) {
+      return edge.src->op->kPipeValue == front.op->kPipeValue &&
+             edge.dst->op->kPipeValue == now.op->kPipeValue &&
+             edge.src->block == front.block && edge.dst->block == now.block;
+    };
+    auto it = llvm::find_if(edges, match);
+    if (it == edges.end()) {
+      edges.emplace_back(front, now);
+      it = std::prev(edges.end());
+    }
+    it->include(front, now, deps);
+  };
+
+  // A suffix search alone misses front < now and mutually exclusive arms.
+  // Visit every directed pair involving a local binding exactly once.
+  for (const auto &site : accesses) {
+    if (!site.touchesPop) {
+      continue;
+    }
+    for (const auto &other : accesses) {
+      check(site, other);
+      if (!other.touchesPop) {
+        check(other, site);
+      }
+    }
+  }
+
+  for (auto &edge : edges) {
+    auto &src = *edge.src;
+    auto &dst = *edge.dst;
+    if (src.block != dst.block) {
+      // The final while condition has no matching after region. Drain at
+      // the destination rather than leaving one side of a primed pair live.
+      InsertBarrierAt(dst.begin, src.op->GetIndex(), PipelineType::PIPE_ALL,
+                      loop.endId);
+    } else if (src.op->kPipeValue == dst.op->kPipeValue) {
+      InsertBarrierAt(dst.begin, src.op->GetIndex(), src.op->kPipeValue,
+                      loop.endId);
+    } else {
+      // A forward-positioned requirement cannot use a primed set followed
+      // by wait. Pull the wait up to the source boundary if needed so the
+      // previous trip's signal is always consumed before the next set.
+      unsigned wait = std::min(src.begin, dst.begin);
+      InsertCrossPipeEventSync(dst.op, src.op, edge.deps, loop.endId,
+                               wait, src.end);
+    }
+  }
 }
 
 // ==============================================================================
@@ -376,14 +591,16 @@ bool InsertSyncAnalysis::IsNoNeedToInsertSync(
 void InsertSyncAnalysis::InsertSeqSync(
     CompoundInstanceElement *nowCompound, SyncIRs &syncElement, int begin,
     int end, SyncRecordList &syncRecordList,
-    const std::optional<unsigned> &forEndIndex) {
+    const std::optional<unsigned> &forEndIndex, bool includeEndSync) {
   const PipelineType nowPipeValue = nowCompound->kPipeValue;
 
   checkSyncIRIndex(syncElement, begin);
   checkSyncIRIndex(syncElement, end);
 
-  unsigned syncIRIndex = syncElement[end]->GetIndex();
-  UpdateAlreadySync(syncIR_[syncIRIndex]->pipeBefore, syncRecordList, nowPipeValue);
+  if (includeEndSync) {
+    unsigned syncIRIndex = syncElement[end]->GetIndex();
+    UpdateAlreadySync(syncIR_[syncIRIndex]->pipeBefore, syncRecordList, nowPipeValue);
+  }
 
   for (int i = end - 1; i >= begin; i--) {
     auto &frontPtr = syncElement[i];
@@ -423,9 +640,28 @@ unsigned InsertSyncAnalysis::InsertLoopSync(
     SyncRecordList syncRecordForList = syncRecordList;
     unsigned newBegin =
         std::max(begin, index - (loopElement->endId - loopElement->beginId));
+    // The last evaluation of a while condition exits directly. When
+    // looking back from outside, visit the optional body separately so
+    // even a complete event pair there cannot cover a condition access.
     unsigned newEnd = index;
+    if (auto loop = dyn_cast_or_null<scf::WhileOp>(loopElement->elementOp)) {
+      for (unsigned i = newBegin; i < index; ++i) {
+        Operation *op = syncIR_[syncElement[i]->GetIndex()]->elementOp;
+        if (op && loop.getAfter().isAncestor(op->getParentRegion())) {
+          newEnd = i;
+          break;
+        }
+      }
+      if (newEnd < index) {
+        InsertSeqSync(nowCompound, syncElement, static_cast<int>(newEnd),
+                      static_cast<int>(index), syncRecordForList, forEndIndex);
+        syncRecordForList = syncRecordList;
+      }
+    }
+    // A wait before the first body op is also absent on the exit path.
     InsertSeqSync(nowCompound, syncElement, static_cast<int>(newBegin),
-                  static_cast<int>(newEnd), syncRecordForList, forEndIndex);
+                  static_cast<int>(newEnd), syncRecordForList, forEndIndex,
+                  /*includeEndSync=*/newEnd == index);
     // A loop may execute zero iterations at runtime. Keep correctness for both
     // paths by not promoting alreadySync from the loop-body traversal into the
     // outer state. We only carry syncFinder updates, matching no-else branch
@@ -864,8 +1100,10 @@ static bool isOutsideLoops(Operation *op) {
 
 static bool canUseDescriptorSlots(const BaseMemInfo *a, const BaseMemInfo *b)
 {
-    // An MX scale address follows the payload and may differ from its descriptor's slot.
-    return a && b && a->scope != AddressSpace::SCALING && b->scope != AddressSpace::SCALING;
+    // An MX scale address follows its payload and a TPOP address follows
+    // the FIFO cursor. Neither can be inferred from the descriptor's slot.
+    return a && b && !isTPopAccess(a) && !isTPopAccess(b) &&
+           a->scope != AddressSpace::SCALING && b->scope != AddressSpace::SCALING;
 }
 
 // Returns true if a *same-iter* multi-buffer dep pair can be dropped
@@ -1041,8 +1279,30 @@ void InsertSyncAnalysis::MemAnalyze(
         return;
     }
 
+    // The copied prefix of InsertBackForSync is still the current trip.
+    // Never reinterpret its forward dependencies as primed back edges.
+    const bool carried = forEndIndex &&
+        syncIR_[nowCompound->GetIndex()].get() == nowCompound;
     DepBaseMemInfoPairVec depVec;
-    if (!IsMemInfoHasDependency(nowCompound, frontCompound, depVec)) {
+    if (!IsMemInfoHasDependency(
+            nowCompound, frontCompound, depVec,
+            carried ? IterationRelation::Carried : IterationRelation::Same,
+            carried ? syncIR_[*forEndIndex]->elementOp : nullptr)) {
+        return;
+    }
+
+    if (forEndIndex) {
+        // Forward TPOP edges were inserted by DealWithCompoundSync. The
+        // complete set of carried edges is handled by InsertTPopBackEdges,
+        // including sources invisible to this suffix traversal.
+        llvm::erase_if(depVec, isTPopDependency);
+        if (depVec.empty()) {
+            return;
+        }
+    } else if (llvm::any_of(depVec, isTPopDependency) &&
+               crossesWhileCondition(frontCompound->elementOp, nowCompound->elementOp)) {
+        InsertBarrierAt(nowCompound->GetIndex(), frontCompound->GetIndex(),
+                        PipelineType::PIPE_ALL, std::nullopt);
         return;
     }
 
@@ -1335,19 +1595,20 @@ static void collectAccReadReadDependencies(DepBaseMemInfoPairVec &rrDepVec,
 bool InsertSyncAnalysis::IsMemInfoHasDependency(
     CompoundInstanceElement *nowCompound,
     CompoundInstanceElement *frontCompound,
-    DepBaseMemInfoPairVec &depBaseMemInfosVec) {
+    DepBaseMemInfoPairVec &depBaseMemInfosVec,
+    IterationRelation relation, Operation *loop) {
   bool hasDependency = false;
   if (memAnalyzer_.DepBetween(nowCompound->useVec, frontCompound->defVec,
-                              depBaseMemInfosVec)) {
+                              depBaseMemInfosVec, relation, loop)) {
     hasDependency = true;
   }
   if (memAnalyzer_.DepBetween(nowCompound->defVec, frontCompound->useVec,
-                              depBaseMemInfosVec)) {
+                              depBaseMemInfosVec, relation, loop)) {
     hasDependency = true;
   }
   if (!isTLoadToTLoadWAWExempt(nowCompound, frontCompound)) {
     if (memAnalyzer_.DepBetween(nowCompound->defVec, frontCompound->defVec,
-                                depBaseMemInfosVec)) {
+                                depBaseMemInfosVec, relation, loop)) {
       hasDependency = true;
     }
   }
@@ -1358,7 +1619,7 @@ bool InsertSyncAnalysis::IsMemInfoHasDependency(
   if (nowCompound->kPipeValue != frontCompound->kPipeValue) {
     DepBaseMemInfoPairVec rrDepVec;
     if (memAnalyzer_.DepBetween(nowCompound->useVec, frontCompound->useVec,
-                               rrDepVec)) {
+                               rrDepVec, relation, loop)) {
       collectAccReadReadDependencies(rrDepVec, depBaseMemInfosVec,
                                       hasDependency);
     }
@@ -1397,6 +1658,9 @@ bool InsertSyncAnalysis::CanPrunePipeVBarrier(
   // the exact same access.
   SmallVector<const BaseMemInfo *, 2> producerAccesses;
   for (const auto &pair : depBaseMemInfosVec) {
+    if (isTPopDependency(pair)) {
+      return false;
+    }
     if (!isSameExactAccess(pair.first, pair.second)) {
       return false;
     }
@@ -1439,16 +1703,24 @@ void InsertSyncAnalysis::InsertPipeBarrierSync(
     // barriers are erased on A5, so drain the vector work before this reuse.
     barrierPipe = PipelineType::PIPE_ALL;
   }
+  InsertBarrierAt(insertBarrierId, frontCompound->GetIndex(), barrierPipe,
+                  forEndIndex);
+}
+
+void InsertSyncAnalysis::InsertBarrierAt(
+    unsigned insertBarrierId, unsigned source, PipelineType barrierPipe,
+    const std::optional<unsigned> &forEndIndex) {
   auto barrierOp = std::make_unique<SyncOperation>(
       SyncOperation::TYPE::PIPE_BARRIER, barrierPipe,
       barrierPipe, syncIndex_, insertBarrierId, forEndIndex);
-  barrierOp->SetDepSyncIRIndex(frontCompound->GetIndex());
+  barrierOp->SetDepSyncIRIndex(source);
   syncIR_[insertBarrierId]->pipeBefore.push_back(barrierOp.get());
   barrierOp->SetSyncIRIndex(insertBarrierId);
 
   SmallVector<std::unique_ptr<SyncOperation>> newSync;
   newSync.emplace_back(std::move(barrierOp));
   syncOperations_.emplace_back(std::move(newSync));
+  ++syncIndex_;
 }
 
 static bool isInCarryingLoop(const CompoundInstanceElement* element, const Operation* carryingLoopOp)
@@ -1539,9 +1811,8 @@ void InsertSyncAnalysis::InsertCrossPipeEventSync(
     const CompoundInstanceElement *nowCompound,
     const CompoundInstanceElement *frontCompound,
     DepBaseMemInfoPairVec &depBaseMemInfosVec,
-    const std::optional<unsigned> &forEndIndex) {
-  unsigned insertWaitId = nowCompound->GetIndex();
-  unsigned insertSetId = frontCompound->GetIndex();
+    const std::optional<unsigned> &forEndIndex,
+    unsigned insertWaitId, unsigned insertSetId) {
   auto setOp = std::make_unique<SyncOperation>(
       SyncOperation::TYPE::SET_EVENT, frontCompound->kPipeValue,
       nowCompound->kPipeValue, syncIndex_, insertSetId, forEndIndex);
@@ -1587,6 +1858,7 @@ void InsertSyncAnalysis::InsertCrossPipeEventSync(
   newSync.emplace_back(std::move(setOp));
   newSync.emplace_back(std::move(waitOp));
   syncOperations_.emplace_back(std::move(newSync));
+  ++syncIndex_;
 }
 
 void InsertSyncAnalysis::InsertSyncOperation(
@@ -1600,9 +1872,9 @@ void InsertSyncAnalysis::InsertSyncOperation(
     InsertPipeBarrierSync(nowCompound, frontCompound, forEndIndex);
   } else {
     InsertCrossPipeEventSync(nowCompound, frontCompound, depBaseMemInfosVec,
-                             forEndIndex);
+                             forEndIndex, nowCompound->GetIndex(),
+                             frontCompound->GetIndex());
   }
-  syncIndex_++;
   assert(syncOperations_.size() == syncIndex_);
 }
 
@@ -1792,6 +2064,10 @@ int InsertSyncAnalysis::GetEventIdNum(
   // same N. We pick the max to be robust against accidental narrowing.
   int eventIdNum = 1;
   for (const auto &pair : depBaseMemInfosVec) {
+    // FIFO candidates are physical alternatives, not dynamic event lanes.
+    if (isTPopDependency(pair)) {
+      return 1;
+    }
     bool isLocalA =
         pair.first && (pair.first->scope == pto::AddressSpace::MAT ||
                        pair.first->scope == pto::AddressSpace::VEC);

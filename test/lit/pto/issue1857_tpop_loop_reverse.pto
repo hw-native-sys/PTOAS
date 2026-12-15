@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// #1857 needs a coverage proof for B_read(i) -> A_pop(i+2). On the
+// independent-output fixture neither an explicit edge nor a path exists
+// in the baseline profile. The checker accepts transitive paths too.
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --dump-sync-coverage \
+// RUN:   %S/issue1857_tpop_loop_distance.pto -o /dev/null 2> %t.insert
+// RUN: python3 %S/Inputs/check_issue1857_tpop.py %t.insert --slots 3
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --dump-sync-coverage \
+// RUN:   %S/issue1857_tpop_loop_distance.pto -o /dev/null 2> %t.unified
+// RUN: python3 %S/Inputs/check_issue1857_tpop.py %t.unified --slots 3

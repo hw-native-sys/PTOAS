@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Both AIVs take the same arm. The reader alternates between V and MTE3,
+// and every pop overwrites the single UB slot read by the previous trip.
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --emit-pto-ir %s -o %t.insert.pto
+// RUN: python3 %S/Inputs/check_issue1857_paths.py %t.insert.pto --alternate
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --check-sync-ids --check-sync-interference --check-sync-self-coverage --emit-pto-ir %s -o /dev/null
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --emit-pto-ir %s -o %t.unified.pto
+// RUN: python3 %S/Inputs/check_issue1857_paths.py %t.unified.pto --alternate
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --check-sync-ids --check-sync-interference --check-sync-self-coverage --emit-pto-ir %s -o /dev/null
+
+// Delete one reader's prime, carried pair and drain. Require the missing
+// WAR across opposite arms, even if G1 also reports a same-arm hazard.
+// RUN: sed '/<PIPE_V>, <PIPE_MTE2>/d' %t.insert.pto > %t.insert.no-v.pto
+// RUN: not pto-test-opt --pto-check-sync-self-coverage %t.insert.no-v.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=NO-V
+// RUN: sed '/<PIPE_MTE3>, <PIPE_MTE2>/d' %t.insert.pto > %t.insert.no-mte3.pto
+// RUN: not pto-test-opt --pto-check-sync-self-coverage %t.insert.no-mte3.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=NO-MTE3
+// RUN: sed '/<PIPE_V>, <PIPE_MTE2>/d' %t.unified.pto > %t.unified.no-v.pto
+// RUN: not pto-test-opt --pto-check-sync-self-coverage %t.unified.no-v.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=NO-V
+// RUN: sed '/<PIPE_MTE3>, <PIPE_MTE2>/d' %t.unified.pto > %t.unified.no-mte3.pto
+// RUN: not pto-test-opt --pto-check-sync-self-coverage %t.unified.no-mte3.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=NO-MTE3
+// NO-V: war/carried anchor#1 (pto.tadd) -> anchor#3 (pto.tpop) PIPE_V->PIPE_MTE2 (d=1)
+// NO-MTE3: war/carried anchor#4 (pto.tstore) -> anchor#0 (pto.tpop) PIPE_MTE3->PIPE_MTE2 (d=1)
+
+!acc = !pto.tile_buf<loc=acc, dtype=f32, rows=16, cols=16, v_row=16, v_col=16, blayout=col_major, slayout=row_major, fractal=1024, pad=0>
+!vec = !pto.tile_buf<vec, 16x16xf32>
+
+module {
+  func.func @producer(%gm: !pto.ptr<f32>, %end: index) attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %peer = pto.import_reserved_buffer {name = "ring", peer_func = @consumer} -> i32
+    pto.aic_initialize_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2, local_slot_num = 1}
+        (gm_slot_buffer = %gm : !pto.ptr<f32>, c2v_consumer_buf = %peer : i32)
+    %zero = arith.constant 0 : i64
+    %src = pto.alloc_tile addr = %zero : !acc
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    scf.for %i = %c0 to %end step %c1 {
+      pto.tpush_to_aiv(%src : !acc) {split = 0}
+    }
+    return
+  }
+
+  func.func @consumer(%gm: !pto.ptr<f32>, %out: !pto.ptr<f32>, %end: index, %first: i1)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %ring = pto.reserve_buffer {name = "ring", size = 1024, location = #pto.address_space<vec>,
+                                auto = false, base = 4096} -> i32
+    pto.aiv_initialize_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2, local_slot_num = 1}
+        (gm_slot_buffer = %gm : !pto.ptr<f32>, c2v_consumer_buf = %ring : i32)
+    %addr = arith.constant 8192 : i64
+    %dst = pto.alloc_tile addr = %addr : !vec
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c16 = arith.constant 16 : index
+    %c32 = arith.constant 32 : index
+    %id = pto.get_subblock_idx
+    %subblock = arith.index_cast %id : i64 to index
+    %offset = arith.muli %subblock, %c16 : index
+    %view = pto.make_tensor_view %out, shape = [%c32, %c16], strides = [%c16, %c1]
+      {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf32>
+    %part = pto.partition_view %view, offsets = [%offset, %c0], sizes = [%c16, %c16]
+      : !pto.tensor_view<?x?xf32> -> !pto.partition_tensor_view<16x16xf32>
+    scf.for %i = %c0 to %end step %c1 {
+      %parity = arith.andi %i, %c1 : index
+      %odd = arith.cmpi ne, %parity, %c0 : index
+      %vec = arith.xori %first, %odd : i1
+      scf.if %vec {
+        %a = pto.tpop_from_aic {split = 0} -> !vec
+        pto.tadd ins(%a, %a : !vec, !vec) outs(%dst : !vec)
+        pto.tfree_from_aic {split = 0}
+      } else {
+        %b = pto.tpop_from_aic {split = 0} -> !vec
+        pto.tstore ins(%b : !vec) outs(%part : !pto.partition_tensor_view<16x16xf32>)
+        pto.tfree_from_aic {split = 0}
+      }
+    }
+    return
+  }
+}

@@ -22,6 +22,7 @@
 #include "PTO/IR/PTOSyncUtils.h"
 #include "PTO/Transforms/InsertSync/MemoryDependentAnalyzer.h"
 #include "PTO/Transforms/InsertSync/PTOIRTranslator.h"
+#include "PTO/Transforms/InsertSync/TPopSlotAnalysis.h"
 #include "PTO/Transforms/Passes.h"
 #include "PTO/Transforms/SlotAffineAnalysis.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -325,24 +326,54 @@ llvm::SmallPtrSet<Block*, mlir::pto::kValue8> spineBlocks(Operation* loop)
 }
 
 /// Does `op` execute exactly once per iteration of `loop`?
-/// Only if it is a DIRECT child of the loop's body: an op one level deeper sits
-/// inside some other region -- an `scf.if` arm, or a nested loop that may run
-/// zero times -- and may be skipped on an iteration. A carried pair whose
-/// producer can be skipped establishes nothing on the iteration that skips it.
-bool executesEachIteration(Operation* op, const Operation* loop) { return op->getParentOp() == loop; }
+/// A single-block fusion region preserves execution frequency. A conditional
+/// arm or a nested loop can skip its producer on some iterations.
+bool executesEachIteration(Operation* op, const Operation* loop)
+{
+    return getSyncExecutionBlock(op)->getParentOp() == loop;
+}
+
+// The innermost optional region is sufficient. An endpoint in that region
+// also executes in all of its ancestors. The before region of scf.while
+// runs even on the exit path, but the after region is skipped on that path.
+Region* optionalRegion(Operation* op)
+{
+    for (Operation* p = op; p && p->getParentOp(); p = p->getParentOp()) {
+        Operation* parent = p->getParentOp();
+        Region* region = p->getParentRegion();
+        auto loop = dyn_cast<scf::WhileOp>(parent);
+        const bool after = loop && region == &loop.getAfter();
+        const bool maySkip = isa<scf::ForOp>(parent) && TPopSlotAnalysis::tripCount(parent).value_or(0) == 0;
+        if (after || maySkip || isa<scf::IfOp, scf::IndexSwitchOp>(parent)) {
+            return region;
+        }
+    }
+    return nullptr;
+}
+
+bool executesWithEndpoints(Region* guard, Operation* src, Operation* dst)
+{
+    return !guard || guard->isAncestor(src->getParentRegion()) || guard->isAncestor(dst->getParentRegion());
+}
 
 } // namespace
 
 namespace {
+
+// A flat coverage profile cannot distinguish two back edges at different
+// nesting levels. Keep the carrier alongside the evidence for G1-self.
+using LoopOrderings = llvm::DenseMap<Operation*, std::set<CarriedEdge>>;
 
 /// Builds forward and carried coverage from emitted synchronization, independently
 /// of allocator decisions. All state belongs to one function walk.
 class CoverageBuilder {
 public:
     CoverageBuilder(func::FuncOp func, llvm::DenseMap<Operation*, unsigned>* anchorIndex,
-                    bool inspectHelperBodies = false)
-        : func(func), anchorIndex(anchorIndex), inspectHelperBodies(inspectHelperBodies)
+                    bool inspectHelperBodies = false, LoopOrderings* orders = nullptr)
+        : func(func), anchorIndex(anchorIndex), inspectHelperBodies(inspectHelperBodies), orders(orders)
     {}
+    bool hasLocalPops() const { return !localPops.empty(); }
+
     CoverageProfile build()
     {
         func.walk([&](Operation* op) { recordOperation(op); });
@@ -412,6 +443,7 @@ private:
     func::FuncOp func;
     llvm::DenseMap<Operation*, unsigned>* anchorIndex;
     bool inspectHelperBodies;
+    LoopOrderings* orders;
     CoverageProfile profile;
 
     llvm::SmallVector<pto::PIPE> anchorPipes;
@@ -419,6 +451,7 @@ private:
     /// filter needs the op itself to ask whether a sync reaches it; building this list
     /// in a second walk is what would let the two drift out of step.
     llvm::SmallVector<Operation*> anchorOps;
+    llvm::SmallDenseSet<unsigned> localPops;
     llvm::SmallVector<SyncEvent> events;
     struct CertifiedBoundaryInfo {
         Operation* carrier = nullptr;
@@ -506,6 +539,12 @@ private:
         unsigned index = anchorPipes.size();
         anchorPipes.push_back(pipe);
         anchorOps.push_back(op);
+        if (auto pop = dyn_cast<pto::TPopOp>(op)) {
+            bool local = isa<pto::TileBufType>(pop.getTile().getType()) && !pto::isTargetArchA5(op);
+            if (local) {
+                localPops.insert(index);
+            }
+        }
         if (anchorIndex) {
             (*anchorIndex)[op] = index;
         }
@@ -616,15 +655,15 @@ private:
     /// reaches the sink, because a sync the sink can skip establishes nothing.
     /// Guard coverage is checked structurally against the sink path.
     /// "Reached on every path" is tested as: the conditionals enclosing the sync must be
-    /// a PREFIX of those enclosing the sink. Enclosing LOOPS are not compared.
+    /// a PREFIX of those enclosing the sink.
     /// Loop coverage intentionally differs from dominance-based coverage.
     /// NOT `DominanceInfo`, and the difference is not cosmetic. Structural dominance
     /// says an op in a loop body never dominates an op after the loop, which withdraws
     /// credit from a barrier inside a constant-trip-count loop -- it always executes, so
     /// the ordering does hold. Measured: that rejection alone turns
     /// `control_flow_nested_vec` from clean to three uncovered same-pipe dependencies.
-    /// A loop whose trip count can be zero is a real hole, and it is NOT covered here;
-    /// the carried rules test the loop spine for that case instead.
+    /// For local receive kernels additionally require the sync to run with at
+    /// least one endpoint when an intervening loop can skip its body.
     /// Only the sink-side guard relationship is required.
     /// Sink side only, deliberately. A sync inside an `scf.if` arm legitimately orders a
     /// dependence whose sink is in that same arm -- every path reaching the sink passes
@@ -633,8 +672,10 @@ private:
 
     void addEdges(
         unsigned beforeSlot, pto::PIPE fromPipe, unsigned afterSlot, pto::PIPE toPipe, bool anyPipe,
-        Operation* reachedBy)
+        Operation* reachedBy, Operation* producer = nullptr)
     {
+        Region* waitGuard = hasLocalPops() ? optionalRegion(reachedBy) : nullptr;
+        Region* setGuard = hasLocalPops() ? optionalRegion(producer) : nullptr;
         llvm::SmallVector<mlir::Region*, mlir::pto::kValue4> syncGuards;
         if (reachedBy) {
             syncGuards = oracle::detail::conditionalGuards(reachedBy);
@@ -645,6 +686,11 @@ private:
             }
             for (unsigned j = afterSlot; j < anchorPipes.size(); ++j) {
                 if (!anyPipe && anchorPipes[j] != toPipe) {
+                    continue;
+                }
+                const bool reached = executesWithEndpoints(waitGuard, anchorOps[i], anchorOps[j]) &&
+                                     executesWithEndpoints(setGuard, anchorOps[i], anchorOps[j]);
+                if (!reached) {
                     continue;
                 }
                 if (reachedBy) {
@@ -685,7 +731,15 @@ private:
                         const SyncEvent& wait = events[w];
                         if (isNonBoundaryStaticWait(wait, ev)) {
                             // The WAIT is the consuming end: the sink is ordered only if the wait ran.
-                            addEdges(ev.slot, ev.srcPipe, wait.slot, wait.dstPipe, false, wait.op);
+                            addEdges(ev.slot, ev.srcPipe, wait.slot, wait.dstPipe, false, wait.op, ev.op);
+                            bool sameLoop = ev.loop && ev.loop == wait.loop && !localPops.empty();
+                            if (sameLoop && !isPrimed(ev, ev.loop)) {
+                                // A primed set before the first wait can be a double set.
+                                // Credit only a genuine forward pair on this path.
+                                for (Operation* loop : enclosingLoops(ev.op)) {
+                                    addPopOrders(ev, wait, loop, false);
+                                }
+                            }
                             break;
                         }
                     }
@@ -713,6 +767,55 @@ private:
         }
     }
 
+    void recordOrder(Operation* loop, unsigned x, unsigned y, unsigned distance)
+    {
+        auto [it, inserted] = carriedOwner.emplace(std::make_tuple(x, y, distance), loop);
+        if (!inserted && it->second != loop) {
+            ++loopKeyCollisions;
+        }
+        if (orders && !localPops.empty()) {
+            (*orders)[loop].insert({x, y, distance});
+        }
+    }
+
+    // An actual static flag orders the source pipe up to its set, and the
+    // destination pipe from its wait onwards. A read after the set needs the
+    // NEXT set. A pop before the wait is protected only in the NEXT trip.
+    // For example, B_read(i) -> wait_before_B(i+1) -> A_pop(i+2).
+    void addPopOrders(const SyncEvent& set, const SyncEvent& wait, Operation* loop, bool wraps)
+    {
+        Block* block = getSyncExecutionBlock(set.op);
+        bool serialPair = isa<scf::ForOp, scf::WhileOp>(loop) && block == getSyncExecutionBlock(wait.op);
+        if (!serialPair) {
+            return;
+        }
+        const LoopSpan& span = loops[loop];
+        const bool unconditional = executesEachIteration(set.op, loop);
+        for (unsigned x = span.firstAnchor; x <= span.lastAnchor; ++x) {
+            if (anchorPipes[x] != set.srcPipe) {
+                continue;
+            }
+            for (unsigned y = span.firstAnchor; y <= span.lastAnchor; ++y) {
+                bool touchesPop = localPops.contains(x) || localPops.contains(y);
+                if (anchorPipes[y] != wait.dstPipe || !touchesPop) {
+                    continue;
+                }
+                // A forward pair inside an arm is usable across iterations
+                // only if that arm runs with the source or with the sink.
+                bool withSrc = x < set.slot && getSyncExecutionBlock(anchorOps[x]) == block;
+                bool withDst = y >= wait.slot && getSyncExecutionBlock(anchorOps[y]) == block;
+                if (!unconditional && !withSrc && !withDst) {
+                    continue;
+                }
+                unsigned distance = unsigned(wraps) + unsigned(x >= set.slot) + unsigned(y < wait.slot);
+                if (wraps && distance == 1) {
+                    continue; // already recorded by addCarried
+                }
+                recordOrder(loop, x, y, std::max(1u, distance));
+            }
+        }
+    }
+
     void addCarried(const SyncEvent& producer, const SyncEvent& consumer, Operation* loop, unsigned distance)
     {
         const LoopSpan& span = loops[loop];
@@ -730,13 +833,7 @@ private:
                 if (anchorPipes[y] != consumer.dstPipe) {
                     continue;
                 }
-                auto key = std::make_tuple(x, y, distance);
-                auto it = carriedOwner.find(key);
-                if (it == carriedOwner.end()) {
-                    carriedOwner[key] = loop;
-                } else if (it->second != loop) {
-                    ++loopKeyCollisions;
-                }
+                recordOrder(loop, x, y, distance);
             }
         }
     }
@@ -1245,10 +1342,7 @@ private:
                     // iterations -- distance 1, and by transitive closure every larger
                     // distance too. It is the strongest carried ordering, so it is
                     // recorded at d=1 regardless of any rotation in the loop.
-                    auto key = std::make_tuple(x, y, 1u);
-                    if (carriedOwner.count(key) == 0) {
-                        carriedOwner[key] = loop;
-                    }
+                    recordOrder(loop, x, y, 1);
                 }
             }
         }
@@ -1275,6 +1369,9 @@ private:
                     continue;
                 }
                 addCarried(producer, consumer, loop, 1);
+                if (producer.kind == SyncEvent::Kind::SetFlag && !localPops.empty()) {
+                    addPopOrders(producer, consumer, loop, true);
+                }
             }
         }
     }
@@ -1621,12 +1718,28 @@ namespace {
 /// Compares dependency requirements against the capped emitted-edge closure.
 class SelfCoverageChecker {
 public:
-    explicit SelfCoverageChecker(func::FuncOp func) : func(func) {}
+    explicit SelfCoverageChecker(func::FuncOp func, bool reportReuse = false) : func(func)
+    {
+        if (reportReuse) {
+            func.walk([this](InitializeL2G2LPipeOp init) {
+                pipeIds.try_emplace(init.getPipe(), pipeIds.size());
+            });
+        }
+    }
     SelfCoverageReport check(bool inspectHelperBodies)
     {
         // --- The CANDIDATE side: what the emitted sync actually orders -------------
-        profile = CoverageBuilder(func, &anchorIndex, inspectHelperBodies).build();
+        CoverageBuilder builder(func, &anchorIndex, inspectHelperBodies, &orders);
+        profile = builder.build();
         n = profile.anchorCount;
+        if (builder.hasLocalPops()) {
+            anchorOps.resize(n);
+            anchorGuards.resize(n);
+            for (auto entry : anchorIndex) {
+                anchorOps[entry.second] = entry.first;
+                anchorGuards[entry.second] = optionalRegion(entry.first);
+            }
+        }
 
         // Transitive closure with distances. reach[i][j] = 0 (same iteration), any
         // distance up to the cap (loop-carried), or unreached. Happens-before is
@@ -1646,7 +1759,7 @@ public:
         // direction), so no representable rotation depth can reach it.
         reach.assign(size_t(n) * n, kUnreached);
         seedReach();
-        closeReach();
+        closeReach(0, n, nullptr, [&](unsigned i, unsigned j) -> uint8_t& { return at(i, j); });
 
         // --- The EXPECTED side: the front-end dependency analysis, used DIRECTLY ---
         // Nothing below reads InsertSync's decisions. `IsMemInfoHasDependency` is
@@ -1666,6 +1779,11 @@ public:
             if (auto* c = dyn_cast<pto::CompoundInstanceElement>(element.get())) {
                 if (c->elementOp) {
                     compounds.push_back(c);
+                    auto isBound = [](const BaseMemInfo* info) { return info->tpop.pop != nullptr; };
+                    bool touchesPop = llvm::any_of(c->defVec, isBound) || llvm::any_of(c->useVec, isBound);
+                    if (touchesPop) {
+                        bound.insert(c);
+                    }
                 }
             }
         }
@@ -1712,6 +1830,10 @@ private:
     SelfCoverageReport report;
     CoverageProfile profile;
     llvm::DenseMap<Operation*, unsigned> anchorIndex;
+    LoopOrderings orders;
+    llvm::SmallVector<Operation*> anchorOps;
+    llvm::SmallVector<Region*> anchorGuards;
+    llvm::SmallPtrSet<CompoundInstanceElement*, mlir::pto::kValue8> bound;
     unsigned n = 0;
     bool isA5 = false;
     std::vector<uint8_t> reach;
@@ -1735,16 +1857,21 @@ private:
         }
     }
 
-    void closeReach()
+    template <typename Cell>
+    void closeReach(unsigned first, unsigned end, Operation* loop, Cell cell)
     {
-        for (unsigned k = 0; k < n; ++k) {
-            for (unsigned i = 0; i < n; ++i) {
-                uint8_t ik = at(i, k);
+        for (unsigned k = first; k < end; ++k) {
+            // Between two back edges neither endpoint guarantees execution.
+            if (loop && !executesEachIteration(anchorOps[k], loop)) {
+                continue;
+            }
+            for (unsigned i = first; i < end; ++i) {
+                uint8_t ik = cell(i, k);
                 if (ik == kUnreached) {
                     continue;
                 }
-                for (unsigned j = 0; j < n; ++j) {
-                    uint8_t kj = at(k, j);
+                for (unsigned j = first; j < end; ++j) {
+                    uint8_t kj = cell(k, j);
                     if (kj == kUnreached) {
                         continue;
                     }
@@ -1753,8 +1880,14 @@ private:
                     // DROPPED, which leaves the pair unreached -> uncovered. Conservative by
                     // construction.
                     unsigned sum = unsigned(ik) + unsigned(kj);
+                    // Two independently valid edges through a skipped body
+                    // cannot establish a forward order between its neighbors.
+                    const bool checkGuard = sum == 0 && !anchorGuards.empty();
+                    if (checkGuard && !executesWithEndpoints(anchorGuards[k], anchorOps[i], anchorOps[j])) {
+                        continue;
+                    }
                     if (sum <= kMaxDistance) {
-                        at(i, j) = std::min<uint8_t>(at(i, j), uint8_t(sum));
+                        cell(i, j) = std::min<uint8_t>(cell(i, j), uint8_t(sum));
                     }
                 }
             }
@@ -1767,14 +1900,93 @@ private:
         return it == anchorIndex.end() ? -1 : int(it->second);
     }
 
-    bool excludedByExecutionOrPipe(pto::CompoundInstanceElement* src, pto::CompoundInstanceElement* dst)
+    // A local receive can conflict at a positive distance in either static
+    // direction. A zero-distance path in the flat closure cannot prove that
+    // the right loop's back edge was crossed. Keep only positive distances
+    // for this loop, with forward prefixes and suffixes on guaranteed paths.
+    struct LoopReach {
+        unsigned first = 0;
+        unsigned size = 0;
+        std::vector<uint8_t> dist;
+
+        bool contains(unsigned i) const { return first <= i && i - first < size; }
+        uint8_t& cell(unsigned i, unsigned j) { return dist[size_t(i - first) * size + j - first]; }
+    };
+    llvm::DenseMap<Operation*, LoopReach> loopReach;
+
+    void computeLoopReach(Operation* loop, LoopReach& result)
+    {
+        const auto& carried = orders.find(loop)->second;
+        unsigned end = 0;
+        result.first = n;
+        for (unsigned i = 0; i < n; ++i) {
+            if (insideLoop(anchorOps[i], loop)) {
+                result.first = std::min(result.first, i);
+                end = i + 1;
+            }
+        }
+        if (result.first >= end) {
+            return;
+        }
+        // Both dimensions are bounded by the flat reach matrix built above.
+        result.size = end - result.first;
+        result.dist.assign(size_t(result.size) * result.size, kUnreached);
+        for (const auto& e : carried) {
+            uint8_t& d = result.cell(e.from, e.to);
+            if (e.distance < d) {
+                d = uint8_t(e.distance);
+            }
+        }
+
+        // A conditional intermediate can be used if the source guarantees
+        // it on the prefix, or the sink guarantees it on the suffix. This
+        // allows then(t) -> else(t+1) without inventing a path through a
+        // skipped arm. Forward edges are sorted in topological order.
+        auto runsWith = [&](unsigned x, unsigned y) {
+            return result.contains(x) && result.contains(y) &&
+                   spineBlocks(anchorOps[x]).contains(anchorOps[y]->getBlock());
+        };
+        for (auto [x, y] : llvm::reverse(profile.edges)) {
+            if (!runsWith(x, y)) {
+                continue;
+            }
+            for (unsigned j = result.first; j < end; ++j) {
+                result.cell(x, j) = std::min(result.cell(x, j), result.cell(y, j));
+            }
+        }
+        for (auto [x, y] : profile.edges) {
+            if (!runsWith(y, x)) {
+                continue;
+            }
+            for (unsigned i = result.first; i < end; ++i) {
+                result.cell(i, y) = std::min(result.cell(i, y), result.cell(i, x));
+            }
+        }
+        closeReach(result.first, end, loop, [&](unsigned i, unsigned j) -> uint8_t& { return result.cell(i, j); });
+    }
+
+    uint8_t carriedReach(Operation* loop, unsigned i, unsigned j)
+    {
+        if (!orders.contains(loop)) {
+            return kUnreached;
+        }
+        auto [entry, inserted] = loopReach.try_emplace(loop);
+        if (inserted) {
+            computeLoopReach(loop, entry->second);
+        }
+        LoopReach& proof = entry->second;
+        return proof.contains(i) && proof.contains(j) ? proof.cell(i, j) : kUnreached;
+    }
+
+    bool excludedByExecutionOrPipe(
+        pto::CompoundInstanceElement* src, pto::CompoundInstanceElement* dst, Operation* carrier)
     {
         // (a2) Mutually exclusive arms. Counted, NOT silently dropped: `armExcluded`
         // exists so the exclusion is auditable, and so that
         // `uncovered + armExcluded` reproduces the pre-predicate uncovered count
         // exactly. A predicate that quietly swallowed real dependencies would look
         // identical to a correct one in any total-only check.
-        if (!canBothExecute(src->elementOp, dst->elementOp)) {
+        if (!carrier && !canBothExecute(src->elementOp, dst->elementOp)) {
             ++report.armExcluded;
             return true;
         }
@@ -1823,8 +2035,61 @@ private:
         return false;
     }
 
+    llvm::DenseMap<Value, unsigned> pipeIds;
+
+    // Only an overwrite by a receive is a FIFO reuse. In particular, the
+    // reverse direction of a forward RAW must not be reported unconditionally.
+    using Witnesses = llvm::ArrayRef<DepBaseMemInfoPairVec::value_type>;
+    void reportReuseWar(CompoundInstanceElement* src, CompoundInstanceElement* dst,
+                        unsigned distance, bool covered, Witnesses pairs)
+    {
+        auto pop = dyn_cast<TPopOp>(dst->elementOp);
+        if (!pop || pairs.empty()) {
+            return;
+        }
+        if (!distance && !canBothExecute(src->elementOp, dst->elementOp)) {
+            return;
+        }
+        std::set<uint64_t> slots;
+        bool exact = distance == 0 && dst->defVec.size() == 1;
+        for (const auto& [read, write] : pairs) {
+            if (write->tpop.pop != dst->elementOp) {
+                continue;
+            }
+            if (write->tpop.count) {
+                slots.insert(write->tpop.slot);
+            }
+            exact &= read->hasKnownPhysicalAddresses && !read->impreciseBase &&
+                     write->hasKnownPhysicalAddresses && !read->aliasesUnknownRange;
+        }
+        auto pipe = pipeIds.find(pop.getPipeHandle());
+        bool foundPipe = pipe != pipeIds.end();
+        if (!foundPipe || dst->defVec.empty()) {
+            return;
+        }
+        const auto scope = dst->defVec.front()->scope;
+        const bool singleSource = llvm::all_of(src->useVec, [&](const BaseMemInfo* info) {
+            return *info == *pairs.front().first;
+        });
+        oracle::emitReport([&](llvm::raw_ostream& os) {
+            os << "[tpop-reuse-war] func=" << func.getSymName() << " pipe=" << pipe->second
+               << " direction=" << (scope == AddressSpace::VEC ? "C2V" : "V2C")
+               << " scope=" << stringifyAddressSpace(scope) << " slots=";
+            if (slots.empty()) {
+                os << "unknown";
+            } else {
+                llvm::interleaveComma(slots, os);
+            }
+            os << " reuse=" << (exact && singleSource ? "confirmed" : "possible")
+               << " read=#" << anchorOf(src) << " write=#" << anchorOf(dst)
+               << " distance=" << distance << " covered=" << (covered ? "yes" : "no")
+               << " " << src->elementOp->getLoc() << " -> " << dst->elementOp->getLoc() << "\n";
+        });
+    }
+
     void record(
-        pto::CompoundInstanceElement* src, pto::CompoundInstanceElement* dst, llvm::StringRef hazard, unsigned distance)
+        pto::CompoundInstanceElement* src, pto::CompoundInstanceElement* dst, llvm::StringRef hazard, unsigned distance,
+        Operation* carrier = nullptr, Witnesses pairs = {})
     {
         int as = anchorOf(src);
         int ad = anchorOf(dst);
@@ -1841,7 +2106,12 @@ private:
         if (distance >= 1) {
             ++report.carriedDeps;
         }
-        bool covered = at(unsigned(as), unsigned(ad)) != kUnreached && at(unsigned(as), unsigned(ad)) <= distance;
+        uint8_t actual = carrier ? carriedReach(carrier, unsigned(as), unsigned(ad)) : at(unsigned(as), unsigned(ad));
+        bool covered = actual != kUnreached && actual <= distance;
+        bool reportWar = !pipeIds.empty() && hazard.starts_with("war") && !pairs.empty();
+        if (reportWar) {
+            reportReuseWar(src, dst, distance, covered, pairs);
+        }
         if (covered) {
             ++report.covered;
             if (distance >= 1) {
@@ -1849,7 +2119,7 @@ private:
             }
             return;
         }
-        if (excludedByExecutionOrPipe(src, dst)) {
+        if (excludedByExecutionOrPipe(src, dst, carrier)) {
             return;
         }
         if (anchorPipeName(src->elementOp) == anchorPipeName(dst->elementOp)) {
@@ -1860,6 +2130,51 @@ private:
         report.violations.push_back(
             {unsigned(as), unsigned(ad), distance, hazard.str(), src->opName.getStringRef().str(),
              dst->opName.getStringRef().str(), anchorPipeName(src->elementOp), anchorPipeName(dst->elementOp)});
+    }
+
+    void checkPopDirection(CompoundInstanceElement* src, CompoundInstanceElement* dst, Operation* loop)
+    {
+        auto trips = TPopSlotAnalysis::tripCount(loop);
+        // Candidate addresses describe possible bindings, not rotation
+        // depths. The first conflicting pair of each hazard wins.
+        auto check = [&](const auto& a, const auto& b, llvm::StringRef hazard) {
+            DepBaseMemInfoPairVec scratch;
+            memAnalyzer.DepBetween(a, b, scratch, IterationRelation::Carried, loop);
+            std::optional<uint64_t> earliest;
+            for (auto [from, to] : scratch) {
+                if (!from->tpop.pop && !to->tpop.pop) {
+                    continue;
+                }
+                uint64_t d = MemoryDependentAnalyzer::firstCarriedDistance(from, to, loop);
+                if (!earliest || d < *earliest) {
+                    earliest = d;
+                }
+            }
+            if (earliest && (!trips || *earliest < *trips)) {
+                auto distance = unsigned(std::min<uint64_t>(*earliest, std::numeric_limits<unsigned>::max()));
+                record(src, dst, hazard, distance, loop, scratch);
+            }
+        };
+        check(src->defVec, dst->useVec, src == dst ? "raw/carried-self" : "raw/carried");
+        check(src->useVec, dst->defVec, src == dst ? "war/carried-self" : "war/carried");
+        check(src->defVec, dst->defVec, src == dst ? "waw/carried-self" : "waw/carried");
+    }
+
+    void checkPopCarried(CompoundInstanceElement* a, CompoundInstanceElement* b)
+    {
+        bool touchesPop = bound.contains(a) || bound.contains(b);
+        if (!touchesPop) {
+            return;
+        }
+        for (Operation* loop = innermostLoop(a->elementOp); loop; loop = innermostLoop(loop)) {
+            if (!insideLoop(b->elementOp, loop)) {
+                continue;
+            }
+            checkPopDirection(a, b, loop);
+            if (a != b) {
+                checkPopDirection(b, a, loop);
+            }
+        }
     }
 
     struct PairSlotRotation {
@@ -1938,18 +2253,30 @@ private:
                 backwardDist == std::numeric_limits<unsigned>::max() ? 1U : backwardDist};
     }
 
+    static bool touchesPopSlot(const DepBaseMemInfoPairVec::value_type& pair)
+    {
+        return pair.first->tpop.pop || pair.second->tpop.pop;
+    }
+
     void recordHazardClass(
         pto::CompoundInstanceElement* front, pto::CompoundInstanceElement* now, bool sameInnerLoop,
         llvm::StringRef fwdName, llvm::StringRef fwdCarriedName, llvm::StringRef bwdCarriedName,
-        const pto::DepBaseMemInfoPairVec& pairs)
+        pto::DepBaseMemInfoPairVec& pairs)
     {
+        // A receive slot has a separate rotation from a multi-tile selector.
+        // Keep ordinary witnesses in mixed groups for the reverse hazard.
+        const bool pop = llvm::any_of(pairs, touchesPopSlot);
+        if (pop) {
+            record(front, now, fwdName, 0, nullptr, pairs);
+            llvm::erase_if(pairs, touchesPopSlot);
+        }
         if (pairs.empty()) {
             return;
         }
         auto [forwardDist, backwardDist] = computeHazardSlotDistances(front, now, pairs);
-        if (forwardDist == 0) {
+        if (forwardDist == 0 && !pop) {
             record(front, now, fwdName, 0);
-        } else if (sameInnerLoop) {
+        } else if (forwardDist && sameInnerLoop) {
             record(front, now, fwdCarriedName, forwardDist);
         }
         if (sameInnerLoop) {
@@ -1962,14 +2289,15 @@ private:
         pto::DepBaseMemInfoPairVec rawPairs;
         pto::DepBaseMemInfoPairVec warPairs;
         pto::DepBaseMemInfoPairVec wawPairs;
-        memAnalyzer.DepBetween(front->defVec, now->useVec, rawPairs); // W then R
-        memAnalyzer.DepBetween(front->useVec, now->defVec, warPairs); // R then W
-        memAnalyzer.DepBetween(front->defVec, now->defVec, wawPairs); // W then W
+        memAnalyzer.DepBetween(front->defVec, now->useVec, rawPairs, IterationRelation::Same); // W then R
+        memAnalyzer.DepBetween(front->useVec, now->defVec, warPairs, IterationRelation::Same); // R then W
+        memAnalyzer.DepBetween(front->defVec, now->defVec, wawPairs, IterationRelation::Same); // W then W
         Operation* loop = innermostLoop(front->elementOp);
         const bool sameInnerLoop = loop && loop == innermostLoop(now->elementOp);
         recordHazardClass(front, now, sameInnerLoop, "raw", "raw/carried", "war/carried", rawPairs);
         recordHazardClass(front, now, sameInnerLoop, "war", "war/carried", "raw/carried", warPairs);
         recordHazardClass(front, now, sameInnerLoop, "waw", "waw/carried", "waw/carried", wawPairs);
+        checkPopCarried(front, now);
     }
 
     void checkSelfPair(pto::CompoundInstanceElement* x)
@@ -1981,18 +2309,24 @@ private:
         // k+1 reads" and "k reads then k+1 writes" are two distinct orderings, and
         // both have to hold. They are recorded separately for that reason, not by
         // oversight.
+        checkPopCarried(x, x);
         pto::DepBaseMemInfoPairVec wawPairs;
         pto::DepBaseMemInfoPairVec rawPairs;
         pto::DepBaseMemInfoPairVec warPairs;
-        if (memAnalyzer.DepBetween(x->defVec, x->defVec, wawPairs)) {
+        auto ordinary = [&](const auto& a, const auto& b, DepBaseMemInfoPairVec& pairs) {
+            memAnalyzer.DepBetween(a, b, pairs);
+            llvm::erase_if(pairs, touchesPopSlot);
+            return !pairs.empty();
+        };
+        if (ordinary(x->defVec, x->defVec, wawPairs)) {
             constexpr bool kSymmetric = true;
             record(x, x, "waw/carried-self", computeSelfHazardDistance(x, wawPairs, kSymmetric));
         }
-        if (memAnalyzer.DepBetween(x->defVec, x->useVec, rawPairs)) {
+        if (ordinary(x->defVec, x->useVec, rawPairs)) {
             constexpr bool kDirected = false;
             record(x, x, "raw/carried-self", computeSelfHazardDistance(x, rawPairs, kDirected));
         }
-        if (memAnalyzer.DepBetween(x->useVec, x->defVec, warPairs)) {
+        if (ordinary(x->useVec, x->defVec, warPairs)) {
             constexpr bool kDirected = false;
             record(x, x, "war/carried-self", computeSelfHazardDistance(x, warPairs, kDirected));
         }
@@ -2026,8 +2360,8 @@ void mlir::pto::oracle::printSelfCoverage(
         os << "  !! kind=uncovered-dependency " << v.hazard << " anchor#" << v.srcAnchor << " (" << v.srcName
            << ") -> anchor#" << v.dstAnchor << " (" << v.dstName << ")"
            << " " << v.srcPipe << "->" << v.dstPipe;
-        if (v.distance == 1) {
-            os << " (d=1)";
+        if (v.distance != 0) {
+            os << " (d=" << v.distance << ")";
         }
         os << " : the dependency analysis reports this ordering; no emitted sync "
               "establishes it\n";
@@ -2301,6 +2635,8 @@ struct PTOCheckSyncSelfCoveragePass
     /// than read from a global, so nothing that links this library inherits a flag.
     unsigned maxViolations = 8;
     bool inspectHelperBodies = false;
+    bool reportReuse = false;
+    bool enforce = true;
 
     void runOnOperation() override
     {
@@ -2308,7 +2644,16 @@ struct PTOCheckSyncSelfCoveragePass
         if (func.isDeclaration()) {
             return;
         }
-        auto report = oracle::computeSelfCoverage(func, inspectHelperBodies);
+        if (!enforce) {
+            auto result = func.walk([](TPopOp) { return WalkResult::interrupt(); });
+            if (!result.wasInterrupted()) {
+                return;
+            }
+        }
+        auto report = SelfCoverageChecker(func, reportReuse).check(inspectHelperBodies);
+        if (!enforce) {
+            return;
+        }
         oracle::emitReport(
             [&](llvm::raw_ostream& os) { oracle::printSelfCoverage(os, func.getSymName(), report, maxViolations); });
         if (!report.violations.empty()) {
@@ -2460,6 +2805,15 @@ std::unique_ptr<Pass> mlir::pto::createPTOCheckSyncInterferencePass(llvm::String
 {
     auto pass = std::make_unique<PTOCheckSyncInterferencePass>();
     pass->injectFault = injectFault.str();
+    return pass;
+}
+
+std::unique_ptr<Pass> mlir::pto::oracle::createTPopReuseReportPass(bool checkCoverage, bool inspectHelperBodies)
+{
+    auto pass = std::make_unique<PTOCheckSyncSelfCoveragePass>();
+    pass->inspectHelperBodies = inspectHelperBodies;
+    pass->reportReuse = true;
+    pass->enforce = checkCoverage;
     return pass;
 }
 

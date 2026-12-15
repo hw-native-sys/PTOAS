@@ -21,6 +21,7 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -113,6 +114,16 @@ private:
     std::optional<WalkResult> dispatchControlAndComputeOp(Operation* op);
 
     // --- 内存/Alias 分析 ---
+    // Immutable TPOP writes, owned by opAccessMemInfos_. The ordinary value
+    // map holds the descriptor binding visible at the current program point.
+    llvm::DenseMap<Value, SmallVector<const BaseMemInfo*>> popBindings_;
+    OpAccessMemInfos previousBindings_;
+    // For a rebind in a nested block, merge all candidates at first use.
+    llvm::DenseMap<Value, bool> conditionalBindings_;
+    void CollectTPopBindings();
+    void ApplyTPopBindings(Operation* op);
+    bool UpdateCarriedTileInfo(Value result);
+    void DropAmbiguousPosition(Value result);
     void UpdateKernelArgMemInfo();
     LogicalResult UpdateAllocTileOpMemInfo(pto::AllocTileOp op);
     LogicalResult UpdateAllocMultiTileOpMemInfo(pto::AllocMultiTileOp op);

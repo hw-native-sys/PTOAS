@@ -12,6 +12,8 @@
 // See LICENSE in the root of the software repository for the full text of the License.
 
 #include "PTO/Transforms/InsertSync/MoveSyncState.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h" // For llvm::reverse
 
 #define DEBUG_TYPE "pto-inject-sync"
@@ -48,6 +50,151 @@ void MoveSyncState::MoveSyncToAnchor(SyncOperation *s, unsigned targetIndex, boo
         // Use the updated indices to decide whether loop priming is still safe.
         degradeSlotSyncPairToStatic(*setOp, *waitOp);
     }
+}
+
+namespace {
+
+// SyncCodegen emits a wait on a structured op's begin marker and a set
+// on its end marker. The other sides of those markers are never emitted.
+Operation *eventAnchor(const SyncIRs &ir, unsigned index, bool before) {
+  if (index >= ir.size()) {
+    return nullptr;
+  }
+  auto *node = ir[index].get();
+  if (auto *loop = dyn_cast<LoopInstanceElement>(node)) {
+    auto expected = before ? KindOfLoop::LOOP_BEGIN : KindOfLoop::LOOP_END;
+    if (expected != loop->getLoopKind()) {
+      return nullptr;
+    }
+  } else if (auto *branch = dyn_cast<BranchInstanceElement>(node)) {
+    auto expected = before ? KindOfBranch::IF_BEGIN : KindOfBranch::IF_END;
+    if (expected != branch->getBranchKind()) {
+      return nullptr;
+    }
+  } else if (!isa<CompoundInstanceElement>(node)) {
+    return nullptr;
+  }
+  return node->elementOp;
+}
+
+StringRef checkTPopPair(const SyncIRs &ir, const SyncOperation &set,
+                        const SyncOperation &wait) {
+  bool staticPair = set.GetType() == SyncOperation::TYPE::SET_EVENT &&
+                    wait.GetType() == SyncOperation::TYPE::WAIT_EVENT &&
+                    set.eventIdNum == 1 && wait.eventIdNum == 1;
+  if (!staticPair ||
+      set.GetSrcPipe() != wait.GetSrcPipe() || set.GetDstPipe() != wait.GetDstPipe() ||
+      set.GetForEndIndex() != wait.GetForEndIndex()) {
+    return "expected a matching static set/wait pair";
+  }
+
+  unsigned s = set.GetSyncIRIndex();
+  unsigned w = wait.GetSyncIRIndex();
+  Operation *setOp = eventAnchor(ir, s, false);
+  Operation *waitOp = eventAnchor(ir, w, true);
+  if (!setOp || !waitOp ||
+      getSyncExecutionBlock(setOp) != getSyncExecutionBlock(waitOp)) {
+    return "set and wait must execute on the same control-flow path";
+  }
+
+  // Across a fusion boundary the flattened SyncIR defines the order.
+  // Within one block also check the original MLIR operation order.
+  bool sameBlock = setOp->getBlock() == waitOp->getBlock();
+  if (!set.GetForEndIndex()) {
+    if (s >= w || setOp == waitOp || (sameBlock && !setOp->isBeforeInBlock(waitOp))) {
+      return "forward set must precede wait";
+    }
+    return {};
+  }
+
+  unsigned end = static_cast<unsigned>(*set.GetForEndIndex());
+  auto *loop = end < ir.size() ? dyn_cast<LoopInstanceElement>(ir[end].get()) : nullptr;
+  if (!loop || loop->endId != end || loop->beginId >= end ||
+      loop->getLoopKind() != KindOfLoop::LOOP_END || !loop->elementOp ||
+      !isa<scf::ForOp, scf::WhileOp>(loop->elementOp)) {
+    return "invalid carrying loop";
+  }
+  auto *begin = dyn_cast<LoopInstanceElement>(ir[loop->beginId].get());
+  if (!begin || begin->beginId != loop->beginId ||
+      begin->getLoopKind() != KindOfLoop::LOOP_BEGIN ||
+      begin->endId != end || begin->elementOp != loop->elementOp ||
+      getSyncExecutionBlock(setOp)->getParentOp() != loop->elementOp ||
+      std::min(s, w) <= loop->beginId || std::max(s, w) >= end) {
+    return "both endpoints must execute directly in the carrying loop";
+  }
+
+  // The loop is primed once. At a shared anchor, pipeBefore still consumes
+  // that token strictly before pipeAfter replenishes it.
+  if (w > s || (sameBlock && waitOp != setOp && !waitOp->isBeforeInBlock(setOp))) {
+    return "loop-carried wait must precede set";
+  }
+  return {};
+}
+
+// Check the deques used by codegen independently of the indices used by
+// allocation. A retired pair must be detached at both ends.
+using Attachments = llvm::DenseMap<const SyncOperation *, bool>;
+
+LogicalResult checkAttachments(func::FuncOp func, const SyncIRs &ir,
+                               Attachments &attached) {
+  if (attached.empty()) {
+    return success();
+  }
+  for (auto [index, node] : llvm::enumerate(ir)) {
+    for (bool before : {true, false}) {
+      for (const auto *sync : before ? node->pipeBefore : node->pipeAfter) {
+        auto it = attached.find(sync);
+        if (it == attached.end()) {
+          continue;
+        }
+        if (it->second || sync->uselessSync ||
+            sync->GetSyncIRIndex() != index || sync->isSyncWaitType() != before) {
+          return func.emitError() << "invalid TPOP event attachment #" << sync->GetSyncIndex();
+        }
+        it->second = true;
+      }
+    }
+  }
+  for (const auto &[sync, found] : attached) {
+    if (!found && !sync->uselessSync) {
+      return func.emitError() << "missing TPOP event attachment #" << sync->GetSyncIndex();
+    }
+  }
+  return success();
+}
+
+} // namespace
+
+LogicalResult MoveSyncState::VerifyTPopEventPlacement(func::FuncOp func) const {
+  Attachments attached;
+  for (auto [id, group] : llvm::enumerate(syncOperations_)) {
+    bool fifo = llvm::any_of(group, [](const auto &sync) {
+      return llvm::any_of(sync->depMemInfos, [](const BaseMemInfo *info) {
+        return info && info->tpop.pop;
+      });
+    });
+    if (!fifo) {
+      continue;
+    }
+    bool complete = group.size() == kValue2 && group[0]->GetSyncIndex() == id &&
+                    group[1]->GetSyncIndex() == id && group[0]->uselessSync == group[1]->uselessSync;
+    if (!complete) {
+      return func.emitError() << "incomplete TPOP event pair #" << id;
+    }
+    const auto &set = *group[0];
+    const auto &wait = *group[1];
+    if (!set.uselessSync) {
+      StringRef error = checkTPopPair(syncIR_, set, wait);
+      if (!error.empty()) {
+        return func.emitError() << "invalid TPOP event pair #" << id << " (set @"
+                                << set.GetSyncIRIndex() << ", wait @" << wait.GetSyncIRIndex()
+                                << "): " << error;
+      }
+    }
+    attached.try_emplace(&set, false);
+    attached.try_emplace(&wait, false);
+  }
+  return checkAttachments(func, syncIR_, attached);
 }
 
 // ============================================================================

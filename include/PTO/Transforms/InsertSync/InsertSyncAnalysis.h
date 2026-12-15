@@ -96,7 +96,8 @@ private:
                      SyncIRs &syncElement,
                      int begin, int end, 
                      SyncRecordList &syncRecordList,
-                     const std::optional<unsigned> &forEndIndex);
+                     const std::optional<unsigned> &forEndIndex,
+                     bool includeEndSync = true);
                      
   /// 处理 Loop 内部的递归调用
   unsigned InsertLoopSync(
@@ -123,6 +124,13 @@ private:
   void InsertBackForSync(CompoundInstanceElement *nowCompound,
                          SyncIRs &backSyncIr,
                          const LoopInstanceElement *loopElement);
+
+  /// A local FIFO can wrap across sites in either static order and across
+  /// disjoint arms. Collect those requirements before choosing event anchors.
+  void InsertTPopBackEdges(const LoopInstanceElement &loop);
+
+  bool HasForwardOrder(const CompoundInstanceElement &front,
+                       const CompoundInstanceElement &now) const;
  
   /// 检查 nowCompound 和 frontCompound 是否需要同步
   void InsertSync(CompoundInstanceElement *nowCompound,
@@ -139,7 +147,9 @@ private:
   /// 判断两个节点是否存在 RAW/WAR/WAW 依赖
   bool IsMemInfoHasDependency(CompoundInstanceElement *nowCompound,
                               CompoundInstanceElement *frontCompound,
-                              DepBaseMemInfoPairVec &depBaseMemInfosVec);
+                              DepBaseMemInfoPairVec &depBaseMemInfosVec,
+                              IterationRelation relation = IterationRelation::Unknown,
+                              Operation *loop = nullptr);
 
   /// Return true only when PTO unit-flag semantics cover this exact memory
   /// dependency. Unknown aliases, branches, and loop-carried dependencies are
@@ -160,12 +170,16 @@ private:
   void InsertPipeBarrierSync(const CompoundInstanceElement *nowCompound,
                              const CompoundInstanceElement *frontCompound,
                              const std::optional<unsigned> &forEndIndex);
+
+  void InsertBarrierAt(unsigned anchor, unsigned source, PipelineType pipe,
+                       const std::optional<unsigned> &forEndIndex);
   
   /// Insert a SET_EVENT / WAIT_EVENT sync pair for cross-pipe dependencies
   void InsertCrossPipeEventSync(const CompoundInstanceElement *nowCompound,
                                 const CompoundInstanceElement *frontCompound,
                                 DepBaseMemInfoPairVec &depBaseMemInfosVec,
-                                const std::optional<unsigned> &forEndIndex);
+                                const std::optional<unsigned> &forEndIndex,
+                                unsigned insertWaitId, unsigned insertSetId);
  
   // --- Utility Methods ---
  

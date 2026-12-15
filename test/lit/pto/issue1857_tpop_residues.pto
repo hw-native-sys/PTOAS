@@ -1,0 +1,173 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage \
+// RUN:   --check-addr-reuse-war %s -o %t.insert.pto 2> %t.insert.log
+// RUN: FileCheck %s < %t.insert.log
+// RUN: FileCheck %s --check-prefix=DISJOINT < %t.insert.log
+// RUN: python3 %S/Inputs/check_issue1857_paths.py %t.insert.pto --variable
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage \
+// RUN:   --check-addr-reuse-war %s -o %t.unified.pto 2> %t.unified.log
+// RUN: FileCheck %s < %t.unified.log
+// RUN: FileCheck %s --check-prefix=DISJOINT < %t.unified.log
+// RUN: python3 %S/Inputs/check_issue1857_paths.py %t.unified.pto --variable
+
+// One long trip and two short trips both wrap at the exit. With the
+// reverse events removed, independently replay the emitted instructions.
+// RUN: sed '/<PIPE_V>, <PIPE_MTE2>/d' %t.insert.pto > %t.fault.pto
+// RUN: not python3 %S/Inputs/check_issue1857_paths.py %t.fault.pto --variable 2>&1 | FileCheck %s --check-prefix=FAULT
+// FAULT: arms=(True,): missing WAR from PIPE_V read 0 to pop 4
+// FAULT: arms=(False, False): missing WAR from PIPE_V read 0 to pop 4
+
+!vec = !pto.tile_buf<vec, 16x16xf32>
+!ring = !pto.tile_buf<vec, 64x16xf32>
+
+module {
+  // Two or four receives per trip. Starts and exits are always even.
+  // The four-receive path can overwrite the first read on the very next trip.
+  func.func @variable(%gm: !pto.ptr<f32>, %n: index, %split: index)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %base = arith.constant 4096 : i32
+    %out = arith.constant 8192 : i64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %p = pto.initialize_l2g2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 4, local_slot_num = 4,
+        flag_base = 0, nosplit = true} (%gm : !pto.ptr<f32>, %base : i32) -> !pto.pipe
+    %dst = pto.alloc_tile addr = %out : !vec
+    scf.for %i = %c0 to %n step %c1 {
+      %a = pto.declare_tile -> !vec
+      pto.tpop(%a, %p : !vec, !pto.pipe) {split = 0}
+      pto.tadd ins(%a, %a : !vec, !vec) outs(%dst : !vec)
+      pto.tfree(%p : !pto.pipe) {split = 0}
+      %b = pto.declare_tile -> !vec
+      pto.tpop(%b, %p : !vec, !pto.pipe) {split = 0}
+      pto.tfree(%p : !pto.pipe) {split = 0}
+      %take = arith.cmpi eq, %i, %split : index
+      scf.if %take {
+        %c = pto.declare_tile -> !vec
+        pto.tpop(%c, %p : !vec, !pto.pipe) {split = 0}
+        pto.tfree(%p : !pto.pipe) {split = 0}
+        %d = pto.declare_tile -> !vec
+        pto.tpop(%d, %p : !vec, !pto.pipe) {split = 0}
+        pto.tfree(%p : !pto.pipe) {split = 0}
+      }
+    }
+    %e = pto.declare_tile -> !vec
+    pto.tpop(%e, %p : !vec, !pto.pipe) {split = 0}
+    pto.tfree(%p : !pto.pipe) {split = 0}
+    return
+  }
+
+  // In the following cases a read of all four slots before the loop makes
+  // every reachable physical address visible in the reuse report.
+  func.func @bounded(%gm: !pto.ptr<f32>) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %base = arith.constant 4096 : i32
+    %addr = arith.constant 4096 : i64
+    %out = arith.constant 8192 : i64
+    %c2 = arith.constant 2 : index
+    %c3 = arith.constant 3 : index
+    %c7 = arith.constant 7 : index
+    %p = pto.initialize_l2g2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 4, local_slot_num = 4,
+        flag_base = 0, nosplit = true} (%gm : !pto.ptr<f32>, %base : i32) -> !pto.pipe
+    %src = pto.alloc_tile addr = %addr : !ring
+    %dst = pto.alloc_tile addr = %out : !ring
+    pto.tadd ins(%src, %src : !ring, !ring) outs(%dst : !ring)
+    scf.for %i = %c2 to %c7 step %c3 {
+      %a = pto.declare_tile -> !vec
+      pto.tpop(%a, %p : !vec, !pto.pipe) {split = 0}
+      pto.tfree(%p : !pto.pipe) {split = 0}
+    }
+    %b = pto.declare_tile -> !vec
+    pto.tpop(%b, %p : !vec, !pto.pipe) {split = 0}
+    pto.tfree(%p : !pto.pipe) {split = 0}
+    return
+  }
+
+  func.func @nested(%gm: !pto.ptr<f32>, %n: index, %m: index)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %base = arith.constant 4096 : i32
+    %addr = arith.constant 4096 : i64
+    %out = arith.constant 8192 : i64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %p = pto.initialize_l2g2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 4, local_slot_num = 4,
+        flag_base = 0, nosplit = true} (%gm : !pto.ptr<f32>, %base : i32) -> !pto.pipe
+    %src = pto.alloc_tile addr = %addr : !ring
+    %dst = pto.alloc_tile addr = %out : !ring
+    pto.tadd ins(%src, %src : !ring, !ring) outs(%dst : !ring)
+    scf.for %i = %c0 to %n step %c1 {
+      scf.for %j = %c0 to %m step %c1 {
+        %a = pto.declare_tile -> !vec
+        pto.tpop(%a, %p : !vec, !pto.pipe) {split = 0}
+        pto.tfree(%p : !pto.pipe) {split = 0}
+        %b = pto.declare_tile -> !vec
+        pto.tpop(%b, %p : !vec, !pto.pipe) {split = 0}
+        pto.tfree(%p : !pto.pipe) {split = 0}
+      }
+    }
+    %c = pto.declare_tile -> !vec
+    pto.tpop(%c, %p : !vec, !pto.pipe) {split = 0}
+    pto.tfree(%p : !pto.pipe) {split = 0}
+    return
+  }
+
+  func.func @condition(%gm: !pto.ptr<f32>, %n: index) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %base = arith.constant 4096 : i32
+    %addr = arith.constant 4096 : i64
+    %out = arith.constant 8192 : i64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %p = pto.initialize_l2g2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 4, local_slot_num = 4,
+        flag_base = 0, nosplit = true} (%gm : !pto.ptr<f32>, %base : i32) -> !pto.pipe
+    %src = pto.alloc_tile addr = %addr : !ring
+    %dst = pto.alloc_tile addr = %out : !ring
+    pto.tadd ins(%src, %src : !ring, !ring) outs(%dst : !ring)
+    %last = scf.while (%i = %c0) : (index) -> index {
+      %a = pto.declare_tile -> !vec
+      pto.tpop(%a, %p : !vec, !pto.pipe) {split = 0}
+      pto.tfree(%p : !pto.pipe) {split = 0}
+      %go = arith.cmpi slt, %i, %n : index
+      scf.condition(%go) %i : index
+    } do {
+    ^bb0(%index: index):
+      %b = pto.declare_tile -> !vec
+      pto.tpop(%b, %p : !vec, !pto.pipe) {split = 0}
+      pto.tfree(%p : !pto.pipe) {split = 0}
+      %inc = arith.addi %index, %c1 : index
+      scf.yield %inc : index
+    }
+    %c = pto.declare_tile -> !vec
+    pto.tpop(%c, %p : !vec, !pto.pipe) {split = 0}
+    pto.tfree(%p : !pto.pipe) {split = 0}
+    return
+  }
+}
+
+// Check actual reuse on both paths. A two-pop trip can reach the optional
+// third receive on the next trip. Neither odd-positioned write (#3, #7)
+// can overwrite the first read.
+// DISJOINT-NOT: func=variable {{.*}} write=#{{[37]}}
+// CHECK-DAG: func=variable {{.*}} slots=0, 2 reuse=possible read=#1 write=#0 distance=1 covered=yes
+// CHECK-DAG: func=variable {{.*}} slots=0, 2 reuse=possible read=#1 write=#5 distance=1 covered=yes
+// CHECK-DAG: func=variable {{.*}} slots=0, 2 reuse=possible read=#1 write=#9 distance=0 covered=yes
+
+// Induction values 2 and 5 consume slots 0 and 1. The exit is exactly 2.
+// CHECK-DAG: func=bounded {{.*}} slots=0, 1 reuse=possible read=#0 write=#1 distance=0 covered=yes
+// CHECK-DAG: func=bounded {{.*}} slots=2 reuse=confirmed read=#0 write=#3 distance=0 covered=yes
+
+// Both loops can be skipped. Each inner iteration consumes an even pair.
+// CHECK-DAG: func=nested {{.*}} slots=0, 2 reuse=possible read=#0 write=#1 distance=0 covered=yes
+// CHECK-DAG: func=nested {{.*}} slots=1, 3 reuse=possible read=#0 write=#3 distance=0 covered=yes
+// CHECK-DAG: func=nested {{.*}} slots=0, 2 reuse=possible read=#0 write=#5 distance=0 covered=yes
+
+// The final condition consumes an even slot before the exit pop.
+// CHECK-DAG: func=condition {{.*}} slots=0, 2 reuse=possible read=#0 write=#1 distance=0 covered=yes
+// CHECK-DAG: func=condition {{.*}} slots=1, 3 reuse=possible read=#0 write=#3 distance=0 covered=yes
+// CHECK-DAG: func=condition {{.*}} slots=1, 3 reuse=possible read=#0 write=#5 distance=0 covered=yes

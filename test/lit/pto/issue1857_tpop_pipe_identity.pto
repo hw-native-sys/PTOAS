@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Two handles in the same loop, with independent counters. The first
+// pipe's slot 0 and the second pipe's slot 1 both start at 4096.
+// Position 0 vs 1 proves nothing across different handles.
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --emit-pto-ir \
+// RUN:    --check-sync-ids --check-sync-interference --check-sync-self-coverage %s | FileCheck %s
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --emit-pto-ir \
+// RUN:    --check-sync-ids --check-sync-interference --check-sync-self-coverage %s | FileCheck %s
+
+!vec = !pto.tile_buf<vec, 16x16xf32>
+module {
+  func.func @independent(%gm0: !pto.ptr<f32>, %gm1: !pto.ptr<f32>, %n: index)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %base0 = arith.constant 4096 : i32
+    %base1 = arith.constant 3072 : i32
+    %out = arith.constant 8192 : i64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %p = pto.initialize_l2g2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2, local_slot_num = 2, flag_base = 0,
+        nosplit = true} (%gm0 : !pto.ptr<f32>, %base0 : i32) -> !pto.pipe
+    %q = pto.initialize_l2g2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2, local_slot_num = 2, flag_base = 4,
+        nosplit = true} (%gm1 : !pto.ptr<f32>, %base1 : i32) -> !pto.pipe
+    %dst = pto.alloc_tile addr = %out : !vec
+    scf.for %iv = %c0 to %n step %c1 {
+      %a = pto.declare_tile -> !vec
+      %b = pto.declare_tile -> !vec
+      %c = pto.declare_tile -> !vec
+      %d = pto.declare_tile -> !vec
+      pto.tpop(%a, %p : !vec, !pto.pipe) {split = 0}
+      pto.tadd ins(%a, %a : !vec, !vec) outs(%dst : !vec)
+      pto.tfree(%p : !pto.pipe) {split = 0}
+      pto.tpop(%b, %q : !vec, !pto.pipe) {split = 0}
+      pto.tfree(%q : !pto.pipe) {split = 0}
+      pto.tpop(%c, %q : !vec, !pto.pipe) {split = 0}
+      pto.tfree(%q : !pto.pipe) {split = 0}
+      pto.tpop(%d, %p : !vec, !pto.pipe) {split = 0}
+      pto.tfree(%p : !pto.pipe) {split = 0}
+    }
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @independent(
+// CHECK: scf.for
+// CHECK: pto.tadd ins
+// CHECK: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[WAR:EVENT_ID[0-9]+]]>]
+// CHECK-NOT: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>
+// CHECK: pto.tpop(
+// CHECK: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[WAR]]>]
+// CHECK: pto.tpop(

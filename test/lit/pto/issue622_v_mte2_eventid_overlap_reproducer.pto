@@ -1,42 +1,78 @@
-// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync %s | FileCheck %s
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %s \
+// RUN:   | FileCheck %s --check-prefixes=CHECK,ONCE --implicit-check-not='set_flag(PIPE_V, PIPE_MTE2,' \
+// RUN:     --implicit-check-not='wait_flag(PIPE_V, PIPE_MTE2,'
+// RUN: sed 's/to %c1 step/to %iterations step/g' %s > %t.dynamic.pto
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %t.dynamic.pto \
+// RUN:   | FileCheck %s --check-prefixes=CHECK,DYNAMIC --implicit-check-not='set_flag(PIPE_V, PIPE_MTE2,' \
+// RUN:     --implicit-check-not='wait_flag(PIPE_V, PIPE_MTE2,'
 //
-// Reproducer for issue #622:
-// a mixed 256-wide / 128-wide DIR_C2V pipeline with local_slot_num = 2 can
-// currently reused the same PIPE_V -> PIPE_MTE2 event id across multiple
-// outstanding sync pairs. The loop-tail synthetic wait must be emitted before
-// the post-loop local set so the same-key order stays serialized:
-//
-//   set(E0)
-//   wait(E0)
-//   ...
-//   wait(E0)
-//   set(E0)
-//   wait(E0)
-//
-// This file is intentionally kept small and readable so we can debug event-id
-// lifetime reuse in isolation.
+// In the original single-trip loops only the forward TPOP pairs are live.
+// Dynamic bounds exercise the two additional carried lifetimes.
+// Issue #622. Every V -> MTE2 ID must be consumed before reuse. Check
+// both primed lifetimes, all intervening handshakes and both drains.
+// The inner carry is still live at the post-loop pop. Its ID cannot
+// serve the local handshake there. The interference check above also
+// verifies that different captures do not overlap on a single ID.
 //
 // CHECK-LABEL: AICORE void vector_kernel(
-// CHECK: TPOP<TPipe<4, Direction::DIR_C2V, 16384, 8, 2, false>,
-// CHECK-NEXT: set_flag(PIPE_MTE2, PIPE_V, EVENT_ID[[OUTER_CARRY:[0-9]+]]);
-// CHECK-NEXT: wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID[[OUTER_CARRY]]);
-// CHECK-NEXT: TNEG(
-// CHECK-NEXT: set_flag(PIPE_V, PIPE_MTE2, EVENT_ID[[OUTER_TAIL:[0-9]+]]);
-// CHECK-NEXT: TFREE<TPipe<4, Direction::DIR_C2V, 16384, 8, 2, false>,
-// CHECK-NEXT: wait_flag(PIPE_MTE3, PIPE_V, EVENT_ID[[OUTER_CARRY]]);
-// CHECK-NEXT: wait_flag(PIPE_V, PIPE_MTE2, EVENT_ID[[OUTER_TAIL]]);
-// CHECK-NEXT: wait_flag(PIPE_V, PIPE_MTE2, EVENT_ID[[OUTER_CARRY]]);
+// DYNAMIC: set_flag(PIPE_V, PIPE_MTE2, EVENT_ID[[OUTER:[0-9]+]]);
+// DYNAMIC: set_flag(PIPE_V, PIPE_MTE2, EVENT_ID[[INNER:[0-9]+]]);
+// DYNAMIC: wait_flag(PIPE_V, PIPE_MTE2, EVENT_ID[[OUTER]]);
+// ONCE: TPOP<TPipe<2, Direction::DIR_C2V, 32768, 8, 2, false>,
+// DYNAMIC-NEXT: TPOP<TPipe<2, Direction::DIR_C2V, 32768, 8, 2, false>,
+// CHECK: set_flag(PIPE_V, PIPE_MTE2, EVENT_ID[[A1:[0-9]+]]);
+// CHECK: wait_flag(PIPE_V, PIPE_MTE2, EVENT_ID[[A1]]);
+// CHECK: set_flag(PIPE_V, PIPE_MTE2, EVENT_ID[[A2:[0-9]+]]);
+// CHECK: wait_flag(PIPE_V, PIPE_MTE2, EVENT_ID[[A2]]);
+// CHECK: set_flag(PIPE_V, PIPE_MTE2, EVENT_ID[[A3:[0-9]+]]);
+// CHECK: wait_flag(PIPE_V, PIPE_MTE2, EVENT_ID[[A3]]);
+//
+// The 256-wide pipe's slot 1 and the 128-wide pipe's slot 0 both start
+// at 32768. The fourth A read must complete before B reuses its storage.
 // CHECK-NEXT: TPOP<TPipe<2, Direction::DIR_C2V, 32768, 8, 2, false>,
-// CHECK: wait_flag(PIPE_V, PIPE_MTE2, EVENT_ID[[INNER_TAIL:[0-9]+]]);
+// CHECK: TNEG(
+// CHECK-NEXT: set_flag(PIPE_V, PIPE_MTE2, EVENT_ID[[A4:[0-9]+]]);
+// CHECK: wait_flag(PIPE_V, PIPE_MTE2, EVENT_ID[[A4]]);
 // CHECK-NEXT: TPOP<TPipe<4, Direction::DIR_C2V, 16384, 8, 2, false>,
-// CHECK: set_flag(PIPE_V, PIPE_MTE2, EVENT_ID[[INNER_TAIL]]);
+// CHECK-NEXT: set_flag(PIPE_MTE2, PIPE_V, EVENT_ID[[RAW:[0-9]+]]);
+// CHECK-NEXT: wait_flag(PIPE_MTE2, PIPE_V, EVENT_ID[[RAW]]);
+// CHECK-NEXT: TNEG(
+// DYNAMIC-NEXT: set_flag(PIPE_V, PIPE_MTE2, EVENT_ID[[OUTER_TAIL:[0-9]+]]);
 // CHECK-NEXT: TFREE<TPipe<4, Direction::DIR_C2V, 16384, 8, 2, false>,
+// DYNAMIC-NEXT: wait_flag(PIPE_V, PIPE_MTE2, EVENT_ID[[OUTER_TAIL]]);
+// CHECK-NEXT: wait_flag(PIPE_MTE3, PIPE_V, EVENT_ID[[RAW]]);
+// DYNAMIC-NEXT: for (
+// DYNAMIC-NEXT: pipe_barrier(PIPE_MTE2);
+// DYNAMIC-NEXT: wait_flag(PIPE_V, PIPE_MTE2, EVENT_ID[[INNER]]);
+// CHECK-NEXT: TPOP<TPipe<2, Direction::DIR_C2V, 32768, 8, 2, false>,
+// CHECK: set_flag(PIPE_V, PIPE_MTE2, EVENT_ID[[INNER_TAIL:[0-9]+]]);
+// CHECK: wait_flag(PIPE_V, PIPE_MTE2, EVENT_ID[[INNER_TAIL]]);
+// CHECK-NEXT: TPOP<TPipe<4, Direction::DIR_C2V, 16384, 8, 2, false>,
+// CHECK: TNEG(
+// DYNAMIC-NEXT: set_flag(PIPE_V, PIPE_MTE2, EVENT_ID[[INNER]]);
+// CHECK-NEXT: TFREE<TPipe<4, Direction::DIR_C2V, 16384, 8, 2, false>,
+// DYNAMIC-NEXT: }
 // CHECK-NEXT: set_flag(PIPE_MTE3, PIPE_V, EVENT_ID[[TAIL_HEAD:[0-9]+]]);
 // CHECK-NEXT: set_flag(PIPE_V, PIPE_MTE2, EVENT_ID[[POST_LOOP:[0-9]+]]);
 // CHECK-NEXT: wait_flag(PIPE_V, PIPE_MTE2, EVENT_ID[[POST_LOOP]]);
 // CHECK-NEXT: TPOP<TPipe<4, Direction::DIR_C2V, 16384, 8, 2, false>,
-// CHECK: wait_flag(PIPE_MTE3, PIPE_V, EVENT_ID[[TAIL_HEAD]]);
-// CHECK-NEXT: wait_flag(PIPE_V, PIPE_MTE2, EVENT_ID[[OUTER_CARRY]]);
+// CHECK: TNEG(
+// DYNAMIC-NEXT: set_flag(PIPE_V, PIPE_MTE2, EVENT_ID[[OUTER]]);
+// CHECK-NEXT: TFREE<TPipe<4, Direction::DIR_C2V, 16384, 8, 2, false>,
+// DYNAMIC-NEXT: }
+// DYNAMIC-NEXT: wait_flag(PIPE_V, PIPE_MTE2, EVENT_ID[[OUTER]]);
+// CHECK-NEXT: wait_flag(PIPE_MTE3, PIPE_V, EVENT_ID[[TAIL_HEAD]]);
+// DYNAMIC-NEXT: wait_flag(PIPE_V, PIPE_MTE2, EVENT_ID[[INNER]]);
 
 module {
   func.func @cube_kernel(%gm0: !pto.ptr<f32>, %gm1: !pto.ptr<f32>, %gm2: !pto.ptr<f32>)
@@ -118,6 +154,8 @@ module {
 
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
+    %blocks = pto.get_block_num
+    %iterations = arith.index_cast %blocks : i64 to index
     %c49152_i64 = arith.constant 49152 : i64
     %c65536_i64 = arith.constant 65536 : i64
     %c81920_i64 = arith.constant 81920 : i64

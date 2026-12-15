@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// A3 expands the single-block fusion region. Its TADD executes once per
+// trip, so both forward and carried pairs can cross the fusion boundary.
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %s | FileCheck %s
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %s | FileCheck %s
+
+!vec = !pto.tile_buf<vec, 16x16xf32>
+module {
+  func.func @fusion_reader(%gm: !pto.ptr<f32>, %n: index) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %base = arith.constant 4096 : i32
+    %out = arith.constant 8192 : i64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %pipe = pto.initialize_l2g2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2, local_slot_num = 1,
+        flag_base = 0, nosplit = true} (%gm : !pto.ptr<f32>, %base : i32) -> !pto.pipe
+    scf.for %i = %c0 to %n step %c1 {
+      %a = pto.declare_tile -> !vec
+      pto.tpop(%a, %pipe : !vec, !pto.pipe) {split = 0}
+      %r = pto.fusion_region {
+        %dst = pto.alloc_tile addr = %out : !vec
+        pto.tadd ins(%a, %a : !vec, !vec) outs(%dst : !vec)
+        pto.yield(%dst) : (!vec) -> ()
+      } : !vec
+      pto.tfree(%pipe : !pto.pipe) {split = 0}
+    }
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @fusion_reader(
+// CHECK: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[WAR:EVENT_ID[0-9]+]]>]
+// CHECK: scf.for
+// CHECK-NOT: <PIPE_ALL>
+// CHECK: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[WAR]]>]
+// CHECK-NEXT: pto.tpop(
+// CHECK-NEXT: pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <[[RAW:EVENT_ID[0-9]+]]>]
+// CHECK: pto.fusion_region {
+// CHECK: pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <[[RAW]]>]
+// CHECK: pto.tadd ins
+// CHECK-NEXT: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[WAR]]>]
+// CHECK-NEXT: pto.yield
+// CHECK: pto.tfree(
+// CHECK: {{^ *}$}}
+// CHECK: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[WAR]]>]

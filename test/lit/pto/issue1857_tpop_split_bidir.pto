@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// DIR_BOTH uses 4096 for C2V and 12288 for V2C. Read the first odd-split
+// transfer via another descriptor at 12288, then reuse the single L1 slot.
+// Both RAW and WAR require the V2C base even if the two pops share one pipe.
+// RUN: sed -E 's/split = 3/split = 4/g; s/rows=16, cols=32/rows=32, cols=16/; s/valid_row = ([^ ]+) valid_col = ([^ ]+)/valid_row = \2 valid_col = \1/; s/(.c31), (.c32)/\2, \1/' %s > %t.lr.pto
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --emit-pto-ir %s | FileCheck %s --implicit-check-not='pto.tpop(' --implicit-check-not='pto.tmov ins'
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --emit-pto-ir %s | FileCheck %s --implicit-check-not='pto.tpop(' --implicit-check-not='pto.tmov ins'
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --emit-pto-ir %t.lr.pto | FileCheck %s --implicit-check-not='pto.tpop(' --implicit-check-not='pto.tmov ins'
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --emit-pto-ir %t.lr.pto | FileCheck %s --implicit-check-not='pto.tpop(' --implicit-check-not='pto.tmov ins'
+
+!vec = !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=32, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+!mat = !pto.tile_buf<loc=mat, dtype=f16, rows=32, cols=32, v_row=?, v_col=?, blayout=col_major, slayout=row_major, fractal=512, pad=0>
+!left = !pto.tile_buf<loc=left, dtype=f16, rows=32, cols=32, v_row=?, v_col=?, blayout=row_major, slayout=row_major, fractal=512, pad=0>
+
+module {
+  func.func @cube(%gm: !pto.ptr<f16>) attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %ub = pto.import_reserved_buffer {name = "ub", peer_func = @vector} -> i32
+    %l1 = pto.reserve_buffer {name = "l1", size = 2048, location = #pto.address_space<mat>, auto = false, base = 12288} -> i32
+    pto.aic_initialize_pipe {dir_mask = 3, slot_size = 2048, slot_num = 2, local_slot_num = 1}
+        (gm_slot_buffer = %gm : !pto.ptr<f16>, c2v_consumer_buf = %ub : i32, v2c_consumer_buf = %l1 : i32)
+    %addr = arith.constant 12288 : i64
+    %zero = arith.constant 0 : i64
+    %c31 = arith.constant 31 : index
+    %c32 = arith.constant 32 : index
+    %alias = pto.alloc_tile addr = %addr valid_row = %c31 valid_col = %c32 : !mat
+    %dst = pto.alloc_tile addr = %zero valid_row = %c31 valid_col = %c32 : !left
+    %a = pto.tpop_from_aiv(%c31, %c32) {split = 3} -> !mat
+    pto.tmov ins(%alias : !mat) outs(%dst : !left)
+    pto.tfree_from_aiv {split = 3}
+    %b = pto.tpop_from_aiv(%c31, %c32) {split = 3} -> !mat
+    pto.tmov ins(%b : !mat) outs(%dst : !left)
+    pto.tfree_from_aiv {split = 3}
+    return
+  }
+  func.func @vector(%gm: !pto.ptr<f16>) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %ub = pto.reserve_buffer {name = "ub", size = 2048, location = #pto.address_space<vec>, auto = false, base = 4096} -> i32
+    %l1 = pto.import_reserved_buffer {name = "l1", peer_func = @cube} -> i32
+    pto.aiv_initialize_pipe {dir_mask = 3, slot_size = 2048, slot_num = 2, local_slot_num = 1}
+        (gm_slot_buffer = %gm : !pto.ptr<f16>, c2v_consumer_buf = %ub : i32, v2c_consumer_buf = %l1 : i32)
+    %zero = arith.constant 0 : i64
+    %c15 = arith.constant 15 : index
+    %c16 = arith.constant 16 : index
+    %c32 = arith.constant 32 : index
+    %id = pto.get_subblock_idx
+    %first = arith.cmpi eq, %id, %zero : i64
+    %part = arith.select %first, %c16, %c15 : index
+    %src = pto.alloc_tile addr = %zero valid_row = %part valid_col = %c32 : !vec
+    pto.tpush_to_aic(%src : !vec) {split = 3}
+    pto.tpush_to_aic(%src : !vec) {split = 3}
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @cube(
+// CHECK-DAG: %[[UB:[a-zA-Z0-9_]+]] = arith.constant 4096 : i32
+// CHECK-DAG: %[[L1:[a-zA-Z0-9_]+]] = arith.constant 12288 : i32
+// CHECK: pto.initialize_l2g2l_pipe{{.*}}dir_mask = 3{{.*}}nosplit = false{{.*}}%[[UB]] : i32, %[[L1]] : i32
+// CHECK: pto.tpop(
+// CHECK: pto.set_flag[<PIPE_MTE2>, <PIPE_MTE1>, <[[READY:EVENT_ID[0-9]+]]>]
+// CHECK: pto.wait_flag[<PIPE_MTE2>, <PIPE_MTE1>, <[[READY]]>]
+// CHECK: pto.tmov ins
+// CHECK: pto.set_flag[<PIPE_MTE1>, <PIPE_MTE2>, <[[WAR:EVENT_ID[0-9]+]]>]
+// CHECK: pto.wait_flag[<PIPE_MTE1>, <PIPE_MTE2>, <[[WAR]]>]
+// CHECK: pto.tpop(
+// CHECK: pto.set_flag[<PIPE_MTE2>, <PIPE_MTE1>, <[[SECOND:EVENT_ID[0-9]+]]>]
+// CHECK: pto.wait_flag[<PIPE_MTE2>, <PIPE_MTE1>, <[[SECOND]]>]
+// CHECK: pto.tmov ins

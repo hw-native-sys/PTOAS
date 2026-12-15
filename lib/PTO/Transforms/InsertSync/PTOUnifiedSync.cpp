@@ -301,6 +301,10 @@ private:
             return failure();
         }
 
+        if (failed(syncMove.VerifyTPopEventPlacement(func))) {
+            return failure();
+        }
+
         // Every SyncOperation carries a `mechanism` -- the resource class backing it --
         // derived from its type at construction. Only the test-only injector below
         // overrides that default on a kernel the router would otherwise leave alone.

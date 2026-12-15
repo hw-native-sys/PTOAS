@@ -1,0 +1,69 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %s -o %t.insert.pto
+// RUN: FileCheck %s --implicit-check-not=pto.set_flag --implicit-check-not=pto.wait_flag < %t.insert.pto
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %s -o %t.unified.pto
+// RUN: FileCheck %s --implicit-check-not=pto.set_flag --implicit-check-not=pto.wait_flag < %t.unified.pto
+
+// The final false condition always skips the do-region barrier. Without the
+// exit event there is no RAW ordering from the last pop to the exit reader.
+// RUN: sed '/<PIPE_MTE2>, <PIPE_V>/d' %t.insert.pto > %t.insert.fault.pto
+// RUN: not pto-test-opt --pto-check-sync-self-coverage %t.insert.fault.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=FAULT
+// RUN: sed '/<PIPE_MTE2>, <PIPE_V>/d' %t.unified.pto > %t.unified.fault.pto
+// RUN: not pto-test-opt --pto-check-sync-self-coverage %t.unified.fault.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=FAULT
+// FAULT: kind=uncovered-dependency raw anchor#0 (pto.tpop) -> anchor#3 (pto.tadd)
+
+// Each true condition passes the freshly popped tile to the body. The last
+// pop reaches the exit instead, even if the body never ran. A flag produced
+// by every condition and waited on only by the body would leave a live ID.
+!vec = !pto.tile_buf<vec, 16x16xf32>
+module {
+  func.func @while_condition(%gm: !pto.ptr<f32>, %n: index) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %base = arith.constant 4096 : i32
+    %addr = arith.constant 8192 : i64
+    %tail = arith.constant 9216 : i64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %pipe = pto.initialize_l2g2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2, local_slot_num = 1,
+                                     flag_base = 0, nosplit = true} (%gm : !pto.ptr<f32>, %base : i32) -> !pto.pipe
+    %dst = pto.alloc_tile addr = %addr : !vec
+    %last = pto.alloc_tile addr = %tail : !vec
+    %result:2 = scf.while (%i = %c0) : (index) -> (index, !vec) {
+      %tile = pto.declare_tile -> !vec
+      pto.tpop(%tile, %pipe : !vec, !pto.pipe) {split = 0}
+      %go = arith.cmpi slt, %i, %n : index
+      scf.condition(%go) %i, %tile : index, !vec
+    } do {
+    ^bb0(%index: index, %body: !vec):
+      pto.tadd ins(%body, %body : !vec, !vec) outs(%dst : !vec)
+      pto.tfree(%pipe : !pto.pipe) {split = 0}
+      %inc = arith.addi %index, %c1 : index
+      scf.yield %inc : index
+    }
+    pto.tadd ins(%result#1, %result#1 : !vec, !vec) outs(%last : !vec)
+    pto.tfree(%pipe : !pto.pipe) {split = 0}
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @while_condition(
+// CHECK: scf.while
+// CHECK: pto.barrier <PIPE_ALL>
+// CHECK: pto.tpop(
+// CHECK: scf.condition
+// CHECK: } do {
+// CHECK: pto.barrier <PIPE_ALL>
+// CHECK: pto.tadd ins
+// CHECK: scf.yield
+// CHECK: }
+// CHECK: pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <[[READY:EVENT_ID[0-9]+]]>]
+// CHECK: pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <[[READY]]>]
+// CHECK: pto.tadd ins

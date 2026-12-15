@@ -293,6 +293,7 @@ add_mlir_dialect_library(PTOTransforms
   VPTO/VPTOSplitCVModule.cpp
   VPTO/VPTOPack4StoreMaskNormalize.cpp
   InsertSync/PTOIRTranslator.cpp
+  InsertSync/TPopSlotAnalysis.cpp
   InsertSync/SyncMacroModel.cpp
   InsertSync/SyncCommon.cpp
   InsertSync/SyncHelperCall.cpp

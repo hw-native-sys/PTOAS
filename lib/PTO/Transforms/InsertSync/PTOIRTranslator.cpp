@@ -21,6 +21,7 @@
 #include "PTO/IR/PTOTypeUtils.h"
 #include "PTO/IR/PTOTileStorage.h"
 #include "PTO/Transforms/InsertSync/SyncMacroModel.h"
+#include "PTO/Transforms/InsertSync/TPopSlotAnalysis.h"
 #include "TileSubviewAddress.h"
 #include "Utils.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -62,10 +63,9 @@ static uint64_t getStaticBufferSizeInBytes(ArrayRef<int64_t> shape,
     return 0;
   }
   for (int64_t dim : shape) {
-    if (dim == ShapedType::kDynamic) {
+    if (dim <= 0 || __builtin_mul_overflow(size, static_cast<uint64_t>(dim), &size)) {
       return 0;
     }
-    size *= static_cast<uint64_t>(dim);
   }
   return size;
 }
@@ -847,7 +847,93 @@ void PTOIRTranslator::Build(FusionRegionModel fusionRegionModel, bool inspectHel
     });
     Region& funcRegion = func_.getBody();
     UpdateKernelArgMemInfo();
+    CollectTPopBindings();
     RecursionIR(&funcRegion);
+    // Value-level clients (e.g. identity TMOV removal) have no program
+    // point. A rebound value must not look like a single fixed address.
+    for (auto& info : previousBindings_) {
+        buffer2MemInfoMap_[info->baseBuffer].push_back(std::move(info));
+    }
+    previousBindings_.clear();
+}
+
+void PTOIRTranslator::CollectTPopBindings()
+{
+    TPopSlotAnalysis slots;
+    slots.build(func_);
+    func_.walk([this, &slots](TPopOp pop) {
+        Value tile = pop.getTile();
+        auto bindings = slots.lookup(pop.getOperation());
+        if (bindings.empty()) {
+            return;
+        }
+        Block* owner = tile.getParentBlock();
+        if (owner != pop->getBlock()) {
+            conditionalBindings_[tile] = false;
+        }
+        for (const auto& info : bindings) {
+            auto snapshot = info.clone();
+            popBindings_[tile].push_back(snapshot.get());
+            opAccessMemInfos_.push_back(std::move(snapshot));
+        }
+    });
+}
+
+void PTOIRTranslator::ApplyTPopBindings(Operation* op)
+{
+    // A nested rebind may be bypassed, or reach an earlier use on another
+    // trip. Include all of its physical alternatives at every use, even in a
+    // view captured before the first lexical rebind.
+    if (!conditionalBindings_.empty()) {
+        for (Value operand : op->getOperands()) {
+            auto joined = conditionalBindings_.find(operand);
+            if (joined == conditionalBindings_.end()) {
+                continue;
+            }
+            if (joined->second) {
+                continue;
+            }
+            joined->second = true;
+            auto& infos = buffer2MemInfoMap_[operand];
+            if (infos.empty()) {
+                auto space = getTileAddressSpace(cast<TileBufType>(operand.getType()));
+                infos.push_back(std::make_unique<BaseMemInfo>(
+                    operand, operand, space, SmallVector<uint64_t>{0}, 0, false, true));
+            }
+            for (const BaseMemInfo* candidate : popBindings_[operand]) {
+                auto copy = candidate->clone();
+                copy->tpop.dropPosition();
+                appendUniqueMemInfo(infos, std::move(copy));
+            }
+        }
+    }
+    auto pop = dyn_cast<TPopOp>(op);
+    if (!pop || conditionalBindings_.contains(pop.getTile())) {
+        return;
+    }
+    auto found = popBindings_.find(pop.getTile());
+    if (found == popBindings_.end()) {
+        return;
+    }
+    // A same-block TPOP overwrites the descriptor. Earlier instructions can
+    // still point directly at its old record, so retain ownership until the
+    // entire SyncIR is discarded.
+    auto& current = buffer2MemInfoMap_[pop.getTile()];
+    for (auto& info : current) {
+        // An unbound declare_tile is only a placeholder, with no physical
+        // address to contribute to the value-level map after the walk.
+        if (!info->tpop.pop && pop.getTile().getDefiningOp<DeclareTileOp>()) {
+            opAccessMemInfos_.push_back(std::move(info));
+        } else {
+            previousBindings_.push_back(std::move(info));
+        }
+    }
+    current.clear();
+    for (const BaseMemInfo* candidate : found->second) {
+        if (candidate->tpop.pop == op) {
+            current.push_back(candidate->clone());
+        }
+    }
 }
 
 // ============================================================================
@@ -969,6 +1055,7 @@ PTOIRTranslator::dispatchAliasViewOp(Operation *op) {
   } else if (auto select = dyn_cast<arith::SelectOp>(op)) {
     UpdateAliasBufferInfo(select.getResult(), select.getTrueValue());
     UpdateAliasBufferInfo(select.getResult(), select.getFalseValue());
+    DropAmbiguousPosition(select.getResult());
   } else {
     return std::nullopt;
   }
@@ -1088,6 +1175,9 @@ void PTOIRTranslator::UpdateFusionRegionOpInfo(pto::FusionRegionOp region)
 void PTOIRTranslator::RecursionIR(Region* region)
 {
     auto result = region->walk<WalkOrder::PreOrder>([this](Operation* op) {
+        if (!popBindings_.empty()) {
+            ApplyTPopBindings(op);
+        }
         if (auto fusion = dyn_cast<pto::FusionRegionOp>(op)) {
             UpdateFusionRegionOpInfo(fusion);
             return WalkResult::skip();
@@ -1113,61 +1203,34 @@ void PTOIRTranslator::RecursionIR(Region* region)
 // ============================================================================
 // 4. 处理本地 tile 分配
 // ============================================================================
-LogicalResult PTOIRTranslator::UpdateAllocTileOpMemInfo(pto::AllocTileOp op) {
-  Value res = op.getResult();
-  auto tileType = dyn_cast<pto::TileBufType>(res.getType());
-  uint64_t sizeInBytes = 0;
-  uint64_t baseAddr = 0;
-  std::optional<uint64_t> knownPhysicalAddress;
-
-  // If alloc_tile carries an explicit address, record it when it's a constant.
-  if (Value addr = op.getAddr()) {
-    knownPhysicalAddress = getKnownPhysicalAddress(addr);
-    if (knownPhysicalAddress) {
-      baseAddr = *knownPhysicalAddress;
+static std::unique_ptr<BaseMemInfo> getAllocTileInfo(pto::AllocTileOp op)
+{
+    Value tile = op.getResult();
+    uint64_t bytes = 0;
+    auto space = pto::AddressSpace::MAT;
+    if (auto type = dyn_cast<pto::TileBufType>(tile.getType())) {
+        bytes = getTileBufferFootprintBytes(type);
+        space = getTileAddressSpace(type);
+    } else if (auto convType = dyn_cast<pto::ConvTileBufType>(tile.getType())) {
+        bytes = getConvTileFootprintBytes(convType);
     }
-  }
+    // An unresolved explicit address may overlap any local allocation in
+    // this space, unlike an allocation without an address (issue #1620).
+    auto address = op.getAddr() ? getKnownPhysicalAddress(op.getAddr()) : std::nullopt;
+    bool local = isLocalAddressSpace(space);
+    bool unknown = local && ((op.getAddr() && !address) || bytes == 0);
+    return std::make_unique<BaseMemInfo>(
+        tile, tile, space, SmallVector<uint64_t>{address.value_or(0)}, bytes, local && address.has_value(), unknown);
+}
 
-  // 1. 计算大小
-  if (tileType) {
-    sizeInBytes = getTileBufferFootprintBytes(tileType);
-    if (sizeInBytes == 0) {
-      return failure();
+LogicalResult PTOIRTranslator::UpdateAllocTileOpMemInfo(pto::AllocTileOp op)
+{
+    auto info = getAllocTileInfo(op);
+    if (info->allocateSize == 0 && !popBindings_.contains(op.getResult())) {
+        return failure();
     }
-  } else if (auto convType = dyn_cast<pto::ConvTileBufType>(res.getType())) {
-    // Without a footprint the overlap analysis treats every conv tile as
-    // size 0 and conservatively syncs non-overlapping buffers.
-    sizeInBytes = getConvTileFootprintBytes(convType);
-    if (sizeInBytes == 0) {
-      return failure();
-    }
-  }
-
-  // 2. 解析地址空间
-  // 默认设为 MAT (Matrix Buffer)，但优先读取 Type 中的属性
-  pto::AddressSpace space = pto::AddressSpace::MAT;
-
-  if (tileType) {
-      if (auto attr = tileType.getMemorySpace()) {
-          // 尝试转换为 PTO 的 AddressSpaceAttr
-          if (auto ptoAttr = dyn_cast<pto::AddressSpaceAttr>(attr)) {
-              space = ptoAttr.getAddressSpace();
-          }
-      }
-  }
-
-  // An unresolved explicit local address may overlap any allocation in the
-  // same address space. Unlike an address-free allocation, its SSA root does
-  // not identify independent storage (issue #1620).
-  const bool aliasesUnknownRange = op.getAddr() && !knownPhysicalAddress && isLocalAddressSpace(space);
-
-  // 3. 注册 Buffer 信息
-  auto newMemInfo = std::make_unique<BaseMemInfo>(
-      res, res, space, SmallVector<uint64_t>{baseAddr}, sizeInBytes,
-      knownPhysicalAddress.has_value() && isLocalAddressSpace(space), aliasesUnknownRange);
-
-  buffer2MemInfoMap_[res].emplace_back(newMemInfo->clone());
-  return success();
+    buffer2MemInfoMap_[op.getResult()].push_back(std::move(info));
+    return success();
 }
 
 LogicalResult PTOIRTranslator::UpdateAllocMultiTileOpMemInfo(AllocMultiTileOp op)
@@ -1227,7 +1290,7 @@ PTOIRTranslator::UpdateDeclareTileOpMemInfo(pto::DeclareTileOp op) {
   }
 
   uint64_t sizeInBytes = getTileBufferFootprintBytes(tileType);
-  if (sizeInBytes == 0) {
+  if (sizeInBytes == 0 && !popBindings_.contains(result)) {
     return failure();
   }
 
@@ -1238,7 +1301,7 @@ PTOIRTranslator::UpdateDeclareTileOpMemInfo(pto::DeclareTileOp op) {
   }
 
   auto info = std::make_unique<BaseMemInfo>(
-      result, result, space, SmallVector<uint64_t>{0}, sizeInBytes);
+      result, result, space, SmallVector<uint64_t>{0}, sizeInBytes, false, sizeInBytes == 0);
   buffer2MemInfoMap_[result].emplace_back(info->clone());
   return success();
 }
@@ -1387,6 +1450,8 @@ void PTOIRTranslator::AppendMacroRangeInfos(ArrayRef<SyncMacroRange> ranges, Sma
         for (auto& memInfo : buffer2MemInfoMap_[range.anchor]) {
             auto copy = memInfo->clone();
             copy->gmWindow = std::nullopt;
+            // Macro scratch can extend past the slot's physical extent.
+            copy->tpop.dropPosition();
             // 派生 scratch 已超出锚点自身视图描述符覆盖的字节，锚点的
             // 行/槽位不相交证明（areDisjointSubviewSlots 等）对派生范围不成立：
             // 改挂根分配以禁用这些证明，保留按区间的保守判定。
@@ -1581,6 +1646,93 @@ pto::PipelineType PTOIRTranslator::getOpPipeline(Operation *op) const {
 // 7. 控制流处理 (SCF Support)
 // ============================================================================
 
+void PTOIRTranslator::DropAmbiguousPosition(Value result)
+{
+    auto found = buffer2MemInfoMap_.find(result);
+    if (found == buffer2MemInfoMap_.end()) {
+        return;
+    }
+    auto& infos = found->second;
+    if (infos.empty()) {
+        return;
+    }
+    const auto& first = infos.front()->tpop;
+    // Absolute slot candidates can differ even for a single position.
+    auto differs = [&first](const auto& info) {
+        const auto& pos = info->tpop;
+        return pos.origin != first.origin || pos.index != first.index || pos.loop != first.loop ||
+               pos.count != first.count || pos.stride != first.stride;
+    };
+    if (llvm::any_of(infos, differs)) {
+        for (auto& info : infos) {
+            info->tpop.dropPosition();
+        }
+    }
+}
+
+// Collect every root reachable along init and backedge paths before visiting
+// the loop body. The union is a fixed point even for cyclic iter_args: each
+// descriptor contributes its own bindings and source edges exactly once.
+bool PTOIRTranslator::UpdateCarriedTileInfo(Value result)
+{
+    auto type = dyn_cast<pto::TileBufType>(result.getType());
+    if (!type || popBindings_.empty()) {
+        return false;
+    }
+    SmallVector<Value> pending{result};
+    llvm::DenseSet<Value> visited;
+    SmallVector<std::unique_ptr<BaseMemInfo>> candidates;
+    bool unknown = false;
+    bool throughSubview = false;
+    while (!pending.empty()) {
+        Value tile = pending.pop_back_val();
+        if (!tile || !visited.insert(tile).second) {
+            continue;
+        }
+        auto bindings = popBindings_.find(tile);
+        if (bindings != popBindings_.end()) {
+            for (const BaseMemInfo* candidate : bindings->second) {
+                appendUniqueMemInfo(candidates, candidate->clone(result));
+            }
+            if (tile.getDefiningOp<DeclareTileOp>()) {
+                continue;
+            }
+        }
+        if (auto it = buffer2MemInfoMap_.find(tile); it != buffer2MemInfoMap_.end()) {
+            for (const auto& info : it->second) {
+                appendUniqueMemInfo(candidates, info->clone(result));
+            }
+            continue;
+        }
+        if (auto alloc = tile.getDefiningOp<AllocTileOp>()) {
+            appendUniqueMemInfo(candidates, getAllocTileInfo(alloc)->clone(result));
+            continue;
+        }
+        // A view on a not-yet-visited backedge may accumulate a different
+        // offset on every trip. Retain the entire enclosing allocation.
+        throughSubview |= static_cast<bool>(tile.getDefiningOp<SubViewOp>());
+        auto sources = getTileSources(tile);
+        unknown |= sources.edges.empty();
+        for (const auto& edge : sources.edges) {
+            pending.push_back(edge.source);
+        }
+    }
+    if (llvm::none_of(candidates, [](const auto& info) { return info->tpop.pop != nullptr; })) {
+        return false;
+    }
+    for (auto& info : candidates) {
+        info->tpop.dropPosition();
+        info->impreciseBase |= throughSubview;
+    }
+    if (unknown) {
+        auto space = getTileAddressSpace(type);
+        candidates.push_back(std::make_unique<BaseMemInfo>(result, result, space, SmallVector<uint64_t>{0},
+            /*allocateSize=*/0, /*hasKnownPhysicalAddresses=*/false, /*aliasesUnknownRange=*/true));
+    }
+    buffer2MemInfoMap_[result] = std::move(candidates);
+    return true;
+}
+
 void PTOIRTranslator::UpdateForOpInfo(scf::ForOp forOp)
 {
     auto forBeginElement = std::make_unique<LoopInstanceElement>(index, index, index);
@@ -1589,7 +1741,12 @@ void PTOIRTranslator::UpdateForOpInfo(scf::ForOp forOp)
     syncIR_.emplace_back(std::move(forBeginElement));
     index++;
 
-    for (auto [init, iter] : llvm::zip(forOp.getInitArgs(), forOp.getRegionIterArgs())) {
+    for (auto [init, iter, result] : llvm::zip(forOp.getInitArgs(), forOp.getRegionIterArgs(), forOp.getResults())) {
+        if (UpdateCarriedTileInfo(iter)) {
+            // The result has the same alternatives, including zero trips.
+            UpdateAliasBufferInfo(result, iter);
+            continue;
+        }
         UpdateAliasBufferInfo(iter, init);
         // The initial address describes only the first trip. Later trips can
         // visit different slices, so no GMWindow is carried across the loop.
@@ -1614,8 +1771,8 @@ void PTOIRTranslator::UpdateWhileOpInfo(scf::WhileOp whileOp)
     auto* loopBeginPtr = dyn_cast<LoopInstanceElement>(syncIR_.back().get());
     index++;
 
-    if (!whileOp.getInits().empty()) {
-        for (auto [initArg, blockArg] : llvm::zip(whileOp.getInits(), whileOp.getBeforeArguments())) {
+    for (auto [initArg, blockArg] : llvm::zip(whileOp.getInits(), whileOp.getBeforeArguments())) {
+        if (!UpdateCarriedTileInfo(blockArg)) {
             UpdateAliasBufferInfo(blockArg, initArg);
             DropCarriedAddressPrecision(blockArg);
         }
@@ -1623,7 +1780,14 @@ void PTOIRTranslator::UpdateWhileOpInfo(scf::WhileOp whileOp)
 
     RecursionIR(&whileOp.getBefore());
     const auto conditionArgs = whileOp.getConditionOp().getArgs();
-    for (auto [source, afterArg] : llvm::zip(conditionArgs, whileOp.getAfterArguments())) {
+    // Each condition operand reaches the body or, on the false path,
+    // the corresponding result, including on the very first condition.
+    for (auto [source, afterArg, result] :
+         llvm::zip(conditionArgs, whileOp.getAfterArguments(), whileOp.getResults())) {
+        if (UpdateCarriedTileInfo(afterArg)) {
+            UpdateAliasBufferInfo(result, afterArg);
+            continue;
+        }
         UpdateAliasBufferInfo(afterArg, source);
         DropCarriedAddressPrecision(afterArg);
     }
@@ -1711,6 +1875,7 @@ void PTOIRTranslator::UpdateIfOpInfo(scf::IfOp ifOp) {
     for (const auto &edge : getTileSources(result).edges) {
       UpdateAliasBufferInfo(result, edge.source);
     }
+    DropAmbiguousPosition(result);
   }
 }
 
@@ -1726,6 +1891,9 @@ void PTOIRTranslator::UpdateYieldOpInfo(scf::YieldOp yieldOp)
     // both arms are recorded, and neither repeats.
     bool parentIsLoop = isa<LoopLikeOpInterface>(parentOp);
     for (auto [yieldVal, resultVal] : llvm::zip(yieldOp->getOpOperands(), parentOp->getResults())) {
+        if (parentIsLoop && buffer2MemInfoMap_.contains(resultVal)) {
+            continue; // Already joined init and backedge sources at loop entry.
+        }
         const bool isTileSelection = isa<scf::IfOp>(parentOp) && isa<pto::TileBufType>(resultVal.getType());
         if (isTileSelection) {
             continue; // Both alternatives are propagated together at the if join.
@@ -2020,6 +2188,14 @@ void PTOIRTranslator::UpdateTileSubViewAliasBufferInfo(pto::SubViewOp op)
         return;
     }
 
+    const auto& parents = buffer2MemInfoMap_[source];
+    const bool fromPop = llvm::any_of(parents, [](const auto& info) { return info->tpop.pop != nullptr; });
+    if (fromPop && llvm::any_of(parents, [](const auto& info) {
+            return info->impreciseBase || info->aliasesUnknownRange;
+        })) {
+        UpdateConservativeAliasBufferInfo(result, source);
+        return;
+    }
     unsigned elemBytes = pto::getPTOStorageElemByteSize(sourceType.getElementType());
     auto subViewAddresses =
         elemBytes == 0 ? std::nullopt : getPtoSubViewBaseAddresses(op, sourceType, static_cast<int64_t>(elemBytes));
@@ -2030,16 +2206,18 @@ void PTOIRTranslator::UpdateTileSubViewAliasBufferInfo(pto::SubViewOp op)
 
     uint64_t segmentSize = getSubViewSegmentSize(op, sourceType, elemBytes);
 
-    if (!hasSingleBaseAllocatedParents(buffer2MemInfoMap_[source])) {
+    if (!hasSingleBaseAllocatedParents(parents)) {
         UpdateConservativeAliasBufferInfo(result, source);
         return;
     }
-    // boxed 分段只在父 Tile 的物理范围已知、且分段不越界时使用。
-    const bool outsideParentRange = getBoxedSubViewRegion(op, sourceType) &&
-        !fitsKnownParentRange(buffer2MemInfoMap_[source], subViewAddresses->back() + segmentSize);
-    if (outsideParentRange) {
-        UpdateConservativeAliasBufferInfo(result, source);
-        return;
+    // A slot-position proof only applies to bytes inside that slot.
+    if (fromPop || getBoxedSubViewRegion(op, sourceType)) {
+        uint64_t end = 0;
+        bool overflow = __builtin_add_overflow(subViewAddresses->back(), segmentSize, &end);
+        if (overflow || !fitsKnownParentRange(parents, end)) {
+            UpdateConservativeAliasBufferInfo(result, source);
+            return;
+        }
     }
 
     appendOffsetAliasMemInfos(buffer2MemInfoMap_, result, source, *subViewAddresses, segmentSize);
@@ -2131,7 +2309,18 @@ void PTOIRTranslator::appendScaleAccess(Value value, Operation* access, SmallVec
 void PTOIRTranslator::UpdateDefUseVec(ValueRange values, SmallVector<const BaseMemInfo*>& vec, Operation* accessOp)
 {
     const bool keepWindows = accessOp && accessCoversViewBox(accessOp);
+    const bool isReceive = isa_and_nonnull<TPopOp>(accessOp);
     for (Value value : values) {
+        if (isReceive && popBindings_.contains(value)) {
+            // A conditional descriptor can retain multiple reaching bindings.
+            // The write itself always goes to the newly consumed slot.
+            for (const BaseMemInfo* candidate : popBindings_[value]) {
+                if (candidate->tpop.pop == accessOp) {
+                    vec.push_back(candidate);
+                }
+            }
+            continue;
+        }
         if (isScalingTile(value)) {
             appendScaleAccess(value, accessOp, vec);
             continue;

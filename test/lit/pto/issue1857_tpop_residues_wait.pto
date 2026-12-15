@@ -1,0 +1,60 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %s \
+// RUN:   | FileCheck %s --implicit-check-not='pto.wait_flag[<PIPE_V>, <PIPE_MTE2>'
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %s \
+// RUN:   | FileCheck %s --implicit-check-not='pto.wait_flag[<PIPE_V>, <PIPE_MTE2>'
+
+// Each iteration consumes zero or two slots. A read at offset 1024 cannot
+// overlap the first receive after the loop. The second receive can overwrite
+// that read, including when no iteration consumes a slot.
+!vec = !pto.tile_buf<vec, 16x16xf32>
+module {
+  func.func @exit_wait(%gm: !pto.ptr<f32>, %n: index, %split: index)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %base = arith.constant 4096 : i32
+    %odd = arith.constant 5120 : i64
+    %out = arith.constant 8192 : i64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %p = pto.initialize_l2g2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 4, local_slot_num = 4,
+        flag_base = 0, nosplit = true} (%gm : !pto.ptr<f32>, %base : i32) -> !pto.pipe
+    %src = pto.alloc_tile addr = %odd : !vec
+    %dst = pto.alloc_tile addr = %out : !vec
+    scf.for %i = %c0 to %n step %c1 {
+      %take = arith.cmpi slt, %i, %split : index
+      scf.if %take {
+        %a = pto.declare_tile -> !vec
+        pto.tpop(%a, %p : !vec, !pto.pipe) {split = 0}
+        pto.tfree(%p : !pto.pipe) {split = 0}
+        %b = pto.declare_tile -> !vec
+        pto.tpop(%b, %p : !vec, !pto.pipe) {split = 0}
+        pto.tfree(%p : !pto.pipe) {split = 0}
+      }
+    }
+    pto.tadd ins(%src, %src : !vec, !vec) outs(%dst : !vec)
+    %c = pto.declare_tile -> !vec
+    pto.tpop(%c, %p : !vec, !pto.pipe) {split = 0}
+    pto.tfree(%p : !pto.pipe) {split = 0}
+    %d = pto.declare_tile -> !vec
+    pto.tpop(%d, %p : !vec, !pto.pipe) {split = 0}
+    pto.tfree(%p : !pto.pipe) {split = 0}
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @exit_wait(
+// CHECK: scf.for
+// CHECK: pto.tadd ins
+// CHECK: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[WAR:EVENT_ID[0-9]+]]>]
+// CHECK: pto.tpop(
+// CHECK: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[WAR]]>]
+// CHECK: pto.tpop(

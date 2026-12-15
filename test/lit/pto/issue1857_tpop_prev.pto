@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// One prefill, then A and B at each trip. Trip 1 reads A(0) in slot 1,
+// which B(1) overwrites in the SAME trip. Using A's same-trip position
+// for the carried argument would incorrectly prove the two disjoint.
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --check-sync-ids --check-sync-interference --check-sync-self-coverage --emit-pto-ir --dump-sync-coverage %s -o %t.insert 2> %t.insert.cov
+// RUN: FileCheck %s --check-prefix=IR < %t.insert
+// RUN: FileCheck %s --check-prefix=COV < %t.insert.cov
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --check-sync-ids --check-sync-interference --check-sync-self-coverage --emit-pto-ir --dump-sync-coverage %s -o %t.unified 2> %t.unified.cov
+// RUN: FileCheck %s --check-prefix=IR < %t.unified
+// RUN: FileCheck %s --check-prefix=COV < %t.unified.cov
+
+!acc = !pto.tile_buf<loc=acc, dtype=f32, rows=16, cols=16, v_row=16, v_col=16, blayout=col_major, slayout=row_major, fractal=1024, pad=0>
+!vec = !pto.tile_buf<vec, 16x16xf32>
+
+module {
+  func.func @producer(%gm: !pto.ptr<f32>, %end: index) attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %peer = pto.import_reserved_buffer {name = "ring", peer_func = @consumer} -> i32
+    pto.aic_initialize_pipe {dir_mask = 1, slot_size = 1024, slot_num = 4, local_slot_num = 3}
+        (gm_slot_buffer = %gm : !pto.ptr<f32>, c2v_consumer_buf = %peer : i32)
+    %zero = arith.constant 0 : i64
+    %src = pto.alloc_tile addr = %zero : !acc
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    pto.tpush_to_aiv(%src : !acc) {split = 0}
+    scf.for %i = %c0 to %end step %c1 {
+      pto.tpush_to_aiv(%src : !acc) {split = 0}
+      pto.tpush_to_aiv(%src : !acc) {split = 0}
+    }
+    return
+  }
+
+  func.func @consumer(%gm: !pto.ptr<f32>, %end: index) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %ring = pto.reserve_buffer {name = "ring", size = 3072, location = #pto.address_space<vec>,
+                                auto = false, base = 4096} -> i32
+    pto.aiv_initialize_pipe {dir_mask = 1, slot_size = 1024, slot_num = 4, local_slot_num = 3}
+        (gm_slot_buffer = %gm : !pto.ptr<f32>, c2v_consumer_buf = %ring : i32)
+    %out = arith.constant 8192 : i64
+    %dst = pto.alloc_tile addr = %out : !vec
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %init = pto.tpop_from_aic {split = 0} -> !vec
+    %res = scf.for %i = %c0 to %end step %c1 iter_args(%prev = %init) -> (!vec) {
+      pto.tadd ins(%prev, %prev : !vec, !vec) outs(%dst : !vec)
+      // Release the prefill on trip 0, then the preceding A and B in FIFO order.
+      pto.tfree_from_aic {split = 0}
+      %hasB = arith.cmpi sgt, %i, %c0 : index
+      scf.if %hasB {
+        pto.tfree_from_aic {split = 0}
+      }
+      %a = pto.tpop_from_aic {split = 0} -> !vec
+      %b = pto.tpop_from_aic {split = 0} -> !vec
+      scf.yield %a : !vec
+    }
+    // Drain the prefill for a zero-trip loop, or the last A and B otherwise.
+    pto.tfree_from_aic {split = 0}
+    %ran = arith.cmpi sgt, %end, %c0 : index
+    scf.if %ran {
+      pto.tfree_from_aic {split = 0}
+    }
+    return
+  }
+}
+
+// IR-LABEL: func.func @consumer(
+// IR: pto.tpop(%[[INIT:[0-9]+]],
+// IR: scf.for {{.*}} iter_args(%[[PREV:[a-z0-9]+]] = %[[INIT]])
+// IR: pto.tadd ins(%[[PREV]], %[[PREV]]
+// IR: pto.tpop(%[[A:[0-9]+]],
+// IR: pto.tpop(
+// IR: scf.yield %[[A]] :
+
+// Anchors 1, 4, 5 are the read of prev, pop A and pop B. Require both
+// read(i) -> B(i) (WAR) and A(i) -> read(i+1) (RAW) at the right distances.
+// COV: [sync-cov] func=consumer anchors=8
+// COV-SAME: edges={{[0-9,-]*}}1-5{{[, ]}}
+// COV-SAME: bedges={{[0-9,@-]*}}4-1@1{{[, ]}}

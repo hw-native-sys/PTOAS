@@ -14,6 +14,7 @@
 #include "PTO/Support/CodeConstants.h"
 #include "ptoas_internal.h"
 #include "PTO/IR/TileProvenance.h"
+#include "PTO/Transforms/InsertSync/SyncOracleGates.h"
 #include "llvm/ADT/DenseSet.h"
 #include "PTO/Transforms/InsertSync/SyncCommon.h"
 #include "PTO/Transforms/VPTOBridgeTokens.h"
@@ -1670,7 +1671,9 @@ static void appendSyncOraclePasses(PassManager& pm, const CompilePipelineState& 
     if (checkSyncInterference) {
         pm.addNestedPass<mlir::func::FuncOp>(pto::createPTOCheckSyncInterferencePass(checkSyncInterferenceInjectFault));
     }
-    if (checkSyncSelfCoverage) {
+    if (checkAddrReuseWar && state.arch != "a5") {
+        pm.addNestedPass<mlir::func::FuncOp>(pto::oracle::createTPopReuseReportPass(checkSyncSelfCoverage));
+    } else if (checkSyncSelfCoverage) {
         const bool inspectHelperBodies = state.arch == "a5";
         if (inspectHelperBodies) {
             pm.addPass(std::make_unique<SerialAutoSyncPass>(

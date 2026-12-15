@@ -1,0 +1,73 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync %s -o - | FileCheck %s
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync %s -o - | FileCheck %s
+
+// The two stores read disjoint halves of their respective tiles. The second
+// TPOP still writes the entire UB slot, including the first store's source.
+!acc = !pto.tile_buf<loc=acc, dtype=f32, rows=16, cols=16, v_row=16, v_col=16, blayout=col_major, slayout=row_major, fractal=1024, pad=0>
+!vec = !pto.tile_buf<vec, 16x16xf32>
+!half = !pto.tile_buf<vec, 8x16xf32>
+
+module {
+  func.func @view_producer(%gm: !pto.ptr<f32>) attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %peer = pto.import_reserved_buffer {name = "ring", peer_func = @view_consumer} -> i32
+    pto.aic_initialize_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2, local_slot_num = 1}
+      (gm_slot_buffer = %gm : !pto.ptr<f32>, c2v_consumer_buf = %peer : i32)
+    %addr = arith.constant 0 : i64
+    %src = pto.alloc_tile addr = %addr : !acc
+    pto.tpush_to_aiv(%src : !acc) {split = 0}
+    pto.tpush_to_aiv(%src : !acc) {split = 0}
+    return
+  }
+
+  func.func @view_consumer(%gm: !pto.ptr<f32>, %out: !pto.ptr<f32>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %ring = pto.reserve_buffer {name = "ring", size = 1024, location = #pto.address_space<vec>, auto = false, base = 4096} -> i32
+    pto.aiv_initialize_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2, local_slot_num = 1}
+      (gm_slot_buffer = %gm : !pto.ptr<f32>, c2v_consumer_buf = %ring : i32)
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c8 = arith.constant 8 : index
+    %c16 = arith.constant 16 : index
+    %c32 = arith.constant 32 : index
+    %id = pto.get_subblock_idx
+    %subblock = arith.index_cast %id : i64 to index
+    %row0 = arith.muli %subblock, %c16 : index
+    %row1 = arith.addi %row0, %c8 : index
+    %dst = pto.make_tensor_view %out, shape = [%c32, %c16], strides = [%c16, %c1]
+      {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf32>
+    %dst0 = pto.partition_view %dst, offsets = [%row0, %c0], sizes = [%c8, %c16]
+      : !pto.tensor_view<?x?xf32> -> !pto.partition_tensor_view<8x16xf32>
+    %dst1 = pto.partition_view %dst, offsets = [%row1, %c0], sizes = [%c8, %c16]
+      : !pto.tensor_view<?x?xf32> -> !pto.partition_tensor_view<8x16xf32>
+
+    %a = pto.tpop_from_aic {split = 0} -> !vec
+    %bottom = pto.subview %a[%c8, %c0] sizes [8, 16] : !vec -> !half
+    pto.tstore ins(%bottom : !half) outs(%dst0 : !pto.partition_tensor_view<8x16xf32>)
+    pto.tfree_from_aic {split = 0}
+    %b = pto.tpop_from_aic {split = 0} -> !vec
+    %top = pto.subview %b[%c0, %c0] sizes [8, 16] : !vec -> !half
+    pto.tstore ins(%top : !half) outs(%dst1 : !pto.partition_tensor_view<8x16xf32>)
+    pto.tfree_from_aic {split = 0}
+    return
+  }
+}
+
+// CHECK-LABEL: AICORE void view_consumer(
+// CHECK: TPOP<
+// CHECK: set_flag(PIPE_MTE2, PIPE_MTE3, [[READY0:EVENT_ID[0-9]+]]);
+// CHECK: wait_flag(PIPE_MTE2, PIPE_MTE3, [[READY0]]);
+// CHECK: TSTORE(
+// CHECK: set_flag(PIPE_MTE3, PIPE_MTE2, [[REUSE:EVENT_ID[0-9]+]]);
+// CHECK: wait_flag(PIPE_MTE3, PIPE_MTE2, [[REUSE]]);
+// CHECK: TPOP<
+// CHECK: set_flag(PIPE_MTE2, PIPE_MTE3, [[READY1:EVENT_ID[0-9]+]]);
+// CHECK: wait_flag(PIPE_MTE2, PIPE_MTE3, [[READY1]]);
+// CHECK: TSTORE(

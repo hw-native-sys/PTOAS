@@ -136,6 +136,48 @@ struct GMWindow {
     bool operator!=(const GMWindow& other) const { return !(*this == other); }
 };
 
+// Conditions required to reach one physical candidate within a trip.
+// Each bit identifies a branch of this consumer. A join retains only
+// constraints common to all paths that reach the same residue.
+struct TPopPath {
+    uint32_t thenArms = 0;
+    uint32_t elseArms = 0;
+
+    bool conflicts(const TPopPath &other) const
+    {
+        return (thenArms & other.elseArms) || (elseArms & other.thenArms);
+    }
+};
+
+// One physical candidate of a local FIFO binding. Position is meaningful
+// only relative to the same dynamic origin (e.g. the start of a loop trip).
+struct TPopBinding {
+    Operation *pop = nullptr;
+    Operation *origin = nullptr;
+    Operation *loop = nullptr;
+    uint64_t index = 0;  // Pops since origin, modulo count.
+    uint64_t count = 0;  // Number of local slots.
+    uint64_t stride = 0; // Pops per trip, modulo count.
+    uint64_t slot = 0;   // Physical candidate, valid when count != 0.
+    TPopPath path;
+
+    void dropPosition()
+    {
+        origin = nullptr;
+        loop = nullptr;
+        index = 0;
+        stride = 0;
+        path = {};
+    }
+
+    bool operator==(const TPopBinding &other) const
+    {
+        return pop == other.pop && origin == other.origin && loop == other.loop &&
+               index == other.index && count == other.count && stride == other.stride && slot == other.slot &&
+               path.thenArms == other.path.thenArms && path.elseArms == other.path.elseArms;
+    }
+};
+
 /// Meminfo of the target buffer
 /// 用于追踪 Buffer 的别名和根节点
 struct BaseMemInfo {
@@ -189,6 +231,7 @@ struct BaseMemInfo {
     std::optional<GMWindow> gmWindow;
     // Physical bank of this scale access. An absent bank may overlap either one.
     std::optional<MxScaleBank> scaleBank;
+    TPopBinding tpop;
 
     bool areVectorEqual(const SmallVector<uint64_t>& vec1, const SmallVector<uint64_t>& vec2) const
     {
@@ -228,7 +271,7 @@ struct BaseMemInfo {
         if (baseBuffer != other.baseBuffer) {
             return false;
         }
-        if (gmWindow != other.gmWindow || scaleBank != other.scaleBank) {
+        if (gmWindow != other.gmWindow || scaleBank != other.scaleBank || !(tpop == other.tpop)) {
             return false;
         }
         return true;
@@ -243,6 +286,7 @@ struct BaseMemInfo {
             aliasesUnknownRange);
         cloned->gmWindow = gmWindow;
         cloned->scaleBank = scaleBank;
+        cloned->tpop = tpop;
         cloned->impreciseBase = impreciseBase;
         return cloned;
     }
@@ -692,6 +736,16 @@ using OpAccessMemInfos = llvm::SmallVector<std::unique_ptr<BaseMemInfo>>;
  
 // Utilities
 bool checkAllParentLoopsAreForLoops(Operation *op);
+
+// A fusion group executes once at its place in the parent block. Its
+// expanded members share that execution frequency. Stop at any real
+// control-flow boundary, including each of the two scf.while regions.
+inline Block *getSyncExecutionBlock(Operation *op) {
+  while (auto group = dyn_cast_or_null<FusionRegionOp>(op->getParentOp())) {
+    op = group.getOperation();
+  }
+  return op->getBlock();
+}
 
 /// Whether the function already carries explicit synchronization ops
 /// (pto.set_flag / pto.wait_flag / pto.record_event / pto.wait_event). The

@@ -1,0 +1,110 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %s \
+// RUN:   | FileCheck %s
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %s \
+// RUN:   | FileCheck %s
+
+!vec = !pto.tile_buf<vec, 16x16xf32>
+module {
+  // The condition writes slot 0 and the body consumes a different tile
+  // in slot 1. The final condition bypasses the body's MTE2 -> V pair.
+  func.func @exit_raw(%gm: !pto.ptr<f32>, %n: index) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %base = arith.constant 4096 : i32
+    %addr = arith.constant 8192 : i64
+    %tail = arith.constant 9216 : i64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %pipe = pto.initialize_l2g2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2, local_slot_num = 2,
+                                     flag_base = 0, nosplit = true} (%gm : !pto.ptr<f32>, %base : i32) -> !pto.pipe
+    %dst = pto.alloc_tile addr = %addr : !vec
+    %last = pto.alloc_tile addr = %tail : !vec
+    %result:2 = scf.while (%i = %c0) : (index) -> (index, !vec) {
+      %tile = pto.declare_tile -> !vec
+      pto.tpop(%tile, %pipe : !vec, !pto.pipe) {split = 0}
+      %go = arith.cmpi slt, %i, %n : index
+      scf.condition(%go) %i, %tile : index, !vec
+    } do {
+    ^bb0(%index: index, %body: !vec):
+      pto.tfree(%pipe : !pto.pipe) {split = 0}
+      %other = pto.declare_tile -> !vec
+      pto.tpop(%other, %pipe : !vec, !pto.pipe) {split = 0}
+      pto.tadd ins(%other, %other : !vec, !vec) outs(%dst : !vec)
+      pto.tfree(%pipe : !pto.pipe) {split = 0}
+      %inc = arith.addi %index, %c1 : index
+      scf.yield %inc : index
+    }
+    pto.tadd ins(%result#1, %result#1 : !vec, !vec) outs(%last : !vec)
+    pto.tfree(%pipe : !pto.pipe) {split = 0}
+    return
+  }
+
+  // The last read of p must finish before its single slot is overwritten.
+  // The V -> MTE2 handshake for q is only executed on a taken iteration.
+  func.func @exit_war(%gm0: !pto.ptr<f32>, %gm1: !pto.ptr<f32>, %n: index)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %base0 = arith.constant 4096 : i32
+    %base1 = arith.constant 3072 : i32
+    %out = arith.constant 8192 : i64
+    %out2 = arith.constant 9216 : i64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %p = pto.initialize_l2g2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2, local_slot_num = 1,
+        flag_base = 0, nosplit = true} (%gm0 : !pto.ptr<f32>, %base0 : i32) -> !pto.pipe
+    %q = pto.initialize_l2g2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2, local_slot_num = 1,
+        flag_base = 4, nosplit = true} (%gm1 : !pto.ptr<f32>, %base1 : i32) -> !pto.pipe
+    %dst = pto.alloc_tile addr = %out : !vec
+    %dst2 = pto.alloc_tile addr = %out2 : !vec
+    %last = scf.while (%i = %c0) : (index) -> index {
+      %a = pto.declare_tile -> !vec
+      pto.tpop(%a, %p : !vec, !pto.pipe) {split = 0}
+      pto.tadd ins(%a, %a : !vec, !vec) outs(%dst : !vec)
+      pto.tfree(%p : !pto.pipe) {split = 0}
+      %go = arith.cmpi slt, %i, %n : index
+      scf.condition(%go) %i : index
+    } do {
+    ^bb0(%index: index):
+      %b = pto.declare_tile -> !vec
+      %c = pto.declare_tile -> !vec
+      pto.tpop(%b, %q : !vec, !pto.pipe) {split = 0}
+      pto.tadd ins(%b, %b : !vec, !vec) outs(%dst2 : !vec)
+      pto.tfree(%q : !pto.pipe) {split = 0}
+      pto.tpop(%c, %q : !vec, !pto.pipe) {split = 0}
+      pto.tfree(%q : !pto.pipe) {split = 0}
+      %inc = arith.addi %index, %c1 : index
+      scf.yield %inc : index
+    }
+    %d = pto.declare_tile -> !vec
+    pto.tpop(%d, %p : !vec, !pto.pipe) {split = 0}
+    pto.tfree(%p : !pto.pipe) {split = 0}
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @exit_raw(
+// CHECK: scf.condition
+// CHECK: pto.tpop(
+// CHECK: pto.tadd ins
+// CHECK: scf.yield
+// CHECK: }
+// CHECK: pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <[[READY:EVENT_ID[0-9]+]]>]
+// CHECK: pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <[[READY]]>]
+// CHECK: pto.tadd ins
+
+// CHECK-LABEL: func.func @exit_war(
+// CHECK: pto.tadd ins
+// CHECK: scf.condition
+// CHECK: pto.tadd ins
+// CHECK: scf.yield
+// CHECK: }
+// CHECK: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[DONE:EVENT_ID[0-9]+]]>]
+// CHECK: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[DONE]]>]
+// CHECK: pto.tpop(

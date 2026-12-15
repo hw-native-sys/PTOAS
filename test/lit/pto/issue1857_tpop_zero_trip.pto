@@ -1,0 +1,59 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// No pop inside the loop. At zero trips the result still reads the first
+// slot, even though the loop yield points to an unrelated UB allocation.
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --emit-pto-ir %s | FileCheck %s --implicit-check-not='pto.tpop(' --implicit-check-not='pto.tadd ins'
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --emit-pto-ir %s | FileCheck %s --implicit-check-not='pto.tpop(' --implicit-check-not='pto.tadd ins'
+
+!acc = !pto.tile_buf<loc=acc, dtype=f32, rows=16, cols=16, v_row=16, v_col=16, blayout=col_major, slayout=row_major, fractal=1024, pad=0>
+!vec = !pto.tile_buf<vec, 16x16xf32>
+
+module {
+  func.func @producer(%gm: !pto.ptr<f32>) attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %peer = pto.import_reserved_buffer {name = "ring", peer_func = @consumer} -> i32
+    pto.aic_initialize_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2, local_slot_num = 1}
+        (gm_slot_buffer = %gm : !pto.ptr<f32>, c2v_consumer_buf = %peer : i32)
+    %base = arith.constant 0 : i64
+    %src = pto.alloc_tile addr = %base : !acc
+    pto.tpush_to_aiv(%src : !acc) {split = 0}
+    pto.tpush_to_aiv(%src : !acc) {split = 0}
+    return
+  }
+  func.func @consumer(%gm: !pto.ptr<f32>, %n: index) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %ring = pto.reserve_buffer {name = "ring", size = 1024, location = #pto.address_space<vec>, auto = false, base = 4096} -> i32
+    pto.aiv_initialize_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2, local_slot_num = 1}
+        (gm_slot_buffer = %gm : !pto.ptr<f32>, c2v_consumer_buf = %ring : i32)
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %addr0 = arith.constant 8192 : i64
+    %addr1 = arith.constant 9216 : i64
+    %other = pto.alloc_tile addr = %addr0 : !vec
+    %dst = pto.alloc_tile addr = %addr1 : !vec
+    %a = pto.tpop_from_aic {split = 0} -> !vec
+    %selected = scf.for %i = %c0 to %n step %c1 iter_args(%v = %a) -> (!vec) {
+      scf.yield %other : !vec
+    }
+    pto.tadd ins(%selected, %selected : !vec, !vec) outs(%dst : !vec)
+    pto.tfree_from_aic {split = 0}
+    %b = pto.tpop_from_aic {split = 0} -> !vec
+    pto.tadd ins(%b, %b : !vec, !vec) outs(%dst : !vec)
+    pto.tfree_from_aic {split = 0}
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @consumer(
+// CHECK: pto.tpop(
+// CHECK: pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <[[READY:EVENT_ID[0-9]+]]>]
+// CHECK: pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <[[READY]]>]
+// CHECK: pto.tadd ins
+// CHECK: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[WAR:EVENT_ID[0-9]+]]>]
+// CHECK: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[WAR]]>]
+// CHECK: pto.tpop(
+// CHECK: pto.tadd ins

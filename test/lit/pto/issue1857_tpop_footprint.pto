@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %s | FileCheck %s --check-prefix=FITS
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %s | FileCheck %s --check-prefix=FITS
+// RUN: sed 's/slot_size = 1024/slot_size = 512/' %s > %t.small.pto
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %t.small.pto | FileCheck %s --check-prefix=OVER
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %t.small.pto | FileCheck %s --check-prefix=OVER
+
+// The valid dimensions are dynamic, but physical storage is still 1024
+// bytes. A second pop into a 1024-byte slot cannot overwrite the first
+// tile. A 512-byte stride cannot guarantee this for every valid shape.
+!vec = !pto.tile_buf<vec, 16x16xf32, valid=?x?>
+module {
+  func.func @footprint(%gm: !pto.ptr<f32>, %rows: index, %cols: index)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %base = arith.constant 4096 : i32
+    %out = arith.constant 32768 : i64
+    %p = pto.initialize_l2g2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2, local_slot_num = 2,
+                                   flag_base = 0, nosplit = true} (%gm : !pto.ptr<f32>, %base : i32) -> !pto.pipe
+    %dst = pto.alloc_tile addr = %out valid_row = %rows valid_col = %cols : !vec
+    %a = pto.declare_tile -> !vec
+    %b = pto.declare_tile -> !vec
+    pto.tpop(%a, %p : !vec, !pto.pipe) {split = 0}
+    pto.tadd ins(%a, %a : !vec, !vec) outs(%dst : !vec)
+    pto.tfree(%p : !pto.pipe) {split = 0}
+    pto.tpop(%b, %p : !vec, !pto.pipe) {split = 0}
+    pto.tfree(%p : !pto.pipe) {split = 0}
+    return
+  }
+}
+
+// FITS-LABEL: func.func @footprint(
+// FITS: pto.tpop(
+// FITS: pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <[[READY:EVENT_ID[0-9]+]]>]
+// FITS: pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <[[READY]]>]
+// FITS: pto.tadd ins
+// FITS-NOT: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>
+// FITS: pto.tpop(
+// OVER-LABEL: func.func @footprint(
+// OVER: pto.tadd ins
+// OVER: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[WAR:EVENT_ID[0-9]+]]>]
+// OVER: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[WAR]]>]
+// OVER: pto.tpop(

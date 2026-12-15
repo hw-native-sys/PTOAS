@@ -14,6 +14,7 @@
 #include "PTO/Transforms/InsertSync/MemoryDependentAnalyzer.h"
 #include "PTO/Transforms/InsertSync/InsertSyncDebug.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include <numeric>
 
 using namespace mlir;
 using namespace mlir::pto;
@@ -150,7 +151,8 @@ static bool isLocalBufferOverlapCrossRoot(const BaseMemInfo *a,
 bool MemoryDependentAnalyzer::DepBetween(
     const SmallVector<const BaseMemInfo *> &a,
     const SmallVector<const BaseMemInfo *> &b,
-    DepBaseMemInfoPairVec &depBaseMemInfosVec) const {
+    DepBaseMemInfoPairVec &depBaseMemInfosVec, IterationRelation relation,
+    Operation *loop) const {
   // [Debug Log] 关键入口信息
   if (isTraceEnabled()) {
     llvm::errs() << "\n[DepBetween] Checking dependency...\n";
@@ -161,7 +163,7 @@ bool MemoryDependentAnalyzer::DepBetween(
   bool hasAlias = false;
   for (auto &i : a) {
     for (auto &j : b) {
-      if (MemAlias(i, j)) {
+      if (MemAlias(i, j, relation, loop)) {
         depBaseMemInfosVec.push_back(std::make_pair(i, j));
         hasAlias = true;
       }
@@ -170,6 +172,60 @@ bool MemoryDependentAnalyzer::DepBetween(
   return hasAlias;
 }
  
+static bool sameConsumer(const TPopBinding &a, const TPopBinding &b) {
+  return a.pop && b.pop &&
+         cast<TPopOp>(a.pop).getPipeHandle() == cast<TPopOp>(b.pop).getPipeHandle();
+}
+
+static bool sharePosition(const TPopBinding &a, const TPopBinding &b) {
+  return a.origin && a.origin == b.origin && a.count && a.count == b.count && sameConsumer(a, b);
+}
+
+static bool shareRotation(const TPopBinding &a, const TPopBinding &b,
+                          Operation *loop) {
+  return loop && loop == a.loop && loop == b.loop && a.stride == b.stride &&
+         sharePosition(a, b);
+}
+
+uint64_t MemoryDependentAnalyzer::firstCarriedDistance(
+    const BaseMemInfo *src, const BaseMemInfo *dst, Operation *loop) {
+  const auto &a = src->tpop;
+  const auto &b = dst->tpop;
+  if (!shareRotation(a, b, loop)) {
+    return 1;
+  }
+  // count is bounded by the slot analysis budget. Search a single cycle
+  // for the earliest positive solution to r*K + j = i (mod N).
+  uint64_t slot = b.index;
+  for (uint64_t distance = 1; distance <= a.count; ++distance) {
+    slot = (slot + a.stride) % a.count;
+    if (slot == a.index) {
+      return distance;
+    }
+  }
+  return 1;
+}
+
+static bool disjointTPopSlots(const TPopBinding& x, const TPopBinding& y,
+                              IterationRelation relation, Operation* loop)
+{
+    if (relation == IterationRelation::Same) {
+        // A slot reached only on the bypass cannot overwrite a read in
+        // the taken arm. Different iterations can take opposite arms.
+        const bool disjointPaths = x.path.conflicts(y.path) && sameConsumer(x, y);
+        if (disjointPaths) {
+            return true;
+        }
+        return x.index != y.index && sharePosition(x, y);
+    }
+    if (relation == IterationRelation::Carried && shareRotation(x, y, loop)) {
+        // Discard only if no positive trip distance can reuse the slot.
+        const uint64_t period = std::gcd(x.count, x.stride);
+        return x.index % period != y.index % period;
+    }
+    return false;
+}
+
 static bool haveDisjointScaleBanks(const BaseMemInfo& lhs, const BaseMemInfo& rhs)
 {
     return lhs.scaleBank && rhs.scaleBank && lhs.scaleBank != rhs.scaleBank;
@@ -179,6 +235,10 @@ static bool mustAssumeAliasForUnknownRange(const BaseMemInfo* a, const BaseMemIn
 {
     if (!a->aliasesUnknownRange && !b->aliasesUnknownRange) {
         return false;
+    }
+    // A receive can rebind even an alloc_tile descriptor to a new address.
+    if (a->tpop.pop || b->tpop.pop) {
+        return true;
     }
     // Views of the same tile allocation can still use relative byte ranges.
     const Value root = a->rootBuffer;
@@ -212,7 +272,8 @@ static bool canCompareLocalRangesDirectly(const BaseMemInfo* a, const BaseMemInf
     return sharesRealRoot;
 }
 
-bool MemoryDependentAnalyzer::MemAlias(const BaseMemInfo* a, const BaseMemInfo* b) const
+bool MemoryDependentAnalyzer::MemAlias(const BaseMemInfo* a, const BaseMemInfo* b,
+                                       IterationRelation relation, Operation* loop) const
 {
     const auto scopeA = a->scope;
     const auto scopeB = b->scope;
@@ -241,6 +302,10 @@ bool MemoryDependentAnalyzer::MemAlias(const BaseMemInfo* a, const BaseMemInfo* 
             llvm::errs() << "    -> Unknown range in same scope. True.\n";
         }
         return true;
+    }
+
+    if (a->tpop.pop && b->tpop.pop && disjointTPopSlots(a->tpop, b->tpop, relation, loop)) {
+        return false;
     }
 
     if (scopeA == pto::AddressSpace::GM) {
@@ -424,11 +489,7 @@ bool MemoryDependentAnalyzer::isBufferOverlap(const BaseMemInfo *a,
                                               int bIndex) const {
   uint64_t aStart = a->baseAddresses[aIndex];
   uint64_t bStart = b->baseAddresses[bIndex];
-  uint64_t aEnd = aStart + a->allocateSize;
-  uint64_t bEnd = bStart + b->allocateSize;
- 
-  uint64_t maxStart = std::max(aStart, bStart);
-  uint64_t minEnd = std::min(aEnd, bEnd);
- 
-  return maxStart < minEnd;
+  // Compare relative offsets so a large end address cannot wrap around.
+  return aStart <= bStart ? bStart - aStart < a->allocateSize
+                          : aStart - bStart < b->allocateSize;
 }

@@ -66,8 +66,13 @@
 #include "llvm/ADT/StringMap.h"
 
 namespace mlir {
+class Pass;
 namespace pto {
 namespace oracle {
+
+/// Report local FIFO reuse after sync emission. Only an explicit request
+/// for self-coverage makes an uncovered edge a compilation error.
+std::unique_ptr<Pass> createTPopReuseReportPass(bool checkCoverage, bool inspectHelperBodies = false);
 
 /// Everything G3 needs to know about the target of one compilation.
 struct DeviceIdLimits {
@@ -628,7 +633,7 @@ void printCoverageViolations(llvm::raw_ostream &os, llvm::StringRef funcName, co
 struct SelfCoverageViolation {
   unsigned srcAnchor;
   unsigned dstAnchor;
-  unsigned distance;  // 0 = same iteration, 1 = loop-carried
+  unsigned distance;  // 0 = same iteration, positive = loop-carried
   std::string hazard; // raw | war | waw
   std::string srcName;
   std::string dstName;
@@ -639,7 +644,7 @@ struct SelfCoverageViolation {
 struct SelfCoverageReport {
   unsigned dependencies = 0; // total requirements derived from DepBetween
   unsigned covered = 0;
-  unsigned carriedDeps = 0; // of those, how many are loop-carried (d=1)
+  unsigned carriedDeps = 0; // of those, how many are loop-carried (d>=1)
   unsigned carriedCovered = 0;
   unsigned unmappable = 0;  // endpoint has no anchor representation
   unsigned armExcluded = 0; // (a2) pairs on mutually exclusive scf.if arms

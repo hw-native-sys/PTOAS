@@ -19,6 +19,9 @@
 namespace mlir {
 namespace pto {
  
+// A context-free query (e.g. code motion) must include all physical aliases.
+enum class IterationRelation { Unknown, Same, Carried };
+
 class MemoryDependentAnalyzer {
 public:
   MemoryDependentAnalyzer() = default;
@@ -27,10 +30,19 @@ public:
   // 检查两组内存信息之间是否存在依赖
   bool DepBetween(const SmallVector<const BaseMemInfo *> &a,
                   const SmallVector<const BaseMemInfo *> &b,
-                  DepBaseMemInfoPairVec &depBaseMemInfosVec) const;
+                  DepBaseMemInfoPairVec &depBaseMemInfosVec,
+                  IterationRelation relation = IterationRelation::Unknown,
+                  Operation *loop = nullptr) const;
  
   // 检查两个具体的 MemInfo 是否别名
-  bool MemAlias(const BaseMemInfo *a, const BaseMemInfo *b) const;
+  bool MemAlias(const BaseMemInfo *a, const BaseMemInfo *b,
+                IterationRelation relation = IterationRelation::Unknown,
+                Operation *loop = nullptr) const;
+
+  // For a previously established alias, return the first possible trip
+  // distance in this direction. Unknown positions need protection by trip 1.
+  static uint64_t firstCarriedDistance(const BaseMemInfo *src,
+                                       const BaseMemInfo *dst, Operation *loop);
  
 private:
   bool isGMBufferOverlap(const BaseMemInfo *a, const BaseMemInfo *b) const;

@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Both auto-planning levels must protect the old MTE1 reader on A2 and A3.
+// RUN: ptoas --pto-arch=a2 --pto-level=level1 --enable-insert-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %s \
+// RUN:   | FileCheck %s --implicit-check-not='pto.tpop(' --implicit-check-not='pto.tmov ins'
+// RUN: ptoas --pto-arch=a2 --pto-level=level1 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %s \
+// RUN:   | FileCheck %s --implicit-check-not='pto.tpop(' --implicit-check-not='pto.tmov ins'
+// RUN: ptoas --pto-arch=a2 --pto-level=level2 --enable-insert-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %s \
+// RUN:   | FileCheck %s --implicit-check-not='pto.tpop(' --implicit-check-not='pto.tmov ins'
+// RUN: ptoas --pto-arch=a2 --pto-level=level2 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %s \
+// RUN:   | FileCheck %s --implicit-check-not='pto.tpop(' --implicit-check-not='pto.tmov ins'
+// RUN: ptoas --pto-arch=a3 --pto-level=level1 --enable-insert-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %s \
+// RUN:   | FileCheck %s --implicit-check-not='pto.tpop(' --implicit-check-not='pto.tmov ins'
+// RUN: ptoas --pto-arch=a3 --pto-level=level1 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %s \
+// RUN:   | FileCheck %s --implicit-check-not='pto.tpop(' --implicit-check-not='pto.tmov ins'
+// RUN: ptoas --pto-arch=a3 --pto-level=level2 --enable-insert-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %s \
+// RUN:   | FileCheck %s --implicit-check-not='pto.tpop(' --implicit-check-not='pto.tmov ins'
+// RUN: ptoas --pto-arch=a3 --pto-level=level2 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %s \
+// RUN:   | FileCheck %s --implicit-check-not='pto.tpop(' --implicit-check-not='pto.tmov ins'
+
+!vec = !pto.tile_buf<vec, 16x16xf16>
+!mat = !pto.tile_buf<loc=mat, dtype=f16, rows=16, cols=16, v_row=16, v_col=16, blayout=col_major, slayout=row_major, fractal=512, pad=0>
+!left = !pto.tile_buf<loc=left, dtype=f16, rows=16, cols=16, v_row=16, v_col=16, blayout=row_major, slayout=row_major, fractal=512, pad=0>
+
+module {
+  func.func @cube(%gm: !pto.ptr<f16>) attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %ring = pto.reserve_buffer {name = "l1", size = 512, location = #pto.address_space<mat>, auto = true} -> i32
+    pto.aic_initialize_pipe {dir_mask = 2, slot_size = 512, slot_num = 2, local_slot_num = 1}
+        (gm_slot_buffer = %gm : !pto.ptr<f16>, v2c_consumer_buf = %ring : i32)
+    %dst = pto.alloc_tile : !left
+    %a = pto.tpop_from_aiv {split = 0} -> !mat
+    pto.tmov ins(%a : !mat) outs(%dst : !left)
+    pto.tfree_from_aiv {split = 0}
+    %b = pto.tpop_from_aiv {split = 0} -> !mat
+    pto.tmov ins(%b : !mat) outs(%dst : !left)
+    pto.tfree_from_aiv {split = 0}
+    return
+  }
+  func.func @vector(%gm: !pto.ptr<f16>) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %peer = pto.import_reserved_buffer {name = "l1", peer_func = @cube} -> i32
+    pto.aiv_initialize_pipe {dir_mask = 2, slot_size = 512, slot_num = 2, local_slot_num = 1}
+        (gm_slot_buffer = %gm : !pto.ptr<f16>, v2c_consumer_buf = %peer : i32)
+    %src = pto.alloc_tile : !vec
+    pto.tpush_to_aic(%src : !vec) {split = 0}
+    pto.tpush_to_aic(%src : !vec) {split = 0}
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @cube(
+// CHECK: pto.tpop(
+// CHECK: pto.set_flag[<PIPE_MTE2>, <PIPE_MTE1>, <[[READY:EVENT_ID[0-9]+]]>]
+// CHECK: pto.wait_flag[<PIPE_MTE2>, <PIPE_MTE1>, <[[READY]]>]
+// CHECK: pto.tmov ins
+// CHECK: pto.set_flag[<PIPE_MTE1>, <PIPE_MTE2>, <[[WAR:EVENT_ID[0-9]+]]>]
+// CHECK: pto.wait_flag[<PIPE_MTE1>, <PIPE_MTE2>, <[[WAR]]>]
+// CHECK: pto.tpop(
+// CHECK: pto.tmov ins

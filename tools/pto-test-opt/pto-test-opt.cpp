@@ -10,6 +10,9 @@
 //===----------------------------------------------------------------------===//
 
 #include "PTO/IR/PTO.h"
+#include "PTO/Transforms/InsertSync/InsertSyncAnalysis.h"
+#include "PTO/Transforms/InsertSync/MoveSyncState.h"
+#include "PTO/Transforms/InsertSync/PTOIRTranslator.h"
 #include "PTO/Transforms/Passes.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -27,6 +30,72 @@
 #include "llvm/ADT/TypeSwitch.h"
 
 namespace {
+
+// Attachment lists and loop ownership have no spelling in PTO IR. Perturb
+// a real carried pair after motion, before any compensation is generated.
+struct TestTPopPlacementPass
+    : mlir::PassWrapper<TestTPopPlacementPass, mlir::OperationPass<mlir::func::FuncOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(TestTPopPlacementPass)
+
+  llvm::StringRef getArgument() const final { return "pto-test-tpop-placement"; }
+
+  void runOnOperation() override {
+    using namespace mlir::pto;
+    auto func = getOperation();
+    SyncIRs ir;
+    SyncOperations groups;
+    MemoryDependentAnalyzer memory;
+    Buffer2MemInfoMap buffers;
+    OpAccessMemInfos accesses;
+    PTOIRTranslator translator(ir, memory, buffers, accesses, func, SyncAnalysisMode::NORMALSYNC);
+    translator.Build(PTOIRTranslator::FusionRegionModel::AtomicVector);
+    InsertSyncAnalysis(ir, memory, groups, func).Run();
+    MoveSyncState motion(ir, groups);
+    motion.Run();
+    auto it = llvm::find_if(groups, [](const auto &group) {
+      return group.size() == kValue2 && group.front()->GetForEndIndex() &&
+             group.front()->GetSrcPipe() == PipelineType::PIPE_V &&
+             group.front()->GetDstPipe() == PipelineType::PIPE_MTE2;
+    });
+    if (it == groups.end()) {
+      func.emitError("test requires a carried V to MTE2 pair");
+      return signalPassFailure();
+    }
+    auto *set = it->front().get();
+    auto *wait = it->back().get();
+    auto s = set->GetSyncIRIndex();
+    auto w = wait->GetSyncIRIndex();
+    if (auto attr = func->getAttrOfType<mlir::StringAttr>("test.fault")) {
+      llvm::StringRef fault = attr.getValue();
+      if (fault == "detach") {
+        InstanceElement::RemoveSync(ir[w]->pipeBefore, wait);
+      } else if (fault == "duplicate") {
+        ir[s]->pipeAfter.push_back(set);
+      } else if (fault == "retire-half") {
+        set->uselessSync = true;
+      } else if (fault == "reverse" || fault == "outside") {
+        InstanceElement::RemoveSync(ir[s]->pipeAfter, set);
+        InstanceElement::RemoveSync(ir[w]->pipeBefore, wait);
+        if (fault == "reverse") {
+          std::swap(s, w);
+        } else {
+          s = *set->GetForEndIndex();
+          w = llvm::cast<LoopInstanceElement>(ir[s].get())->beginId;
+        }
+        set->SetSyncIRIndex(s);
+        wait->SetSyncIRIndex(w);
+        ir[s]->pipeAfter.push_back(set);
+        ir[w]->pipeBefore.push_back(wait);
+      } else {
+        func.emitError("unknown test fault");
+        return signalPassFailure();
+      }
+    }
+    if (failed(motion.VerifyTPopEventPlacement(func))) {
+      signalPassFailure();
+    }
+  }
+};
 
 template <typename Effect>
 bool hasEffectOn(llvm::ArrayRef<mlir::MemoryEffects::EffectInstance> effects,
@@ -88,6 +157,7 @@ int main(int argc, char **argv) {
   mlir::registerAllPasses();
   mlir::pto::registerPTOPasses();
   mlir::PassRegistration<VerifyAsyncEffectsPass>();
+  mlir::PassRegistration<TestTPopPlacementPass>();
 
   return failed(mlir::MlirOptMain(argc, argv, "PTO lit pass runner\n",
                                   registry));

@@ -16,6 +16,7 @@
 
 #include "PTO/Support/CodeConstants.h"
 #include "PTO/Transforms/InsertSync/UnifiedSyncModel.h"
+#include "PTO/Transforms/InsertSync/MemoryDependentAnalyzer.h"
 #include "PTO/IR/PTO.h"
 #include "PTO/Transforms/InsertSync/SyncEventIdAllocation.h"
 #include "PTO/Transforms/InsertSync/SyncMacroModel.h"
@@ -244,6 +245,11 @@ static void markTokenExpressible(SyncModel &model) {
 
 static pto::AllocTileOp addrAllocOf(const BaseMemInfo *mi) {
   if (!mi || !mi->rootBuffer) {
+    return nullptr;
+  }
+  // A pop rebinds the descriptor. Its earlier allocation address no
+  // longer describes this access and must not enter the alloc statistics.
+  if (mi->tpop.pop) {
     return nullptr;
   }
   auto alloc = mi->rootBuffer.getDefiningOp<pto::AllocTileOp>();
@@ -529,17 +535,28 @@ llvm::SmallVector<unsigned> regionDepths(const SyncIRs &syncIR) {
 }
 
 bool touchesPrimedBuffer(const CompoundInstanceElement &cp, const SyncOperation &headSet) {
+  // A different snapshot may still touch the primed bytes. Hoisting
+  // crosses iteration boundaries, so use a context-free physical query.
+  auto touches = [](const BaseMemInfo *other, const BaseMemInfo *primed) {
+    if (!other) {
+      return false;
+    }
+    if (other->tpop.pop || primed->tpop.pop) {
+      return MemoryDependentAnalyzer().MemAlias(other, primed);
+    }
+    return *other == *primed;
+  };
   for (const BaseMemInfo *primed : headSet.depMemInfos) {
     if (!primed) {
       continue;
     }
     for (const BaseMemInfo *other : cp.defVec) {
-      if (other && *other == *primed) {
+      if (touches(other, primed)) {
         return true;
       }
     }
     for (const BaseMemInfo *other : cp.useVec) {
-      if (other && *other == *primed) {
+      if (touches(other, primed)) {
         return true;
       }
     }

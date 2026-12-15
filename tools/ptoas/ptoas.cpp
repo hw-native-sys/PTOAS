@@ -186,9 +186,9 @@ llvm::cl::opt<std::string>
                               llvm::cl::init(""), llvm::cl::Hidden);
 
 llvm::cl::opt<bool> checkAddrReuseWar("check-addr-reuse-war",
-                                      llvm::cl::desc("List the synchronization orderings whose two endpoints are "
-                                                     "distinct tile allocations placed at the same physical "
-                                                     "address in one scope. Reports; never fails"),
+                                      llvm::cl::desc("Report local TPOP reuse and synchronization coverage on A2/A3, "
+                                                     "and shared tile allocation addresses under UnifiedSync. "
+                                                     "Reports only, never fails"),
                                       llvm::cl::init(false));
 
 llvm::cl::opt<bool> dumpSyncCoverage("dump-sync-coverage",

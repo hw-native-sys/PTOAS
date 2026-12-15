@@ -1,0 +1,50 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %s | FileCheck %s
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %s | FileCheck %s
+
+!vec = !pto.tile_buf<vec, 16x16xf32>
+!half = !pto.tile_buf<vec, 8x16xf32>
+
+// Rebinding the same descriptor to slot 1 must not change the earlier
+// subview of slot 0. Only the third pop overwrites the subview.
+module {
+  func.func @rebind(%gm: !pto.ptr<f32>) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %base = arith.constant 4096 : i32
+    %addr = arith.constant 8192 : i64
+    %c0 = arith.constant 0 : index
+    %c8 = arith.constant 8 : index
+    %pipe = pto.initialize_l2g2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 3, local_slot_num = 2,
+                                     flag_base = 0, nosplit = true} (%gm : !pto.ptr<f32>, %base : i32) -> !pto.pipe
+    %dst = pto.alloc_tile addr = %addr : !half
+    %tile = pto.declare_tile -> !vec
+    pto.tpop(%tile, %pipe : !vec, !pto.pipe) {split = 0}
+    %bottom = pto.subview %tile[%c8, %c0] sizes [8, 16] : !vec -> !half
+    pto.tpop(%tile, %pipe : !vec, !pto.pipe) {split = 0}
+    pto.tadd ins(%bottom, %bottom : !half, !half) outs(%dst : !half)
+    pto.tfree(%pipe : !pto.pipe) {split = 0}
+    pto.tfree(%pipe : !pto.pipe) {split = 0}
+    %next = pto.declare_tile -> !vec
+    pto.tpop(%next, %pipe : !vec, !pto.pipe) {split = 0}
+    pto.tfree(%pipe : !pto.pipe) {split = 0}
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @rebind(
+// CHECK: pto.tpop(%[[TILE:[0-9]+]],
+// CHECK: pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <[[READY:EVENT_ID[0-9]+]]>]
+// CHECK: pto.tpop(%[[TILE]],
+// CHECK: pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <[[READY]]>]
+// CHECK: pto.tadd ins
+// CHECK: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[WAR:EVENT_ID[0-9]+]]>]
+// CHECK: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[WAR]]>]
+// CHECK: pto.tpop(

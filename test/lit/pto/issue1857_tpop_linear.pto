@@ -1,0 +1,95 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// The GM queue holds all pushes. Only the local UB ring can wrap.
+// Compare three pops into three slots with three pops into two slots (#1857)
+// and four pops into three slots. No reverse event is needed until reuse.
+// RUN: sed '/^    .*fourth transaction/d; s/slot_num = 4,/slot_num = 3,/' %s > %t.full.pto
+// RUN: sed 's/local_slot_num = 3/local_slot_num = 2/; s/size = 3072/size = 2048/' %t.full.pto > %t.two.pto
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync %t.two.pto | FileCheck %s --check-prefixes=CHECK,WRAP,TWO --implicit-check-not='flag(PIPE_V, PIPE_MTE2,'
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync %t.two.pto | FileCheck %s --check-prefixes=CHECK,WRAP,TWO --implicit-check-not='flag(PIPE_V, PIPE_MTE2,'
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync %s | FileCheck %s --check-prefixes=CHECK,WRAP,FOUR --implicit-check-not='flag(PIPE_V, PIPE_MTE2,'
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync %s | FileCheck %s --check-prefixes=CHECK,WRAP,FOUR --implicit-check-not='flag(PIPE_V, PIPE_MTE2,'
+
+// Verify the independent WAR diagnostic, including its report-only mode.
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --emit-pto-ir \
+// RUN:   --check-addr-reuse-war --check-sync-self-coverage %t.two.pto -o %t.sync.pto 2>&1 | FileCheck %s --check-prefix=REPORT
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-addr-reuse-war %t.two.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=REPORT
+// RUN: sed '/<PIPE_V>, <PIPE_MTE2>/d' %t.sync.pto > %t.fault.pto
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --emit-pto-ir --check-addr-reuse-war \
+// RUN:   %t.fault.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=MISSING
+// RUN: not pto-test-opt --pto-check-sync-self-coverage %t.fault.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=FAULT
+// REPORT: [tpop-reuse-war] func=consumer pipe=0 direction=C2V scope=vec slots=0 reuse=confirmed read=#1 write=#6 distance=0 covered=yes
+// MISSING: [tpop-reuse-war] func=consumer {{.*}} read=#1 write=#6 distance=0 covered=no
+// FAULT: kind=uncovered-dependency war anchor#1 (pto.tadd) -> anchor#6 (pto.tpop)
+
+// CHECK-LABEL: AICORE void consumer(
+// FULL: = TPipe<0, Direction::DIR_C2V, 1024, 3, 3, true>
+// TWO:  = TPipe<0, Direction::DIR_C2V, 1024, 3, 2, true>
+// FOUR: = TPipe<0, Direction::DIR_C2V, 1024, 4, 3, true>
+// CHECK: TPOP<
+// CHECK: set_flag(PIPE_MTE2, PIPE_V, [[RAW0:EVENT_ID[0-9]+]]);
+// CHECK: wait_flag(PIPE_MTE2, PIPE_V, [[RAW0]]);
+// CHECK: TADD(
+// WRAP:  set_flag(PIPE_V, PIPE_MTE2, [[WAR:EVENT_ID[0-9]+]]);
+// CHECK: TPOP<
+// CHECK: set_flag(PIPE_MTE2, PIPE_V, [[RAW1:EVENT_ID[0-9]+]]);
+// CHECK: wait_flag(PIPE_MTE2, PIPE_V, [[RAW1]]);
+// CHECK: TADD(
+// TWO:   wait_flag(PIPE_V, PIPE_MTE2, [[WAR]]);
+// CHECK: TPOP<
+// CHECK: set_flag(PIPE_MTE2, PIPE_V, [[RAW2:EVENT_ID[0-9]+]]);
+// CHECK: wait_flag(PIPE_MTE2, PIPE_V, [[RAW2]]);
+// CHECK: TADD(
+// FOUR:  wait_flag(PIPE_V, PIPE_MTE2, [[WAR]]);
+// FOUR:  TPOP<
+// FOUR:  set_flag(PIPE_MTE2, PIPE_V, [[RAW3:EVENT_ID[0-9]+]]);
+// FOUR:  wait_flag(PIPE_MTE2, PIPE_V, [[RAW3]]);
+// FOUR:  TADD(
+// CHECK-NOT: TPOP<
+// CHECK: return;
+
+!acc = !pto.tile_buf<loc=acc, dtype=f32, rows=16, cols=16, v_row=16, v_col=16, blayout=col_major, slayout=row_major, fractal=1024, pad=0>
+!vec = !pto.tile_buf<vec, 16x16xf32>
+module {
+  func.func @producer(%gm: !pto.ptr<f32>) attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %peer = pto.import_reserved_buffer {name = "ring", peer_func = @consumer} -> i32
+    pto.aic_initialize_pipe {dir_mask = 1, slot_size = 1024, slot_num = 4, local_slot_num = 3}
+        (gm_slot_buffer = %gm : !pto.ptr<f32>, c2v_consumer_buf = %peer : i32)
+    %zero = arith.constant 0 : i64
+    %src = pto.alloc_tile addr = %zero : !acc
+    pto.tpush_to_aiv(%src : !acc) {split = 0}
+    pto.tpush_to_aiv(%src : !acc) {split = 0}
+    pto.tpush_to_aiv(%src : !acc) {split = 0}
+    pto.tpush_to_aiv(%src : !acc) {split = 0} // fourth transaction
+    return
+  }
+
+  func.func @consumer(%gm: !pto.ptr<f32>) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %ring = pto.reserve_buffer {name = "ring", size = 3072, location = #pto.address_space<vec>,
+                                auto = false, base = 4096} -> i32
+    pto.aiv_initialize_pipe {dir_mask = 1, slot_size = 1024, slot_num = 4, local_slot_num = 3}
+        (gm_slot_buffer = %gm : !pto.ptr<f32>, c2v_consumer_buf = %ring : i32)
+    %out = arith.constant 8192 : i64
+    %dst = pto.alloc_tile addr = %out : !vec
+    %p0 = pto.tpop_from_aic {split = 0} -> !vec
+    pto.tadd ins(%p0, %p0 : !vec, !vec) outs(%dst : !vec)
+    pto.tfree_from_aic {split = 0}
+    %p1 = pto.tpop_from_aic {split = 0} -> !vec
+    pto.tadd ins(%p1, %p1 : !vec, !vec) outs(%dst : !vec)
+    pto.tfree_from_aic {split = 0}
+    %p2 = pto.tpop_from_aic {split = 0} -> !vec
+    pto.tadd ins(%p2, %p2 : !vec, !vec) outs(%dst : !vec)
+    pto.tfree_from_aic {split = 0}
+    %p3 = pto.tpop_from_aic {split = 0} -> !vec // fourth transaction
+    pto.tadd ins(%p3, %p3 : !vec, !vec) outs(%dst : !vec) // fourth transaction
+    pto.tfree_from_aic {split = 0} // fourth transaction
+    return
+  }
+}

@@ -1,0 +1,101 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Three slots, two pops per iteration: 0,1 then 2,0 then 1,2.
+// A(i) precedes B(i+1) and B(i) precedes A(i+2). No A(i) -> B(i) WAR.
+// Separate destinations prevent a same-iteration V WAW from ordering the reads.
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage \
+// RUN:   --dump-sync-coverage %s -o %t.insert.pto 2> %t.insert
+// RUN: python3 %S/Inputs/check_issue1857_paths.py %t.insert.pto --loop
+// RUN: FileCheck %s < %t.insert
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage \
+// RUN:   --dump-sync-coverage %s -o %t.unified.pto 2> %t.unified
+// RUN: python3 %S/Inputs/check_issue1857_paths.py %t.unified.pto --loop
+// RUN: FileCheck %s < %t.unified
+
+// The forward-indexed pair (A read, B pop) must be ordered across trips
+// without introducing an order in the same trip. Check the reverse distance
+// separately in issue1857_tpop_loop_reverse.pto so failures there cannot
+// conceal a regression in the distance-one ordering or the event protocol.
+// CHECK: [sync-cov] func=consumer anchors=6
+// CHECK-NOT: 1-3
+// CHECK-SAME: bedges=
+// CHECK-SAME: 1-3@1
+
+// With two trips only A(0) -> B(1) is feasible. The wait and set can
+// bracket the first read on the same anchor. Trip three also needs B(0)
+// -> A(2), so the wait must move ahead of the first pop.
+// RUN: sed 's/scf.for %i = %c0 to %end/%n = arith.constant 2 : index scf.for %i = %c0 to %n/' %s > %t.two.pto
+// RUN: sed 's/arith.constant 2 : index/arith.constant 3 : index/' %t.two.pto > %t.three.pto
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --emit-pto-ir --check-sync-self-coverage \
+// RUN:   --check-addr-reuse-war %t.two.pto 2>&1 | FileCheck %s --check-prefix=TWO --implicit-check-not="read=#4 write=#0"
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --emit-pto-ir --check-sync-self-coverage \
+// RUN:   --check-addr-reuse-war %t.two.pto 2>&1 | FileCheck %s --check-prefix=TWO --implicit-check-not="read=#4 write=#0"
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --emit-pto-ir --check-sync-self-coverage \
+// RUN:   --check-addr-reuse-war %t.three.pto 2>&1 | FileCheck %s --check-prefix=THREE
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --emit-pto-ir --check-sync-self-coverage \
+// RUN:   --check-addr-reuse-war %t.three.pto 2>&1 | FileCheck %s --check-prefix=THREE
+// TWO: read=#1 write=#3 distance=1 covered=yes
+// TWO: func.func @consumer(
+// TWO: scf.for
+// TWO: pto.tpop(
+// TWO: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[WAR:EVENT_ID[0-9]+]]>]
+// TWO: pto.tadd ins
+// TWO: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[WAR]]>]
+// TWO: pto.tpop(
+// THREE-DAG: read=#1 write=#3 distance=1 covered=yes
+// THREE-DAG: read=#4 write=#0 distance=2 covered=yes
+// THREE: func.func @consumer(
+// THREE: scf.for
+// THREE-NOT: pto.tpop(
+// THREE: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>
+// THREE: pto.tpop(
+
+!acc = !pto.tile_buf<loc=acc, dtype=f32, rows=16, cols=16, v_row=16, v_col=16, blayout=col_major, slayout=row_major, fractal=1024, pad=0>
+!vec = !pto.tile_buf<vec, 16x16xf32>
+
+module {
+  func.func @producer(%gm: !pto.ptr<f32>, %end: index) attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %peer = pto.import_reserved_buffer {name = "ring", peer_func = @consumer} -> i32
+    pto.aic_initialize_pipe {dir_mask = 1, slot_size = 1024, slot_num = 4, local_slot_num = 3}
+        (gm_slot_buffer = %gm : !pto.ptr<f32>, c2v_consumer_buf = %peer : i32)
+    %zero = arith.constant 0 : i64
+    %src = pto.alloc_tile addr = %zero : !acc
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    scf.for %i = %c0 to %end step %c1 {
+      pto.tpush_to_aiv(%src : !acc) {split = 0}
+      pto.tpush_to_aiv(%src : !acc) {split = 0}
+    }
+    return
+  }
+
+  func.func @consumer(%gm: !pto.ptr<f32>, %end: index) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %ring = pto.reserve_buffer {name = "ring", size = 3072, location = #pto.address_space<vec>,
+                                auto = false, base = 4096} -> i32
+    pto.aiv_initialize_pipe {dir_mask = 1, slot_size = 1024, slot_num = 4, local_slot_num = 3}
+        (gm_slot_buffer = %gm : !pto.ptr<f32>, c2v_consumer_buf = %ring : i32)
+    %out0 = arith.constant 8192 : i64
+    %out1 = arith.constant 9216 : i64
+    %dst0 = pto.alloc_tile addr = %out0 : !vec
+    %dst1 = pto.alloc_tile addr = %out1 : !vec
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    scf.for %i = %c0 to %end step %c1 {
+      %p0 = pto.tpop_from_aic {split = 0} -> !vec
+      pto.tadd ins(%p0, %p0 : !vec, !vec) outs(%dst0 : !vec)
+      pto.tfree_from_aic {split = 0}
+      %p1 = pto.tpop_from_aic {split = 0} -> !vec
+      pto.tadd ins(%p1, %p1 : !vec, !vec) outs(%dst1 : !vec)
+      pto.tfree_from_aic {split = 0}
+    }
+    return
+  }
+}

@@ -1,0 +1,17 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Three slots for three pops. Verify no reverse
+// event is emitted before the first actual slot reuse.
+// RUN: sed '/^    .*fourth transaction/d; s/slot_num = 4,/slot_num = 3,/' %S/issue1857_tpop_linear.pto > %t.full.pto
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync %t.full.pto | FileCheck %S/issue1857_tpop_linear.pto --check-prefixes=CHECK,FULL --implicit-check-not='flag(PIPE_V, PIPE_MTE2,'
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync %t.full.pto | FileCheck %S/issue1857_tpop_linear.pto --check-prefixes=CHECK,FULL --implicit-check-not='flag(PIPE_V, PIPE_MTE2,'
+// The default local queue depth is the GM depth. Exercise the A2 path too.
+// RUN: sed 's/, local_slot_num = 3//g' %t.full.pto > %t.default.pto
+// RUN: ptoas --pto-arch=a2 --pto-level=level3 --enable-insert-sync %t.default.pto | FileCheck %S/issue1857_tpop_linear.pto --check-prefixes=CHECK,FULL --implicit-check-not='flag(PIPE_V, PIPE_MTE2,'
+// RUN: ptoas --pto-arch=a2 --pto-level=level3 --enable-unified-sync %t.default.pto | FileCheck %S/issue1857_tpop_linear.pto --check-prefixes=CHECK,FULL --implicit-check-not='flag(PIPE_V, PIPE_MTE2,'

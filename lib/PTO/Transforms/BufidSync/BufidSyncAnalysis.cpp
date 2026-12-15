@@ -268,6 +268,8 @@ BufidSyncAnalysis::tryBuildDepPair(CompoundInstanceElement *src,
 void BufidSyncAnalysis::collectRawTiles()
 {
     DenseSet<Value> seenBaseBuffers;
+    // A TPOP descriptor may have multiple bindings and physical placements.
+    DenseSet<const BaseMemInfo*> seenBindings;
     DenseMap<Value, SmallVector<const BaseMemInfo*, kValue2>> scaleAccesses;
     for (auto& dp : depPairs_) {
         for (auto* memInfo : dp.depTiles) {
@@ -279,6 +281,10 @@ void BufidSyncAnalysis::collectRawTiles()
                     continue;
                 }
                 accesses.push_back(memInfo);
+            } else if (memInfo->tpop.pop) {
+                if (!seenBindings.insert(memInfo).second) {
+                    continue;
+                }
             } else if (!seenBaseBuffers.insert(baseBuf).second) {
                 continue;
             }
@@ -307,6 +313,9 @@ DenseSet<unsigned> BufidSyncAnalysis::computeRemovedTileIndices() const
         if (t.scope == AddressSpace::SCALING) {
             // Scale accesses were deduplicated using the full range above.
             continue;
+        }
+        if (t.memInfo->tpop.pop && t.memInfo->aliasesUnknownRange) {
+            continue; // An unknown address is not the physical address zero.
         }
         auto key = std::make_tuple(static_cast<int>(t.scope), t.baseAddr, t.size);
         keyToIndices[key].push_back(i);
@@ -546,7 +555,8 @@ bool BufidSyncAnalysis::virtualBufIdContainsTile(const VirtualBufId& vbid, const
     }
     for (auto& t : vbid.tiles) {
         bool ptrMatch = (t.memInfo == tile);
-        bool valMatch = tile->scope != AddressSpace::SCALING && t.tileValue == tile->baseBuffer;
+        bool valMatch = tile->scope != AddressSpace::SCALING && !tile->tpop.pop && !t.memInfo->tpop.pop &&
+                        t.tileValue == tile->baseBuffer;
         bool aliasMatch = (!ptrMatch && !valMatch && memAnalyzer_.MemAlias(t.memInfo, tile));
         if (ptrMatch || valMatch || aliasMatch) {
             return true;
