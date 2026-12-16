@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software; you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Explicit alignment makes the native UNPK_B16 load available. At equal total
+// cost, both B&B paths must match frontier on memory and data couplings.
+// RUN: pto-test-opt %s --vmi-layout-solver=frontier --vmi-layout-solver-stats --vmi-lower-unified-to-legacy --vmi-mask-granularity-assignment --vmi-layout-assignment --verify-each -o /dev/null 2>&1 | FileCheck %s --check-prefix=COST
+// RUN: pto-test-opt %s --vmi-layout-solver=branch-and-bound --vmi-layout-tree-dp=false --vmi-layout-solver-stats --vmi-lower-unified-to-legacy --vmi-mask-granularity-assignment --vmi-layout-assignment --verify-each -o %t.plain 2>%t.plain.stats
+// RUN: FileCheck %s --check-prefix=COST < %t.plain.stats
+// RUN: FileCheck %s --check-prefix=ASSIGN < %t.plain
+// RUN: pto-test-opt %s --vmi-layout-solver=branch-and-bound --vmi-layout-tree-dp=true --vmi-layout-solver-stats --vmi-lower-unified-to-legacy --vmi-mask-granularity-assignment --vmi-layout-assignment --verify-each -o %t.tree 2>%t.tree.stats
+// RUN: FileCheck %s --check-prefix=COST < %t.tree.stats
+// RUN: FileCheck %s --check-prefix=ASSIGN < %t.tree
+// RUN: pto-test-opt %t.tree --verify-each --pto-validate-vmi-layout-ir --vmi-to-vpto | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vintlv --implicit-check-not=pto.vmi.
+
+// COST: VMI_LAYOUT_COST total=1 materializations=0 memory=2 data_couplings=0{{$}}
+
+module {
+  func.func @bf16_load_extf_store_64(
+      %src: !pto.ptr<bf16, ub>, %dst: !pto.ptr<f32, ub>) {
+    %c0 = arith.constant 0 : index
+    %in = pto.assume_divisible %src, 256 : !pto.ptr<bf16, ub>
+    %out = pto.assume_divisible %dst, 256 : !pto.ptr<f32, ub>
+    %x = pto.vmi.vload %in[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %y = pto.vmi.vcvt %x : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    pto.vmi.vstore %y, %out[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
+    return
+  }
+}
+
+// ASSIGN-LABEL: func.func @bf16_load_extf_store_64(
+// ASSIGN: %[[SRC:.*]] = pto.vmi.load
+// ASSIGN-SAME: pto.vmipat.selected = {{[0-9]+}} : i32
+// ASSIGN-SAME: -> !pto.vmi.vreg<64xbf16, #pto.vmi.layout<contiguous, lane_stride = 2>>
+// ASSIGN: %[[WIDE:.*]] = pto.vmi.extf %[[SRC]]
+// ASSIGN-SAME: #pto.vmi.layout<contiguous, lane_stride = 2>> -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+// ASSIGN: pto.vmi.store %[[WIDE]]
+// ASSIGN-SAME: !pto.vmi.vreg<64xf32, #pto.vmi.layout<contiguous>>
+
+// LOWER-LABEL: func.func @bf16_load_extf_store_64(
+// LOWER: pto.vlds {{.*}} {dist = "UNPK_B16"} : !pto.ptr<bf16, ub>, index -> !pto.vreg<128xbf16>
+// LOWER: pto.vcvt {{.*}} {part = "EVEN"} : !pto.vreg<128xbf16>, !pto.mask<b16> -> !pto.vreg<64xf32>
+// LOWER: pto.vsts

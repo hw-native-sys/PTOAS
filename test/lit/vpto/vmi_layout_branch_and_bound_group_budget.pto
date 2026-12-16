@@ -1,0 +1,30 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under
+// the terms and conditions of CANN Open Software License Agreement Version 2.0
+// (the "License"). Please refer to the License for details. You may not use
+// this file except in compliance with the License. THIS SOFTWARE IS PROVIDED ON
+// AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS
+// FOR A PARTICULAR PURPOSE. See LICENSE in the root of the software repository
+// for the full text of the License.
+
+// RUN: pto-test-opt %s --vmi-layout-solver=branch_and_bound --vmi-layout-greedy-completion=false --vmi-layout-tree-dp --vmi-layout-search-limit=4 --vmi-layout-solver-stats --vmi-layout-assignment --verify-each -o %t 2>%t.stats
+// RUN: FileCheck %s --check-prefix=STATS < %t.stats
+// RUN: pto-test-opt %t --vmi-to-vpto --verify-each -o /dev/null
+
+// Both vmul roots share a decision group. The second tree ranks a conflicting
+// choice first. Four branches must cover the two trees, the add and the store.
+// STATS: VMI_LAYOUT_SEARCH branches=4 {{.*}} exhausted=1
+// STATS: VMI_LAYOUT_TREE_DP trees=2
+// STATS: VMI_LAYOUT_COST total=1 materializations=0
+func.func @grouped_roots(%scale: bf16, %src: !pto.ptr<f32, ub>, %out: !pto.ptr<bf16, ub>) {
+  %c0 = arith.constant 0 : index
+  %s = pto.vmi.broadcast %scale : bf16 -> !pto.vmi.vreg<128xbf16>
+  %a = pto.vmi.vmul %s, %s : !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xbf16>
+  %input = pto.vmi.load %src[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<128xf32>
+  %x = pto.vmi.truncf %input {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xbf16>
+  %b = pto.vmi.vmul %x, %x : !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xbf16>
+  %c = pto.vmi.vadd %a, %b : !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xbf16>
+  pto.vmi.store %c, %out[%c0] : !pto.vmi.vreg<128xbf16>, !pto.ptr<bf16, ub>, index
+  return
+}

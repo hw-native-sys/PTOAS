@@ -1,0 +1,154 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under
+// the terms and conditions of CANN Open Software License Agreement Version 2.0
+// (the "License"). Please refer to the License for details. You may not use
+// this file except in compliance with the License. THIS SOFTWARE IS PROVIDED ON
+// AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS
+// FOR A PARTICULAR PURPOSE. See LICENSE in the root of the software repository
+// for the full text of the License.
+
+// Reuse the existing fixtures while allowing different legal layout choices.
+// Every positive case must retain its functions and lower without VMI ops/types.
+// The two invalid graphs must still be rejected.
+
+// RUN: ptoas --vmi-layout-solver=branch_and_bound --pto-arch=a5 --pto-backend=vpto --emit-vpto %S/../vmi_new/opt/compute_y1_to_fp8_fp16_vmi_opt.pto | FileCheck %s --check-prefix=CASE1 --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+
+// Shared producers in the fused kernel used to exhaust 100 million transitions.
+// Require a completed search under a smaller budget and compare every component
+// against frontier. Materializations are a separate B&B tie-breaker.
+// RUN: ptoas --vmi-layout-solver=frontier --vmi-layout-solver-stats --pto-arch=a5 --pto-backend=vpto --vpto-scheduler=off --emit-vpto %S/../vmi_new/opt/fused_quant_dequant_vmi_opt.pto -o /dev/null 2>%t.frontier
+// RUN: ptoas --vmi-layout-solver=branch-and-bound --vmi-layout-search-limit=4000000 --vmi-layout-solver-stats --pto-arch=a5 --pto-backend=vpto --vpto-scheduler=off --emit-vpto %S/../vmi_new/opt/fused_quant_dequant_vmi_opt.pto -o %t.vpto 2>%t.bnb
+// RUN: FileCheck %s --check-prefix=FUSED --implicit-check-not=exhausted=1 < %t.bnb
+// RUN: sed -n '/^VMI_LAYOUT_COST /s/ materializations=[0-9]*//p' %t.frontier > %t.expected
+// RUN: sed -n '/^VMI_LAYOUT_COST /s/ materializations=[0-9]*//p' %t.bnb > %t.actual
+// RUN: diff %t.expected %t.actual
+// RUN: FileCheck %S/../vmi_new/opt/fused_quant_dequant_vmi_opt.pto --check-prefix=BUDGET --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi. < %t.vpto
+
+// RUN: pto-test-opt --vmi-layout-solver=branch_and_bound --verify-each %S/../vmi_new/vmi_bitcast_width_changing_boundary.pto -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-validate-vmi-layout-ir -vmi-to-vpto | FileCheck %s --check-prefix=CASE3 --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+// RUN: ptoas --vmi-layout-solver=branch_and_bound --pto-arch=a5 --pto-level=level3 --pto-backend=vpto --emit-vpto %S/../vmi_new/vmi_explicit_integer_cast_reduction_paths.pto | FileCheck %s --check-prefix=CASE4 --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+// RUN: pto-test-opt --vmi-layout-solver=branch_and_bound --verify-each %S/../vmi_new/vmi_layout_assignment_group_broadcast_load_e2b_b16.pto -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=CASE5 --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+// RUN: pto-test-opt --vmi-layout-solver=branch_and_bound --verify-each %S/../vmi_new/vmi_layout_assignment_group_broadcast_multi_consumer.pto -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -vpto-combine-reductions | FileCheck %s --check-prefix=CASE6 --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+// RUN: not pto-test-opt --vmi-layout-solver=branch_and_bound --verify-each %S/../vmi_new/vmi_layout_assignment_group_load_block8_truncf.pto -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto 2>&1 | FileCheck %s --check-prefix=REJECT
+// RUN: pto-test-opt --vmi-layout-solver=branch_and_bound --verify-each %S/../vmi_new/vmi_layout_assignment_group_slot_broadcast_no_e2b.pto -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=CASE8 --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+// RUN: pto-test-opt --vmi-layout-solver=branch_and_bound --verify-each %S/../vmi_new/vmi_layout_assignment_group_slot_load.pto -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=CASE9 --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+// RUN: pto-test-opt --vmi-layout-solver=branch_and_bound --verify-each %S/../vmi_new/vmi_vmipat_group_store_aligned_candidates.pto -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=CASE10 --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+// RUN: pto-test-opt --vmi-layout-solver=branch_and_bound --verify-each %S/../vmi_new/vmi_layout_assignment_rematerialize_weak_producers.pto -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-rematerialize-weak-producers -vmi-layout-assignment -vmi-layout-rematerialize -vmi-to-vpto | FileCheck %s --check-prefix=CASE11 --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+// RUN: pto-test-opt --vmi-layout-solver=branch_and_bound --verify-each %S/../vmi_new/vmi_layout_assignment_scalar_brc_vexpdif_group_store.pto -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=CASE12 --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+// RUN: pto-test-opt --vmi-layout-solver=branch_and_bound --verify-each %S/../vmi_new/vmi_layout_assignment_widen_dense_reduce_multi_consumer.pto -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -vpto-combine-reductions | FileCheck %s --check-prefix=CASE13 --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+// RUN: not pto-test-opt --vmi-layout-solver=branch_and_bound --verify-each %S/../vmi_new/vmi_to_vpto_gs1_dense_join.pto -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto 2>&1 | FileCheck %s --check-prefix=REJECT
+// RUN: ptoas --vmi-layout-solver=branch_and_bound --pto-arch=a5 --pto-backend=vpto --emit-vpto %S/../vmi_new/vmi_ptoas_cli_control_flow.pto | FileCheck %s --check-prefix=CASE15 --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+// RUN: ptoas --vmi-layout-solver=branch_and_bound --pto-arch=a5 --pto-backend=vpto --emit-vpto %S/../vmi_new/vmi_ptoas_cli_pipeline.pto | FileCheck %s --check-prefix=CASE16 --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+// RUN: pto-test-opt --vmi-layout-solver=branch_and_bound --verify-each %S/../vmi_new/vmi_to_vpto_iota_group_deint_assign.pto -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-layout-rematerialize -vmi-to-vpto | FileCheck %s --check-prefix=CASE17 --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+// RUN: pto-test-opt --vmi-layout-solver=branch_and_bound --verify-each %S/../vmi_new/vmi_to_vpto_iota_group_subvl.pto -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=CASE18 --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+// RUN: pto-test-opt --vmi-layout-solver=branch_and_bound --verify-each %S/../vmi_new/vmi_to_vpto_iota_signed_base_split.pto -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=CASE19 --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+// RUN: pto-test-opt --vmi-layout-solver=branch_and_bound --verify-each %S/../vmi_new/vmi_to_vpto_truncf_bf16x2_d2_dynamic_mask.pto -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-layout-rematerialize -vmi-to-vpto | FileCheck %s --check-prefix=CASE20 --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+// RUN: pto-test-opt --vmi-layout-solver=branch_and_bound --verify-each %S/../vmi_new/vmi_to_vpto_truncf_bf16x2_d2_lane_stride2.pto -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=CASE21 --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+// RUN: pto-test-opt --vmi-layout-solver=branch_and_bound --verify-each %S/../vmi_new/vmi_to_vpto_truncf_bf16x2_d2_multichunk.pto -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=CASE22 --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+// RUN: pto-test-opt --vmi-layout-solver=branch_and_bound --verify-each %S/../vmi_new/vmi_to_vpto_trunci_i32_to_ui8_lane_stride.pto -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=CASE23 --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+// RUN: ptoas --vmi-layout-solver=branch_and_bound --pto-arch=a5 --pto-backend=vpto --emit-vpto %S/../vmi_new/vmi_to_vpto_vcvt_bf16_to_f32_small.pto | FileCheck %s --check-prefix=CASE24 --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+
+// RUN: ptoas --vmi-layout-solver=branch_and_bound --pto-arch=a5 --emit-vpto %S/../vmi_new/vmi_ptoas_cli_pipeline.pto | FileCheck %s --check-prefix=CASE16 --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+// RUN: ptoas --vmi-layout-solver=branch_and_bound --pto-arch=a5 --pto-backend=vpto --emit-vpto --vmi-fastmath %S/../vmi_new/vmi_ptoas_cli_pipeline.pto | FileCheck %s --check-prefix=CASE16 --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+// RUN: ptoas --vmi-layout-solver=branch_and_bound --pto-arch=a5 --pto-backend=vpto --emit-vpto --vmi-fastmath=false %S/../vmi_new/vmi_ptoas_cli_pipeline.pto | FileCheck %s --check-prefix=CASE16 --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+// RUN: ptoas --vmi-layout-solver=branch_and_bound --pto-arch=a5 --pto-backend=vpto --emit-vpto %S/../vmi_new/vmi_to_vpto_iota_signed_base_split.pto | FileCheck %s --check-prefix=CASE19 --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+// RUN: pto-test-opt --vmi-layout-solver=branch_and_bound --verify-each %S/../vmi_new/vmi_to_vpto_vcvt_bf16_to_f32_small.pto -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto | FileCheck %s --check-prefix=CASE24 --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+
+// REJECT: VMI-LAYOUT-CONTRACT: no complete legal VMI layout plan exists for this component
+
+// opt/compute_y1_to_fp8_fp16_vmi_opt.pto
+// CASE1-LABEL: func.func @ComputeY1ToFP8_fp16_e4m3_vmi(
+// CASE1-LABEL: func.func @ComputeY1ToFP8_fp16_e5m2_vmi(
+
+// opt/fused_quant_dequant_vmi_opt.pto
+// FUSED: VMI_LAYOUT_SEARCH branches={{[1-9][0-9]*}} {{.*}} exhausted=0
+// FUSED: VMI_LAYOUT_COST total=120 materializations={{[0-9]+}} memory=48 data_couplings=7{{$}}
+
+// vmi_bitcast_width_changing_boundary.pto
+// CASE3-LABEL: func.func @wc_result_boundary(
+// CASE3-LABEL: func.func @wc_source_boundary(
+// CASE3-LABEL: func.func @wc_short_load_stays_convertible(
+// CASE3-LABEL: func.func @wc_bitcast_is_not_a_class_edge(
+
+// vmi_explicit_integer_cast_reduction_paths.pto
+// CASE4-LABEL: func.func @si8_vl128_g1_add(
+// CASE4-LABEL: func.func @ui8_vl64_g2_add(
+// CASE4-LABEL: func.func @ui8_vl64_g8_max(
+// CASE4-LABEL: func.func @ui8_vl256_g8_explicit_add(
+// CASE4-LABEL: func.func @ui8_vl128_g8_explicit_add(
+
+// vmi_layout_assignment_group_broadcast_load_e2b_b16.pto
+// CASE5-LABEL: func.func @vmi_layout_assignment_group_broadcast_load_e2b_b32_deint4(
+
+// vmi_layout_assignment_group_broadcast_multi_consumer.pto
+// CASE6-LABEL: func.func @vmi_layout_assignment_group_broadcast_multi_consumer(
+
+// vmi_layout_assignment_group_slot_broadcast_no_e2b.pto
+// CASE8-LABEL: func.func @vmi_layout_assignment_group_slot_broadcast_no_e2b(
+
+// vmi_layout_assignment_group_slot_load.pto
+// CASE9-LABEL: func.func @vmi_layout_assignment_group_slot_load_slots8(
+// CASE9-LABEL: func.func @vmi_layout_assignment_group_slot_load_slots1(
+// CASE9-LABEL: func.func @vmi_layout_assignment_group_slot_load_slots8_store(
+// CASE9-LABEL: func.func @vmi_layout_assignment_group_slot_load_extui(
+// CASE9-LABEL: func.func @vmi_layout_assignment_group_slot_load_extf(
+
+// vmi_vmipat_group_store_aligned_candidates.pto
+// CASE10-LABEL: func.func @aligned_rows(
+// CASE10: pto.vsts
+// CASE10-NOT: pto.vstus
+
+// vmi_layout_assignment_rematerialize_weak_producers.pto
+// CASE11-LABEL: func.func @vmi_layout_assignment_rematerialize_weak_producers(
+
+// vmi_layout_assignment_scalar_brc_vexpdif_group_store.pto
+// CASE12-LABEL: func.func @scalar_brc_vexpdif_group_store(
+
+// vmi_layout_assignment_widen_dense_reduce_multi_consumer.pto
+// CASE13-LABEL: func.func @vmi_layout_assignment_widen_dense_reduce_multi_consumer(
+
+// vmi_ptoas_cli_control_flow.pto
+// CASE15-LABEL: func.func @vmi_ptoas_cli_control_flow(
+
+// vmi_ptoas_cli_pipeline.pto
+// CASE16-LABEL: func.func @vmi_ptoas_cli_pipeline(
+// CASE16-LABEL: func.func @vmi_ptoas_cli_fold_pipeline(
+// CASE16-LABEL: func.func @vmi_ptoas_cli_fastmath_f32_bf16(
+
+// vmi_to_vpto_iota_group_deint_assign.pto
+// CASE17-LABEL: func.func @grouped_vci_elem_with_widen_deint(
+
+// vmi_to_vpto_iota_group_subvl.pto
+// CASE18-LABEL: func.func @vmi_to_vpto_iota_subvl_i32_g2(
+// CASE18-LABEL: func.func @vmi_to_vpto_iota_subvl_i32_g4(
+// CASE18-LABEL: func.func @vmi_to_vpto_iota_subvl_i32_g8(
+// CASE18-LABEL: func.func @vmi_to_vpto_iota_subvl_i16_g2(
+// CASE18-LABEL: func.func @vmi_to_vpto_iota_subvl_i16_g4(
+
+// vmi_to_vpto_iota_signed_base_split.pto
+// CASE19-LABEL: func.func @vmi_to_vpto_iota_signed_base_64(
+// CASE19-LABEL: func.func @vmi_to_vpto_iota_signed_base_split(
+// CASE19-LABEL: func.func @vmi_to_vpto_iota_signed_base_desc_split(
+// CASE19-LABEL: func.func @vmi_to_vpto_iota_signed_base_256(
+// CASE19-LABEL: func.func @vmi_to_vpto_iota_unsigned_base_256(
+
+// vmi_to_vpto_truncf_bf16x2_d2_dynamic_mask.pto
+// CASE20-LABEL: func.func @bf16x2_d2_dynamic_mask(
+
+// vmi_to_vpto_truncf_bf16x2_d2_lane_stride2.pto
+// CASE21-LABEL: func.func @bf16x2_d2_to_f4x2_lane_stride2(
+
+// vmi_to_vpto_truncf_bf16x2_d2_multichunk.pto
+// CASE22-LABEL: func.func @bf16x2_d2_multichunk(
+
+// vmi_to_vpto_trunci_i32_to_ui8_lane_stride.pto
+// CASE23-LABEL: func.func @trunci_ui32_d2_to_ui8_lane_stride(
+
+// vmi_to_vpto_vcvt_bf16_to_f32_small.pto
+// CASE24-LABEL: func.func @bf16_extend_store_f32_L1(
+// CASE24-LABEL: func.func @bf16_extend_store_f32_L2(
+// CASE24-LABEL: func.func @bf16_extend_store_f32_L4(
+// CASE24-LABEL: func.func @bf16_extend_store_f32_L8(
+// CASE24-LABEL: func.func @bf16_extend_store_f32_mul_L2(
+// CASE24-LABEL: func.func @bf16_extend_store_f32_mul_L4(
+// CASE24-LABEL: func.func @bf16_extend_store_f32_mul_L8(

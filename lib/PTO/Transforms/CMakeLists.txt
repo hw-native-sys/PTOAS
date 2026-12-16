@@ -141,6 +141,10 @@ add_mlir_dialect_library(PTOTransforms
   VMI/Layout/VMILayoutAssignment.cpp
   VMI/Layout/VMILayoutPropagation.cpp
   VMI/Layout/VMILayoutConflictSolver.cpp
+  VMI/Layout/VMILayoutBranchAndBoundSolver.cpp
+  VMI/Layout/VMILayoutBranchAndBoundGraph.cpp
+  VMI/Layout/VMILayoutBranchAndBoundHelpers.cpp
+  VMI/Layout/VMILayoutTreeDp.cpp
   VMI/Layout/VMILayoutCostModel.cpp
   VMI/LayoutSupport/VMILayoutSupport.cpp
   VMI/Layout/VMILayoutRematerialize.cpp

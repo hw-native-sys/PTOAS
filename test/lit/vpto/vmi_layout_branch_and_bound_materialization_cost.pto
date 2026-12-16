@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under
+// the terms and conditions of CANN Open Software License Agreement Version 2.0
+// (the "License"). Please refer to the License for details. You may not use
+// this file except in compliance with the License. THIS SOFTWARE IS PROVIDED ON
+// AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS
+// FOR A PARTICULAR PURPOSE. See LICENSE in the root of the software repository
+// for the full text of the License.
+
+// RUN: pto-test-opt %S/../vmi_new/vmi_to_vpto_trunci_i32_to_ui8_lane_stride.pto --vmi-layout-solver=frontier --vmi-layout-solver-stats --vmi-lower-unified-to-legacy --vmi-mask-granularity-assignment --vmi-layout-assignment --verify-each -o /dev/null 2>&1 | FileCheck %s --check-prefix=COST
+// RUN: pto-test-opt %S/../vmi_new/vmi_to_vpto_trunci_i32_to_ui8_lane_stride.pto --vmi-layout-solver=branch_and_bound --vmi-layout-tree-dp=false --vmi-lower-unified-to-legacy --vmi-mask-granularity-assignment --vmi-layout-assignment --vmi-layout-solver-stats --verify-each -o %t.plain 2>%t.plain.cost
+// RUN: FileCheck %s --check-prefix=COST < %t.plain.cost
+// RUN: FileCheck %S/../vmi_new/vmi_to_vpto_trunci_i32_to_ui8_lane_stride.pto --check-prefix=ASSIGN < %t.plain
+// RUN: pto-test-opt %S/../vmi_new/vmi_to_vpto_trunci_i32_to_ui8_lane_stride.pto --vmi-layout-solver=branch_and_bound --vmi-layout-tree-dp=true --vmi-lower-unified-to-legacy --vmi-mask-granularity-assignment --vmi-layout-assignment --vmi-layout-solver-stats --verify-each -o %t.tree 2>%t.tree.cost
+// RUN: FileCheck %s --check-prefix=COST < %t.tree.cost
+// RUN: FileCheck %S/../vmi_new/vmi_to_vpto_trunci_i32_to_ui8_lane_stride.pto --check-prefix=ASSIGN < %t.tree
+// RUN: pto-test-opt %t.tree --vmi-to-vpto --verify-each | FileCheck %S/../vmi_new/vmi_to_vpto_trunci_i32_to_ui8_lane_stride.pto --check-prefix=LOWER --implicit-check-not=pto.vmi.
+// RUN: pto-test-opt %S/vmi_layout_branch_and_bound.pto --vmi-layout-solver=branch_and_bound --vmi-layout-tree-dp=false --vmi-layout-assignment --vmi-layout-solver-stats -o /dev/null 2>&1 | FileCheck %s --check-prefix=SHARED
+// RUN: pto-test-opt %S/vmi_layout_branch_and_bound.pto --vmi-layout-solver=branch_and_bound --vmi-layout-tree-dp=true --vmi-layout-assignment --vmi-layout-solver-stats -o /dev/null 2>&1 | FileCheck %s --check-prefix=SHARED
+
+// Both narrowing plans cost one physical action. Prefer the direct D2 input
+// instead of converting it to contiguous first, including inside the tree DP.
+// COST: VMI_LAYOUT_COST total=1 materializations=0 memory=1 data_couplings=1{{$}}
+// Shared vector conversions count once; mask conversions count per use.
+// SHARED: VMI_LAYOUT_COST total=22 materializations=1 memory=14 data_couplings=14
+// SHARED: VMI_LAYOUT_COST total=11 materializations=2 memory=6 data_couplings=5

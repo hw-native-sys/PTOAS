@@ -68,6 +68,39 @@ slots=1 独立结果没有隐含 packing；compact packet 的额外 slot 计入 
 评分不依赖测试名称或 shape 特判，也不在赋值后通过 remat/sink 改写选择。
 
 Only `vmi-layout-assignment` is required for the first legal implementation.
+
+The default solver is `frontier`. Pass `--vmi-layout-solver=branch-and-bound`
+to `ptoas` or `pto-test-opt` to use branch and bound. The spelling
+`branch_and_bound` is also accepted.
+
+The planner enumerates the same VMIPAT relations for both solvers. Branch and
+bound orders operations and equality decisions by dependency. It respects fixed
+layouts and maps shared decision ordinals back to each operation's own relation
+index. Each branch records the selected VMIPAT pattern ID for lowering. On
+backtracking it removes only assignments introduced by that branch.
+
+The lower bound combines the cost of chosen relations, the minimum remaining
+relation costs and the conversions already required. The physical cost model
+prices each relation in its loop scope. Vector conversions with the same value,
+layouts and placement block are shared. Mask conversions are charged per use.
+The solver minimizes charged work, weighted memory traffic, data couplings and
+materialization count in that order. It checks the winning cost against the
+complete physical graph before returning the plan.
+
+* `--vmi-layout-tree-dp=false` disables dynamic programming on private subtrees.
+  Shared decision choices remain visible to the outer search.
+* `--vmi-layout-tree-cache-limit=N` caps each tree's cache at N entries
+  (default 64). The oldest entry is evicted first. Zero removes the limit.
+* By default, the solver tries greedy completion until it finds a feasible
+  plan. Branch and bound then continues searching for a cheaper plan.
+  `--vmi-layout-greedy-completion=false` disables greedy attempts.
+* `--vmi-layout-search-limit=N` limits branch attempts (default 100000000).
+  When the budget runs out, the solver returns its best complete assignment.
+  If none was found, it reports budget exhaustion. A zero limit permits only
+  the initial greedy completion.
+* `--vmi-layout-solver-stats` prints component costs and, for branch and bound,
+  search, greedy completion and tree cache statistics.
+
 The optimization passes may be introduced one by one.  Their contract is that
 they consume legal layout-assigned VMI IR and produce legal layout-assigned VMI
 IR; they never move a hidden decision into `vmi-to-vpto`.

@@ -1,0 +1,40 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under
+// the terms and conditions of CANN Open Software License Agreement Version 2.0
+// (the "License"). Please refer to the License for details. You may not use
+// this file except in compliance with the License. THIS SOFTWARE IS PROVIDED ON
+// AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS
+// FOR A PARTICULAR PURPOSE. See LICENSE in the root of the software repository
+// for the full text of the License.
+
+// RUN: pto-test-opt %S/vmi_layout_branch_and_bound_budget.pto --vmi-layout-solver=branch_and_bound --vmi-layout-greedy-completion=true --vmi-layout-search-limit=0 --vmi-layout-tree-dp=true --vmi-layout-solver-stats --vmi-layout-assignment --verify-each -o %t.tree 2>%t.tree.stats
+// RUN: FileCheck %s --check-prefix=FEASIBLE < %t.tree.stats
+// RUN: pto-test-opt %t.tree --vmi-to-vpto --verify-each | FileCheck %S/vmi_layout_branch_and_bound_budget.pto --check-prefix=LOWER --implicit-check-not=pto.vmi.
+// RUN: pto-test-opt %S/vmi_layout_branch_and_bound_budget.pto --vmi-layout-solver=branch_and_bound --vmi-layout-greedy-completion=true --vmi-layout-search-limit=0 --vmi-layout-tree-dp=false --vmi-layout-solver-stats --vmi-layout-assignment --verify-each -o %t.plain 2>%t.plain.stats
+// RUN: FileCheck %s --check-prefix=FEASIBLE < %t.plain.stats
+// RUN: pto-test-opt %t.plain --vmi-to-vpto --verify-each | FileCheck %S/vmi_layout_branch_and_bound_budget.pto --check-prefix=LOWER --implicit-check-not=pto.vmi.
+// RUN: pto-test-opt %S/../vmi_new/vmi_layout_assignment_group_slots_cf_join.pto --vmi-layout-solver=frontier --vmi-layout-solver-stats --vmi-lower-unified-to-legacy --vmi-mask-granularity-assignment --vmi-layout-assignment --verify-each -o /dev/null 2>&1 | FileCheck %s --check-prefix=JOIN-COST
+// The eight-lane join should not spend its budget trying layouts from the 128-lane input and mask.
+// RUN: pto-test-opt %S/../vmi_new/vmi_layout_assignment_group_slots_cf_join.pto --vmi-layout-solver=branch_and_bound --vmi-layout-greedy-completion=false --vmi-layout-tree-dp --vmi-layout-search-limit=8 --vmi-layout-solver-stats --vmi-lower-unified-to-legacy --vmi-mask-granularity-assignment --vmi-layout-assignment --verify-each -o /dev/null 2>&1 | FileCheck %s --check-prefix=JOIN-COST
+// RUN: not pto-test-opt %S/../vmi_new/vmi_layout_assignment_group_slots_cf_join.pto --vmi-layout-solver=branch_and_bound --vmi-layout-greedy-completion=false --vmi-layout-tree-dp=false --vmi-layout-search-limit=0 --vmi-lower-unified-to-legacy --vmi-mask-granularity-assignment --vmi-layout-assignment -o /dev/null 2>&1 | FileCheck %s --check-prefix=NO-GREEDY
+// RUN: pto-test-opt %S/../vmi_new/vmi_layout_assignment_group_slots_cf_join.pto --vmi-layout-solver=branch_and_bound --vmi-layout-tree-dp=false --vmi-layout-solver-stats --vmi-lower-unified-to-legacy --vmi-mask-granularity-assignment --vmi-layout-assignment --verify-each -o %t.join 2>%t.join.stats
+// RUN: FileCheck %s --check-prefixes=JOIN,JOIN-COST < %t.join.stats
+// RUN: pto-test-opt %t.join --vmi-to-vpto --verify-each | FileCheck %s --check-prefix=RECOVERED --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+// RUN: not pto-test-opt %S/../vmi_new/vmi_to_vpto_gs1_dense_join.pto --vmi-layout-solver=branch_and_bound --vmi-lower-unified-to-legacy --vmi-mask-granularity-assignment --vmi-layout-assignment -o /dev/null 2>&1 | FileCheck %s --check-prefix=INVALID
+
+// A completion survives rollback and is returned even with no B&B budget.
+// FEASIBLE: VMI_LAYOUT_GREEDY_ROOT found=1 total={{[0-9]+}} materializations={{[0-9]+}}
+// FEASIBLE: VMI_LAYOUT_SEARCH branches=0
+// FEASIBLE: VMI_LAYOUT_GREEDY attempts=1 completed=1 improvements=1
+// FEASIBLE: VMI_LAYOUT_COST total=0 materializations=0 memory=2 data_couplings=0{{$}}
+// With search enabled the grouped reduction must agree across both branches.
+// NO-GREEDY: VMI-LAYOUT-CONTRACT: VMI layout branch-and-bound search budget exhausted
+// The root attempt fails. Retry on partial plans until the first completion.
+// JOIN: VMI_LAYOUT_GREEDY_ROOT found=0
+// JOIN: VMI_LAYOUT_SEARCH {{.*}} materializations=0 exhausted=0
+// JOIN: VMI_LAYOUT_GREEDY attempts={{[1-9][0-9]*}} completed=1 improvements=1
+// JOIN-COST: VMI_LAYOUT_COST total=3 materializations={{[0-9]+}} memory=4 data_couplings=0{{$}}
+// RECOVERED-LABEL: func.func @vmi_layout_assignment_group_slots_cf_join(
+// RECOVERED: return
+// INVALID: VMI-LAYOUT-CONTRACT: no complete legal VMI layout plan exists for this component

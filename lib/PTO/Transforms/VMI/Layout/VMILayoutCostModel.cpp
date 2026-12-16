@@ -429,6 +429,20 @@ public:
         return graph.getCost();
     }
 
+    FailureOr<VMILayoutScopeCost> priceRelation()
+    {
+        independentInputs = true;
+        return build();
+    }
+
+    FailureOr<VMILayoutScopeCost> priceConversion(OpOperand& operand, VMILayoutAttr target)
+    {
+        if (failed(buildOperand(operand, target))) {
+            return failure();
+        }
+        return graph.getCost();
+    }
+
     FailureOr<VMILayoutScopeCost> priceFragment(const VMIPATPattern& pattern, MLIRContext* context, Operation* root)
     {
         auto row = pattern.id;
@@ -639,6 +653,14 @@ private:
     FailureOr<SmallVector<PhysicalValue, mlir::pto::kValue4>> buildOperand(
         OpOperand& operand, VMILayoutAttr targetLayout)
     {
+        if (independentInputs) {
+            // Different uses of the same SSA value may request different layouts.
+            auto arity = getPatternPortArity(operand.get().getType(), targetLayout);
+            if (failed(arity) || *arity <= 0 || static_cast<uint64_t>(*arity) > std::numeric_limits<unsigned>::max()) {
+                return failure();
+            }
+            return graph.createInputs(static_cast<unsigned>(*arity));
+        }
         if (failed(seedStructuralOperand(operand, targetLayout))) {
             return failure();
         }
@@ -1196,6 +1218,7 @@ private:
         return results;
     }
 
+    bool independentInputs = false;
     const VMILayoutPlan& plan;
     DenseMap<Operation*, VMILayoutOpRelation> selectedRelations;
     DenseMap<Value, SmallVector<PhysicalValue, mlir::pto::kValue4>> values;
@@ -1449,6 +1472,20 @@ FailureOr<VMILayoutScopeCost> evaluateVMILayoutPlanCost(
     ArrayRef<VMILayoutOpRelation> selectedRelations, const VMILayoutPlan& plan)
 {
     return PlanGraphBuilder(selectedRelations, plan).build();
+}
+
+FailureOr<VMILayoutScopeCost> getVMILayoutRelationCost(const VMILayoutOpRelation& relation)
+{
+    VMILayoutPlan plan;
+    return PlanGraphBuilder(relation, plan).priceRelation();
+}
+
+FailureOr<VMILayoutScopeCost> getVMILayoutConversionCost(
+    OpOperand& operand, VMILayoutAttr source, VMILayoutAttr target)
+{
+    VMILayoutPlan plan;
+    plan.valueLayouts[operand.get()] = source;
+    return PlanGraphBuilder({}, plan).priceConversion(operand, target);
 }
 
 FailureOr<VMILayoutScopeCost> getVMIPATFragmentCost(

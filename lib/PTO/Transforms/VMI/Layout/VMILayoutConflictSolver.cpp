@@ -12,6 +12,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "PTO/Transforms/VMILayoutConflictSolver.h"
+#include "VMILayoutBranchAndBound.h"
 
 #include "PTO/IR/VMIUtils.h"
 #include "PTO/Transforms/VMILayoutSupport.h"
@@ -548,6 +549,9 @@ public:
     {
         if (!hasValidInput()) {
             return failure();
+        }
+        if (useVMILayoutBranchAndBoundSolver()) {
+            return solveVMILayoutBranchAndBoundComponent(ops, options, opDecisionGroups, reason);
         }
         SolverState state;
         for (const VMILayoutSolverOp& op : ops) {
@@ -1518,5 +1522,9 @@ FailureOr<VMILayoutPlan> mlir::pto::solveVMILayoutConflictComponent(
     if (ops.empty() || options.maxFrontierEntries == 0 || options.maxTransitions == 0) {
         return failure();
     }
-    return VMILayoutConflictSolver(ops, options, reason).solve();
+    auto plan = VMILayoutConflictSolver(ops, options, reason).solve();
+    if (succeeded(plan) && !useVMILayoutBranchAndBoundSolver()) {
+        printVMILayoutSolverCost(ops, *plan);
+    }
+    return plan;
 }

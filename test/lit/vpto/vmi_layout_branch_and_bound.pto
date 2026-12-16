@@ -1,0 +1,101 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under
+// the terms and conditions of CANN Open Software License Agreement Version 2.0
+// (the "License"). Please refer to the License for details. You may not use
+// this file except in compliance with the License. THIS SOFTWARE IS PROVIDED ON
+// AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS
+// FOR A PARTICULAR PURPOSE. See LICENSE in the root of the software repository
+// for the full text of the License.
+
+// RUN: pto-test-opt %s --vmi-layout-solver=frontier --vmi-layout-solver-stats --vmi-layout-assignment -o /dev/null 2>&1 | FileCheck %s --check-prefix=COST
+// RUN: pto-test-opt %s --vmi-layout-solver=branch-and-bound --vmi-layout-solver-stats --vmi-layout-assignment --verify-each -o %t 2>%t.cost
+// RUN: FileCheck %s --check-prefix=COST < %t.cost
+// RUN: FileCheck %s --check-prefix=SEARCH < %t.cost
+// RUN: FileCheck %s --check-prefix=LOOP < %t
+// RUN: pto-test-opt %t --vmi-to-vpto --verify-each | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi.
+// RUN: not pto-test-opt %s --vmi-layout-solver=branch-and-bound --vmi-layout-search-limit=1 --vmi-layout-greedy-completion=false --vmi-layout-assignment -o /dev/null 2>&1 | FileCheck %s --check-prefix=LIMIT
+
+// Compare the same physical cost, memory and data coupling scores for both solvers.
+// B&B also minimizes materializations. Check those counts separately after rollback.
+// A saturated scope stays finite, and the final component starts with a fresh incumbent.
+// COST: VMI_LAYOUT_COST total=22 materializations={{[0-9]+}} memory=14 data_couplings=14{{$}}
+// COST: VMI_LAYOUT_COST total=11 materializations={{[0-9]+}} memory=6 data_couplings=5{{$}}
+// COST: VMI_LAYOUT_COST total=9223372036854775807 materializations={{[0-9]+}} memory=9223372036854775807 data_couplings=9{{$}}
+// COST: VMI_LAYOUT_COST total=0 materializations={{[0-9]+}} memory=3 data_couplings=0{{$}}
+// COST-NOT: VMI_LAYOUT_COST
+// SEARCH: VMI_LAYOUT_SEARCH branches={{[0-9]+}} pruned={{[1-9][0-9]*}} materializations=1 exhausted=0
+// SEARCH: VMI_LAYOUT_SEARCH branches={{[0-9]+}} pruned={{[1-9][0-9]*}} materializations=2 exhausted=0
+// SEARCH: VMI_LAYOUT_SEARCH {{.*}} exhausted=0
+// SEARCH: VMI_LAYOUT_SEARCH {{.*}} exhausted=0
+// LIMIT: VMI layout branch-and-bound search budget exhausted
+// LOOP-LABEL: func.func @loop_equality(
+// LOOP: %[[INIT:.*]] = pto.vmi.broadcast {{.*}} -> [[TYPE:!pto.vmi.vreg<128xf32, #pto.vmi.layout<.*>>]]
+// LOOP: %[[NEXT:.*]] = pto.vmi.broadcast {{.*}} -> [[TYPE]]
+// LOOP: %[[RESULT:.*]] = scf.for {{.*}} iter_args({{.*}} = %[[INIT]]) -> ([[TYPE]])
+// LOOP: scf.yield %[[NEXT]] : [[TYPE]]
+// LOOP: pto.vmi.store %[[RESULT]], {{.*}} : [[TYPE]]
+// LOWER-LABEL: func.func @shared_conversion(
+// LOWER-LABEL: func.func @mask_per_use(
+// LOWER-LABEL: func.func @saturated(
+// LOWER-LABEL: func.func @loop_equality(
+// LOWER: scf.for
+// LOWER: scf.yield
+// LOWER: return
+
+module {
+ func.func @shared_conversion(%src: !pto.ptr<bf16, ub>, %scale: !pto.ptr<bf16, ub>, %out: !pto.ptr<f8E4M3FN, ub>) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %s = pto.vmi.group_broadcast_load %scale[%c0], %c1 {num_groups = 8 : i64} : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<256xbf16>
+  %x = pto.vmi.load %src[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<256xbf16>
+  %q = pto.vmi.vmul %x, %s : !pto.vmi.vreg<256xbf16>, !pto.vmi.vreg<256xbf16> -> !pto.vmi.vreg<256xbf16>
+  %f = pto.vmi.extf %q : !pto.vmi.vreg<256xbf16> -> !pto.vmi.vreg<256xf32>
+  %y = pto.vmi.truncf %f {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<256xf32> -> !pto.vmi.vreg<256xf8E4M3FN>
+  pto.vmi.store %y, %out[%c0] : !pto.vmi.vreg<256xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index
+  %q2 = pto.vmi.vmul %x, %s : !pto.vmi.vreg<256xbf16>, !pto.vmi.vreg<256xbf16> -> !pto.vmi.vreg<256xbf16>
+  %f2 = pto.vmi.extf %q2 : !pto.vmi.vreg<256xbf16> -> !pto.vmi.vreg<256xf32>
+  %y2 = pto.vmi.truncf %f2 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<256xf32> -> !pto.vmi.vreg<256xf8E4M3FN>
+  pto.vmi.store %y2, %out[%c0] : !pto.vmi.vreg<256xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index
+  return
+ }
+ func.func @mask_per_use(%src: !pto.ptr<ui16, ub>, %out: !pto.ptr<ui32, ub>, %m: !pto.vmi.mask<256xb16>) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %count = arith.constant 256 : index
+  %x = pto.vmi.load %src[%c0] : !pto.ptr<ui16, ub>, index -> !pto.vmi.vreg<256xui16>
+  %r = pto.vmi.group_reduce_maxi %x, %m {num_groups = 8 : i64} : !pto.vmi.vreg<256xui16>, !pto.vmi.mask<256xb16> -> !pto.vmi.vreg<8xui16>
+  %w = pto.vmi.extui %r : !pto.vmi.vreg<8xui16> -> !pto.vmi.vreg<8xui32>
+  pto.vmi.group_store %w, %out[%c0], %c1 {num_groups = 8 : i64} : !pto.vmi.vreg<8xui32>, !pto.ptr<ui32, ub>, index
+  %r2 = pto.vmi.group_reduce_maxi %x, %m {num_groups = 8 : i64} : !pto.vmi.vreg<256xui16>, !pto.vmi.mask<256xb16> -> !pto.vmi.vreg<8xui16>
+  %w2 = pto.vmi.extui %r2 : !pto.vmi.vreg<8xui16> -> !pto.vmi.vreg<8xui32>
+  pto.vmi.group_store %w2, %out[%c0], %c1 {num_groups = 8 : i64} : !pto.vmi.vreg<8xui32>, !pto.ptr<ui32, ub>, index
+  return
+ }
+ func.func @saturated(%src: !pto.ptr<bf16, ub>, %scale: !pto.ptr<bf16, ub>, %out: !pto.ptr<f8E4M3FN, ub>) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %max = arith.constant 9223372036854775807 : index
+  scf.for %i = %c0 to %max step %c1 {
+  %s = pto.vmi.group_broadcast_load %scale[%c0], %c1 {num_groups = 8 : i64} : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<256xbf16>
+  %x = pto.vmi.load %src[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<256xbf16>
+  %q = pto.vmi.vmul %x, %s : !pto.vmi.vreg<256xbf16>, !pto.vmi.vreg<256xbf16> -> !pto.vmi.vreg<256xbf16>
+  %f = pto.vmi.extf %q : !pto.vmi.vreg<256xbf16> -> !pto.vmi.vreg<256xf32>
+  %y = pto.vmi.truncf %f {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<256xf32> -> !pto.vmi.vreg<256xf8E4M3FN>
+  pto.vmi.store %y, %out[%c0] : !pto.vmi.vreg<256xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index
+  }
+  return
+ }
+  func.func @loop_equality(%a: f32, %b: f32, %out: !pto.ptr<f32, ub>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %initial = pto.vmi.broadcast %a : f32 -> !pto.vmi.vreg<128xf32>
+    %replacement = pto.vmi.broadcast %b : f32 -> !pto.vmi.vreg<128xf32>
+    %result = scf.for %i = %c0 to %c2 step %c1 iter_args(%acc = %initial) -> (!pto.vmi.vreg<128xf32>) {
+      scf.yield %replacement : !pto.vmi.vreg<128xf32>
+    }
+    pto.vmi.store %result, %out[%c0] : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index
+    return
+  }
+}

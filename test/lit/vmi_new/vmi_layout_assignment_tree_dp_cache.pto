@@ -1,0 +1,36 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s --vmi-layout-solver=branch_and_bound --vmi-layout-tree-dp=true --vmi-layout-solver-stats --verify-each --vmi-lower-unified-to-legacy --vmi-mask-granularity-assignment --vmi-layout-assignment -o %t 2> %t.stats
+// RUN: FileCheck %s --check-prefix=STATS < %t.stats
+// RUN: pto-test-opt %t --verify-each --vmi-to-vpto | FileCheck %s --check-prefix=LOWER
+
+module {
+  func.func @tree_dp_cache_shared_mask(
+      %mask: !pto.vmi.mask<128xpred>,
+      %a16: !pto.vmi.vreg<128xf16>,
+      %b16: !pto.vmi.vreg<128xf16>,
+      %a32: !pto.vmi.vreg<128xf32>,
+      %b32: !pto.vmi.vreg<128xf32>) {
+    %sel16 = pto.vmi.vsel %mask, %a16, %b16
+        : !pto.vmi.mask<128xpred>, !pto.vmi.vreg<128xf16>, !pto.vmi.vreg<128xf16>
+        -> !pto.vmi.vreg<128xf16>
+    %sel32 = pto.vmi.vsel %mask, %a32, %b32
+        : !pto.vmi.mask<128xpred>, !pto.vmi.vreg<128xf32>, !pto.vmi.vreg<128xf32>
+        -> !pto.vmi.vreg<128xf32>
+    return
+  }
+}
+
+// STATS: VMI_LAYOUT_GREEDY_ROOT found=1
+// STATS: VMI_LAYOUT_TREE_DP_CACHE hits={{[1-9][0-9]*}} misses={{[1-9][0-9]*}}
+// STATS: VMI_LAYOUT_GREEDY attempts=1 completed=1 improvements=1
+// STATS: VMI_LAYOUT_COST total=3 materializations=0
+// LOWER-NOT: pto.vmi.
+// LOWER-LABEL: func.func @tree_dp_cache_shared_mask
+// LOWER-NOT: pto.vmi.

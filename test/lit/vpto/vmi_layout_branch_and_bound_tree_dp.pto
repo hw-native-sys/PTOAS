@@ -1,0 +1,66 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under
+// the terms and conditions of CANN Open Software License Agreement Version 2.0
+// (the "License"). Please refer to the License for details. You may not use
+// this file except in compliance with the License. THIS SOFTWARE IS PROVIDED ON
+// AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS
+// FOR A PARTICULAR PURPOSE. See LICENSE in the root of the software repository
+// for the full text of the License.
+
+// RUN: pto-test-opt %S/vmi_layout_branch_and_bound.pto --vmi-layout-solver=branch_and_bound --vmi-layout-greedy-completion=false --vmi-layout-tree-dp=false --vmi-layout-solver-stats --vmi-layout-assignment -o /dev/null 2>%t.plain
+// RUN: FileCheck %S/vmi_layout_branch_and_bound.pto --check-prefix=COST --implicit-check-not=exhausted=1 < %t.plain
+// RUN: pto-test-opt %S/vmi_layout_branch_and_bound.pto --vmi-layout-solver=branch_and_bound --vmi-layout-greedy-completion=false --vmi-layout-tree-dp --vmi-layout-solver-stats --vmi-layout-assignment --verify-each -o %t 2>%t.cost
+// RUN: FileCheck %S/vmi_layout_branch_and_bound.pto --check-prefix=COST --implicit-check-not=exhausted=1 < %t.cost
+// RUN: grep '^VMI_LAYOUT_COST ' %t.plain > %t.plain.costs
+// RUN: grep '^VMI_LAYOUT_COST ' %t.cost > %t.tree.costs
+// RUN: diff %t.plain.costs %t.tree.costs
+// RUN: FileCheck %s --check-prefix=TREE < %t.cost
+// RUN: pto-test-opt %t --vmi-to-vpto --verify-each | FileCheck %S/vmi_layout_branch_and_bound.pto --check-prefix=LOWER --implicit-check-not=pto.vmi.
+// RUN: pto-test-opt %s --vmi-layout-solver=frontier --vmi-layout-solver-stats --vmi-layout-assignment --verify-each -o /dev/null 2>&1 | FileCheck %s --check-prefix=COST
+// RUN: pto-test-opt %s --vmi-layout-solver=branch_and_bound --vmi-layout-greedy-completion=false --vmi-layout-tree-dp=false --vmi-layout-solver-stats --vmi-layout-assignment -o /dev/null 2>&1 | FileCheck %s --check-prefix=COST
+// RUN: pto-test-opt %s --vmi-layout-solver=branch_and_bound --vmi-layout-greedy-completion=false --vmi-layout-tree-dp --vmi-layout-solver-stats --vmi-layout-assignment --verify-each -o %t.boundary 2>%t.boundary.cost
+// RUN: FileCheck %s --check-prefix=COST < %t.boundary.cost
+// RUN: FileCheck %s --check-prefix=BOUNDARY < %t.boundary.cost
+// RUN: pto-test-opt %s --vmi-layout-solver=branch_and_bound --vmi-layout-greedy-completion=false --vmi-layout-tree-dp --vmi-layout-tree-cache-limit=2 --vmi-layout-solver-stats --vmi-layout-assignment --verify-each -o %t.limited 2>%t.limited.cost
+// RUN: FileCheck %s --check-prefix=EVICT < %t.limited.cost
+// RUN: diff %t.boundary %t.limited
+// RUN: pto-test-opt %t.boundary --vmi-to-vpto --verify-each | FileCheck %s --check-prefix=LOWER --implicit-check-not=pto.vmi. --implicit-check-not=!pto.vmi.
+
+// Grouped operations must stay visible to the outer search. The number of
+// private subtrees in the shared cases depends on the generated relation set.
+// TREE-COUNT-4: VMI_LAYOUT_TREE_DP trees=
+// TREE-NOT: VMI_LAYOUT_TREE_DP trees=
+
+// Root alternatives must stay visible to the later consumer sharing %s.
+// COST: VMI_LAYOUT_COST total=2 materializations=0 memory=3 data_couplings=2{{$}}
+// COST: VMI_LAYOUT_COST total=0 materializations=0 memory=2 data_couplings=0{{$}}
+// BOUNDARY: VMI_LAYOUT_TREE_DP trees=1 decisions=4 states={{[1-9][0-9]*}}
+// The shared input produces more than two cache keys. Eviction must preserve the chosen layouts.
+// EVICT: VMI_LAYOUT_TREE_DP_CACHE {{.*}}evictions={{[1-9][0-9]*}}
+// The argument's equality row and the two operations form one three-node tree.
+// BOUNDARY: VMI_LAYOUT_TREE_DP trees=1 decisions=3 states={{[1-9][0-9]*}}
+// EVICT: VMI_LAYOUT_TREE_DP_CACHE {{.*}}evictions=0
+// LOWER-LABEL: func.func @tree_with_output_boundary(
+// LOWER: return
+// LOWER-LABEL: func.func @argument_tree(
+// LOWER: return
+module {
+  func.func @tree_with_output_boundary(%src: !pto.ptr<bf16, ub>, %scale: bf16, %out: !pto.ptr<bf16, ub>) {
+    %c0 = arith.constant 0 : index
+    %s = pto.vmi.broadcast %scale : bf16 -> !pto.vmi.vreg<128xbf16>
+    %x = pto.vmi.load %src[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
+    %wide = pto.vmi.extf %x : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+    %narrow = pto.vmi.truncf %wide {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xbf16>
+    %a = pto.vmi.vmul %narrow, %s : !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xbf16>
+    %b = pto.vmi.vmul %a, %s : !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xbf16>
+    pto.vmi.store %b, %out[%c0] : !pto.vmi.vreg<128xbf16>, !pto.ptr<bf16, ub>, index
+    return
+  }
+  func.func @argument_tree(%x: !pto.vmi.vreg<128xbf16>, %out: !pto.ptr<bf16, ub>) {
+    %c0 = arith.constant 0 : index
+    %square = pto.vmi.vmul %x, %x : !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xbf16>
+    pto.vmi.store %square, %out[%c0] : !pto.vmi.vreg<128xbf16>, !pto.ptr<bf16, ub>, index
+    return
+  }
+}

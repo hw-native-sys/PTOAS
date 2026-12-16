@@ -61,6 +61,15 @@ struct VMIPATPattern;
 FailureOr<VMILayoutScopeCost> getVMIPATFragmentCost(
     const VMIPATPattern& pattern, MLIRContext* context, Operation* root = nullptr);
 
+/// Price a relation in its dynamic scope with each operand already in the
+/// requested layout. The search accounts for shared conversions separately.
+FailureOr<VMILayoutScopeCost> getVMILayoutRelationCost(const VMILayoutOpRelation& relation);
+
+/// Price one implicit conversion at its consumer using the same physical
+/// fragment and loop weighting as full-plan evaluation.
+FailureOr<VMILayoutScopeCost> getVMILayoutConversionCost(
+    OpOperand& operand, VMILayoutAttr source, VMILayoutAttr target);
+
 FailureOr<VMILayoutPhysicalState> appendVMILayoutPhysicalRelation(
     const VMILayoutPhysicalState& state, const VMILayoutOpRelation& relation, const VMILayoutPlan& partialPlan);
 
