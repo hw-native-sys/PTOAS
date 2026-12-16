@@ -104,6 +104,8 @@ test/samples/**/npu_validation/*
 /.scratch/
 .work/
 .local/
+/.ptoas-workspace.json
+/env.sh
 
 # OAT scan output
 oat_reports/
