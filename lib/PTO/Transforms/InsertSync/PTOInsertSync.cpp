@@ -147,7 +147,7 @@ struct PTOInsertSyncPass : public mlir::pto::impl::PTOInsertSyncBase<PTOInsertSy
             signalPassFailure();
             return;
         }
-        if (failed(syncMove.FinalizeTPopEventPlacement(func))) {
+        if (failed(syncMove.FinalizeEventPlacement(func))) {
             signalPassFailure();
             return;
         }

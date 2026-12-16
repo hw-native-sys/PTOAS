@@ -301,7 +301,7 @@ private:
             return failure();
         }
 
-        if (failed(syncMove.FinalizeTPopEventPlacement(func))) {
+        if (failed(syncMove.FinalizeEventPlacement(func))) {
             return failure();
         }
 
@@ -446,6 +446,20 @@ private:
 
         if (routedHazards > 0) {
             spillUnackedSlotHazardsAfterBufid();
+            // Token routing can suppress a return handshake that previously
+            // justified event ID reuse. Recompute against the surviving flags.
+            auto unacked = findUnacknowledgedLoopEvents(syncIR, syncOpsStorage);
+            for (auto& h : model.hazards) {
+                if (unacked.contains(h.index())) {
+                    h.SpillToBarrier();
+                    continue;
+                }
+                const auto* wait = h.waitOp();
+                const bool forward = wait && wait->isStaticEvent() && !wait->needsLoopCompensation();
+                if (forward) {
+                    h.setInterval({h.interval().start, getForwardEventLifetimeEnd(syncIR, *wait)});
+                }
+            }
         }
 
         // Pre-colour the ids a macro's library implementation consumes internally,
@@ -465,7 +479,9 @@ private:
                 if (skipHazard) {
                     continue;
                 }
-                const bool unacked = isFullyPrimedExplicitSlotPair(*h.setOp(), *h.waitOp()) &&
+                const bool primed = isFullyPrimedExplicitSlotPair(*h.setOp(), *h.waitOp()) ||
+                                    (h.setOp()->isStaticEvent() && h.setOp()->needsLoopCompensation());
+                const bool unacked = primed &&
                                      !hasSameIterationForwardAck(syncIR, syncOpsStorage, *h.setOp(), *h.waitOp());
                 const bool exposedInverse =
                     needsDegradeForUnkeyedInverseForward(syncIR, syncOpsStorage, *h.setOp(), *h.waitOp());

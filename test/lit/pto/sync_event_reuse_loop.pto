@@ -1,0 +1,154 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Each iteration writes and reads a distinct UB row (#1587). The static
+// MTE2 -> V flag is still shared by every iteration (#1857, #1863).
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %s -o %t.insert.pto
+// RUN: FileCheck %s < %t.insert.pto
+// RUN: python3 -B %S/Inputs/check_sync_event_reuse_loop.py %t.insert.pto
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %s -o %t.unified.pto 2> %t.g1
+// RUN: FileCheck %s < %t.unified.pto
+// RUN: python3 -B %S/Inputs/check_sync_event_reuse_loop.py %t.unified.pto
+
+// The event handshake does not imply a memory hazard. Holding the row
+// fixed restores all six carried hazards, including the two cross-pipe ones.
+// RUN: FileCheck %s --check-prefix=ROWS < %t.g1
+// ROWS: [sync-gate:g1-self] func=load_rows compounds=2 deps=2 covered=2 uncovered=0 {{.*}}carried=0/0
+// RUN: sed '/func.func @load_rows(/,/return/s/\[%r,/[%c0,/' %s > %t.fixed.pto
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-self-coverage %t.fixed.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=FIXED
+// FIXED: [sync-gate:g1-self] func=load_rows compounds=2 deps=8 covered=8 uncovered=0 {{.*}}carried=6/6
+
+// Removing the reverse channel leaves a balanced forward pair on every
+// trip. Its next set can now race the previous wait on the other pipe.
+// RUN: sed '/<PIPE_V>, <PIPE_MTE2>/d' %t.insert.pto > %t.no-ack.pto
+// RUN: not python3 -B %S/Inputs/check_sync_event_reuse_loop.py %t.no-ack.pto 2>&1 | FileCheck %s --check-prefix=FAULT
+// FAULT: trips=2: unacknowledged event reuse: ('PIPE_MTE2', 'PIPE_V',
+
+!tile = !pto.tile_buf<vec, 4x64xf32>
+!row = !pto.tile_buf<vec, 1x64xf32>
+!part = !pto.partition_tensor_view<1x64xf32>
+
+module {
+  func.func @load_rows(%src: !part) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %base = arith.constant 0 : i64
+    %parent = pto.alloc_tile addr = %base : !tile
+    scf.for %r = %c0 to %c4 step %c1 {
+      %row = pto.subview %parent[%r, %c0] sizes [1, 64] : !tile -> !row
+      pto.tload ins(%src : !part) outs(%row : !row)
+      pto.tadd ins(%row, %row : !row, !row) outs(%row : !row)
+    }
+    return
+  }
+
+  func.func @load_once(%src: !part) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %base = arith.constant 0 : i64
+    %parent = pto.alloc_tile addr = %base : !tile
+    scf.for %r = %c0 to %c1 step %c1 {
+      %row = pto.subview %parent[%r, %c0] sizes [1, 64] : !tile -> !row
+      pto.tload ins(%src : !part) outs(%row : !row)
+      pto.tadd ins(%row, %row : !row, !row) outs(%row : !row)
+    }
+    return
+  }
+
+  // Each of the three inner invocations has its own dynamic trip count.
+  // Even an empty invocation can consume and reissue a boundary flag.
+  func.func @nested(%src: !part, %n0: index, %n1: index, %n2: index)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c3 = arith.constant 3 : index
+    %base = arith.constant 0 : i64
+    %buf = pto.alloc_tile addr = %base : !row
+    scf.for %i = %c0 to %c3 step %c1 {
+      %first = arith.cmpi eq, %i, %c0 : index
+      %second = arith.cmpi eq, %i, %c1 : index
+      %rest = arith.select %second, %n1, %n2 : index
+      %n = arith.select %first, %n0, %rest : index
+      scf.for %j = %c0 to %n step %c1 {
+        pto.tload ins(%src : !part) outs(%buf : !row)
+        pto.tadd ins(%buf, %buf : !row, !row) outs(%buf : !row)
+      }
+    }
+    return
+  }
+
+  // Each of eight outer adds has a return handshake with the next load.
+  // Inside the nested loop, the next texpands can acknowledge an add only
+  // on re-entry. If both loops use the same MTE2 -> V ID, the inner loop's
+  // final wait must also reach the first set of the next outer iteration.
+  func.func @nested_pressure(%src: !part, %n: index)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %one = arith.constant 1.0 : f32
+    %base = arith.constant 0 : i64
+    %a1 = arith.constant 1024 : i64
+    %parent = pto.alloc_tile addr = %base : !tile
+    %buf = pto.alloc_tile addr = %a1 : !row
+
+    scf.for %i = %c0 to %c4 step %c1 {
+      %current = pto.subview %parent[%i, %c0] sizes [1, 64] : !tile -> !row
+      pto.tload ins(%src : !part) outs(%current : !row)
+      pto.tadd ins(%current, %current : !row, !row) outs(%current : !row)
+      pto.tload ins(%src : !part) outs(%current : !row)
+      pto.tadd ins(%current, %current : !row, !row) outs(%current : !row)
+      pto.tload ins(%src : !part) outs(%current : !row)
+      pto.tadd ins(%current, %current : !row, !row) outs(%current : !row)
+      pto.tload ins(%src : !part) outs(%current : !row)
+      pto.tadd ins(%current, %current : !row, !row) outs(%current : !row)
+      pto.tload ins(%src : !part) outs(%current : !row)
+      pto.tadd ins(%current, %current : !row, !row) outs(%current : !row)
+      pto.tload ins(%src : !part) outs(%current : !row)
+      pto.tadd ins(%current, %current : !row, !row) outs(%current : !row)
+      pto.tload ins(%src : !part) outs(%current : !row)
+      pto.tadd ins(%current, %current : !row, !row) outs(%current : !row)
+      pto.tload ins(%src : !part) outs(%current : !row)
+      pto.tadd ins(%current, %current : !row, !row) outs(%current : !row)
+      pto.tload ins(%src : !part) outs(%current : !row)
+
+      scf.for %j = %c0 to %n step %c1 {
+        pto.texpands ins(%one : f32) outs(%buf : !row)
+        pto.tload ins(%src : !part) outs(%buf : !row)
+        pto.tadd ins(%buf, %buf : !row, !row) outs(%buf : !row)
+      }
+    }
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @load_rows(
+// CHECK: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[ACK:EVENT_ID[0-7]]]>]
+// CHECK: scf.for
+// CHECK: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[ACK]]>]
+// CHECK: pto.tload
+// CHECK: pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <[[READY:EVENT_ID[0-7]]]>]
+// CHECK: pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <[[READY]]>]
+// CHECK: pto.tadd
+// CHECK: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[ACK]]>]
+// CHECK: {{^ *}$}}
+// CHECK: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[ACK]]>]
+
+// With one trip the ready event is never reused.
+// CHECK-LABEL: func.func @load_once(
+// CHECK-NOT: <PIPE_V>, <PIPE_MTE2>
+// CHECK: pto.tload
+// CHECK-NEXT: pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <[[ONCE:EVENT_ID[0-7]]]>]
+// CHECK-NEXT: pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <[[ONCE]]>]
+// CHECK-NEXT: pto.tadd
+// CHECK-NOT: <PIPE_V>, <PIPE_MTE2>
+// CHECK: return

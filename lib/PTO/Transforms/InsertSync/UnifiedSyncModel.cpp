@@ -86,7 +86,7 @@ static void setHazardFacts(
     const MemInfoToClusters& memInfoToClusters)
 {
   // --- 2. Interval, in SyncIR-index space --------------------------------
-  // Ordinary forward hazard: the tight [set, wait) range. A barrier is a point.
+  // Static flags stay live through acknowledgment on the source pipe. A barrier is a point.
   //
   // Carried hazards and slot-keyed forward hazards own their IDs across the
   // carrying loop. A pipe can issue work past another pipe's outstanding wait.

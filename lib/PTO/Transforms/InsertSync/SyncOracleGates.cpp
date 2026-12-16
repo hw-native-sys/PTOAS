@@ -22,7 +22,6 @@
 #include "PTO/IR/PTOSyncUtils.h"
 #include "PTO/Transforms/InsertSync/MemoryDependentAnalyzer.h"
 #include "PTO/Transforms/InsertSync/PTOIRTranslator.h"
-#include "PTO/Transforms/InsertSync/TPopSlotAnalysis.h"
 #include "PTO/Transforms/Passes.h"
 #include "PTO/Transforms/SlotAffineAnalysis.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -343,7 +342,7 @@ Region* optionalRegion(Operation* op)
         Region* region = p->getParentRegion();
         auto loop = dyn_cast<scf::WhileOp>(parent);
         const bool after = loop && region == &loop.getAfter();
-        const bool maySkip = isa<scf::ForOp>(parent) && TPopSlotAnalysis::tripCount(parent).value_or(0) == 0;
+        const bool maySkip = isa<scf::ForOp>(parent) && getSyncTripCount(parent).value_or(0) == 0;
         if (after || maySkip || isa<scf::IfOp, scf::IndexSwitchOp>(parent)) {
             return region;
         }
@@ -2134,7 +2133,7 @@ private:
 
     void checkPopDirection(CompoundInstanceElement* src, CompoundInstanceElement* dst, Operation* loop)
     {
-        auto trips = TPopSlotAnalysis::tripCount(loop);
+        auto trips = getSyncTripCount(loop);
         // Candidate addresses describe possible bindings, not rotation
         // depths. The first conflicting pair of each hazard wins.
         auto check = [&](const auto& a, const auto& b, llvm::StringRef hazard) {
@@ -2258,6 +2257,26 @@ private:
         return pair.first->tpop.pop || pair.second->tpop.pop;
     }
 
+    // A flag can repeat even when its tile never aliases across trips.
+    // Preserve same-trip requirements. For a carried requirement every
+    // ordinary witness must prove a distinct row, and an outer loop must
+    // not be able to restart the scan.
+    static bool disjointCarriedRows(Operation* op, const DepBaseMemInfoPairVec& pairs)
+    {
+        auto loop = dyn_cast_or_null<scf::ForOp>(innermostLoop(op));
+        const bool singleLoop = loop && !innermostLoop(loop);
+        if (!singleLoop) {
+            return false;
+        }
+        return llvm::all_of(pairs, [&](const auto& pair) {
+            auto* a = pair.first;
+            auto* b = pair.second;
+            const bool local = a->scope == AddressSpace::VEC || a->scope == AddressSpace::MAT;
+            return local && a->scope == b->scope && !touchesPopSlot(pair) &&
+                   areSubviewIterationsDisjoint(a->baseBuffer, b->baseBuffer, loop);
+        });
+    }
+
     void recordHazardClass(
         pto::CompoundInstanceElement* front, pto::CompoundInstanceElement* now, bool sameInnerLoop,
         llvm::StringRef fwdName, llvm::StringRef fwdCarriedName, llvm::StringRef bwdCarriedName,
@@ -2279,7 +2298,7 @@ private:
         } else if (forwardDist && sameInnerLoop) {
             record(front, now, fwdCarriedName, forwardDist);
         }
-        if (sameInnerLoop) {
+        if (sameInnerLoop && !disjointCarriedRows(front->elementOp, pairs)) {
             record(now, front, bwdCarriedName, backwardDist);
         }
     }
@@ -2316,7 +2335,7 @@ private:
         auto ordinary = [&](const auto& a, const auto& b, DepBaseMemInfoPairVec& pairs) {
             memAnalyzer.DepBetween(a, b, pairs);
             llvm::erase_if(pairs, touchesPopSlot);
-            return !pairs.empty();
+            return !pairs.empty() && !disjointCarriedRows(x->elementOp, pairs);
         };
         if (ordinary(x->defVec, x->defVec, wawPairs)) {
             constexpr bool kSymmetric = true;

@@ -19,7 +19,7 @@
 // RUN: FileCheck %s --check-prefix=LEFTSEL < %t.insert.log
 // RUN: FileCheck %s --check-prefix=MIXCOUNT < %t.insert.log
 // RUN: FileCheck %s --check-prefix=MIXSCOPE < %t.insert.log
-// RUN: FileCheck %s --check-prefix=PLAINSV < %t.insert.log
+// RUN: FileCheck %s --check-prefixes=PLAINSV,SVINS < %t.insert.log
 // RUN: FileCheck %s --check-prefix=PLAINSVINS < %t.insert.log
 // RUN: FileCheck %s --check-prefix=IF < %t.unified.log
 // RUN: FileCheck %s --check-prefix=LEFT < %t.unified.log
@@ -28,7 +28,7 @@
 // RUN: FileCheck %s --check-prefix=LEFTSEL < %t.unified.log
 // RUN: FileCheck %s --check-prefix=MIXCOUNT < %t.unified.log
 // RUN: FileCheck %s --check-prefix=MIXSCOPE < %t.unified.log
-// RUN: FileCheck %s --check-prefix=PLAINSV < %t.unified.log
+// RUN: FileCheck %s --check-prefixes=PLAINSV,SVUNI < %t.unified.log
 
 !tv = !pto.partition_tensor_view<16x16xf16>
 !tv2x32 = !pto.partition_tensor_view<2x32xf32>
@@ -346,9 +346,15 @@ module {
   // PLAINSV: pto.tload
   // PLAINSV-NOT: pto.barrier
   // PLAINSV: pto.tadd
-  // PLAINSV-NOT: _flag_dyn
-  // PLAINSV-NOT: pto.barrier
-  // PLAINSV: pto.barrier <PIPE_ALL> {pto.auto_sync_tail_barrier}
+  // PLAINSV-NEXT: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[RELEASE:EVENT_ID[0-7]]]>]
+  // PLAINSV-NEXT: {{^ *}$}}
+  // InsertSync drains once at function scope. UnifiedSync drains on every
+  // inner loop exit and needs that wait to reach the next outer prime.
+  // SVINS-NEXT: {{^ *}$}}
+  // PLAINSV-NEXT: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[RELEASE]]>]
+  // SVUNI-NEXT: pto.barrier <PIPE_ALL>
+  // SVUNI-NEXT: {{^ *}$}}
+  // PLAINSV-NEXT: pto.barrier <PIPE_ALL> {pto.auto_sync_tail_barrier}
   // PLAINSV: return
   // PLAINSVINS-LABEL: func.func @plain_subview_nested
   // PLAINSVINS: pto.set_flag[<PIPE_V>, <PIPE_MTE2>,

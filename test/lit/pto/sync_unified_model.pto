@@ -47,8 +47,10 @@
 // differing ones (`alias`). It reads `none` here because this kernel assigns no
 // explicit addresses -- they exist only under --pto-level=level3. The field is
 // informational: no routing, refusal, mechanism choice or emission may read it.
-// VADD-NEXT: h#0 pair MTE2->V iv=[1,2) pool=8 mech=event clusters=[1] revwar=no share=none alpha(e/b/bar)=1/2/100 event_id=0
-// VADD-NEXT: h#1 pair V->MTE3 iv=[2,3) pool=8 mech=event clusters=[0] revwar=no share=none alpha(e/b/bar)=1/2/100 event_id=0
+// Neither direction has a return path. A textual wait does not release
+// its ID to the source pipe, so both reservations extend to function end.
+// VADD-NEXT: h#0 pair MTE2->V iv=[1,4) pool=8 mech=event clusters=[1] revwar=no share=none alpha(e/b/bar)=1/2/100 event_id=0
+// VADD-NEXT: h#1 pair V->MTE3 iv=[2,4) pool=8 mech=event clusters=[0] revwar=no share=none alpha(e/b/bar)=1/2/100 event_id=0
 // VADD-NEXT: h#2 barrier ALL->ALL iv=[3,3) pool=8 mech=barrier clusters=[] revwar=no share=none alpha(e/b/bar)=1/2/100 event_id=-
 
 // Both pairs take id 0, and that is CORRECT rather than a collision: event flags are
@@ -76,7 +78,7 @@
 // K32: [unified-sync coloring] interval coloring: assigned=2 overflow=0 spilled_to_barrier=0 hidden_reserved=0 reused=0
 
 // ---------------------------------------------------------------------------
-// 3. LOOP-CARRIED COMPENSATION, AND ID REUSE, on four tiles cycling in one loop.
+// 3. LOOP-CARRIED COMPENSATION AND ID OWNERSHIP on four tiles cycling in one loop.
 //
 // A loop-carried hazard's wait is satisfied by the previous iteration, so without a
 // synthesised head-set the first iteration waits on a flag nothing raised and
@@ -85,10 +87,11 @@
 // agree, one of each, and `linked` must match -- a synthesiser that primed once per
 // loop rather than once per hazard would report fewer pairs than fe.
 //
-// `reused` being non-zero is the other half: four disjoint intervals per direction
-// let the colourer hand the same id out more than once, which is what keeps a
-// pressured kernel inside a pool of 8 instead of overflowing.
+// The four loads and four stores use independent buffers. Their waits
+// return via MTE3 -> MTE2 on the next trip. This permits each static
+// site to repeat without extra reverse pairs. Within one trip all four
+// IDs in each direction must remain distinct.
 // RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --enable-unified-sync-debug %S/Inputs/unified_model_loop_carried.pto 2>&1 | FileCheck %s --check-prefix=LOOP
 // LOOP: [unified-model] func=loop_carried_tiles hazards=17 K=0
 // LOOP: [unified-sync compensation] loop-compensation: fe=4 inv=4 pairs=4 heads=4 tails=4 linked=4 OK
-// LOOP: [unified-sync coloring] interval coloring: assigned=12 overflow=0 spilled_to_barrier=0 hidden_reserved=0 reused=4
+// LOOP: [unified-sync coloring] interval coloring: assigned=12 overflow=0 spilled_to_barrier=0 hidden_reserved=0 reused=0

@@ -204,11 +204,37 @@ unsigned selectSafeBarrierAnchor(const SyncIRs& syncIR, const SyncOperation& set
     return enclosesOriginalOnly ? settledWait : originalWait;
 }
 
+// A carried ordering belongs to its own loop. Fencing a nested wait
+// inside an unrelated inner scan would serialize every row of that scan.
+unsigned projectCarriedBarrier(const SyncIRs& ir, const SyncOperation& wait, unsigned target)
+{
+    auto carrier = wait.GetForEndIndex();
+    const bool validCarrier = carrier && *carrier >= 0 && static_cast<size_t>(*carrier) < ir.size();
+    if (!validCarrier) {
+        return target;
+    }
+    auto* loop = dyn_cast<LoopInstanceElement>(ir[*carrier].get());
+    if (!loop || target >= loop->endId) {
+        return target;
+    }
+    for (unsigned i = loop->beginId + 1; i < target; ++i) {
+        auto* inner = dyn_cast<LoopInstanceElement>(ir[i].get());
+        if (inner && inner->endId >= target) {
+            return inner->beginId;
+        }
+    }
+    return target;
+}
+
 LogicalResult replaceStaticProtocolWithBarrier(
     SyncIRs& syncIR, SyncOperation& set, SyncOperation& wait, func::FuncOp func)
 {
     unsigned originalWait = wait.originalWaitSyncIRIndex.value_or(wait.GetInitialSyncIRIndex());
     unsigned targetWait = selectSafeBarrierAnchor(syncIR, set, wait, originalWait);
+    if (!wait.hasExplicitSlotProtocol) {
+        // A static release may also protect an earlier event on this pipe.
+        targetWait = projectCarriedBarrier(syncIR, wait, std::min(targetWait, wait.GetSyncIRIndex()));
+    }
     Operation* carrier = getProtocolCarrier(syncIR, set, wait);
     Operation* anchor = getSyncAnchor(syncIR, targetWait);
     const bool outsideCarrier = carrier && anchor && !carrier->isProperAncestor(anchor);
@@ -966,17 +992,57 @@ LogicalResult mlir::pto::enforcePrimedSlotForwardAcks(
     return degradeUnackedPrimedSlotPairs(syncIR, syncOperations, emptyKeyed, func);
 }
 
-LogicalResult mlir::pto::enforceTPopForwardAck(SyncIRs& ir, const SyncOperations& operations,
-                                               SyncOperation& set, SyncOperation& wait, func::FuncOp func)
+// A conditional handshake is unconditional at the join only when both
+// arms acknowledge the same direction inside the release bracket.
+static bool bothArmsAcknowledge(const SyncIRs& ir, const SyncOperations& operations, Block* domain,
+                                const SyncOperation& backSet, const SyncOperation& backWait)
+{
+    DenseMap<Operation*, Block*> seen;
+    for (const auto& pair : operations) {
+        const bool staticPair = pair.size() == kValue2 && pair[0]->isStaticEvent() && pair[1]->isStaticEvent();
+        if (!staticPair) {
+            continue;
+        }
+        auto& set = *pair[0];
+        auto& wait = *pair[1];
+        unsigned s = set.GetSyncIRIndex();
+        unsigned w = wait.GetSyncIRIndex();
+        const bool inverse = set.GetSrcPipe() == backSet.GetDstPipe() && set.GetDstPipe() == backSet.GetSrcPipe();
+        const bool inside = backWait.GetSyncIRIndex() < s && s < w && w < backSet.GetSyncIRIndex();
+        if (!inverse || !inside || set.needsLoopCompensation()) {
+            continue;
+        }
+        auto* src = getSyncAnchor(ir, s);
+        auto* dst = getSyncAnchor(ir, w);
+        auto branch = dyn_cast_or_null<scf::IfOp>(src ? src->getParentOp() : nullptr);
+        const bool local = branch && branch->getBlock() == domain && dst && dst->getBlock() == src->getBlock();
+        const bool emitted = isEmittedSyncSlot(ir, s, &set, false) && isEmittedSyncSlot(ir, w, &wait, true);
+        if (!local || !emitted) {
+            continue;
+        }
+        auto [it, inserted] = seen.try_emplace(branch.getOperation(), src->getBlock());
+        if (!inserted && it->second != src->getBlock()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static LogicalResult enforceStaticForwardAck(SyncIRs& ir, const SyncOperations& operations,
+                                             SyncOperation& set, SyncOperation& wait, func::FuncOp func)
 {
     if (hasSameIterationForwardAck(ir, operations, set, wait)) {
         return success();
     }
     // A reader can precede the overwrite in static order. Its release
-    // wait may then sit *after* the receive's ready signal. Extend the
+    // wait may then sit *after* the forward signal. Extend the
     // bracket to that signal, so re-setting the release bit causally
     // follows consumption of the previous bit on every trip.
-    Block* domain = getSyncExecutionBlock(ir[wait.GetSyncIRIndex()]->elementOp);
+    auto* anchor = getSyncAnchor(ir, wait.GetSyncIRIndex());
+    if (!anchor) {
+        return replaceStaticProtocolWithBarrier(ir, set, wait, func);
+    }
+    Block* domain = getSyncExecutionBlock(anchor);
     std::optional<unsigned> latest;
     for (const auto& pair : operations) {
         const bool isPair = pair.size() == kValue2;
@@ -1068,7 +1134,29 @@ bool mlir::pto::hasSameIterationForwardAck(
         return true;
     }
     auto hops = collectForwardAckHops(syncIR, operations, domain, backSet, backWait, start, end);
-    return canReachTargetPipe(syncIR, hops, startPipe, targetPipe, start);
+    if (canReachTargetPipe(syncIR, hops, startPipe, targetPipe, start)) {
+        return true;
+    }
+    return backSet.isStaticEvent() && !backSet.hasExplicitSlotProtocol &&
+           bothArmsAcknowledge(syncIR, operations, domain, backSet, backWait);
+}
+
+std::optional<uint64_t> mlir::pto::getSyncTripCount(Operation *op)
+{
+    auto loop = dyn_cast_or_null<scf::ForOp>(op);
+    APInt lower, upper, step;
+    if (!loop ||
+        !matchPattern(loop.getLowerBound(), m_ConstantInt(&lower)) ||
+        !matchPattern(loop.getUpperBound(), m_ConstantInt(&upper)) ||
+        !matchPattern(loop.getStep(), m_ConstantInt(&step)) || !step.isStrictlyPositive()) {
+        return std::nullopt;
+    }
+    if (lower.sge(upper)) {
+        return 0;
+    }
+    // The positive span fits the unsigned width even for opposite-signed
+    // bounds. Avoid adding step - 1 to the span before division.
+    return ((upper - lower - 1).udiv(step) + 1).tryZExtValue();
 }
 
 bool SyncOperation::hasTPopDependency() const
@@ -1076,44 +1164,274 @@ bool SyncOperation::hasTPopDependency() const
     return llvm::any_of(depMemInfos, [](const BaseMemInfo* info) { return info && info->tpop.pop; });
 }
 
-// Textual order alone does not let the source re-signal a one-bit flag.
-// Look for a return handshake on the wait's own path. A later set at
-// the return wait's anchor executes after that wait, so the end is exclusive.
-static unsigned getTPopAckEnd(const SyncIRs& ir, const SyncOperation& wait)
+bool SyncOperation::isStaticEvent() const
 {
-    const unsigned start = wait.GetSyncIRIndex();
-    Operation* op = getSyncAnchor(ir, start);
-    Block* block = op ? getSyncExecutionBlock(op) : nullptr;
-    llvm::SmallDenseSet<unsigned> returns;
-    auto inverse = [&](const SyncOperation* sync) {
-        return !sync->uselessSync && !sync->GetForEndIndex() && sync->compensationOf < 0 &&
-               sync->GetSrcPipe() == wait.GetDstPipe() && sync->GetDstPipe() == wait.GetSrcPipe() &&
-               sync->eventIdNum == 1;
-    };
-    for (unsigned i = start; i < ir.size(); ++i) {
-        Operation* anchor = getSyncAnchor(ir, i);
-        const bool inDomain = anchor && getSyncExecutionBlock(anchor) == block;
-        if (!inDomain) {
-            continue;
-        }
-        if (i > start) {
-            for (const auto* sync : ir[i]->pipeBefore) {
-                const bool barrier = !sync->uselessSync && sync->isBarrierType() &&
-                                     sync->GetSrcPipe() == PipelineType::PIPE_ALL;
-                const bool ack = inverse(sync) && sync->isSyncWaitType() && returns.contains(sync->GetSyncIndex());
-                if (barrier || ack) {
-                    return i;
+    const bool event = type_ == TYPE::SET_EVENT || type_ == TYPE::WAIT_EVENT;
+    return event && !uselessSync && eventIdNum == 1 && mechanism_ == MECHANISM::EVENT &&
+           compensationOf < 0 && !slotBoundaryMasks;
+}
+
+namespace {
+
+bool isForwardEvent(const SyncOperation& op)
+{
+    return op.isStaticEvent() && !op.needsLoopCompensation();
+}
+
+// A wait completes on the destination pipe. Propagate that fact through
+// unconditional handshakes. A carried signal can reach a wait only across
+// the backedge of its own loop, never earlier in the same iteration.
+class StaticEventReach {
+public:
+    StaticEventReach(Block* domain, PipelineType src, PipelineType dst) : block(domain), target(src)
+    {
+        reached.insert(static_cast<unsigned>(dst));
+    }
+
+    // Visit a suffix starting just after a wait, or the next trip's
+    // prefix ending just before a set. At an equal anchor waits precede sets.
+    unsigned scan(const SyncIRs& ir, unsigned begin, unsigned end, bool prefix = false)
+    {
+        for (unsigned i = begin; i < end; ++i) {
+            auto* op = getSyncAnchor(ir, i);
+            const bool local = op && getSyncExecutionBlock(op) == block;
+            if (!local) {
+                continue;
+            }
+            if (prefix || i > begin) {
+                for (const auto* wait : ir[i]->pipeBefore) {
+                    if (consume(*wait, prefix)) {
+                        return i;
+                    }
+                }
+            }
+            for (const auto* set : ir[i]->pipeAfter) {
+                const bool signal = set->isStaticEvent() && set->isSyncSetType() &&
+                                    reached.contains(static_cast<unsigned>(set->GetActualSrcPipe()));
+                if (signal && !set->needsLoopCompensation()) {
+                    signals.insert(set->GetSyncIndex());
+                } else if (signal && set->GetForEndIndex() == static_cast<int>(end) && !prefix) {
+                    carried.insert(set->GetSyncIndex());
                 }
             }
         }
-        for (const auto* sync : ir[i]->pipeAfter) {
-            const bool signal = inverse(sync) && sync->isSyncSetType();
-            if (signal) {
-                returns.insert(sync->GetSyncIndex());
+        return end;
+    }
+
+private:
+    bool consume(const SyncOperation& wait, bool prefix)
+    {
+        const bool barrier = !wait.uselessSync && wait.isBarrierType() && wait.GetSrcPipe() == PipelineType::PIPE_ALL;
+        if (barrier) {
+            return true;
+        }
+        const bool returned = wait.needsLoopCompensation() ? prefix && carried.contains(wait.GetSyncIndex())
+                                                           : signals.contains(wait.GetSyncIndex());
+        const bool consumed = returned && wait.isStaticEvent() && wait.isSyncWaitType();
+        if (consumed) {
+            reached.insert(static_cast<unsigned>(wait.GetActualDstPipe()));
+            return wait.GetActualDstPipe() == target;
+        }
+        return false;
+    }
+
+    Block* block;
+    PipelineType target;
+    llvm::SmallDenseSet<unsigned> reached;
+    llvm::SmallDenseSet<unsigned> signals;
+    llvm::SmallDenseSet<unsigned> carried;
+};
+
+// A single reverse handshake per execution block and direction suffices.
+// Keep independent return paths when they already cover every flag.
+struct ReadySpan {
+    PipelineType src;
+    PipelineType dst;
+    Block* block;
+    unsigned first;
+    unsigned last;
+    unsigned earliestAck;
+    SmallVector<unsigned> unacked;
+};
+
+using ReadySpans = SmallVector<ReadySpan>;
+
+void includeReady(ReadySpans& spans, const SyncIRs& ir, const LoopInstanceElement& loop,
+                  const SyncOperation& set, Block* block, unsigned first, unsigned last, unsigned waitIndex)
+{
+    auto src = set.GetActualSrcPipe();
+    auto dst = set.GetActualDstPipe();
+    auto it = llvm::find_if(spans, [&](const ReadySpan& span) {
+        return span.src == src && span.dst == dst && span.block == block;
+    });
+    if (it == spans.end()) {
+        spans.push_back({src, dst, block, first, last, loop.endId, {}});
+        it = std::prev(spans.end());
+    }
+    it->first = std::min(it->first, first);
+    it->last = std::max(it->last, last);
+    // A conditional site can release its ID inside the arm. Its local
+    // return is invisible when scanning from the unconditional join.
+    if (waitIndex < last) {
+        it->earliestAck = std::min(it->earliestAck, last);
+    }
+    StaticEventReach reach(block, src, dst);
+    unsigned ack = reach.scan(ir, last, loop.endId);
+    if (ack < loop.endId) {
+        it->earliestAck = std::min(it->earliestAck, ack);
+        return;
+    }
+    // If an earlier flag may share this ID, guard the first possible
+    // set of the next trip. Otherwise only this set can reuse its ID.
+    unsigned limit = (it->earliestAck <= first ? it->first : first) + 1;
+    const unsigned returned = reach.scan(ir, loop.beginId + 1, limit, true);
+    if (returned == limit) {
+        it->unacked.push_back(set.GetSyncIndex());
+    }
+}
+
+// Project conditional endpoints onto the outer structured operation. The
+// enclosing block executes once per trip, even when the arm is skipped.
+// A nested repeating loop owns its own handshake.
+ReadySpans collectReadySpans(const SyncIRs& ir, const SyncOperations& operations, const LoopInstanceElement& loop)
+{
+    ReadySpans spans;
+    llvm::DenseMap<unsigned, unsigned> starts;
+    unsigned first = 0;
+    unsigned last = 0;
+    for (unsigned i = loop.beginId + 1; i < loop.endId; ++i) {
+        auto* inner = dyn_cast<LoopInstanceElement>(ir[i].get());
+        const bool beginsLoop = inner && inner->getLoopKind() == KindOfLoop::LOOP_BEGIN;
+        if (i > last) {
+            first = last = i;
+            if (auto* branch = dyn_cast<BranchInstanceElement>(ir[i].get())) {
+                first = branch->beginId;
+                last = branch->endId;
+            } else if (inner) {
+                first = inner->beginId;
+                last = inner->endId;
             }
         }
+        starts[i] = first;
+        auto* anchor = getSyncAnchor(ir, first);
+        for (auto* wait : ir[i]->pipeBefore) {
+            const bool forward = isForwardEvent(*wait) && wait->isSyncWaitType();
+            if (!anchor || !forward) {
+                continue;
+            }
+            const auto& pair = operations[wait->GetSyncIndex()];
+            const bool simplePair = pair.size() == kValue2 && isForwardEvent(*pair.front());
+            if (!simplePair) {
+                continue;
+            }
+            const auto& set = *pair.front();
+            unsigned s = set.GetSyncIRIndex();
+            const bool inside = s > loop.beginId && s < i && starts.count(s) && isEmittedSyncSlot(ir, s, &set, false);
+            if (!inside) {
+                continue;
+            }
+            includeReady(spans, ir, loop, set, getSyncExecutionBlock(anchor), starts.lookup(s), last, i);
+        }
+        const bool skipBody = beginsLoop && getSyncTripCount(inner->elementOp).value_or(kValue2) != 1;
+        if (skipBody) {
+            i = inner->endId - 1;
+        }
     }
-    return ir.size();
+    return spans;
+}
+
+ReleasePair findStaticRelease(const SyncIRs& ir, const SyncOperations& operations, const LoopInstanceElement& loop,
+                              const ReadySpan& span)
+{
+    for (const auto& pair : operations) {
+        const bool isPair = pair.size() == kValue2;
+        if (!isPair || !isSameLoopStaticReversePair(*pair[0], *pair[1], loop.endId)) {
+            continue;
+        }
+        auto& set = *pair[0];
+        auto& wait = *pair[1];
+        auto* s = getSyncAnchor(ir, set.GetSyncIRIndex());
+        auto* w = getSyncAnchor(ir, wait.GetSyncIRIndex());
+        const bool local = s && w && getSyncExecutionBlock(s) == span.block && getSyncExecutionBlock(w) == span.block;
+        const bool inverse = set.GetActualSrcPipe() == span.dst && set.GetActualDstPipe() == span.src;
+        if (local && inverse && !set.hasExplicitSlotProtocol) {
+            return {&set, &wait};
+        }
+    }
+    return {};
+}
+
+void completeReturnPath(SyncIRs& ir, SyncOperations& operations, const LoopInstanceElement& loop, const ReadySpan& span)
+{
+    if (span.unacked.empty()) {
+        return;
+    }
+    auto [set, wait] = findStaticRelease(ir, operations, loop, span);
+    if (set) {
+        detachSync(ir, *set);
+        detachSync(ir, *wait);
+        wait->SetSyncIRIndex(std::min(wait->GetSyncIRIndex(), span.first));
+        set->SetSyncIRIndex(std::max(set->GetSyncIRIndex(), span.last));
+    } else {
+        // This pair protects an event bit. It is independent of aliasing
+        // and must not manufacture a memory witness for the WAR oracle.
+        auto signal = std::make_unique<SyncOperation>(
+            SyncOperation::TYPE::SET_EVENT, span.dst, span.src, operations.size(), span.last, loop.endId);
+        auto consume = signal->GetMatchSync(span.first);
+        set = signal.get();
+        wait = consume.get();
+        auto& pair = operations.emplace_back();
+        pair.push_back(std::move(signal));
+        pair.push_back(std::move(consume));
+    }
+    ir[wait->GetSyncIRIndex()]->pipeBefore.push_back(wait);
+    ir[set->GetSyncIRIndex()]->pipeAfter.push_back(set);
+}
+
+bool isRepeatingLoopEnd(const LoopInstanceElement* loop)
+{
+    return loop && loop->getLoopKind() == KindOfLoop::LOOP_END &&
+           getSyncTripCount(loop->elementOp).value_or(kValue2) > 1;
+}
+
+} // namespace
+
+llvm::DenseSet<unsigned> mlir::pto::findUnacknowledgedLoopEvents(const SyncIRs& ir, const SyncOperations& operations)
+{
+    llvm::DenseSet<unsigned> result;
+    for (const auto& node : ir) {
+        auto* loop = dyn_cast<LoopInstanceElement>(node.get());
+        if (!isRepeatingLoopEnd(loop)) {
+            continue;
+        }
+        for (const auto& span : collectReadySpans(ir, operations, *loop)) {
+            result.insert(span.unacked.begin(), span.unacked.end());
+        }
+    }
+    return result;
+}
+
+LogicalResult mlir::pto::finalizeStaticEventProtocols(SyncIRs& ir, SyncOperations& operations, func::FuncOp func)
+{
+    for (const auto& node : ir) {
+        auto* loop = dyn_cast<LoopInstanceElement>(node.get());
+        if (!isRepeatingLoopEnd(loop)) {
+            continue;
+        }
+        for (const auto& span : collectReadySpans(ir, operations, *loop)) {
+            completeReturnPath(ir, operations, *loop, span);
+        }
+    }
+    // The reverse flag is itself primed. It needs a same-trip return
+    // before the next set, even when the carried edge came from a WAR.
+    for (auto& pair : operations) {
+        const bool primed = pair.size() == kValue2 && pair.front()->isStaticEvent() &&
+                            pair.front()->needsLoopCompensation() && !pair.front()->hasExplicitSlotProtocol;
+        if (primed && failed(enforceStaticForwardAck(ir, operations, *pair.front(), *pair.back(), func))) {
+            return failure();
+        }
+    }
+    return success();
 }
 
 unsigned mlir::pto::getForwardEventLifetimeEnd(const SyncIRs& syncIR, const SyncOperation& wait)
@@ -1124,9 +1442,11 @@ unsigned mlir::pto::getForwardEventLifetimeEnd(const SyncIRs& syncIR, const Sync
     if (!inRange || !eventWait) {
         return index;
     }
-    const bool fifo = !wait.GetForEndIndex() && wait.hasTPopDependency();
-    if (fifo) {
-        return getTPopAckEnd(syncIR, wait);
+    if (isForwardEvent(wait)) {
+        Operation* anchor = getSyncAnchor(syncIR, index);
+        Block* block = anchor ? getSyncExecutionBlock(anchor) : nullptr;
+        StaticEventReach reach(block, wait.GetActualSrcPipe(), wait.GetActualDstPipe());
+        return reach.scan(syncIR, index, syncIR.size());
     }
     auto* loop = dyn_cast<LoopInstanceElement>(syncIR[index].get());
     const bool sharedEntry = loop && loop->getLoopKind() == KindOfLoop::LOOP_BEGIN;

@@ -13,9 +13,9 @@
 // Removing their V <-> MTE2 backedges must preserve initialization and the
 // final whole-parent store. Zero and one iterations exercise event boundaries.
 // Constant, unknown, and modulo row offsets can reuse storage and retain sync.
-// The per-row reader retains same-iteration RAW dependencies, without serializing
-// the next distinct row. Moving parents, nested reuse, and whole-parent readers
-// retain the dependencies that their aliasing requires.
+// The per-row reader acknowledges both same-iteration RAW flags without
+// introducing a V <-> MTE2 backedge. Moving parents, nested reuse, and
+// whole-parent readers retain the dependencies that their aliasing requires.
 !parent = !pto.tile_buf<vec, 64x512xbf16>
 !row = !pto.tile_buf<vec, 1x512xbf16>
 !src = !pto.partition_tensor_view<1x512xbf16>
@@ -415,102 +415,136 @@ module {
 // CHECK-NOT: pto.{{(set|wait)}}_flag
 // CHECK: return
 
+// The two writers may overwrite one another across iterations. Neither arm
+// acknowledges a carried flag from the other, so a single unconditional
+// barrier before the branch must order both directions of reuse.
 // CHECK-LABEL: func.func @issue1587_same_row_loop(
-// CHECK: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[SAME_ROW_LOOP_V_REUSE:EVENT_ID[0-9]+]]>]
-// CHECK-NEXT: pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <[[SAME_ROW_LOOP_DMA_REUSE:EVENT_ID[0-9]+]]>]
-// CHECK: scf.for
-// CHECK: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[SAME_ROW_LOOP_V_REUSE]]>]
-// CHECK-NEXT: pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <[[SAME_ROW_LOOP_DMA_REUSE]]>]
+// CHECK-NOT: pto.{{(set|wait)_flag|barrier <PIPE_ALL>}}
+// CHECK: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[SAME_INIT:EVENT_ID[0-9]+]]>]
+// CHECK-NOT: pto.{{(set|wait)_flag|barrier <PIPE_ALL>}}
+// CHECK: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[SAME_INIT]]>]
+// CHECK-NEXT: scf.for
+// CHECK-NOT: pto.{{(set|wait)_flag|barrier <PIPE_ALL>}}
+// CHECK: pto.barrier <PIPE_ALL>
 // CHECK-NEXT: scf.if
 // CHECK-NEXT: pto.tload
+// CHECK-NEXT: } else {
+// CHECK-NOT: pto.{{(set|wait)_flag|barrier <PIPE_ALL>}}
 // CHECK: pto.tmov
-// CHECK: pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <[[SAME_ROW_LOOP_DMA_REUSE]]>]
-// CHECK-NEXT: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[SAME_ROW_LOOP_V_REUSE]]>]
 // CHECK-NEXT: }
-// CHECK: pto.tstore
-// CHECK-NEXT: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[SAME_ROW_LOOP_V_REUSE]]>]
-// CHECK-NEXT: pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <[[SAME_ROW_LOOP_DMA_REUSE]]>]
-// CHECK: return
-
-// CHECK-LABEL: func.func @issue1587_unknown_row_loop(
-// CHECK: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[UNKNOWN_ROW_LOOP_V_REUSE:EVENT_ID[0-9]+]]>]
-// CHECK-NEXT: pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <[[UNKNOWN_ROW_LOOP_DMA_REUSE:EVENT_ID[0-9]+]]>]
-// CHECK: scf.for
-// CHECK: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[UNKNOWN_ROW_LOOP_V_REUSE]]>]
-// CHECK-NEXT: pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <[[UNKNOWN_ROW_LOOP_DMA_REUSE]]>]
-// CHECK-NEXT: scf.if
-// CHECK-NEXT: pto.tload
-// CHECK: pto.tmov
-// CHECK: pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <[[UNKNOWN_ROW_LOOP_DMA_REUSE]]>]
-// CHECK-NEXT: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[UNKNOWN_ROW_LOOP_V_REUSE]]>]
 // CHECK-NEXT: }
-// CHECK: pto.tstore
-// CHECK-NEXT: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[UNKNOWN_ROW_LOOP_V_REUSE]]>]
-// CHECK-NEXT: pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <[[UNKNOWN_ROW_LOOP_DMA_REUSE]]>]
-// CHECK: return
-
-// CHECK-LABEL: func.func @issue1587_rotating_row_loop(
-// CHECK: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[ROTATING_ROW_LOOP_V_REUSE:EVENT_ID[0-9]+]]>]
-// CHECK-NEXT: pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <[[ROTATING_ROW_LOOP_DMA_REUSE:EVENT_ID[0-9]+]]>]
-// CHECK: scf.for
-// CHECK: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[ROTATING_ROW_LOOP_V_REUSE]]>]
-// CHECK-NEXT: pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <[[ROTATING_ROW_LOOP_DMA_REUSE]]>]
-// CHECK-NEXT: scf.if
-// CHECK-NEXT: pto.tload
-// CHECK: pto.tmov
-// CHECK: pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <[[ROTATING_ROW_LOOP_DMA_REUSE]]>]
-// CHECK-NEXT: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[ROTATING_ROW_LOOP_V_REUSE]]>]
-// CHECK-NEXT: }
-// CHECK: pto.tstore
-// CHECK-NEXT: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[ROTATING_ROW_LOOP_V_REUSE]]>]
-// CHECK-NEXT: pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <[[ROTATING_ROW_LOOP_DMA_REUSE]]>]
-// CHECK: return
-
-// CHECK-LABEL: func.func @issue1587_disjoint_rows_reader(
-// CHECK: scf.for
-// CHECK-NOT: pto.{{(set|wait)}}_flag[<PIPE_MTE3>, <PIPE_{{V|MTE2}}>
-// CHECK-NOT: pto.{{(set|wait)}}_flag[<PIPE_{{V|MTE2}}>, <PIPE_{{MTE2|V}}>
-// CHECK: scf.if
-// CHECK-NEXT: pto.tload
-// CHECK: pto.tmov
-// CHECK: pto.set_flag[<PIPE_MTE2>, <PIPE_MTE3>, <[[READER_DMA_RAW:EVENT_ID[0-9]+]]>]
-// CHECK-NEXT: pto.set_flag[<PIPE_V>, <PIPE_MTE3>, <[[READER_V_RAW:EVENT_ID[0-9]+]]>]
-// CHECK-NEXT: pto.wait_flag[<PIPE_MTE2>, <PIPE_MTE3>, <[[READER_DMA_RAW]]>]
-// CHECK-NEXT: pto.wait_flag[<PIPE_V>, <PIPE_MTE3>, <[[READER_V_RAW]]>]
 // CHECK: pto.tstore
 // CHECK-NOT: pto.{{(set|wait)}}_flag
 // CHECK: return
 
-// CHECK-LABEL: func.func @issue1587_moving_parent_loop(
-// CHECK: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[MOVING_V_REUSE:EVENT_ID[0-9]+]]>]
-// CHECK-NEXT: pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <[[MOVING_DMA_REUSE:EVENT_ID[0-9]+]]>]
-// CHECK: scf.for
-// CHECK: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[MOVING_V_REUSE]]>]
-// CHECK-NEXT: pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <[[MOVING_DMA_REUSE]]>]
+// CHECK-LABEL: func.func @issue1587_unknown_row_loop(
+// CHECK-NOT: pto.{{(set|wait)_flag|barrier <PIPE_ALL>}}
+// CHECK: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[UNKNOWN_INIT:EVENT_ID[0-9]+]]>]
+// CHECK-NOT: pto.{{(set|wait)_flag|barrier <PIPE_ALL>}}
+// CHECK: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[UNKNOWN_INIT]]>]
+// CHECK-NEXT: scf.for
+// CHECK-NOT: pto.{{(set|wait)_flag|barrier <PIPE_ALL>}}
+// CHECK: pto.barrier <PIPE_ALL>
 // CHECK-NEXT: scf.if
 // CHECK-NEXT: pto.tload
+// CHECK-NEXT: } else {
+// CHECK-NOT: pto.{{(set|wait)_flag|barrier <PIPE_ALL>}}
 // CHECK: pto.tmov
-// CHECK: pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <[[MOVING_DMA_REUSE]]>]
-// CHECK-NEXT: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[MOVING_V_REUSE]]>]
+// CHECK-NEXT: }
 // CHECK-NEXT: }
 // CHECK: pto.tstore
-// CHECK-NEXT: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[MOVING_V_REUSE]]>]
-// CHECK-NEXT: pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <[[MOVING_DMA_REUSE]]>]
+// CHECK-NOT: pto.{{(set|wait)}}_flag
+// CHECK: return
+
+// CHECK-LABEL: func.func @issue1587_rotating_row_loop(
+// CHECK-NOT: pto.{{(set|wait)_flag|barrier <PIPE_ALL>}}
+// CHECK: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[ROTATING_INIT:EVENT_ID[0-9]+]]>]
+// CHECK-NOT: pto.{{(set|wait)_flag|barrier <PIPE_ALL>}}
+// CHECK: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[ROTATING_INIT]]>]
+// CHECK-NEXT: scf.for
+// CHECK-NOT: pto.{{(set|wait)_flag|barrier <PIPE_ALL>}}
+// CHECK: pto.barrier <PIPE_ALL>
+// CHECK-NEXT: scf.if
+// CHECK-NEXT: pto.tload
+// CHECK-NEXT: } else {
+// CHECK-NOT: pto.{{(set|wait)_flag|barrier <PIPE_ALL>}}
+// CHECK: pto.tmov
+// CHECK-NEXT: }
+// CHECK-NEXT: }
+// CHECK: pto.tstore
+// CHECK-NOT: pto.{{(set|wait)}}_flag
+// CHECK: return
+
+// Only MTE3 must return acknowledgments to the two potential writers.
+// Match both primes, loop waits, releases and drains by their actual IDs.
+// CHECK-LABEL: func.func @issue1587_disjoint_rows_reader(
+// CHECK: pto.set_flag[<PIPE_MTE3>, <PIPE_MTE2>, <[[READER_DMA_ACK:EVENT_ID[0-9]+]]>]
+// CHECK-NEXT: pto.set_flag[<PIPE_MTE3>, <PIPE_V>, <[[READER_V_ACK:EVENT_ID[0-9]+]]>]
+// CHECK-NOT: pto.{{(set|wait)}}_flag[<PIPE_MTE3>
+// CHECK: scf.for
+// CHECK-NOT: pto.{{(set|wait)_flag|barrier <PIPE_ALL>}}
+// CHECK: pto.wait_flag[<PIPE_MTE3>, <PIPE_MTE2>, <[[READER_DMA_ACK]]>]
+// CHECK-NEXT: pto.wait_flag[<PIPE_MTE3>, <PIPE_V>, <[[READER_V_ACK]]>]
+// CHECK-NEXT: scf.if
+// CHECK-NEXT: pto.tload
+// CHECK-NEXT: } else {
+// CHECK-NOT: pto.{{(set|wait)_flag|barrier <PIPE_ALL>}}
+// CHECK: pto.tmov
+// CHECK-NEXT: }
+// CHECK-NEXT: pto.set_flag[<PIPE_MTE2>, <PIPE_MTE3>, <[[READER_DMA_RAW:EVENT_ID[0-9]+]]>]
+// CHECK-NEXT: pto.set_flag[<PIPE_V>, <PIPE_MTE3>, <[[READER_V_RAW:EVENT_ID[0-9]+]]>]
+// CHECK-NEXT: pto.wait_flag[<PIPE_MTE2>, <PIPE_MTE3>, <[[READER_DMA_RAW]]>]
+// CHECK-NEXT: pto.wait_flag[<PIPE_V>, <PIPE_MTE3>, <[[READER_V_RAW]]>]
+// CHECK-NOT: pto.{{(set|wait)_flag|barrier <PIPE_ALL>}}
+// CHECK: pto.tstore ins({{.*}}1x512xbf16
+// CHECK-NEXT: pto.set_flag[<PIPE_MTE3>, <PIPE_MTE2>, <[[READER_DMA_ACK]]>]
+// CHECK-NEXT: pto.set_flag[<PIPE_MTE3>, <PIPE_V>, <[[READER_V_ACK]]>]
+// CHECK-NEXT: }
+// CHECK-NEXT: pto.tstore ins({{.*}}64x512xbf16
+// CHECK-NEXT: pto.wait_flag[<PIPE_MTE3>, <PIPE_MTE2>, <[[READER_DMA_ACK]]>]
+// CHECK-NEXT: pto.wait_flag[<PIPE_MTE3>, <PIPE_V>, <[[READER_V_ACK]]>]
+// CHECK-NOT: pto.{{(set|wait)}}_flag
+// CHECK: return
+
+// CHECK-LABEL: func.func @issue1587_moving_parent_loop(
+// CHECK-NOT: pto.{{(set|wait)_flag|barrier <PIPE_ALL>}}
+// CHECK: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[MOVING_INIT:EVENT_ID[0-9]+]]>]
+// CHECK-NOT: pto.{{(set|wait)_flag|barrier <PIPE_ALL>}}
+// CHECK: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[MOVING_INIT]]>]
+// CHECK-NEXT: scf.for
+// CHECK-NOT: pto.{{(set|wait)_flag|barrier <PIPE_ALL>}}
+// CHECK: pto.barrier <PIPE_ALL>
+// CHECK-NEXT: scf.if
+// CHECK-NEXT: pto.tload
+// CHECK-NEXT: } else {
+// CHECK-NOT: pto.{{(set|wait)_flag|barrier <PIPE_ALL>}}
+// CHECK: pto.tmov
+// CHECK-NEXT: }
+// CHECK-NEXT: }
+// CHECK: pto.tstore
+// CHECK-NOT: pto.{{(set|wait)}}_flag
 // CHECK: return
 
 // CHECK-LABEL: func.func @issue1587_nested_row_loop(
+// CHECK-NOT: pto.{{(set|wait)_flag|barrier <PIPE_ALL>}}
+// CHECK: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[NESTED_INIT:EVENT_ID[0-9]+]]>]
+// CHECK-NOT: pto.{{(set|wait)_flag|barrier <PIPE_ALL>}}
+// CHECK: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[NESTED_INIT]]>]
+// CHECK-NEXT: scf.for
+// CHECK-NOT: pto.{{(set|wait)_flag|barrier <PIPE_ALL>}}
 // CHECK: scf.for
-// CHECK: scf.for
-// CHECK: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[NESTED_V_REUSE:EVENT_ID[0-9]+]]>]
-// CHECK-NEXT: pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <[[NESTED_DMA_REUSE:EVENT_ID[0-9]+]]>]
+// CHECK-NOT: pto.{{(set|wait)_flag|barrier <PIPE_ALL>}}
+// CHECK: pto.barrier <PIPE_ALL>
 // CHECK-NEXT: scf.if
 // CHECK-NEXT: pto.tload
+// CHECK-NEXT: } else {
+// CHECK-NOT: pto.{{(set|wait)_flag|barrier <PIPE_ALL>}}
 // CHECK: pto.tmov
-// CHECK: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[NESTED_V_REUSE]]>]
-// CHECK-NEXT: pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <[[NESTED_DMA_REUSE]]>]
+// CHECK-NEXT: }
 // CHECK-NEXT: }
 // CHECK-NEXT: }
 // CHECK: pto.tstore
+// CHECK-NOT: pto.{{(set|wait)}}_flag
 // CHECK: return
 
 // CHECK-LABEL: func.func @issue1587_whole_parent_reader(
@@ -551,20 +585,25 @@ module {
 // CHECK-NOT: pto.{{(set|wait)}}_flag
 // CHECK: return
 
-// The reuse dependency belongs to the repeated outer scan. Its placement may
-// move to the outer boundary when the inner disjoint-row backedge is removed.
+// Successive scans overwrite the same rows. Synchronize once at the start
+// of each scan and let the inner loop write all 64 disjoint rows freely.
 // CHECK-LABEL: func.func @issue1587_repeated_row_scan(
-// CHECK-DAG: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[SCAN_V_REUSE:EVENT_ID[0-9]+]]>]
-// CHECK-DAG: pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <[[SCAN_DMA_REUSE:EVENT_ID[0-9]+]]>]
-// CHECK: scf.for
-// CHECK-DAG: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[SCAN_V_REUSE]]>]
-// CHECK-DAG: pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <[[SCAN_DMA_REUSE]]>]
+// CHECK-NOT: pto.{{(set|wait)_flag|barrier <PIPE_ALL>}}
+// CHECK: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[SCAN_INIT:EVENT_ID[0-9]+]]>]
+// CHECK-NOT: pto.{{(set|wait)_flag|barrier <PIPE_ALL>}}
+// CHECK: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[SCAN_INIT]]>]
+// CHECK-NEXT: scf.for
+// CHECK-NEXT: pto.barrier <PIPE_ALL>
+// CHECK-NEXT: scf.for
+// CHECK-NOT: pto.{{(set|wait)_flag|barrier <PIPE_ALL>}}
 // CHECK: scf.if
 // CHECK-NEXT: pto.tload
+// CHECK-NEXT: } else {
+// CHECK-NOT: pto.{{(set|wait)_flag|barrier <PIPE_ALL>}}
 // CHECK: pto.tmov
-// CHECK-DAG: pto.set_flag[<PIPE_V>, <PIPE_MTE2>, <[[SCAN_V_REUSE]]>]
-// CHECK-DAG: pto.set_flag[<PIPE_MTE2>, <PIPE_V>, <[[SCAN_DMA_REUSE]]>]
+// CHECK-NEXT: }
+// CHECK-NEXT: }
+// CHECK-NEXT: }
 // CHECK: pto.tstore
-// CHECK-DAG: pto.wait_flag[<PIPE_V>, <PIPE_MTE2>, <[[SCAN_V_REUSE]]>]
-// CHECK-DAG: pto.wait_flag[<PIPE_MTE2>, <PIPE_V>, <[[SCAN_DMA_REUSE]]>]
+// CHECK-NOT: pto.{{(set|wait)}}_flag
 // CHECK: return

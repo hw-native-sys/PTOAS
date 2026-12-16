@@ -30,9 +30,9 @@ public:
   /// 入口函数：执行同步指令移动优化 (Hoist/Sink)
   void Run();
 
-  /// Check the final static FIFO handshakes after motion and pruning, before
+  /// Validate FIFO endpoints and complete static event handshakes after motion and pruning, before
   /// either allocator synthesizes the loop's initial set and final wait.
-  LogicalResult FinalizeTPopEventPlacement(func::FuncOp func);
+  LogicalResult FinalizeEventPlacement(func::FuncOp func);
  
 private:
   SyncIRs &syncIR_;

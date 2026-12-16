@@ -19,9 +19,6 @@ class TPopSlotAnalysis {
 public:
     void build(func::FuncOp func);
     ArrayRef<BaseMemInfo> lookup(Operation *pop) const;
-    // Exact number of trips, if known. With n trips a carried access
-    // distance must be strictly less than n.
-    static std::optional<uint64_t> tripCount(Operation *loop);
 
 private:
     DenseMap<Operation *, SmallVector<BaseMemInfo, 1>> snapshots;

@@ -165,9 +165,8 @@ LogicalResult checkAttachments(func::FuncOp func, const SyncIRs &ir,
 
 } // namespace
 
-LogicalResult MoveSyncState::FinalizeTPopEventPlacement(func::FuncOp func) {
+LogicalResult MoveSyncState::FinalizeEventPlacement(func::FuncOp func) {
   Attachments attached;
-  SmallVector<std::pair<SyncOperation *, SyncOperation *>> releases;
   for (auto [id, group] : llvm::enumerate(syncOperations_)) {
     bool fifo = llvm::any_of(group, [](const auto &sync) { return sync->hasTPopDependency(); });
     if (!fifo) {
@@ -187,9 +186,6 @@ LogicalResult MoveSyncState::FinalizeTPopEventPlacement(func::FuncOp func) {
                                 << set.GetSyncIRIndex() << ", wait @" << wait.GetSyncIRIndex()
                                 << "): " << error;
       }
-      if (set.GetForEndIndex()) {
-        releases.emplace_back(&set, &wait);
-      }
     }
     attached.try_emplace(&set, false);
     attached.try_emplace(&wait, false);
@@ -197,12 +193,7 @@ LogicalResult MoveSyncState::FinalizeTPopEventPlacement(func::FuncOp func) {
   if (failed(checkAttachments(func, syncIR_, attached))) {
     return failure();
   }
-  for (auto [set, wait] : releases) {
-    if (failed(enforceTPopForwardAck(syncIR_, syncOperations_, *set, *wait, func))) {
-      return failure();
-    }
-  }
-  return success();
+  return finalizeStaticEventProtocols(syncIR_, syncOperations_, func);
 }
 
 // ============================================================================

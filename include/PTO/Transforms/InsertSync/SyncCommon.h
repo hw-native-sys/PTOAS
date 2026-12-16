@@ -31,6 +31,7 @@
 #include "mlir/Support/LLVM.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
  
 // 引入 PTO Dialect 定义 (获取 AddressSpace 等)
 #include "PTO/Support/CodeConstants.h"
@@ -476,6 +477,7 @@ public:
   bool isSyncWaitType() const;
   bool isBarrierType() const;
   bool hasTPopDependency() const;
+  bool isStaticEvent() const;
  
   static std::string TypeName(TYPE t);
   static std::string MechanismName(MECHANISM m);
@@ -703,8 +705,8 @@ public:
 using SyncIRs = SmallVector<std::unique_ptr<InstanceElement>>;
 using SyncOperations = SmallVector<SmallVector<std::unique_ptr<SyncOperation>>>;
 
-/// Include a hoisted wait's loop-entry marker and any outstanding FIFO
-/// acknowledgment in the half-open lifetime of the event ID.
+/// Half-open end of a forward ID reservation, including the return path
+/// from a static wait to its producer or a hoisted loop-entry marker.
 unsigned getForwardEventLifetimeEnd(const SyncIRs& syncIR, const SyncOperation& wait);
 
 /// Settle affected static protocols after motion and before redundancy pruning.
@@ -714,9 +716,15 @@ LogicalResult finalizeSlotSyncProtocols(SyncIRs& syncIR, SyncOperations& syncOpe
 /// ack with a PIPE_ALL barrier.
 LogicalResult enforcePrimedSlotForwardAcks(SyncIRs& syncIR, SyncOperations& syncOperations, func::FuncOp func);
 
-/// Ensure a static FIFO release cannot re-signal a still-live prime.
-LogicalResult enforceTPopForwardAck(SyncIRs& ir, const SyncOperations& operations, SyncOperation& set,
-                                    SyncOperation& wait, func::FuncOp func);
+/// Complete static event handshakes over repeating loops after sync motion.
+LogicalResult finalizeStaticEventProtocols(SyncIRs& ir, SyncOperations& operations, func::FuncOp func);
+
+/// Return the group indices of forward flags whose return paths were lost
+/// when event pairs were routed to another synchronization mechanism.
+llvm::DenseSet<unsigned> findUnacknowledgedLoopEvents(const SyncIRs& ir, const SyncOperations& operations);
+
+/// Exact trip count of a constant scf.for, if known.
+std::optional<uint64_t> getSyncTripCount(Operation* loop);
 
 /// Return true if a primed rotating slot release brackets an unkeyed single-ID static inverse forward pair lacking a
 /// covering static reverse sync on the same loop.

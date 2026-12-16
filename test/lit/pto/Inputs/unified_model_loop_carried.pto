@@ -11,8 +11,8 @@
 // iteration's load of the same tile, so each contributes one LOOP-CARRIED hazard --
 // four in total, which is what makes the compensation counters discriminate: a
 // synthesiser that primed one pair, or one per loop rather than one per hazard,
-// would disagree with `fe`. The four disjoint addresses also give the colourer
-// something to reuse ids across. lit excludes this directory from discovery.
+// would disagree with `fe`. Disjoint addresses do not imply that a wait
+// has reached its source pipe. lit excludes this directory from discovery.
 
 module attributes {pto.target_arch = "a2a3"} {
   func.func @loop_carried_tiles(%src: !pto.ptr<f16>, %dst: !pto.ptr<f16>, %n: index)

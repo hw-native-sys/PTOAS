@@ -275,7 +275,7 @@ SmallVector<bool> SyncEventIdAllocation::GetEventPool(const SyncOperation *sync,
       auto *ptr = dyn_cast<LoopInstanceElement>(
           syncIR_[setFlag->GetForEndIndex().value()].get());
       assert(ptr != nullptr);
-      unsigned end = ptr->endId + (setFlag->hasExplicitSlotProtocol ? 1U : 0U);
+      unsigned end = ptr->endId + 1;
       FindUseEventID(ptr->beginId, end, setFlag, eventIdPool);
     } else {
       FindUseEventID(0, syncIR_.size() - 1, setFlag, eventIdPool);
@@ -395,7 +395,7 @@ void SyncEventIdAllocation::SetEventPool(const SyncOperation* sync, unsigned eve
 #ifndef NDEBUG
             checkCondition(ptr != nullptr, "Backward sync must belong to a loop");
 #endif
-            unsigned end = ptr->endId + (setFlag->hasExplicitSlotProtocol ? 1U : 0U);
+            unsigned end = ptr->endId + 1;
             SetUseEventID(ptr->beginId, end, setFlag.get(), eventId);
         } else {
             SetUseEventID(0, syncIR_.size(), setFlag.get(), eventId);
@@ -842,10 +842,10 @@ static bool isCompatibleWidenCandidate(const SyncOperation* setSame, const SyncO
     bool isSameTypeSync = (setSame != setSync) && (setSame->GetDstPipe() == setSync->GetDstPipe()) &&
                           (setSame->GetSrcPipe() == setSync->GetSrcPipe());
     bool sameLoopScope = (setSame->GetForEndIndex() == setSync->GetForEndIndex());
-    const bool isSlotSensitive =
+    const bool fixedPlacement =
         setSame->hasExplicitSlotProtocol || isSlotKeyedSync(setSame) || setSame->slotBoundaryMasks ||
-        setSame->hasTPopDependency();
-    if (!isSameTypeSync || !sameLoopScope || isSlotSensitive || setSame->uselessSync || setSame->eventIds.empty()) {
+        setSame->isStaticEvent();
+    if (!isSameTypeSync || !sameLoopScope || fixedPlacement || setSame->uselessSync || setSame->eventIds.empty()) {
         return false;
     }
     return hasSameSyncDepRoots(setSame, setSync);
@@ -853,11 +853,11 @@ static bool isCompatibleWidenCandidate(const SyncOperation* setSame, const SyncO
 
 SyncOperation* SyncEventIdAllocation::FindWidenSync(const SyncOperation* setSync, const SyncOperation* waitSync)
 {
-    // The slot proof and its boundary masks depend on these exact endpoints.
-    const bool hasSlotContract =
+    // Static acknowledgment paths and slot masks depend on the final endpoints.
+    const bool fixedPlacement =
         setSync->hasExplicitSlotProtocol || isSlotKeyedSync(setSync) || setSync->slotBoundaryMasks ||
-        setSync->hasTPopDependency();
-    if (hasSlotContract) {
+        setSync->isStaticEvent();
+    if (fixedPlacement) {
         return nullptr;
     }
     // Complex logic to find a compatible sync to widen (reuse ID)

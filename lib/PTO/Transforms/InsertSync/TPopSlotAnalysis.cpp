@@ -245,7 +245,7 @@ private:
         }
         LoopSteps result;
         if (auto forOp = dyn_cast<scf::ForOp>(loop)) {
-            auto trips = TPopSlotAnalysis::tripCount(loop);
+            auto trips = getSyncTripCount(loop);
             result.perTrip = blockSteps(*forOp.getBody());
             result.entries = closure(result.perTrip, trips.value_or(count));
             result.exits = trips ? repeat(result.perTrip, *trips) : result.entries;
@@ -369,24 +369,6 @@ private:
     llvm::SmallPtrSet<Operation *, kMaxMultiBufferCount> relevant;
 };
 } // namespace
-
-std::optional<uint64_t> TPopSlotAnalysis::tripCount(Operation *op)
-{
-    auto loop = dyn_cast_or_null<scf::ForOp>(op);
-    APInt lower, upper, step;
-    if (!loop ||
-        !matchPattern(loop.getLowerBound(), m_ConstantInt(&lower)) ||
-        !matchPattern(loop.getUpperBound(), m_ConstantInt(&upper)) ||
-        !matchPattern(loop.getStep(), m_ConstantInt(&step)) || !step.isStrictlyPositive()) {
-        return std::nullopt;
-    }
-    if (lower.sge(upper)) {
-        return 0;
-    }
-    // The positive span fits the unsigned width even for opposite-signed
-    // bounds. Avoid adding step - 1 to the span before division.
-    return ((upper - lower - 1).udiv(step) + 1).tryZExtValue();
-}
 
 void TPopSlotAnalysis::build(func::FuncOp func)
 {

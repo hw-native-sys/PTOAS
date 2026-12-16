@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %s -o - | \
+// RUN:   FileCheck %s --implicit-check-not=pto.set_flag --implicit-check-not=pto.wait_flag
+
+// Nine fixed rows need more than eight V -> MTE2 release IDs. UnifiedSync
+// routes their loads and adds to buffer tokens. The last load writes a
+// different row on each trip, so it has no release of its own. Its MTE2 -> V
+// flag would lose the return handshake when the other rows switch to tokens.
+// Order this last load and add with a barrier inside the loop.
+
+// CHECK-LABEL: func.func @route_then_load_row(
+// CHECK: scf.for
+// CHECK-COUNT-9: pto.rls_buf[#pto.pipe_event_type<TVEC>
+// CHECK-NOT: pto.get_buf
+// CHECK: pto.tload {{.*}} outs(%[[ROW:[[:alnum:]_]+]] :
+// CHECK-NEXT: pto.barrier <PIPE_ALL>
+// CHECK-NEXT: pto.tadd ins(%[[ROW]], %[[ROW]] :
+// CHECK-NEXT: }
+
+!tile = !pto.tile_buf<vec, 4x64xf32>
+!row = !pto.tile_buf<vec, 1x64xf32>
+!part = !pto.partition_tensor_view<1x64xf32>
+
+module {
+  func.func @route_then_load_row(%src: !part) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %a0 = arith.constant 0 : i64
+    %a1 = arith.constant 256 : i64
+    %a2 = arith.constant 512 : i64
+    %a3 = arith.constant 768 : i64
+    %a4 = arith.constant 1024 : i64
+    %a5 = arith.constant 1280 : i64
+    %a6 = arith.constant 1536 : i64
+    %a7 = arith.constant 1792 : i64
+    %a8 = arith.constant 2048 : i64
+    %base = arith.constant 2304 : i64
+    %parent = pto.alloc_tile addr = %base : !tile
+    %t0 = pto.alloc_tile addr = %a0 : !row
+    %t1 = pto.alloc_tile addr = %a1 : !row
+    %t2 = pto.alloc_tile addr = %a2 : !row
+    %t3 = pto.alloc_tile addr = %a3 : !row
+    %t4 = pto.alloc_tile addr = %a4 : !row
+    %t5 = pto.alloc_tile addr = %a5 : !row
+    %t6 = pto.alloc_tile addr = %a6 : !row
+    %t7 = pto.alloc_tile addr = %a7 : !row
+    %t8 = pto.alloc_tile addr = %a8 : !row
+
+    scf.for %r = %c0 to %c4 step %c1 {
+      pto.tload ins(%src : !part) outs(%t0 : !row)
+      pto.tadd ins(%t0, %t0 : !row, !row) outs(%t0 : !row)
+      pto.tload ins(%src : !part) outs(%t1 : !row)
+      pto.tadd ins(%t1, %t1 : !row, !row) outs(%t1 : !row)
+      pto.tload ins(%src : !part) outs(%t2 : !row)
+      pto.tadd ins(%t2, %t2 : !row, !row) outs(%t2 : !row)
+      pto.tload ins(%src : !part) outs(%t3 : !row)
+      pto.tadd ins(%t3, %t3 : !row, !row) outs(%t3 : !row)
+      pto.tload ins(%src : !part) outs(%t4 : !row)
+      pto.tadd ins(%t4, %t4 : !row, !row) outs(%t4 : !row)
+      pto.tload ins(%src : !part) outs(%t5 : !row)
+      pto.tadd ins(%t5, %t5 : !row, !row) outs(%t5 : !row)
+      pto.tload ins(%src : !part) outs(%t6 : !row)
+      pto.tadd ins(%t6, %t6 : !row, !row) outs(%t6 : !row)
+      pto.tload ins(%src : !part) outs(%t7 : !row)
+      pto.tadd ins(%t7, %t7 : !row, !row) outs(%t7 : !row)
+      pto.tload ins(%src : !part) outs(%t8 : !row)
+      pto.tadd ins(%t8, %t8 : !row, !row) outs(%t8 : !row)
+
+      %row = pto.subview %parent[%r, %c0] sizes [1, 64] : !tile -> !row
+      pto.tload ins(%src : !part) outs(%row : !row)
+      pto.tadd ins(%row, %row : !row, !row) outs(%row : !row)
+    }
+    return
+  }
+}

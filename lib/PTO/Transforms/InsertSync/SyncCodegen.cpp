@@ -436,13 +436,14 @@ static EventChannel getEventChannel(const SyncOperation& sync, int id)
     return {static_cast<unsigned>(sync.GetActualSrcPipe()), static_cast<unsigned>(sync.GetActualDstPipe()), id};
 }
 
-static bool isScopedSlotEvent(const SyncOperation& sync)
+static bool isLoopEvent(const SyncOperation& sync)
 {
-    return sync.hasExplicitSlotProtocol && sync.GetForEndIndex() && sync.usesLoopEventLifetime();
+    const bool singleFlag = sync.eventIdNum == 1 && sync.needsLoopCompensation();
+    return (sync.hasExplicitSlotProtocol || singleFlag) && sync.GetForEndIndex() && sync.usesLoopEventLifetime();
 }
 
 static void recordEventUses(const SyncOps& syncs, unsigned index, DenseMap<EventChannel, EventChannelUses>& uses,
-                            SmallVectorImpl<const SyncOperation*>& scopedSets)
+                            SmallVectorImpl<const SyncOperation*>& scopedEvents)
 {
     for (const auto* sync : syncs) {
         const bool allocated = !sync->uselessSync && !sync->eventIds.empty() &&
@@ -450,10 +451,15 @@ static void recordEventUses(const SyncOps& syncs, unsigned index, DenseMap<Event
         if (!allocated) {
             continue;
         }
-        const bool scoped = isScopedSlotEvent(*sync);
-        const bool scopedProducer = sync->isSyncSetType() && scoped && sync->compensationOf < 0;
-        if (scopedProducer) {
-            scopedSets.push_back(sync);
+        const bool scoped = isLoopEvent(*sync);
+        // Only loop-local drains can race a fresh prime. InsertSync may
+        // place ordinary compensation at function scope instead. Slot
+        // families also own their channels when the drain mask is empty.
+        const bool slot = sync->hasExplicitSlotProtocol && sync->isSyncSetType() && sync->compensationOf < 0;
+        const bool drain = !sync->hasExplicitSlotProtocol && sync->compensationOf >= 0 && sync->isSyncWaitType() &&
+                           sync->GetForEndIndex() == static_cast<int>(index);
+        if (scoped && (slot || drain)) {
+            scopedEvents.push_back(sync);
         }
         for (int id : sync->eventIds) {
             auto& channel = uses[getEventChannel(*sync, id)];
@@ -515,19 +521,59 @@ static bool hasEnclosingMultiBlockRegion(Operation* loop)
     return false;
 }
 
+// A return on the next inner trip need not precede a different use of
+// the same ID in the outer body. Fence the boundary crossed on reentry,
+// only for channels actually shared across the nested loop boundary.
+static void planNestedFlagHandoffs(const SyncIRs& ir, const DenseMap<EventChannel, EventChannelUses>& uses,
+                                   LoopEventFences& fences)
+{
+    SmallVector<const LoopInstanceElement*> loops;
+    for (const auto& node : ir) {
+        auto* loop = dyn_cast<LoopInstanceElement>(node.get());
+        const bool end = loop && loop->getLoopKind() == KindOfLoop::LOOP_END;
+        if (end) {
+            loops.pop_back();
+            continue;
+        }
+        // An entry wait belongs to the surrounding body, before this loop.
+        const bool nested = loops.size() > 1;
+        if (nested) {
+            const auto* inner = loops.back();
+            for (const auto* wait : node->pipeBefore) {
+                const bool forward = wait->isStaticEvent() && wait->isSyncWaitType() &&
+                                     !wait->needsLoopCompensation() && !wait->eventIds.empty();
+                if (!forward) {
+                    continue;
+                }
+                auto channel = uses.lookup(getEventChannel(*wait, wait->eventIds.front()));
+                if (channel.firstUnscopedWait <= inner->beginId) {
+                    fences.after.insert(inner->elementOp);
+                }
+                if (channel.lastSet >= inner->endId) {
+                    fences.before.insert(inner->elementOp);
+                }
+            }
+        }
+        if (loop) {
+            loops.push_back(loop);
+        }
+    }
+}
+
 static LoopEventFences planLoopEventFences(const SyncIRs& syncIR)
 {
     DenseMap<EventChannel, EventChannelUses> uses;
-    SmallVector<const SyncOperation*> scopedSets;
+    SmallVector<const SyncOperation*> scopedEvents;
     for (const auto& element : syncIR) {
-        recordEventUses(element->pipeBefore, element->GetIndex(), uses, scopedSets);
-        recordEventUses(element->pipeAfter, element->GetIndex(), uses, scopedSets);
+        recordEventUses(element->pipeBefore, element->GetIndex(), uses, scopedEvents);
+        recordEventUses(element->pipeAfter, element->GetIndex(), uses, scopedEvents);
     }
     recordMacroHiddenEventUses(syncIR, uses);
 
     LoopEventFences fences;
-    for (const auto* set : scopedSets) {
-        const int carrier = *set->GetForEndIndex();
+    planNestedFlagHandoffs(syncIR, uses, fences);
+    for (const auto* event : scopedEvents) {
+        const int carrier = *event->GetForEndIndex();
         const bool validCarrier = carrier >= 0 && static_cast<size_t>(carrier) < syncIR.size();
         if (!validCarrier) {
             continue;
@@ -543,8 +589,8 @@ static LoopEventFences planLoopEventFences(const SyncIRs& syncIR)
         if (enclosed) {
             fences.after.insert(loop);
         }
-        for (int id : set->eventIds) {
-            const auto channel = uses.lookup(getEventChannel(*set, id));
+        for (int id : event->eventIds) {
+            const auto channel = uses.lookup(getEventChannel(*event, id));
             // A different pipe can issue the next set before the prior wait retires.
             // On an outer backedge or unstructured CFG, earlier/later indices can wrap.
             const bool reentryReuse = enclosed && channel.lastUnscopedWait >= span->endId;
@@ -563,7 +609,7 @@ static LoopEventFences planLoopEventFences(const SyncIRs& syncIR)
 
 static bool isScopedLoopBoundary(const SyncOperation* sync)
 {
-    return sync && isScopedSlotEvent(*sync) && sync->compensationOf >= 0;
+    return sync && isLoopEvent(*sync) && sync->compensationOf >= 0;
 }
 
 static void emitEventHandoffFence(IRRewriter& rewriter, Operation* op, bool before)

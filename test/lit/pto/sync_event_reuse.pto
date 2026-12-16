@@ -1,0 +1,154 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// #1863. A wait in the text does not tell the source pipe that the bit is free.
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %s -o %t.unified.pto
+// RUN: python3 -B %S/Inputs/check_sync_event_reuse.py %t.unified.pto
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %s -o %t.insert.pto
+// RUN: python3 -B %S/Inputs/check_sync_event_reuse.py %t.insert.pto
+
+// The same-tile case needs nine ready notifications and has only eight IDs.
+// Drop the return handshakes while keeping all the forward pairs balanced.
+// RUN: sed '/func.func @same_tile(/,/return/{ /<PIPE_V>, <PIPE_MTE2>/d; }' %t.insert.pto > %t.no-ack.pto
+// RUN: not python3 -B %S/Inputs/check_sync_event_reuse.py %t.no-ack.pto 2>&1 | FileCheck %s
+// CHECK: same_tile: unacknowledged event reuse: ('PIPE_MTE2', 'PIPE_V',
+
+!tile = !pto.tile_buf<vec, 16x16xf32>
+!part = !pto.partition_tensor_view<16x16xf32>
+
+module {
+  func.func @three_loads(%src: !part) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a0 = arith.constant 0 : i64
+    %a1 = arith.constant 1024 : i64
+    %a2 = arith.constant 2048 : i64
+    %x = pto.alloc_tile addr = %a0 : !tile
+    %y = pto.alloc_tile addr = %a1 : !tile
+    %z = pto.alloc_tile addr = %a2 : !tile
+
+    pto.tload ins(%src : !part) outs(%x : !tile)
+    pto.tadd ins(%x, %x : !tile, !tile) outs(%x : !tile)
+    pto.tload ins(%src : !part) outs(%y : !tile)
+    pto.tadd ins(%y, %y : !tile, !tile) outs(%y : !tile)
+    pto.tload ins(%src : !part) outs(%z : !tile)
+    pto.tadd ins(%z, %z : !tile, !tile) outs(%z : !tile)
+    return
+  }
+
+  // TLOAD and TPOP share MTE2 -> V even though their UB ranges are disjoint.
+  func.func @mixed_loads(%src: !part, %gm: !pto.ptr<f32>) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %base = arith.constant 4096 : i32
+    %pipe = pto.initialize_l2g2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 8,
+        local_slot_num = 8, flag_base = 0, nosplit = true} (%gm : !pto.ptr<f32>, %base : i32) -> !pto.pipe
+    %a0 = arith.constant 0 : i64
+    %a1 = arith.constant 1024 : i64
+    %a2 = arith.constant 2048 : i64
+    %x = pto.alloc_tile addr = %a0 : !tile
+    %y = pto.alloc_tile addr = %a1 : !tile
+    %dst = pto.alloc_tile addr = %a2 : !tile
+
+    pto.tload ins(%src : !part) outs(%x : !tile)
+    pto.tadd ins(%x, %x : !tile, !tile) outs(%dst : !tile)
+    pto.tload ins(%src : !part) outs(%y : !tile)
+    pto.tadd ins(%y, %y : !tile, !tile) outs(%dst : !tile)
+    %z = pto.declare_tile -> !tile
+    pto.tpop(%z, %pipe : !tile, !pto.pipe) {split = 0}
+    pto.tadd ins(%z, %z : !tile, !tile) outs(%dst : !tile)
+    pto.tfree(%pipe : !pto.pipe) {split = 0}
+    return
+  }
+
+  // Isolate a different direction, V -> MTE3, without any MTE2 producers.
+  func.func @three_stores(%d0: !part, %d1: !part, %d2: !part) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %one = arith.constant 1.0 : f32
+    %a0 = arith.constant 0 : i64
+    %a1 = arith.constant 1024 : i64
+    %a2 = arith.constant 2048 : i64
+    %x = pto.alloc_tile addr = %a0 : !tile
+    %y = pto.alloc_tile addr = %a1 : !tile
+    %z = pto.alloc_tile addr = %a2 : !tile
+
+    pto.texpands ins(%one : f32) outs(%x : !tile)
+    pto.tstore ins(%x : !tile) outs(%d0 : !part)
+    pto.texpands ins(%one : f32) outs(%y : !tile)
+    pto.tstore ins(%y : !tile) outs(%d1 : !part)
+    pto.texpands ins(%one : f32) outs(%z : !tile)
+    pto.tstore ins(%z : !tile) outs(%d2 : !part)
+    return
+  }
+
+  // The ninth independent transfer exceeds the eight A3 IDs for this pair.
+  func.func @nine_loads(%src: !part) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a0 = arith.constant 0 : i64
+    %a1 = arith.constant 1024 : i64
+    %a2 = arith.constant 2048 : i64
+    %a3 = arith.constant 3072 : i64
+    %a4 = arith.constant 4096 : i64
+    %a5 = arith.constant 5120 : i64
+    %a6 = arith.constant 6144 : i64
+    %a7 = arith.constant 7168 : i64
+    %a8 = arith.constant 8192 : i64
+    %x0 = pto.alloc_tile addr = %a0 : !tile
+    %x1 = pto.alloc_tile addr = %a1 : !tile
+    %x2 = pto.alloc_tile addr = %a2 : !tile
+    %x3 = pto.alloc_tile addr = %a3 : !tile
+    %x4 = pto.alloc_tile addr = %a4 : !tile
+    %x5 = pto.alloc_tile addr = %a5 : !tile
+    %x6 = pto.alloc_tile addr = %a6 : !tile
+    %x7 = pto.alloc_tile addr = %a7 : !tile
+    %x8 = pto.alloc_tile addr = %a8 : !tile
+
+    pto.tload ins(%src : !part) outs(%x0 : !tile)
+    pto.tadd ins(%x0, %x0 : !tile, !tile) outs(%x0 : !tile)
+    pto.tload ins(%src : !part) outs(%x1 : !tile)
+    pto.tadd ins(%x1, %x1 : !tile, !tile) outs(%x1 : !tile)
+    pto.tload ins(%src : !part) outs(%x2 : !tile)
+    pto.tadd ins(%x2, %x2 : !tile, !tile) outs(%x2 : !tile)
+    pto.tload ins(%src : !part) outs(%x3 : !tile)
+    pto.tadd ins(%x3, %x3 : !tile, !tile) outs(%x3 : !tile)
+    pto.tload ins(%src : !part) outs(%x4 : !tile)
+    pto.tadd ins(%x4, %x4 : !tile, !tile) outs(%x4 : !tile)
+    pto.tload ins(%src : !part) outs(%x5 : !tile)
+    pto.tadd ins(%x5, %x5 : !tile, !tile) outs(%x5 : !tile)
+    pto.tload ins(%src : !part) outs(%x6 : !tile)
+    pto.tadd ins(%x6, %x6 : !tile, !tile) outs(%x6 : !tile)
+    pto.tload ins(%src : !part) outs(%x7 : !tile)
+    pto.tadd ins(%x7, %x7 : !tile, !tile) outs(%x7 : !tile)
+    pto.tload ins(%src : !part) outs(%x8 : !tile)
+    pto.tadd ins(%x8, %x8 : !tile, !tile) outs(%x8 : !tile)
+    return
+  }
+
+  // Each new load into this tile needs a V -> MTE2 handshake from the previous read.
+  // That also acknowledges the preceding wait, so no full barrier is needed.
+  func.func @same_tile(%src: !part) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %addr = arith.constant 0 : i64
+    %x = pto.alloc_tile addr = %addr : !tile
+
+    pto.tload ins(%src : !part) outs(%x : !tile)
+    pto.tadd ins(%x, %x : !tile, !tile) outs(%x : !tile)
+    pto.tload ins(%src : !part) outs(%x : !tile)
+    pto.tadd ins(%x, %x : !tile, !tile) outs(%x : !tile)
+    pto.tload ins(%src : !part) outs(%x : !tile)
+    pto.tadd ins(%x, %x : !tile, !tile) outs(%x : !tile)
+    pto.tload ins(%src : !part) outs(%x : !tile)
+    pto.tadd ins(%x, %x : !tile, !tile) outs(%x : !tile)
+    pto.tload ins(%src : !part) outs(%x : !tile)
+    pto.tadd ins(%x, %x : !tile, !tile) outs(%x : !tile)
+    pto.tload ins(%src : !part) outs(%x : !tile)
+    pto.tadd ins(%x, %x : !tile, !tile) outs(%x : !tile)
+    pto.tload ins(%src : !part) outs(%x : !tile)
+    pto.tadd ins(%x, %x : !tile, !tile) outs(%x : !tile)
+    pto.tload ins(%src : !part) outs(%x : !tile)
+    pto.tadd ins(%x, %x : !tile, !tile) outs(%x : !tile)
+    pto.tload ins(%src : !part) outs(%x : !tile)
+    pto.tadd ins(%x, %x : !tile, !tile) outs(%x : !tile)
+    return
+  }
+}
