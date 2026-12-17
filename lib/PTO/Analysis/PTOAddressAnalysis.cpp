@@ -9,6 +9,7 @@
 //===- PTOAddressAnalysis.cpp - Typed VPTO address analysis --------------===//
 
 #include "PTO/Analysis/PTOAddressAnalysis.h"
+#include "PTO/Analysis/PTOScalarOps.h"
 
 #include "PTO/IR/PTO.h"
 #include "PTO/IR/PTOTypeUtils.h"
@@ -81,14 +82,19 @@ static bool isZero(const PTOTypedExprRef &expression) {
 }
 
 static std::optional<int64_t> getConstantIndexValue(Value value) {
-  IntegerAttr attr;
-  if (!matchPattern(value, m_Constant(&attr))) {
-    return std::nullopt;
-  }
-  if (!attr.getValue().isSignedIntN(kSignExtendedIntBitWidth)) {
-    return std::nullopt;
-  }
-  return attr.getValue().getSExtValue();
+    IntegerAttr attr;
+    if (auto literal = value.getDefiningOp<pto::ConstantOp>()) {
+        attr = dyn_cast<IntegerAttr>(literal.getValue());
+        if (!attr) {
+            return std::nullopt;
+        }
+    } else if (!matchPattern(value, m_Constant(&attr))) {
+        return std::nullopt;
+    }
+    if (!attr.getValue().isSignedIntN(kSignExtendedIntBitWidth)) {
+        return std::nullopt;
+    }
+    return attr.getValue().getSExtValue();
 }
 
 static int64_t normalizeRemainder(int64_t value, int64_t modulus) {
@@ -127,28 +133,17 @@ indexRemainderFromInductionVar(BlockArgument blockArgument, Value value,
 // true when `value` is such a cast; the forwarded result is written to `out`.
 static bool tryIndexRemainderThroughCast(Value value, int64_t modulus, unsigned depth, std::optional<int64_t>& out)
 {
-    if (auto cast = value.getDefiningOp<arith::IndexCastOp>()) {
-        out = getKnownIndexRemainder(cast.getIn(), modulus, depth + 1);
+    Operation* op = value.getDefiningOp();
+    if (isScalarIndexCastOp(op) || isScalarExtOp(op)) {
+        out = getKnownIndexRemainder(op->getOperand(0), modulus, depth + 1);
         return true;
     }
-    if (auto cast = value.getDefiningOp<arith::IndexCastUIOp>()) {
-        out = getKnownIndexRemainder(cast.getIn(), modulus, depth + 1);
-        return true;
-    }
-    if (auto cast = value.getDefiningOp<arith::ExtSIOp>()) {
-        out = getKnownIndexRemainder(cast.getIn(), modulus, depth + 1);
-        return true;
-    }
-    if (auto cast = value.getDefiningOp<arith::ExtUIOp>()) {
-        out = getKnownIndexRemainder(cast.getIn(), modulus, depth + 1);
-        return true;
-    }
-    if (auto cast = value.getDefiningOp<arith::TruncIOp>()) {
+    if (isScalarTruncOp(op)) {
         // Truncation preserves the low bits used for power-of-two alignment.
-        auto type = cast.getType();
+        auto type = value.getType();
         bool preservesLowBits = llvm::isPowerOf2_64(modulus) && type.getIntOrFloatBitWidth() >= llvm::Log2_64(modulus);
         if (preservesLowBits) {
-            out = getKnownIndexRemainder(cast.getIn(), modulus, depth + 1);
+            out = getKnownIndexRemainder(op->getOperand(0), modulus, depth + 1);
         }
         return true;
     }
@@ -167,35 +162,26 @@ static bool tryIndexRemainderThroughCast(Value value, int64_t modulus, unsigned 
 static bool tryIndexRemainderThroughBinaryOp(Value value, int64_t modulus,
                                              unsigned depth,
                                              std::optional<int64_t> &out) {
-  if (auto add = value.getDefiningOp<arith::AddIOp>()) {
-    auto lhs = getKnownIndexRemainder(add.getLhs(), modulus, depth + 1);
-    auto rhs = getKnownIndexRemainder(add.getRhs(), modulus, depth + 1);
-    out = lhs && rhs ? std::optional<int64_t>(
-                           normalizeRemainder(*lhs + *rhs, modulus))
-                     : std::nullopt;
-    return true;
-  }
-  if (auto sub = value.getDefiningOp<arith::SubIOp>()) {
-    auto lhs = getKnownIndexRemainder(sub.getLhs(), modulus, depth + 1);
-    auto rhs = getKnownIndexRemainder(sub.getRhs(), modulus, depth + 1);
-    out = lhs && rhs ? std::optional<int64_t>(
-                           normalizeRemainder(*lhs - *rhs, modulus))
-                     : std::nullopt;
-    return true;
-  }
-  if (auto mul = value.getDefiningOp<arith::MulIOp>()) {
-    auto lhs = getKnownIndexRemainder(mul.getLhs(), modulus, depth + 1);
-    auto rhs = getKnownIndexRemainder(mul.getRhs(), modulus, depth + 1);
-    if ((lhs && *lhs == 0) || (rhs && *rhs == 0)) {
-      out = 0;
-      return true;
+    Operation* op = value.getDefiningOp();
+    if (!isScalarAddOp(op) && !isScalarSubOp(op) && !isScalarMulOp(op)) {
+        return false;
     }
-    out = lhs && rhs ? std::optional<int64_t>(
-                           normalizeRemainder(*lhs * *rhs, modulus))
-                     : std::nullopt;
+    auto lhs = getKnownIndexRemainder(getScalarLhs(op), modulus, depth + 1);
+    auto rhs = getKnownIndexRemainder(getScalarRhs(op), modulus, depth + 1);
+    if (isScalarAddOp(op)) {
+        out = lhs && rhs ? std::optional<int64_t>(normalizeRemainder(*lhs + *rhs, modulus)) : std::nullopt;
+        return true;
+    }
+    if (isScalarSubOp(op)) {
+        out = lhs && rhs ? std::optional<int64_t>(normalizeRemainder(*lhs - *rhs, modulus)) : std::nullopt;
+        return true;
+    }
+    if ((lhs && *lhs == 0) || (rhs && *rhs == 0)) {
+        out = 0;
+        return true;
+    }
+    out = lhs && rhs ? std::optional<int64_t>(normalizeRemainder(*lhs * *rhs, modulus)) : std::nullopt;
     return true;
-  }
-  return false;
 }
 
 // Join the remainders of an arith.select's two arms. This is the only value

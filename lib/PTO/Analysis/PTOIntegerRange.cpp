@@ -7,6 +7,7 @@
 // See LICENSE in the root of the software repository for the full text of the License.
 
 #include "PTO/Analysis/PTOIntegerRange.h"
+#include "PTO/Analysis/PTOScalarOps.h"
 #include "PTO/IR/PTO.h"
 #include "PTO/Support/CodeConstants.h"
 #include "mlir/Analysis/Presburger/IntegerRelation.h"
@@ -915,18 +916,18 @@ static std::optional<AddressRange> checkedArithmeticRange(
 {
     __int128 lo = lhs.lo;
     __int128 hi = lhs.hi;
-    if (isa<arith::AddIOp>(op)) {
+    if (isScalarAddOp(op)) {
         lo += rhs->lo;
         hi += rhs->hi;
-    } else if (isa<arith::SubIOp>(op)) {
+    } else if (isScalarSubOp(op)) {
         lo -= rhs->hi;
         hi -= rhs->lo;
-    } else if (isa<arith::MulIOp>(op)) {
+    } else if (isScalarMulOp(op)) {
         __int128 products[] = {lo * rhs->lo, lo * rhs->hi, hi * rhs->lo, hi * rhs->hi};
         lo = *std::min_element(std::begin(products), std::end(products));
         hi = *std::max_element(std::begin(products), std::end(products));
     }
-    bool unsignedCast = isa<arith::ExtUIOp, arith::IndexCastUIOp>(op);
+    bool unsignedCast = isUnsignedScalarExtOp(op) || isUnsignedScalarIndexCastOp(op);
     if (unsignedCast && lhs.lo < 0) {
         return std::nullopt;
     }
@@ -961,9 +962,8 @@ std::optional<AddressRange> getAddressRange(
     if (width == 0 || width > kValue64) {
         return std::nullopt;
     }
-    bool arithmetic = isa<arith::AddIOp, arith::SubIOp, arith::MulIOp>(op);
-    if (!arithmetic &&
-        !isa<arith::IndexCastOp, arith::IndexCastUIOp, arith::ExtSIOp, arith::ExtUIOp, arith::TruncIOp>(op)) {
+    bool arithmetic = isScalarAddOp(op) || isScalarSubOp(op) || isScalarMulOp(op);
+    if (!arithmetic && !isScalarCastOp(op)) {
         // Decomposed affine.apply cannot be certified as an opaque leaf.
         return isa<affine::AffineApplyOp>(op) ? std::nullopt : inferredLeafRange(value);
     }

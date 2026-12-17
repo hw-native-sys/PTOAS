@@ -1,0 +1,80 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-pre-assignment-combine -verify-each | FileCheck %s
+// RUN: sed 's/constant 32 : index/constant 31 : index/' %s | pto-test-opt -vmi-pre-assignment-combine | FileCheck %s --check-prefix=KEEP
+// RUN: sed 's/constant 32 : i32/constant 33 : i32/' %s | pto-test-opt -vmi-pre-assignment-combine | FileCheck %s --check-prefix=KEEP
+// RUN: sed '/masked_store %hi/d' %s | pto-test-opt -vmi-pre-assignment-combine | FileCheck %s --check-prefix=REUSE
+// RUN: sed -e 's/%idx, %width/%width, %idx/' -e 's/%base, %%stride/%%stride, %base/' -e 's/%%start, %half/%half, %%start/' -e 's/arith.index_cast %i : index to/pto.index_cast %i signed : index ->/' -e 's/arith.muli/pto.muli/' -e 's/arith.addi/pto.addi/' %s | pto-test-opt -vmi-pre-assignment-combine | FileCheck %s
+// RUN: sed -e '/masked_store %hi/d' -e '/^      %b = pto.vmi.load/i\      pto.vmi.masked_store %a, %q[%zero], %m : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<64xpred>' %s | pto-test-opt -vmi-pre-assignment-combine | FileCheck %s --check-prefix=KEEP
+
+// RUN: sed 's/%width = arith.constant 64/%width = arith.constant 32/' %s | pto-test-opt -vmi-pre-assignment-combine | FileCheck %s --check-prefix=ALIAS
+// RUN: sed -e '/^      %lo =/i\      %idxs = pto.vmi.iota %half : i32 -> !pto.vmi.vreg<64xi32>\n      %zz = pto.vmi.vselr %b, %idxs : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xi32> -> !pto.vmi.vreg<64xf32>' -e 's/vadd %a, %b/vadd %a, %zz/' %s | pto-test-opt -vmi-pre-assignment-combine | FileCheck %s --check-prefix=SHUFFLE
+
+// ALIAS: scf.for
+// ALIAS-COUNT-1: pto.vmi.store
+// ALIAS-NOT: pto.vmi.store
+// SHUFFLE-COUNT-2: pto.vmi.load
+// SHUFFLE: pto.vmi.vselr
+// SHUFFLE-COUNT-2: pto.vmi.masked_store
+
+// Two independent butterfly rows share a register. The third row has one write.
+// CHECK: scf.for
+// CHECK-COUNT-2: pto.vmi.load
+// CHECK: pto.vmi.vintlv
+// CHECK: pto.vmi.vadd
+// CHECK: pto.vmi.vsub
+// CHECK: pto.vmi.vdintlv
+// CHECK-COUNT-2: pto.vmi.store
+// CHECK: }
+// CHECK: pto.vmi.load
+// CHECK: pto.vmi.vdintlv
+// CHECK: pto.vmi.store
+// CHECK-NOT: pto.vmi.store
+// KEEP-NOT: pto.vmi.vintlv
+// KEEP-NOT: pto.vmi.vselr
+// KEEP-COUNT-2: pto.vmi.load
+// KEEP-NOT: pto.vmi.vselr
+// KEEP: pto.vmi.masked_store
+// REUSE: pto.vmi.iota
+// REUSE: pto.vmi.xori
+// REUSE: scf.for
+// REUSE: pto.vmi.load
+// REUSE-NOT: pto.vmi.load
+// REUSE: pto.vmi.vselr
+// REUSE: pto.vmi.vadd
+// REUSE: pto.vmi.masked_store
+module {
+  func.func @butterfly() {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %three = arith.constant 3 : index
+    %active = arith.constant 32 : index
+    %half = arith.constant 32 : i32
+    %width = arith.constant 64 : i32
+    %base = arith.constant 128 : i32
+    %xa = arith.constant 0 : i64
+    %x = pto.castptr %xa : i64 -> !pto.ptr<f32, ub>
+    scf.for %i = %zero to %three step %one {
+      %m = pto.vmi.create_mask %active : index -> !pto.vmi.mask<64xpred>
+      %idx = arith.index_cast %i : index to i32
+      %stride = arith.muli %idx, %width : i32
+      %start = arith.addi %base, %stride : i32
+      %next = arith.addi %start, %half : i32
+      %p = pto.addptr %x, %start : <f32, ub>, i32 -> <f32, ub>
+      %q = pto.addptr %x, %next : <f32, ub>, i32 -> <f32, ub>
+      %a = pto.vmi.load %p[%zero] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+      %b = pto.vmi.load %q[%zero] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+      %lo = pto.vmi.vadd %a, %b, %m : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred> -> !pto.vmi.vreg<64xf32>
+      %hi = pto.vmi.vsub %a, %b, %m : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred> -> !pto.vmi.vreg<64xf32>
+      pto.vmi.masked_store %lo, %p[%zero], %m : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<64xpred>
+      pto.vmi.masked_store %hi, %q[%zero], %m : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<64xpred>
+    }
+    return
+  }
+}

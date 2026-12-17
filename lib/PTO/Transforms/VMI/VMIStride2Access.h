@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "PTO/Analysis/PTOIntegerRange.h"
 #include "mlir/IR/Value.h"
 
 #include <cstdint>
@@ -31,6 +32,11 @@ struct Stride2CombinePlan {
     int64_t rowLanes;
 };
 
+struct UBByteRange {
+    int64_t begin;
+    int64_t end;
+};
+
 struct Stride2Access {
     // The first index is outerOffset + 2 * base + start. Null values contribute zero.
     Value base;
@@ -49,6 +55,11 @@ std::optional<Stride2CombinePlan> planStride2Gather(VMIVRegType resultType, Type
 std::optional<Stride2CombinePlan> planStride2Scatter(VMIVRegType valueType);
 
 std::optional<int64_t> getStride2ScalarConstant(Value value);
+std::optional<unsigned> getStride2ActiveLanes(Value mask);
+std::optional<integer_range::AddressRange> getLoopOffsetRange(Value offset, Operation* context);
+bool isPackingLaneWise(Operation* op);
+bool onlyLowLanesUsed(Value value, Value mask, unsigned lanes);
+std::optional<UBByteRange> getUBByteRange(Value ptr, int64_t begin, int64_t end, Operation* context);
 std::optional<Stride2Access> matchStride2Access(Value indices, Value mask, Value data);
 Value materializeStride2Start(OpBuilder& builder, Location loc, const Stride2Access& access);
 bool isStride2AddressAligned(Value pointer, Value offset);

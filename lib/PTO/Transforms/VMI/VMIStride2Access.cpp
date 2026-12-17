@@ -10,12 +10,14 @@
 
 #include "PTO/Analysis/PTOAddressAnalysis.h"
 #include "PTO/Analysis/PTOIntegerRange.h"
+#include "PTO/Analysis/PTOScalarOps.h"
 #include "PTO/IR/PTO.h"
 #include "PTO/IR/PTOTypeUtils.h"
 #include "PTO/IR/VMIUtils.h"
 #include "VMIIndexUtils.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
@@ -68,7 +70,9 @@ std::optional<int64_t> getBroadcastConstant(Value value)
     return std::nullopt;
 }
 
-std::optional<unsigned> getActiveLanes(Value mask)
+} // namespace
+
+std::optional<unsigned> mlir::pto::getStride2ActiveLanes(Value mask)
 {
     auto type = dyn_cast<VMIMaskType>(mask.getType());
     if (!type || type.getLayoutAttr() || !type.isPred()) {
@@ -80,14 +84,66 @@ std::optional<unsigned> getActiveLanes(Value mask)
         }
     }
     if (auto prefix = mask.getDefiningOp<VMICreateMaskOp>()) {
-        auto count = getConstantIndexValue(prefix.getActiveLanes());
-        if (count && *count > 0 && (prefix.getActiveLanes().getDefiningOp<arith::ConstantOp>() ||
-                                   *count <= std::numeric_limits<int32_t>::max())) {
+        Value active = prefix.getActiveLanes();
+        if (isScalarIndexCastOp(active.getDefiningOp()) &&
+            active.getDefiningOp()->getOperand(0).getType().isInteger(32)) {
+            active = active.getDefiningOp()->getOperand(0);
+        }
+        auto count = getConstantIndexValue(active);
+        if (count && *count > 0 &&
+            (active.getDefiningOp<arith::ConstantOp>() || *count <= std::numeric_limits<int32_t>::max())) {
             return std::min<int64_t>(*count, type.getElementCount());
         }
     }
     return std::nullopt;
 }
+
+std::optional<integer_range::AddressRange> mlir::pto::getLoopOffsetRange(Value offset, Operation* context)
+{
+    SmallVector<Value> ivs;
+    SmallVector<integer_range::PTOLoopDomain> bounds;
+    for (auto loop = context->getParentOfType<scf::ForOp>(); loop; loop = loop->getParentOfType<scf::ForOp>()) {
+        ivs.push_back(loop.getInductionVar());
+        bounds.push_back(integer_range::getLoopEnvelope(loop));
+    }
+    return integer_range::getAddressRange(offset, ivs, bounds);
+}
+
+bool mlir::pto::isPackingLaneWise(Operation* op)
+{
+    return isa<VMIVmulOp, VMIVmulaOp, VMIVaddOp, VMIVsubOp, VMIVnegOp, VMIVminOp, VMIVmaxOp>(op);
+}
+
+bool mlir::pto::onlyLowLanesUsed(Value value, Value mask, unsigned lanes)
+{
+    SmallVector<Value> pending{value};
+    llvm::DenseSet<Value> seen;
+    while (!pending.empty()) {
+        Value next = pending.pop_back_val();
+        if (!seen.insert(next).second) {
+            continue;
+        }
+        for (Operation* user : next.getUsers()) {
+            Value sinkMask;
+            if (auto store = dyn_cast<VMIMaskedStoreOp>(user)) {
+                sinkMask = store.getMask();
+            } else if (auto scatter = dyn_cast<VMIScatterOp>(user)) {
+                sinkMask = scatter.getMask();
+            } else if (isPackingLaneWise(user) || isa<VMIExtFOp, VMITruncFOp>(user)) {
+                pending.push_back(user->getResult(0));
+                continue;
+            } else {
+                return false;
+            }
+            if (mask ? sinkMask != mask : getStride2ActiveLanes(sinkMask) != lanes) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+namespace {
 
 // A masked add/mul computes the expected index on every active memory lane.
 bool coversAccessMask(ValueRange masks, Value accessMask, StringRef mode)
@@ -114,13 +170,13 @@ std::optional<AddressRange> getScalarRange(Value value, Operation* context)
     if (auto cst = getStride2ScalarConstant(value)) {
         return AddressRange{*cst, *cst};
     }
-    return integer_range::getSignedRangeAt(value, context);
+    if (auto range = integer_range::getSignedRangeAt(value, context)) {
+        return range;
+    }
+    return getLoopOffsetRange(value, context);
 }
 
-struct ByteRange {
-    int64_t begin;
-    int64_t end;
-};
+using ByteRange = UBByteRange;
 
 std::optional<ByteRange> getUBPointerRange(Value ptr, Operation* context, unsigned depth = 0)
 {
@@ -154,7 +210,9 @@ std::optional<ByteRange> getUBPointerRange(Value ptr, Operation* context, unsign
     return std::nullopt;
 }
 
-std::optional<ByteRange> getUBByteRange(Value ptr, int64_t begin, int64_t end, Operation* context)
+} // namespace
+
+std::optional<UBByteRange> mlir::pto::getUBByteRange(Value ptr, int64_t begin, int64_t end, Operation* context)
 {
     auto base = getUBPointerRange(ptr, context);
     if (!base || begin < 0 || end < begin || end > std::numeric_limits<int64_t>::max() - base->end) {
@@ -162,6 +220,8 @@ std::optional<ByteRange> getUBByteRange(Value ptr, int64_t begin, int64_t end, O
     }
     return ByteRange{base->begin + begin, base->end + end};
 }
+
+namespace {
 
 // For dependence checks only, bound every lane of an indexed access. A LUT
 // index masked by a nonnegative constant cannot exceed that constant.
@@ -297,7 +357,7 @@ struct AccessPrefix {
 
 std::optional<AccessPrefix> matchAccessPrefix(Value mask, unsigned lanes)
 {
-    auto active = getActiveLanes(mask);
+    auto active = getStride2ActiveLanes(mask);
     auto maskType = cast<VMIMaskType>(mask.getType());
     if (maskType.getElementCount() != lanes || maskType.getLayoutAttr() || !maskType.isPred()) {
         return std::nullopt;

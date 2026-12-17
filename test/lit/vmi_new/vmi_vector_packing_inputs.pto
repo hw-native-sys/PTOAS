@@ -1,0 +1,91 @@
+// RUN: pto-test-opt %s -vmi-pre-assignment-combine -verify-each | FileCheck %s
+// RUN: sed 's/constant 512 : i32/constant 0 : i32/' %s | pto-test-opt -vmi-pre-assignment-combine -verify-each | FileCheck %s --check-prefix=ALIAS
+
+!ptr = !pto.ptr<f32, ub>
+!vec = !pto.vmi.vreg<64xf32>
+!mask = !pto.vmi.mask<64xpred>
+!bp = !pto.ptr<bf16, ub>
+!bf = !pto.vmi.vreg<64xbf16>
+
+module {
+  // CHECK-LABEL: @tables
+  // CHECK-COUNT-2: pto.vmi.load
+  // CHECK: pto.vmi.vintlv
+  // CHECK: scf.for
+  // CHECK-NOT: pto.vmi.load
+  // CHECK: pto.vmi.vdintlv
+  // CHECK-COUNT-2: pto.vmi.store
+  // ALIAS-LABEL: @tables
+  // ALIAS-NOT: pto.vmi.load
+  // ALIAS: scf.for
+  // ALIAS: pto.vmi.load
+  // ALIAS-COUNT-2: pto.vmi.masked_store
+  func.func @tables() {
+    %addr = arith.constant 0 : i64
+    %base = pto.castptr %addr : i64 -> !ptr
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %end = arith.constant 4 : index
+    %active = arith.constant 32 : index
+    %m = pto.vmi.create_mask %active : index -> !mask
+    %c0 = arith.constant 0 : i32
+    %c32 = arith.constant 32 : i32
+    %c64 = arith.constant 64 : i32
+    %c96 = arith.constant 96 : i32
+    %table = arith.constant 512 : i32
+    scf.for %i = %zero to %end step %one {
+      %root = pto.addptr %base, %table : <f32, ub>, i32 -> <f32, ub>
+      %p0 = pto.addptr %root, %c0 : <f32, ub>, i32 -> <f32, ub>
+      %p1 = pto.addptr %root, %c32 : <f32, ub>, i32 -> <f32, ub>
+      %p2 = pto.addptr %root, %c64 : <f32, ub>, i32 -> <f32, ub>
+      %p3 = pto.addptr %root, %c96 : <f32, ub>, i32 -> <f32, ub>
+      %c = pto.vmi.load %p2[%zero] : !ptr, index -> !vec
+      %a = pto.vmi.load %p0[%zero] : !ptr, index -> !vec
+      %d = pto.vmi.load %p3[%zero] : !ptr, index -> !vec
+      %b = pto.vmi.load %p1[%zero] : !ptr, index -> !vec
+      %lo = pto.vmi.vadd %a, %c, %m : !vec, !vec, !mask -> !vec
+      %hi = pto.vmi.vsub %b, %d, %m : !vec, !vec, !mask -> !vec
+      %idx = arith.index_cast %i : index to i32
+      %offset = arith.muli %idx, %c64 : i32
+      %next = arith.addi %c32, %offset : i32
+      %p = pto.addptr %base, %offset : <f32, ub>, i32 -> <f32, ub>
+      %q = pto.addptr %base, %next : <f32, ub>, i32 -> <f32, ub>
+      pto.vmi.masked_store %lo, %p[%zero], %m : !vec, !ptr, index, !mask
+      pto.vmi.masked_store %hi, %q[%zero], %m : !vec, !ptr, index, !mask
+    }
+    return
+  }
+
+  // CHECK-LABEL: @reuse_bf16
+  // CHECK: pto.vmi.load
+  // CHECK: pto.vmi.extf
+  // CHECK: pto.vmi.masked_store
+  // CHECK-NOT: pto.vmi.load
+  // CHECK: pto.vmi.vselr
+  // ALIAS-LABEL: @reuse_bf16
+  // ALIAS-COUNT-2: pto.vmi.load
+  // ALIAS-NOT: pto.vmi.vselr
+  func.func @reuse_bf16() {
+    %addr = arith.constant 0 : i64
+    %base = pto.castptr %addr : i64 -> !bp
+    %zero = arith.constant 0 : index
+    %active = arith.constant 32 : index
+    %m = pto.vmi.create_mask %active : index -> !mask
+    %c0 = arith.constant 0 : i32
+    %c32 = arith.constant 32 : i32
+    %dist = arith.constant 512 : i32
+    %p = pto.addptr %base, %c0 : <bf16, ub>, i32 -> <bf16, ub>
+    %q = pto.addptr %base, %c32 : <bf16, ub>, i32 -> <bf16, ub>
+    %out = pto.addptr %q, %dist : <bf16, ub>, i32 -> <bf16, ub>
+    %a = pto.vmi.load %p[%zero] : !bp, index -> !bf
+    %lo = pto.vmi.extf %a : !bf -> !vec
+    %tmp = pto.vmi.truncf %lo {rounding = "R", saturate = "NOSAT"} : !vec -> !bf
+    pto.vmi.masked_store %tmp, %out[%zero], %m : !bf, !bp, index, !mask
+    %b = pto.vmi.load %q[%zero] : !bp, index -> !bf
+    %hi = pto.vmi.extf %b : !bf -> !vec
+    %sum = pto.vmi.vadd %lo, %hi, %m : !vec, !vec, !mask -> !vec
+    %result = pto.vmi.truncf %sum {rounding = "R", saturate = "NOSAT"} : !vec -> !bf
+    pto.vmi.masked_store %result, %p[%zero], %m : !bf, !bp, index, !mask
+    return
+  }
+}

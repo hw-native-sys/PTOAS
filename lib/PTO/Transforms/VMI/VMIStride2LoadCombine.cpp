@@ -193,6 +193,9 @@ bool canReplaceGather(VMIGatherOp gather, const GatherLoadPlan& plan)
     // Every consumer must ignore the inactive lanes unless the replacement
     // already produces the original passthrough.
     Value mask = gather.getMask();
+    if (onlyLowLanesUsed(gather.getResult(), mask, 0)) {
+        return true;
+    }
     return llvm::all_of(gather.getResult().getUsers(), [mask](Operation* user) {
         if (auto store = dyn_cast<VMIMaskedStoreOp>(user)) {
             return store.getMask() == mask;

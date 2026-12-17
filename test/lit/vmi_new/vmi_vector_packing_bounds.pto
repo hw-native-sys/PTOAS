@@ -1,0 +1,68 @@
+// RUN: pto-test-opt %s -vmi-pre-assignment-combine -verify-each | FileCheck %s
+// RUN: sed 's/253568/253696/' %s | pto-test-opt -vmi-pre-assignment-combine | FileCheck %s --check-prefix=BOUND
+// RUN: sed 's/253568/2/' %s | pto-test-opt -vmi-pre-assignment-combine | FileCheck %s --check-prefix=KEEP
+// RUN: sed 's/constant 32 : index/constant 64 : index/' %s | pto-test-opt -vmi-pre-assignment-combine | FileCheck %s --check-prefix=FULL
+
+// RUN: sed 's/pto.vmi.create_mask %active : index ->/pto.vmi.pset "PAT_ALL" :/' %s | pto-test-opt -vmi-pre-assignment-combine | FileCheck %s --check-prefix=FULL
+// RUN: pto-test-opt %s -vmi-pre-assignment-combine -canonicalize -vmi-mask-granularity-assignment -vmi-layout-assignment=load-safety=error -vmi-to-vpto=load-safety=error -verify-each | FileCheck %s --check-prefix=LOWER
+
+// CHECK: scf.for
+// CHECK: pto.vmi.load {{.*}} -> !pto.vmi.vreg<128xbf16>
+// CHECK: pto.vmi.deinterleave_extf
+// CHECK-COUNT-2: pto.vmi.store
+// LOWER: pto.vlds
+// LOWER: pto.vcvt {{.*}}part = "EVEN"
+// LOWER: pto.vcvt {{.*}}part = "ODD"
+// LOWER-COUNT-2: pto.vsts
+// BOUND-COUNT-2: pto.vmi.gather
+// BOUND: pto.vmi.masked_store
+// KEEP-COUNT-2: pto.vmi.gather
+// KEEP-COUNT-2: pto.vmi.scatter
+// FULL-NOT: pto.vmi.load {{.*}} -> !pto.vmi.vreg<64xbf16>
+// FULL: %[[ROW:.*]] = pto.vmi.load {{.*}} -> !pto.vmi.vreg<128xbf16>
+// FULL-NOT: pto.vmi.vunzip
+// FULL: pto.vmi.deinterleave_extf %[[ROW]]
+// FULL: pto.vmi.vzip
+// FULL: pto.vmi.store {{.*}} : !pto.vmi.vreg<128xbf16>
+
+!ptr = !pto.ptr<bf16, ub>
+!idx = !pto.vmi.vreg<64xi16>
+!data = !pto.vmi.vreg<64xbf16>
+!wide = !pto.vmi.vreg<64xf32>
+!mask = !pto.vmi.mask<64xpred>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @packed_rows(%pass: !data) {
+    %addr = arith.constant 253568 : i64
+    %ptr = pto.castptr %addr : i64 -> !ptr
+    %start = arith.constant 0 : index
+    %step = arith.constant 1 : index
+    %end = arith.constant 2 : index
+    %active = arith.constant 32 : index
+    %mask = pto.vmi.create_mask %active : index -> !mask
+    %zero = arith.constant 0 : i16
+    %one = arith.constant 1 : i16
+    %two = arith.constant 2 : i16
+    %width = arith.constant 64 : i16
+    %ones = pto.vmi.broadcast %one : i16 -> !idx
+    %twos = pto.vmi.broadcast %two : i16 -> !idx
+    %lanes = pto.vmi.iota %zero : i16 -> !idx
+    %stride = pto.vmi.vmul %lanes, %twos, %mask : !idx, !idx, !mask -> !idx
+    scf.for %row = %start to %end step %step {
+      %index = arith.index_cast %row : index to i16
+      %offset = arith.muli %index, %width : i16
+      %base = pto.vmi.broadcast %offset : i16 -> !idx
+      %even = pto.vmi.vadd %base, %stride, %mask : !idx, !idx, !mask -> !idx
+      %odd = pto.vmi.vadd %even, %ones, %mask : !idx, !idx, !mask -> !idx
+      %a = pto.vmi.gather %ptr[%even], %mask, %pass : !ptr, !idx, !mask, !data -> !data
+      %b = pto.vmi.gather %ptr[%odd], %mask, %pass : !ptr, !idx, !mask, !data -> !data
+      %lo = pto.vmi.extf %a : !data -> !wide
+      %hi = pto.vmi.extf %b : !data -> !wide
+      %x = pto.vmi.truncf %lo {rounding = "R", saturate = "NOSAT"} : !wide -> !data
+      %y = pto.vmi.truncf %hi {rounding = "R", saturate = "NOSAT"} : !wide -> !data
+      pto.vmi.scatter %x, %ptr[%even], %mask : !data, !ptr, !idx, !mask
+      pto.vmi.scatter %y, %ptr[%odd], %mask : !data, !ptr, !idx, !mask
+    }
+    return
+  }
+}

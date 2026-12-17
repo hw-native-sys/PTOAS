@@ -18,6 +18,7 @@
 #include "VMIIndexUtils.h"
 #include "VMIPackedOutputCombine.h"
 #include "VMIStride2Combine.h"
+#include "VMIVectorPacking.h"
 #include "PTO/Analysis/PTOScalarOps.h"
 #include "PTO/Transforms/Passes.h"
 #include "PTO/Transforms/VMIFastmathState.h"
@@ -594,6 +595,15 @@ static bool areOffsetsAdjacent(Value firstOffset, Value secondOffset, int64_t la
     if (laneCount <= 0) {
         return false;
     }
+    Operation* add = secondOffset.getDefiningOp();
+    if (isScalarAddOp(add) && firstOffset.getType().isIndex()) {
+        Value lhs = getScalarLhs(add);
+        Value rhs = getScalarRhs(add);
+        if ((lhs == firstOffset && getConstantIndexValue(rhs) == laneCount) ||
+            (rhs == firstOffset && getConstantIndexValue(lhs) == laneCount)) {
+            return true;
+        }
+    }
     OffsetCast firstCast = getOffsetCast(firstOffset);
     OffsetCast secondCast = getOffsetCast(secondOffset);
     if (firstCast.present != secondCast.present) {
@@ -607,7 +617,7 @@ static bool areOffsetsAdjacent(Value firstOffset, Value secondOffset, int64_t la
     if (!first || !second || first->base != second->base) {
         return false;
     }
-    return second->constant >= first->constant && second->constant - first->constant == laneCount;
+    return static_cast<__int128>(second->constant) - first->constant == laneCount;
 }
 
 static bool areMemoryEffectsFreeBetween(Operation* first, Operation* second)
@@ -822,9 +832,11 @@ struct VMIPreAssignmentCombinePass : pto::impl::VMIPreAssignmentCombineBase<VMIP
     void runOnOperation() override
     {
         fuseMultiplyAdds(getOperation());
-        fuseDeinterleaveExtf(getOperation());
+        combinePartialVectors(getOperation());
         fuseDeinterleaveExtfFromIntlv(getOperation());
         combineStride2Gathers(getOperation());
+        // Paired BF16 gathers can introduce a bitcast + vunzip feeding two extensions.
+        fuseDeinterleaveExtf(getOperation());
         combineBroadcastGatherIndices(getOperation());
         combineStride2Scatters(getOperation());
         combineInterleavedMemoryOps(getOperation());
