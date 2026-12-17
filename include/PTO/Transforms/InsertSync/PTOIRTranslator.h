@@ -93,6 +93,7 @@ private:
     OpAccessMemInfos& opAccessMemInfos_;
     MemoryDependentAnalyzer& memAnalyzer_;
     SyncAnalysisMode mode_;
+    bool refineTInsertWrites_ = false;
     FusionRegionModel fusionRegionModel_ = FusionRegionModel::PerOperation;
     size_t foldedFusionNodeCount_ = 0;
     bool tracksMxScale_ = false;
@@ -172,6 +173,9 @@ private:
     // 必须清除窗口，否则会把真实重叠误判为不相交（见 test 中 issue1624 的
     // mgather/mscatter 回归用例）。
     void UpdateDefUseVec(ValueRange values, SmallVector<const BaseMemInfo*>& vec, Operation* accessOp = nullptr);
+    // 为 A5 UB->L1 的 NZ TINSERT 记录按完整 32B 分形列对齐的写区间；
+    // 无法证明时返回 false，由调用方回退为整个目标 Tile。
+    bool updateTInsertWriteRegion(Operation* op, Value dest, SmallVector<const BaseMemInfo*>& vec);
     // 为 MAT->LEFT/RIGHT 的 TEXTRACT 记录源 Tile 实际读取的物理窗口；
     // 无法证明时返回 false，由调用方回退为整个源 Tile。
     bool UpdateTExtractReadRegion(Operation* op, Value source, SmallVector<const BaseMemInfo*>& vec);

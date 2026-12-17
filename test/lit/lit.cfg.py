@@ -52,7 +52,8 @@ if getattr(config, 'pto_enable_vfsim_costmodel', False):
 llvm_config.with_system_environment(
     ['HOME', 'INCLUDE', 'LIB', 'TMP', 'TEMP',
      'ASCEND_HOME_PATH', 'ASCEND_OPP_PATH', 'ASCEND_AICPU_PATH',
-     'ASCEND_TOOLKIT_HOME', 'LD_LIBRARY_PATH', 'PYTHONPATH'])
+     'ASCEND_TOOLKIT_HOME', 'LD_LIBRARY_PATH', 'PYTHONPATH',
+     'PTOAS_SYNC_PRUNE_PIPE_BARRIERS', 'PTOAS_SYNC_NZ_TINSERT'])
 
 # Registration checks also run without a pto-test-opt command-line argument.
 # Always use this build's ODS schema, rather than an ambient checkout's schema.
@@ -88,6 +89,7 @@ tools = [
     'pto-vpto-scheduler-tracker-test',
     'pto-bisheng-scheduler-test',
     'pto-slot-sync-dedup-test',
+    'pto-pipe-barrier-prune-test',
 ]
 
 llvm_config.add_tool_substitutions(tools, tool_dirs)
