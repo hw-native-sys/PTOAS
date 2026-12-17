@@ -1,0 +1,66 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a5 --enable-bufid_sync --pto-backend=emitc %s -o - \
+// RUN:   | FileCheck %s --check-prefix=CPP --implicit-check-not='ptoas_auto_sync_tail(PTOAutoSyncTailMode::'
+// RUN: ptoas --pto-arch=a5 --enable-bufid_sync --pto-backend=vpto --emit-vpto %s -o - \
+// RUN:   | FileCheck %s --check-prefix=SPLIT --implicit-check-not=pto.barrier
+// RUN: ptoas --pto-arch=a5 --enable-bufid_sync --pto-backend=vpto --emit-vpto-llvm-ir %s -o - \
+// RUN:   | FileCheck %s --check-prefix=LLVM --implicit-check-not='call void @llvm.hivm.BARRIER'
+
+// One shared EmitC tail, outside both section guards.
+// CPP-LABEL: void fifo_sections(
+// CPP: #if defined(__DAV_CUBE__)
+// CPP: TPUSH<
+// CPP: #endif // __DAV_CUBE__
+// CPP: #if defined(__DAV_VEC__)
+// CPP: TPOP<
+// CPP: TFREE<
+// CPP: #endif // __DAV_VEC__
+// CPP: ptoas_auto_sync_tail(PTOAutoSyncTailMode::kBarrierAll);
+// CPP-NEXT: return;
+
+// SPLIT: pto.kernel_kind = #pto.kernel_kind<vector>
+// SPLIT: pto.bridge.call <pipe_free>
+// SPLIT: pto.barrier <PIPE_ALL> {pto.auto_sync_tail_barrier, pto.auto_sync_tail_hint = "barrier_all"}
+// SPLIT-NEXT: return
+// SPLIT: pto.kernel_kind = #pto.kernel_kind<cube>
+// SPLIT: pto.bridge.call <pipe_push>
+// SPLIT: pto.barrier <PIPE_ALL> {pto.auto_sync_tail_barrier, pto.auto_sync_tail_hint = "barrier_all"}
+// SPLIT-NEXT: return
+
+// LLVM-LABEL: define void @fifo_sections(
+// LLVM: call void @pto_vpto_pipe_free__
+// LLVM: call void @llvm.hivm.BARRIER(i64 6)
+// LLVM-NEXT: ret void
+// LLVM-LABEL: define void @fifo_sections(
+// LLVM: call void @pto_vpto_pipe_push__
+// LLVM: call void @llvm.hivm.BARRIER(i64 6)
+// LLVM-NEXT: ret void
+
+!acc = !pto.tile_buf<acc, 16x16xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!vec = !pto.tile_buf<vec, 8x16xf32>
+module attributes {pto.target_arch = "a5"} {
+  func.func @fifo_sections() attributes {pto.auto_sync_tail_hint = "mte3-to-s-event0"} {
+    %addr = arith.constant 0 : i32
+    pto.section.cube {
+      %p = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 8, flag_base = 0, nosplit = false}
+        (%addr : i32) -> !pto.pipe
+      %src = pto.alloc_tile : !acc
+      pto.tpush(%src, %p : !acc, !pto.pipe) {split = 1}
+    }
+    pto.section.vector {
+      %q = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 8, flag_base = 0, nosplit = false}
+        (%addr : i32) -> !pto.pipe
+      %dst = pto.declare_tile -> !vec
+      pto.tpop(%dst, %q : !vec, !pto.pipe) {split = 1}
+      pto.tfree(%q : !pto.pipe) {split = 1}
+    }
+    return
+  }
+}

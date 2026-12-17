@@ -14,7 +14,7 @@
 |---|---|---:|---|
 | `--enable-insert-sync` | 关闭 | 启用常规自动同步插入 | 无 |
 | `--enable-inject-barrier-all-sync` | 关闭 | 在 memory-effecting 的 pipe 操作前插入 `pto.barrier PIPE_ALL`，以更保守的方式满足同步 | 无 |
-| `--enable-bufid_sync` | 关闭 | 为本地缓冲区的跨流水线访问插入核内同步 | A5，输入模块中无手写核内同步 |
+| `--enable-bufid_sync` | 关闭 | 同步本地缓冲区的跨流水线访问，并在核退出前排空异步流水线 | A5，输入模块中无手写核内同步 |
 
 ### 自动同步模式互斥
 
@@ -30,6 +30,12 @@
 禁止在同一函数、同一模块的不同函数或同一 kernel 的不同文件中混用这两种方式。只有完全独立的 kernel 文件可以分别选择同步方式。
 
 开启 `--enable-bufid_sync` 后，输入模块中出现手写核内同步操作即报错并终止编译。诊断会指出冲突的操作及其所在函数（若有）。两种方式都允许跨核同步、GM 可见性栅栏以及 vecscope 或 SIMT 中的线程级同步。
+
+EmitC 和 VPTO 的共享 TileOp 主干通过 `pto-bufid-sync` 插入退出屏障。绕过主干的纯 raw VPTO 输入不在此 pass 的覆盖范围内。
+
+若 SyncIR 中有异步流水线操作或不透明调用，即使不需要 `get_buf` / `rls_buf`，编译器也会在每个返回点用 `PIPE_ALL` 排空核内流水线。普通 public 函数按独立调用边界处理。非入口的 private 函数和内部辅助函数不新增自动退出屏障。
+
+退出屏障不替代 SDMA/URMA 完成等待、跨核消费确认、GM 缓存可见性维护或 SIMT 工作项同步。
 
 ## 默认建议
 

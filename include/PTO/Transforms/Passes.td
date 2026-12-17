@@ -66,11 +66,19 @@ def PTOInjectBarrierAllSync : Pass<"pto-inject-barrier-all-sync", "func::FuncOp"
 }
 
 def PTOBufidSync : Pass<"pto-bufid-sync", "func::FuncOp"> {
-  let summary = "Insert get_buf/rls_buf synchronization for PTO dialect";
+  let summary = "Insert A5 buffer-id synchronization and kernel exit barriers";
   let description = [{
     Analyzes cross-pipeline local buffer dependencies and wraps dependent
     operations with A5 buffer-id synchronization. Unlike pto-insert-sync, this
     pass emits get_buf/rls_buf pairs instead of set_flag/wait_flag events.
+
+    Runs in the shared TileOp pipeline for EmitC and VPTO. Pure raw VPTO
+    inputs that bypass this pipeline skip this pass. An asynchronous pipe
+    or opaque call in SyncIR triggers PIPE_ALL at each kernel return, even
+    without a buffer-id pair. Ordinary public functions are
+    independent exit boundaries. Private non-entry functions and internal
+    helpers get no automatic tail. SDMA/URMA waits, cross-core consumption,
+    GM cache visibility and SIMT workitem synchronization remain separate.
 
     Fails if a function contains a manual intra-core synchronization op.
     With `--enable-bufid_sync`, the compiler checks the entire input module.

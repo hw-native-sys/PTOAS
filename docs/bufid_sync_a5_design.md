@@ -88,12 +88,30 @@ Input:
 Output:
 
 - The original PTO MLIR with inserted `pto.get_buf` and `pto.rls_buf`.
+- A `pto.barrier <PIPE_ALL>` before each return that needs pipeline completion.
 - Later `PTOToEmitC` lowers those ops to C++ intrinsic calls:
 
 ```cpp
 get_buf(PIPE_MTE2, 0, 0);
 rls_buf(PIPE_MTE2, 0, 0);
 ```
+
+### Exit completion
+
+The shared TileOp pipeline runs `pto-bufid-sync` for EmitC and VPTO.
+Pure raw VPTO inputs that bypass this pipeline are outside the pass's scope.
+PTO entries and ordinary public functions are independent exit boundaries.
+Private non-entry functions and internal helpers still participate in local
+buffer synchronization but receive no automatic tail. An asynchronous pipe
+or an opaque call in SyncIR triggers completion at every return, even
+without a local dependency pair.
+
+After the last release, the pass reuses an adjacent `PIPE_ALL` or inserts
+one marked `pto.auto_sync_tail_barrier` with `pto.auto_sync_tail_hint = "barrier_all"`.
+This overrides MTE3-only hints so FIX and vector work also drains. A shared
+tail outside Cube and Vector sections survives in both split modules.
+SDMA/URMA completion, cross-core consumption, GM cache visibility and SIMT
+workitem synchronization require their own protocols.
 
 ## Pass Placement
 
@@ -155,6 +173,9 @@ Validate no same-id nesting
   |
   v
 Emit pto.get_buf / pto.rls_buf ops
+  |
+  v
+Check exit completion even if no get/rls ops were needed
 ```
 
 ## Data Model

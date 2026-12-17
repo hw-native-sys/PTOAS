@@ -24,6 +24,15 @@ op and its enclosing function when present. Cross-core synchronization and
 GM visibility fences are allowed in either mode. The same applies to
 `pto.mem_bar` in vecscope and `pto.syncthreads` in SIMT.
 
+On A5, `--enable-bufid_sync` runs `pto-bufid-sync` in the shared TileOp
+pipeline for EmitC and VPTO. Pure raw VPTO inputs that bypass this pipeline
+are outside its scope. If SyncIR contains an asynchronous pipe or an opaque
+call, the pass emits `PIPE_ALL` before each kernel return, even without a
+buffer-id pair. Ordinary public functions are independent exit boundaries.
+Private non-entry functions and internal helpers receive no automatic tail.
+SDMA/URMA waits, cross-core consumption, GM cache visibility and SIMT
+workitem synchronization remain separate responsibilities.
+
 ### `pto.set_flag`
 
 - **syntax:** `pto.set_flag["SRC_PIPE", "DST_PIPE", "EVENT_ID"]`

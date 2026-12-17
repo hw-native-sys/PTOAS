@@ -10,17 +10,16 @@
 #include "BufidSyncAnalysis.h"
 #include "BufidSyncCodegen.h"
 #include "BufidSyncIdAlloc.h"
+#include "../InsertSync/SyncHelperCall.h"
 #include "PTO/IR/PTO.h"
 #include "PTO/Support/CodeConstants.h"
 #include "PTO/Transforms/InsertSync/MemoryDependentAnalyzer.h"
 #include "PTO/Transforms/InsertSync/PTOIRTranslator.h"
 #include "PTO/Transforms/InsertSync/SyncCommon.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Interfaces/CallInterfaces.h"
 #include "mlir/Pass/Pass.h"
-#include "llvm/Support/Debug.h"
-
-
-#define DEBUG_TYPE "pto-bufid-sync"
+#include "llvm/Support/raw_ostream.h"
 
 namespace mlir {
 namespace pto {
@@ -30,6 +29,55 @@ namespace pto {
 #include "PTO/Transforms/Passes.h.inc"
 
 namespace {
+static bool ownsExitBarrier(func::FuncOp func)
+{
+    const bool helper = func->hasAttr(kPTOSimtEntryAttrName) || func->hasAttr("pto.tileop.helper") ||
+        func->hasAttr("pto.ptodsl.subkernel_helper") || func->hasAttr("pto.tilelang.inline_proc") ||
+        func->hasAttr("pto.oplib.instance.variant_id");
+    const bool privateInstance =
+        func.isPrivate() && (func->hasAttr("pto.tilelang.instance") || func->hasAttr("pto.softlib.instance"));
+    if (helper || privateInstance) {
+        return false;
+    }
+    return isPTOEntryFunction(func) || !func.isPrivate();
+}
+
+static bool hasPendingAsyncWork(const SyncIRs& syncIR)
+{
+    for (const auto& node : syncIR) {
+        if (auto* compound = dyn_cast<CompoundInstanceElement>(node.get())) {
+            auto pipe = compound->kPipeValue;
+            if (pipe != PipelineType::PIPE_S && pipe != PipelineType::PIPE_UNASSIGNED) {
+                return true;
+            }
+        } else if (isa<PlaceHolderInstanceElement>(node.get()) && isa_and_nonnull<CallOpInterface>(node->elementOp)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void appendBufidExitBarriers(func::FuncOp func)
+{
+    SmallVector<func::ReturnOp> returns;
+    func.walk([&returns](func::ReturnOp ret) { returns.push_back(ret); });
+    if (returns.empty()) {
+        return;
+    }
+    OpBuilder builder(func.getContext());
+    auto pipeAll = PipeAttr::get(func.getContext(), PIPE::PIPE_ALL);
+    for (auto ret : returns) {
+        if (isPipeAllBarrier(ret->getPrevNode())) {
+            continue;
+        }
+        builder.setInsertionPoint(ret);
+        auto barrier = builder.create<BarrierOp>(ret.getLoc(), pipeAll);
+        barrier->setAttr("pto.auto_sync_tail_barrier", builder.getUnitAttr());
+        // A function-level MTE3-only hint cannot drain FIX or vector work.
+        barrier->setAttr("pto.auto_sync_tail_hint", builder.getStringAttr("barrier_all"));
+    }
+}
+
 // Linear-scan physical id allocation with reuse. Returns failure if the
 // function still needs more than the available physical buf ids after reuse.
 static LogicalResult allocatePhysicalBufIds(BufidSyncIdAlloc &idAlloc) {
@@ -94,25 +142,22 @@ void PTOBufidSyncPass::runOnOperation()
         llvm::outs() << "[bufid_sync] STEP 0 done: syncIR size=" << syncIR.size() << "\n";
     }
     if (syncIR.empty()) {
-        LLVM_DEBUG(llvm::dbgs() << "bufid_sync: SyncIR is empty, nothing to do.\n");
         return;
     }
-
     BufidSyncAnalysis analysis(syncIR, memAnalyzer, func, enableBufidSyncDebug);
     analysis.collectDependencies();
     analysis.classifyTiles();
     analysis.allocateVirtualBufIds();
     analysis.insertSyncOperations();
     analysis.optimizeSamePipeMerge();
-    if (analysis.getOp2BufSync().empty()) {
-        if (enableBufidSyncDebug) {
-            llvm::outs() << "[bufid_sync] No sync operations to insert, done.\n";
-        }
+    const bool needsBufIds = !analysis.getOp2BufSync().empty();
+    if (needsBufIds && failed(allocateAndEmit(func, analysis, syncIR))) {
+        signalPassFailure();
         return;
     }
-
-    if (failed(allocateAndEmit(func, analysis, syncIR))) {
-        signalPassFailure();
+    const bool needsExitBarrier = ownsExitBarrier(func) && hasPendingAsyncWork(syncIR);
+    if (needsExitBarrier) {
+        appendBufidExitBarriers(func);
     }
 }
 

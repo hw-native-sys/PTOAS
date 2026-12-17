@@ -335,6 +335,16 @@ bool executesEachIteration(Operation* op, const Operation* loop) { return op->ge
 
 namespace {
 
+// A return ends this path even if the walk visits anchors in later blocks.
+bool isReturnExitBarrier(Operation* op)
+{
+    Operation* next = op->getNextNode();
+    while (isa_and_nonnull<pto::BarrierOp>(next)) {
+        next = next->getNextNode();
+    }
+    return isa_and_nonnull<func::ReturnOp>(next);
+}
+
 /// Builds forward and carried coverage from emitted synchronization, independently
 /// of allocator decisions. All state belongs to one function walk.
 class CoverageBuilder {
@@ -581,6 +591,9 @@ private:
             pto::PIPE pipe = barrier.getPipeAttr().getPipe();
             if (pipe == pto::PIPE::PIPE_ALL) {
                 ++profile.barrierAll;
+            }
+            if (isReturnExitBarrier(barrier)) {
+                return;
             }
             events.push_back(
                 {pipe == pto::PIPE::PIPE_ALL ? SyncEvent::Kind::BarrierAll : SyncEvent::Kind::BarrierPipe, slot, pipe,

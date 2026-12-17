@@ -1,0 +1,270 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: ptoas --pto-arch=a5 --enable-bufid_sync %S/Inputs/oracle_vadd.pto -o - | FileCheck %s --check-prefix=ADD
+// RUN: ptoas --pto-arch=a5 --enable-bufid_sync --emit-pto-ir %S/Inputs/oracle_vadd.pto -o - \
+// RUN:   | FileCheck %s --check-prefix=IR --implicit-check-not=pto.barrier
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-bufid_sync %t/peers.pto -o %t/peers.cpp
+// RUN: FileCheck %s --check-prefix=PEER < %t/peers.cpp
+// RUN: FileCheck %s --check-prefix=LOOP < %t/peers.cpp
+// RUN: ptoas --pto-arch=a5 --enable-bufid_sync %t/flush.pto -o - | FileCheck %s --check-prefix=FLUSH
+// RUN: pto-test-opt --pto-bufid-sync %t/exits.pto | FileCheck %s --check-prefix=EXIT \
+// RUN:   --implicit-check-not=pto.barrier --implicit-check-not=pto.get_buf --implicit-check-not=pto.rls_buf
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-bufid_sync %t/cfg.pto -o - \
+// RUN:   | FileCheck %s --check-prefix=CFG --implicit-check-not='ptoas_auto_sync_tail(PTOAutoSyncTailMode::'
+// RUN: not ptoas --pto-arch=a5 --pto-level=level3 --enable-bufid_sync --check-sync-self-coverage %t/cfg.pto \
+// RUN:   2>&1 | FileCheck %s --check-prefix=WAW
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-bufid_sync --dump-sync-coverage %t/cfg.pto \
+// RUN:   2>&1 | FileCheck %s --check-prefix=PROFILE
+
+// ADD-LABEL: void oracle_vadd(
+// ADD-NOT: {{pipe_barrier|ptoas_auto_sync_tail|set_flag|wait_flag}}
+// ADD: get_buf(PIPE_MTE3, [[ID:[0-9]+]], 0);
+// ADD-NEXT: TSTORE(
+// ADD-NEXT: rls_buf(PIPE_MTE3, [[ID]], 0);
+// ADD-NEXT: ptoas_auto_sync_tail(PTOAutoSyncTailMode::kBarrierAll);
+// ADD-NEXT: return;
+
+// IR-LABEL: func.func @oracle_vadd(
+// IR: pto.tstore
+// IR-NEXT: pto.rls_buf
+// IR-NEXT: pto.barrier <PIPE_ALL> {pto.auto_sync_tail_barrier, pto.auto_sync_tail_hint = "barrier_all"}
+// IR-NEXT: return
+
+// A FIX producer must override the function's MTE3-only hint.
+// PEER-LABEL: void panel_aic(
+// PEER: for (
+// PEER: get_buf(PIPE_M, [[ACC:[0-9]+]], 0);
+// PEER: TMATMUL(
+// PEER: rls_buf(PIPE_M, [[ACC]], 0);
+// PEER: TPUSH<
+// PEER: #endif // __DAV_CUBE__
+// PEER: ptoas_auto_sync_tail(PTOAutoSyncTailMode::kBarrierAll);
+// PEER-NEXT: return;
+// PEER-LABEL: void panel_aiv(
+// PEER: for (
+// PEER: TPOP<
+// PEER: TCVT
+// PEER: get_buf(PIPE_MTE3, [[OUT:[0-9]+]], 0);
+// PEER: TSTORE(
+// PEER: rls_buf(PIPE_MTE3, [[OUT]], 0);
+// PEER: TFREE<
+// PEER: #endif // __DAV_VEC__
+// PEER: ptoas_auto_sync_tail(PTOAutoSyncTailMode::kBarrierAll);
+// PEER-NEXT: return;
+
+// Check the entire guarded body, including gaps between the operations above.
+// LOOP-LABEL: void panel_aic(
+// LOOP-NOT: {{PIPE_ALL|pipe_barrier|ptoas_auto_sync_tail}}
+// LOOP: #endif // __DAV_CUBE__
+// LOOP-LABEL: void panel_aiv(
+// LOOP-NOT: {{PIPE_ALL|pipe_barrier|ptoas_auto_sync_tail}}
+// LOOP: #endif // __DAV_VEC__
+
+//--- peers.pto
+!left = !pto.tile_buf<left, 16x16xf16, blayout=col_major, slayout=row_major>
+!right = !pto.tile_buf<right, 16x16xf16, blayout=row_major, slayout=col_major>
+!acc = !pto.tile_buf<acc, 16x16xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!recv = !pto.tile_buf<vec, 8x16xf32>
+!out = !pto.tile_buf<vec, 8x16xf16>
+!dst = !pto.partition_tensor_view<8x16xf16>
+module {
+  func.func @panel_aic(%n: index) attributes {
+      pto.kernel_kind = #pto.kernel_kind<cube>, pto.auto_sync_tail_hint = "mte3-to-s-event0"} {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %zero = arith.constant 0 : i32
+    %base = arith.constant 0 : i64
+    %fifo = pto.import_reserved_buffer {name = "panels", peer_func = @panel_aiv} -> i32
+    pto.aic_initialize_pipe {dir_mask = 1, slot_size = 1024}
+      (c2v_consumer_buf = %fifo : i32, v2c_consumer_buf = %zero : i32)
+    %a = pto.alloc_tile addr = %base : !left
+    %b = pto.alloc_tile addr = %base : !right
+    %c = pto.alloc_tile addr = %base : !acc
+    scf.for %i = %c0 to %n step %c1 {
+      pto.tmatmul ins(%a, %b : !left, !right) outs(%c : !acc)
+      pto.tpush_to_aiv(%c : !acc) {split = 1}
+    }
+    return
+  }
+
+  func.func @panel_aiv(%n: index, %dst: !dst) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %zero = arith.constant 0 : i32
+    %base = arith.constant 8192 : i64
+    %fifo = pto.reserve_buffer {
+      name = "panels", size = 8192, location = #pto.address_space<vec>, auto = false, base = 0
+    } -> i32
+    pto.aiv_initialize_pipe {dir_mask = 1, slot_size = 1024}
+      (c2v_consumer_buf = %fifo : i32, v2c_consumer_buf = %zero : i32)
+    %converted = pto.alloc_tile addr = %base : !out
+    scf.for %i = %c0 to %n step %c1 {
+      %panel = pto.tpop_from_aic {split = 1} -> !recv
+      pto.tcvt ins(%panel {rmode = #pto<round_mode ROUND>} : !recv) outs(%converted : !out)
+      pto.tstore ins(%converted : !out) outs(%dst : !dst)
+      pto.tfree_from_aic {split = 1}
+    }
+    return
+  }
+}
+
+//--- flush.pto
+// One scalar cache flush and one asynchronous tail in the same function.
+// FLUSH-LABEL: void mixed_store(
+// FLUSH-NOT: {{pipe_barrier|ptoas_auto_sync_tail|dcci}}
+// FLUSH: TSTORE(
+// FLUSH-NEXT: pipe_barrier(PIPE_ALL);
+// FLUSH-NEXT: dcci((__gm__ void*)0, cache_line_t::ENTIRE_DATA_CACHE);
+// FLUSH-NEXT: dsb((mem_dsb_t)0);
+// FLUSH-NEXT: ptoas_auto_sync_tail(PTOAutoSyncTailMode::kBarrierAll);
+// FLUSH-NEXT: return;
+module attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @mixed_store(%meta: !pto.ptr<i32>, %dst: !pto.partition_tensor_view<1x64xf32>) {
+    %idx = arith.constant 0 : index
+    %value = arith.constant 1 : i32
+    %tile = pto.alloc_tile : !pto.tile_buf<vec, 1x64xf32>
+    pto.store %value, %meta[%idx] : !pto.ptr<i32>, index, i32
+    pto.tstore ins(%tile : !pto.tile_buf<vec, 1x64xf32>) outs(%dst : !pto.partition_tensor_view<1x64xf32>)
+    return
+  }
+}
+
+//--- cfg.pto
+// Both exits drain their pipelines. The first exit cannot order the store on the second path.
+// WAW: kind=uncovered-dependency waw anchor#0 (pto.tstore) -> anchor#1 (pto.tstore) PIPE_MTE3->PIPE_MTE3
+// PROFILE: [sync-cov] func=two_exits anchors=2 {{.*}} edge_count=0 edges= bedge_count=0 bedges= barrier_all=2
+// CFG-LABEL: void two_exits(
+// CFG: TSTORE(
+// CFG: ptoas_auto_sync_tail(PTOAutoSyncTailMode::kBarrierAll);
+// CFG-NEXT: return;
+// CFG: TSTORE(
+// CFG: ptoas_auto_sync_tail(PTOAutoSyncTailMode::kBarrierAll);
+// CFG-NEXT: return;
+!tile = !pto.tile_buf<vec, 1x64xf32>
+!dst = !pto.partition_tensor_view<1x64xf32>
+module attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @two_exits(%cond: i1, %dst: !dst) {
+    %base0 = arith.constant 0 : i64
+    %base1 = arith.constant 256 : i64
+    %src0 = pto.alloc_tile addr = %base0 : !tile
+    %src1 = pto.alloc_tile addr = %base1 : !tile
+    pto.tstore ins(%src0 : !tile) outs(%dst : !dst)
+    cf.cond_br %cond, ^first, ^second
+  ^first:
+    return
+  ^second:
+    pto.tstore ins(%src1 : !tile) outs(%dst : !dst)
+    return
+  }
+}
+
+//--- exits.pto
+!tile = !pto.tile_buf<vec, 1x64xf32>
+!dst = !pto.partition_tensor_view<1x64xf32>
+!acc = !pto.tile_buf<acc, 16x16xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!scale = !pto.tile_buf<scaling, 32x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+module attributes {pto.target_arch = "a5"} {
+  // EXIT-LABEL: func.func @store_only(
+  // EXIT: pto.tstore
+  // EXIT-NEXT: pto.barrier <PIPE_ALL> {pto.auto_sync_tail_barrier, pto.auto_sync_tail_hint = "barrier_all"}
+  // EXIT-NEXT: return
+  func.func @store_only(%src: !tile, %out: !dst) {
+    pto.tstore ins(%src : !tile) outs(%out : !dst)
+    return
+  }
+
+  // EXIT-LABEL: func.func @push_only(
+  // EXIT: pto.tpush
+  // EXIT-NEXT: pto.barrier <PIPE_ALL> {pto.auto_sync_tail_barrier, pto.auto_sync_tail_hint = "barrier_all"}
+  // EXIT-NEXT: return
+  func.func @push_only(%src: !acc, %addr: i32) attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %p = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 8, flag_base = 0}
+      (%addr : i32) -> !pto.pipe
+    pto.tpush(%src, %p : !acc, !pto.pipe) {split = 1}
+    return
+  }
+
+  // EXIT-LABEL: func.func @caller(
+  // EXIT: scf.for
+  // EXIT: call @worker
+  // EXIT-NEXT: }
+  // EXIT-NEXT: pto.barrier <PIPE_ALL> {pto.auto_sync_tail_barrier, pto.auto_sync_tail_hint = "barrier_all"}
+  // EXIT-NEXT: return
+  func.func @caller(%n: index, %src: !tile, %out: !dst) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    scf.for %i = %c0 to %n step %c1 {
+      func.call @worker(%src, %out) : (!tile, !dst) -> ()
+    }
+    return
+  }
+
+  // EXIT-LABEL: func.func private @worker(
+  func.func private @worker(%src: !tile, %out: !dst) {
+    pto.tstore ins(%src : !tile) outs(%out : !dst)
+    return
+  }
+
+  // EXIT-LABEL: func.func private @local(
+  func.func private @local(%src: !tile, %out: !dst) attributes {pto.visibility = "external"} {
+    pto.tstore ins(%src : !tile) outs(%out : !dst)
+    return
+  }
+
+  // EXIT-LABEL: func.func private @entry(
+  // EXIT: pto.tstore
+  // EXIT-NEXT: pto.barrier <PIPE_ALL> {pto.auto_sync_tail_barrier, pto.auto_sync_tail_hint = "barrier_all"}
+  // EXIT-NEXT: return
+  func.func private @entry(%src: !tile, %out: !dst) attributes {pto.entry} {
+    pto.tstore ins(%src : !tile) outs(%out : !dst)
+    return
+  }
+
+  // EXIT-LABEL: func.func @tile_helper(
+  func.func @tile_helper(%src: !tile, %out: !dst) attributes {pto.tileop.helper} {
+    pto.tstore ins(%src : !tile) outs(%out : !dst)
+    return
+  }
+
+  // EXIT-LABEL: func.func @subkernel(
+  func.func @subkernel(%src: !tile, %out: !dst) attributes {pto.ptodsl.subkernel_helper = "simd"} {
+    pto.tstore ins(%src : !tile) outs(%out : !dst)
+    return
+  }
+
+  // EXIT-LABEL: func.func @simt_body(
+  func.func @simt_body(%src: !tile, %out: !dst) attributes {pto.simt_entry} {
+    pto.tstore ins(%src : !tile) outs(%out : !dst)
+    return
+  }
+
+  // EXIT-LABEL: func.func @scalar(
+  func.func @scalar(%ptr: !pto.ptr<i32>, %n: index) -> i32 {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    scf.for %i = %c0 to %n step %c1 {
+    }
+    %x = pto.load %ptr[%c0] : !pto.ptr<i32>, index -> i32
+    %sum = arith.addi %x, %x : i32
+    return %sum : i32
+  }
+
+  // An opaque MX call already has a completion fence. Keep it unmarked.
+  // EXIT-LABEL: func.func @fenced(
+  // EXIT: pto.barrier <PIPE_ALL>
+  // EXIT-NEXT: call @opaque_mx
+  // EXIT-NEXT: pto.barrier <PIPE_ALL>{{$}}
+  // EXIT-NEXT: return
+  func.func @fenced(%s: !scale) {
+    func.call @opaque_mx(%s) : (!scale) -> ()
+    return
+  }
+  func.func private @opaque_mx(!scale) attributes {pto.ptodsl.subkernel_helper = "cube"}
+}
