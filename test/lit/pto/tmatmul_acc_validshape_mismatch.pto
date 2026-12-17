@@ -1,0 +1,16 @@
+// RUN: not ptoas --pto-arch=a5 %s 2>&1 | FileCheck %s
+// Verify that tmatmul.acc enforces matching valid_shape between acc_in and dst.
+
+module {
+  func.func @tmatmul_acc_in_validrow_mismatch_fail() {
+    %lhs = pto.alloc_tile : !pto.tile_buf<loc=left, dtype=bf16, rows=16, cols=32, v_row=8, v_col=32, blayout=col_major, slayout=row_major, fractal=512, pad=0>
+    %rhs = pto.alloc_tile : !pto.tile_buf<loc=right, dtype=bf16, rows=32, cols=16, v_row=32, v_col=16, blayout=row_major, slayout=col_major, fractal=512, pad=0>
+    %acc_in = pto.alloc_tile : !pto.tile_buf<loc=acc, dtype=f32, rows=16, cols=16, v_row=16, v_col=16, blayout=col_major, slayout=row_major, fractal=1024, pad=0>
+    %dst = pto.alloc_tile : !pto.tile_buf<loc=acc, dtype=f32, rows=16, cols=16, v_row=8, v_col=16, blayout=col_major, slayout=row_major, fractal=1024, pad=0>
+
+    // CHECK: expects acc_in and dst to have the same valid_shape
+    pto.tmatmul.acc ins(%acc_in, %lhs, %rhs : !pto.tile_buf<loc=acc, dtype=f32, rows=16, cols=16, v_row=16, v_col=16, blayout=col_major, slayout=row_major, fractal=1024, pad=0>, !pto.tile_buf<loc=left, dtype=bf16, rows=16, cols=32, v_row=8, v_col=32, blayout=col_major, slayout=row_major, fractal=512, pad=0>, !pto.tile_buf<loc=right, dtype=bf16, rows=32, cols=16, v_row=32, v_col=16, blayout=row_major, slayout=col_major, fractal=512, pad=0>)
+                    outs(%dst : !pto.tile_buf<loc=acc, dtype=f32, rows=16, cols=16, v_row=8, v_col=16, blayout=col_major, slayout=row_major, fractal=1024, pad=0>)
+    return
+  }
+}

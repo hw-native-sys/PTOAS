@@ -8,10 +8,20 @@
 
 // Included by PTO.cpp as part of the PTO IR implementation translation unit.
 
+static LogicalResult verifyAccInMatchesDst(Operation *op, Type accInTy,
+                                           Type dstTy) {
+  if (getElemTy(accInTy) != getElemTy(dstTy)) {
+    return op->emitOpError(
+        "expects acc_in and dst to have the same element type");
+  }
+  return verifyTileBufSameValidShape(op, accInTy, dstTy, "acc_in", "dst");
+}
+
 LogicalResult mlir::pto::TMatmulAccOp::verify() {
     auto verifyA2A3 = [this]() -> LogicalResult {
         if (failed(verifyAccTileCommon(*this, getAccIn().getType(), "acc_in")) ||
-            failed(verifyMatTileOperands(*this, getLhs().getType(), getRhs().getType(), getDst().getType()))) {
+            failed(verifyMatTileOperands(*this, getLhs().getType(), getRhs().getType(), getDst().getType())) ||
+            failed(verifyAccInMatchesDst(*this, getAccIn().getType(), getDst().getType()))) {
             return failure();
         }
         return success();
@@ -24,7 +34,8 @@ LogicalResult mlir::pto::TMatmulAccOp::verify() {
         if (failed(verifyAccTileCommon(*this, getAccIn().getType(), "acc_in")) ||
             failed(verifyMatTileOperands(
                 *this, getLhs().getType(), getRhs().getType(), getDst().getType(),
-                /*allowLowPrecision=*/true))) {
+                /*allowLowPrecision=*/true)) ||
+            failed(verifyAccInMatchesDst(*this, getAccIn().getType(), getDst().getType()))) {
             return failure();
         }
         return success();
@@ -44,7 +55,7 @@ LogicalResult mlir::pto::TGemvAccOp::verify() {
                                       getDst().getType()))) {
       return failure();
     }
-    return success();
+    return verifyAccInMatchesDst(*this, getAccIn().getType(), getDst().getType());
   };
   auto verifyA5 = [this]() -> LogicalResult {
     if (failed(verifyMatmulTypeTriple(
@@ -60,7 +71,7 @@ LogicalResult mlir::pto::TGemvAccOp::verify() {
                                       /*allowLowPrecision=*/true))) {
       return failure();
     }
-    return success();
+    return verifyAccInMatchesDst(*this, getAccIn().getType(), getDst().getType());
   };
   return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
