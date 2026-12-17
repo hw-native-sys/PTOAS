@@ -4055,6 +4055,8 @@ def vmi_wrapper_dispatch_probe():
     even, odd = pto.vmi.vdintlv(lo, hi, mask)
     pto.vmi.vscatter(selected, dst_ptr, idx, mask)
     pto.vmi.vstore(lo, dst_ptr, offset, mask)
+    position = pto.vmi.vstore_sqz(selected, dst_ptr, offset, mask)
+    _ = pto.vmi.vstore_sqz(selected, position, offset, mask)
 
     _ = group_mask
     _ = carry_next
@@ -9297,6 +9299,7 @@ def main() -> None:
     expected_vmi_ops = [
         "pto.vmi.vload",
         "pto.vmi.vstore",
+        "pto.vmi.compress_store",
         "pto.vmi.vci",
         "pto.vmi.vadd",
         "pto.vmi.vaddc",

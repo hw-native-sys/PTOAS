@@ -154,8 +154,10 @@ Use `pto.vmi.create_mask` when the desired mask is a prefix or grouped mask.
 The load/store family moves data between UB memory and VMI logical vector
 registers. These are the primary entry and exit points for VMI vector data.
 
-`vload` and `vstore` access one contiguous vector. The `group` and
-`block_stride` parameters select row-strided and block-strided memory access.
+`vload` and `vstore` access one contiguous vector; `vstore_sqz` compresses the
+mask-selected lanes into a dense store stream. The `group` and `block_stride`
+parameters select row-strided and block-strided memory access for `vload` and
+`vstore`.
 
 ### `vload`
 
@@ -364,6 +366,96 @@ pto.vmi.vstore(
 - Block-stride lowering fixes the physical repeat stride to zero.
 
 ---
+
+### `vstore_sqz`
+
+### `pto.vmi.vstore_sqz(value, destination, offset, mask) -> PtrType`
+
+**Description**: PTODSL wrapper for `pto.vmi.compress_store`. Compresses the
+lanes selected by `mask` and writes them contiguously to UB starting at
+`destination[offset]`. Active lanes are written in increasing logical lane
+order with no gaps; inactive lanes are not written. The call returns the
+destination write position after the stored elements (`destination + offset +
+number of active lanes`) as an ordinary pointer of the destination type.
+
+To append across loop iterations, compute the starting destination outside the
+loop and pass offset `0` to the in-loop `vstore_sqz`, feeding the returned
+position back as `destination`; this keeps one continuous stream across
+iterations. Each call follows the pointer formula
+`next = destination + offset + popcount(mask)`, so a nonzero offset passed inside
+the loop is added on every iteration: with `offset = 1` and four active lanes
+per iteration, the writes start at 1, 6, 11, .... A nonzero second offset
+between chained calls is valid pointer arithmetic and starts a new stream.
+
+Current lowering limitation: when a loop-carried stream is fused, a
+loop-invariant offset is added only once before the loop instead of on every
+iteration (the same example currently starts at 1, 5, 9). Do not rely on a
+nonzero in-loop offset when a stream is fused; compute the initial address
+outside the loop and use offset `0` inside it. The lowering fix is tracked in
+[#1874](https://github.com/hw-native-sys/PTOAS/issues/1874).
+
+A position may have only one continuing store consumer: a fork (including a
+second `vstore_sqz` using the same position) or a non-store consumer
+materializes the position, so a dynamic mask is rejected for that use. A
+loop-carried stream also requires the call to execute unconditionally on every
+iteration, the carried position to feed only stream members, the loop result to
+be dead after the loop, and the offset to be loop invariant; a guarded call
+falls back to materialization and rejects a dynamic mask.
+
+**Parameters**:
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `value` | `VRegType` | One VMI vector whose active lanes are stored |
+| `destination` | `PtrType` (ub) | UB destination pointer; its element type must match `value` |
+| `offset` | `IndexLike` | Element offset into the destination buffer |
+| `mask` | `MaskType` | Governing predicate; its lane count must equal `value`'s lane count |
+
+**Returns**:
+
+| Return Value | Type | Description |
+|--------------|------|-------------|
+| `position` | `PtrType` (ub) | Write position after the last compressed element; same type as `destination` |
+
+**Example**: chain two compressed stores into one UB buffer. Each call writes
+the five lanes selected by `mask`:
+
+<!-- ptodsl-doc-test: {"mode":"compile","symbol":"vmi_vstore_sqz_chain","compile":{}} -->
+```python
+from ptodsl import pto
+
+@pto.jit(target="a5", backend="vpto", mode="explicit")
+def vmi_vstore_sqz_chain():
+    dst = pto.alloc_tile(shape=[1, 128], dtype=pto.f32)
+    with pto.vecscope():
+        zero = pto.const(0, dtype=pto.index)
+        mask = pto.vmi.create_mask(5, size=64)
+
+        first = pto.vmi.vbrc(pto.f32(0.0), size=64)
+        second = pto.vmi.vbrc(pto.f32(1.0), size=64)
+
+        position = pto.vmi.vstore_sqz(first, dst.as_ptr(), zero, mask)
+        final_position = pto.vmi.vstore_sqz(second, position, zero, mask)
+```
+
+**Constraints**:
+
+- `mask` must have the same logical lane count as `value`; a mismatch raises
+  `ValueError`.
+- If the mask carries concrete granularity, it must match the element width of
+  `value`; if mask and value carry assigned layouts, the layouts must match.
+- Supported element types are `i8`/`si8`/`ui8`,
+  `i16`/`si16`/`ui16`/`f16`/`bf16`, `i32`/`si32`/`ui32`/`f32`, and `tf32`.
+  Packed and low-precision types (`fp8_e4m3`/`fp8_e5m2` variants,
+  `hif8`/`hif8x2`, `f4` variants, `bf16x2`, and similar) are rejected.
+- `destination` must be a UB pointer (`PtrType`) whose element type matches
+  `value`. A non-`PtrType` destination, a non-UB pointer, or an element-type
+  mismatch raises `TypeError`.
+- The result has the same pointer type as `destination`.
+- Current implementation limit: the lowering accepts one contiguous full
+  physical carrier per call: 64 lanes for 32-bit elements, 128 lanes for 16-bit
+  elements, or 256 lanes for 8-bit elements. Partial carriers, multi-part
+  values, and non-contiguous layouts are unsupported.
 
 ---
 
@@ -1492,6 +1584,7 @@ surface no longer asks you to spell the full result type manually.
 - `vload` (when `size` is provided): inferred from the source pointer element
   type and `size`.
 - `vstore`: no result — side-effect only.
+- `vstore_sqz`: returns a UB pointer of the destination type; inferred from `destination`.
 - `vscatter`: no result — side-effect only.
 - `vintlv` / `vdintlv`: inferred from the input vector types.
 - `vmull`: both low/high result types are inferred from the two matching input
@@ -1577,7 +1670,7 @@ def vmi_elementwise(
 | Category | Instructions |
 |----------|-------------|
 | Types | `vreg`, `mask` |
-| Load / Store | `vload`, `vstore` |
+| Load / Store | `vload`, `vstore`, `vstore_sqz` |
 | Index / Broadcast | `vci`, `vbrc` |
 | Binary vector-vector | `vadd`, `vsub`, `vmul`, `vdiv`, `vmax`, `vmin`, `vand`, `vor`, `vxor`, `vshl`, `vshr` |
 | Carry-chain integer | `vaddc`, `vsubc`, `vaddcs`, `vsubcs` |

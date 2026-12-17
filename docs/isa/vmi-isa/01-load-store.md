@@ -1,8 +1,9 @@
 # 1. Load / Store
 
-> **Category:** A. **Mask:** load none (A5 loads are unpredicated), store `Pg`.
+> **Category:** A (`vload`, `vstore`), C (`compress_store`). **Mask:** load none (A5 loads are unpredicated); vstore: `Pg` (optional); compress_store: `Pg` req.
 >
-> `vload` and `vstore` access one contiguous vector.
+> `vload` and `vstore` access one contiguous vector; `compress_store` writes
+> the mask-selected lanes as a dense stream and returns the next write position.
 
 ## Element offset type
 
@@ -296,5 +297,116 @@ width the A5 scalar unit computes in. `i64` and `index` cover the rest.
   // → block-strided store (block=8), governed by mask
   ```
 
+
+---
+
+## `pto.vmi.compress_store`
+
+- **semantics:** Store the active lanes of `value` (lanes where `mask[i] != 0`)
+  contiguously into UB starting at `%dest + %offset` (element offset). Active
+  lanes are written in increasing logical lane order with no gaps; inactive
+  lanes write nothing. The result is the write position immediately after the
+  last stored element: `next = addptr(destination, offset + popcount(mask))`.
+
+  ```c
+  k = 0
+  for (int i = 0; i < L; i++)
+      if (mask[i])
+          ub[base + offset + k++] = value[i];
+  next = &ub[base + offset + k];
+  ```
+
+  The returned position is an ordinary value of the destination pointer or
+  memref type; the operation exposes no alignment or other hidden state. Any
+  pointer or memref use that is valid for the destination type, including
+  further element-offset addressing such as `%next[%offset2]`, is valid.
+
+- **syntax:**
+  ```mlir
+  %next = pto.vmi.compress_store %value, %dest[%offset], %mask : !pto.vmi.vreg<L×T>, !pto.ptr<T, ub>, index, !pto.vmi.mask<L>, !pto.ptr<T, ub>
+  ```
+  The destination and result may also be a UB memref of `T`, in which case both
+  carry the same memref type.
+- **operands:**
+
+  | Operand | Type | Description |
+  |---|---|---|
+  | `value` | `!pto.vmi.vreg<L×T>` | Vector whose active lanes are stored |
+  | `dest` | `!pto.ptr<T, ub>` or UB memref of `T` | UB destination base; its element type must match `value` |
+  | `offset` | `index`, `i32`, or `i64` | Element offset from base; an integer offset keeps its own width |
+  | `mask` | `!pto.vmi.mask<L>` | Governing predicate over the same `L` lanes as `value` |
+
+- **results:**
+
+  | Result | Type | Description |
+  |---|---|---|
+  | `next` | same type as `dest` | Write position immediately after the stored active lanes |
+
+- **constraints:**
+  - The result type must be exactly the destination type.
+  - The destination must be UB-backed memory: a UB pointer or a UB memref.
+    Global-memory destinations are rejected.
+  - The mask logical lane count must match the value lane count. When the mask
+    has a concrete granularity it must match the value element width. If either
+    the mask or the value carries an assigned layout, both must carry one and
+    the layouts must match.
+
+- **current implementation limitations and notes:**
+  - The current lowering supports only a contiguous `value` and `mask` that fill
+    one complete physical carrier: 64 lanes for 32-bit elements, 128 lanes for
+    16-bit elements, or 256 lanes for 8-bit elements. Partial carriers,
+    multi-part values, and non-contiguous layouts are not yet lowered.
+    Supported element types are `i8`/`si8`/`ui8`,
+    `i16`/`si16`/`ui16`/`f16`/`bf16`, `i32`/`si32`/`ui32`/`f32`, and `tf32`;
+    packed and low-precision types are rejected.
+  - The current lowering handles only a UB pointer destination. UB memref
+    destinations are accepted by the operation verifier but are not lowered yet.
+  - Pass `%next` back as the destination of another `compress_store` with offset
+    `0` to keep the stores in one fused stream. The position is an ordinary
+    destination-typed pointer or memref, so a nonzero second offset is valid and
+    addresses that further element offset; it starts a new stream instead of
+    continuing the fused one.
+  - A position may have only one continuing store consumer. Any other use—a
+    nonzero second offset, a fork (including a second `compress_store` that
+    consumes the same position), or a non-store consumer—materializes the
+    position. Materialization requires a statically known active-lane count, so
+    a dynamic mask is rejected for such a use.
+  - To append a continuous stream across loop iterations, compute the starting
+    destination outside the loop and pass offset `0` at the in-loop
+    `compress_store`, feeding the carried position back as the destination.
+    Each call still obeys `next = ptr + offset + popcount(mask)`, so a nonzero
+    offset passed inside the loop is added on every iteration: with
+    `offset = 1` and 4 active lanes per iteration, the writes start at
+    1, 6, 11, ....
+  - Current lowering limitation: when a loop-carried stream is fused, a
+    loop-invariant offset is added once before the loop instead of on every
+    iteration (the same example currently starts at 1, 5, 9). Do not rely on a
+    nonzero in-loop offset when a stream is fused; compute the initial address
+    outside the loop and use offset `0` inside it. The lowering fix is tracked
+    in [#1874](https://github.com/hw-native-sys/PTOAS/issues/1874).
+  - A position carried through `scf.for` iter arguments is fused into one
+    loop-carried stream only when the store executes unconditionally on every
+    iteration, the carried position feeds only stream members, the loop's
+    carried result is dead after the loop, and the head offset is loop
+    invariant. An `scf.if` guard around the store falls back to materialization,
+    which rejects a dynamic mask; otherwise each iteration forms its own stream,
+    which likewise needs a statically known active-lane count for a non-store
+    consumer.
+
+- **examples:**
+
+  ```mlir
+  // Compress the active lanes of a 64-lane f32 vector into UB
+  %next = pto.vmi.compress_store %v, %dst[%off], %mask
+      : !pto.vmi.vreg<64×f32>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<64>, !pto.ptr<f32, ub>
+  // Continue the fused stream from the returned position with offset 0
+  %c0 = arith.constant 0 : index
+  %last = pto.vmi.compress_store %v2, %next[%c0], %mask2
+      : !pto.vmi.vreg<64×f32>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<64>, !pto.ptr<f32, ub>
+  ```
+
+PTODSL exposes the Python wrapper for this operation as `pto.vmi.vstore_sqz`;
+see the PTODSL user guide, chapter 14, for its signature, arguments, and
+examples.
 
 ---

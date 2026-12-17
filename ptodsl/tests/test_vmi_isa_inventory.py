@@ -30,12 +30,16 @@ BACKEND_CAPABILITY = {
         "vmaxs vmins vshls vshrs vcmp vcmps vsel vselr vbrc vcadd vcmax "
         "vcmin vcvt vinterpret_cast vexpdif vaxpy vlrelu vprelu vmull "
         "vmula vchist vdhist vgather vscatter create_mask "
-        "create_group_mask vintlv vdintlv"
+        "create_group_mask vintlv vdintlv compress_store"
     ).split()
 }
 
-# PTODSL spells the grouped-mask generator as create_mask(..., group=...).
-PTODSL_ALIASES = {"create_group_mask": "create_mask"}
+# PTODSL spells the grouped-mask generator as create_mask(..., group=...) and
+# the compressed store as vstore_sqz.
+PTODSL_ALIASES = {
+    "create_group_mask": "create_mask",
+    "compress_store": "vstore_sqz",
+}
 
 
 def _indexed_ops():
@@ -49,9 +53,9 @@ def _indexed_ops():
 
 def main() -> None:
     indexed = _indexed_ops()
-    assert [number for number, _ in indexed] == list(range(1, 56))
+    assert [number for number, _ in indexed] == list(range(1, 57))
     names = [name for _, name in indexed]
-    assert len(names) == len(set(names)) == 55
+    assert len(names) == len(set(names)) == 56
     assert set(BACKEND_CAPABILITY) == set(names)
     assert set(PTODSL_ALIASES) <= set(names)
 

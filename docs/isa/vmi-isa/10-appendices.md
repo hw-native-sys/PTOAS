@@ -61,3 +61,6 @@
 | 53 | `pto.vmi.vsubc` | 3: Eltwise | A | 32-bit integer subtract with per-lane not-borrow output |
 | 54 | `pto.vmi.vaddcs` | 3: Eltwise | A | 32-bit integer add with carry input and output |
 | 55 | `pto.vmi.vsubcs` | 3: Eltwise | A | 32-bit integer subtract with carry input and output |
+| 56 | `pto.vmi.compress_store` | 1: Load/Store | C | Compress active lanes into UB and return the write position |
+
+`pto.vmi.compress_store` is exposed in PTODSL as `pto.vmi.vstore_sqz`.

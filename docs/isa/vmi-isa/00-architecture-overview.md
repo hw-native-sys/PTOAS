@@ -295,7 +295,8 @@ passes and is not a supported workaround.
 **A5 load restriction**: `vload` has **no** mask operand — A5 loads are
 unpredicated. A logical tail mask associated with a load is never lowered as a
 "masked load"; `pto.as` migrates it to the consuming compute op, the store, or
-shortens the load length. `vstore` **is** predicated on A5.
+shortens the load length. `vstore` **is** predicated on A5, and
+`compress_store` is mask-governed in the same way.
 
 ---
 
@@ -332,7 +333,7 @@ predicates. Their `vcgadd` boundary is preserved by the reduction combiner.
 
 | # | Group | Ops | Category | Mask |
 |---|---|---|---|---|
-| 1 | **Load / Store** | `vload`, `vstore` | A (+B on dintlv/intlv) | load: none; store: `Pg` |
+| 1 | **Load / Store** | `vload`, `vstore`, `compress_store` | A (+B on dintlv/intlv); C (`compress_store`) | load: none; vstore: `Pg` (optional); compress_store: `Pg` req |
 | 2 | **Index-gen** | `vci` | A | none |
 | 3 | **Eltwise Compute** | `vadd`, `vsub`, `vmul`, `vdiv`, `vmax`, `vmin`, `vabs`, `vneg`, `vrelu`, `vexp`, `vln`, `vsqrt`, `vand`, `vor`, `vxor`, `vnot`, `vshl`, `vshr`, `vadds`, `vmuls`, `vmaxs`, `vmins`, `vshls`, `vshrs`, `vcmp`, `vcmps`, `vsel`, `vselr` | A | `Pg` (except `vselr`: none) |
 | 4 | **Broadcast** | `vbrc` | A (ungrouped) / B (grouped) | none |

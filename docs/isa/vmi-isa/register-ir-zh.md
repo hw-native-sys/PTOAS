@@ -133,7 +133,7 @@ func.func @memory_forms(%p: !ptr, %off: index) {
 | `pto.tgroup_slot_load`、`pto.tgroup_broadcast_load` | `pto.vmi.group_slot_load`、`pto.vmi.group_broadcast_load` | 每组加载一个标量，分别写入组槽位或广播到组内 lane。 |
 | `pto.tstride_load`、`pto.tstride_store`、`pto.tsstb` | `pto.vmi.stride_load`、`pto.vmi.stride_store`、`pto.vmi.vsstb` | 按块步长读、写，以及掩码控制的零重复步长块写入。 |
 | `pto.tdeinterleave_load`、`pto.tinterleave_store` | `pto.vmi.deinterleave_load`、`pto.vmi.interleave_store` | 解交织加载两路数据，或将两路数据交织存储。 |
-| `pto.texpand_load`、`pto.tcompress_store` | `pto.vmi.expand_load`、`pto.vmi.compress_store` | 把紧凑的内存数据读入活动 lane，或把活动 lane 紧凑写入内存。 |
+| `pto.texpand_load`、`pto.tcompress_store` | `pto.vmi.expand_load`、`pto.vmi.compress_store` | 把紧凑的内存数据读入活动 lane，或把活动 lane 紧凑写入内存并返回写入后的位置。PTODSL 入口为 `pto.vmi.vstore_sqz`。 |
 | `pto.tgather`、`pto.tgather`、`pto.tgatherb` | `pto.vmi.gather`、`pto.vmi.vgather`、`pto.vmi.vgatherb` | 按索引掩码读取并保留 passthrough、按索引掩码读取、按字节粒度索引掩码读取。 |
 | `pto.tscatter`、`pto.tscatter` | `pto.vmi.scatter`、`pto.vmi.vscatter` | 按掩码和索引分散写入。旧拼法把索引写在方括号内，统一拼法使用平铺操作数。 |
 

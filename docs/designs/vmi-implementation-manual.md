@@ -3036,9 +3036,12 @@ pto.vmi.compress_store:
     next vstore_sqz on offset 0.
   stateful store streams:
     feeding the result back as the destination of the next compress_store with a
-    zero offset states one stream; a continuation must use offset 0 because the
-    hardware AR state, not a per-store offset, advances the write position. The
-    resulting lowering shares one store alignment state:
+    zero offset states one stream. The position is an ordinary destination-typed
+    pointer: a nonzero offset is valid pointer arithmetic and starts a new stream.
+    Any fork (including a second compress_store consuming the same position) or
+    non-store consumer materializes the position and, for a dynamic mask, requires
+    a statically known active-lane count. The resulting lowering shares one store
+    alignment state:
       head: sprclr "AR", init_align
       per store: vsqz, vstur POST_UPDATE on the shared stream base
       tail: vstar
@@ -3091,10 +3094,10 @@ pto.vmi.compress_store:
     SQZN for store.
   position consumers:
     dead and stream-internal consumers never materialize the position.
-    a non-store consumer (or a fork where the result feeds both the next store
-    and a non-store consumer) is materialized as addptr(stream_base, total
+    a non-store consumer or any fork (including one where a second compress_store
+    consumes the same position) is materialized as addptr(stream_base, total
     active lanes of every physical part) and flushed with an immediate vstar;
-    a fork starts a new stream at the next store.
+    each fork branch starts a new stream at its next store.
     VPTO currently has no vector-register-to-scalar materialization, so the
     active-lane count must be statically known (constant_mask, constant
     create_mask, or a fixed PAT_VL pattern). A dynamic mask with a non-store
@@ -3105,6 +3108,16 @@ pto.vmi.compress_store:
     partial/tail physical chunks, because padding mask lanes could be squeezed into memory
     mismatched value/mask physical part counts
     deinterleaved layouts, because compaction must be in logical lane order
+  source-of-truth follow-up:
+    the ODS description allows value and mask to each span several contiguous full
+    physical parts, and current direct lowering above describes multi-part support,
+    but the generated pattern registration in
+    tools/vmipat-gen/definitions/patterns/memory/indexed_memory.py currently
+    registers only one full physical carrier per native element type.
+    reconcile the documented contract, this design, and generated pattern coverage.
+    pointer-only destination lowering is also a gap relative to the PtrOrMemRef
+    verifier contract, which accepts a UB memref; add memref lowering or narrow
+    the op contract.
   note:
     pto.vmi.compress (register compaction) still supports one physical part only:
     concatenating variable-length per-chunk results needs a variable-length
