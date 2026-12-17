@@ -1,0 +1,152 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Only pto.store implements OpPipeInterface. All three SIMT implementations
+// have the same caller-side PIPE_V effect and must run the same sync passes.
+// RUN: split-file %s %t
+// RUN: cat %t/entries %t/adapter %t/stg > %t/stg.pto
+// RUN: sed 's/pto\.stg /pto.store /' %t/stg.pto > %t/store.pto
+// RUN: cat %t/entries %t/adapter %t/decl > %t/decl.pto
+// RUN: cat %t/entries %t/unrelated %t/adapter %t/stg > %t/extra.pto
+// RUN: echo 'module attributes {pto.target_arch = "a5"} {' > %t/container.pto
+// RUN: sed '1s/attributes {/attributes {pto.backend = "vpto", /' %t/stg.pto >> %t/container.pto
+// RUN: echo '}' >> %t/container.pto
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --pto-level=level3 --enable-insert-sync \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage \
+// RUN:   --dump-sync-counts --emit-vpto-llvm-ir %t/container.pto -o - 2>&1 | FileCheck %s
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --pto-level=level3 --enable-unified-sync \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage \
+// RUN:   --dump-sync-counts --emit-vpto-llvm-ir %t/container.pto -o - 2>&1 | FileCheck %s
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --pto-level=level3 --enable-insert-sync \
+// RUN:   --mlir-print-ir-after=pto-insert-template-attributes --dump-sync-counts --emit-vpto-llvm-ir \
+// RUN:   %t/stg.pto -o - 2>&1 | FileCheck %s --implicit-check-not=pto-insert-template-attributes
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --pto-level=level3 --enable-unified-sync \
+// RUN:   --dump-sync-counts --emit-vpto-llvm-ir %t/stg.pto -o - 2>&1 | FileCheck %s
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --pto-level=level3 --enable-insert-sync \
+// RUN:   --dump-sync-counts --emit-vpto-llvm-ir %t/store.pto -o - 2>&1 | FileCheck %s
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --pto-level=level3 --enable-unified-sync \
+// RUN:   --dump-sync-counts --emit-vpto-llvm-ir %t/store.pto -o - 2>&1 | FileCheck %s
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --pto-level=level3 --enable-insert-sync \
+// RUN:   --dump-sync-counts --emit-vpto-llvm-ir %t/decl.pto -o - 2>&1 | FileCheck %s
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --pto-level=level3 --enable-unified-sync \
+// RUN:   --dump-sync-counts --emit-vpto-llvm-ir %t/decl.pto -o - 2>&1 | FileCheck %s
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --pto-level=level3 --enable-insert-sync \
+// RUN:   --dump-sync-counts --emit-vpto-llvm-ir %t/extra.pto -o - 2>&1 | FileCheck %s
+
+// CHECK-DAG: [sync-count] func=once {{.*}}barrier_all=1
+// CHECK-DAG: [sync-count] func=twice {{.*}}barrier_all=1
+// CHECK-DAG: [sync-count] func=joined {{.*}}barrier_all=1
+// CHECK-DAG: [sync-count] func=adapter {{.*}}barrier_all=0
+// CHECK-LABEL: define void @once_mix_aiv(
+// CHECK: call simt_entry void @simt_helper(
+// CHECK: call void @llvm.hivm.BARRIER(i64 6)
+// CHECK-NOT: call void @llvm.hivm.BARRIER
+// CHECK: ret void
+// CHECK-LABEL: define void @twice_mix_aiv(
+// CHECK: call simt_entry void @simt_helper(
+// CHECK: call simt_entry void @simt_helper(
+// CHECK: call void @llvm.hivm.BARRIER(i64 6)
+// CHECK-NOT: call void @llvm.hivm.BARRIER
+// CHECK: ret void
+// CHECK-LABEL: define void @joined_mix_aiv(
+// CHECK: call simt_entry void @simt_helper(
+// CHECK: call simt_entry void @simt_helper(
+// CHECK: call void @llvm.hivm.BARRIER(i64 6)
+// CHECK-NOT: call void @llvm.hivm.BARRIER
+// CHECK: ret void
+
+// No auto sync or no actual adapter call keeps the VPTO fast path.
+// RUN: sed '/func\.call @adapter/d' %t/stg.pto > %t/unused.pto
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --pto-level=level3 --dump-sync-counts \
+// RUN:   --emit-vpto-llvm-ir %t/stg.pto -o - 2>&1 | FileCheck %s --check-prefix=FAST
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --pto-level=level3 --enable-insert-sync \
+// RUN:   --dump-sync-counts --emit-vpto-llvm-ir %t/unused.pto -o - 2>&1 | FileCheck %s --check-prefix=FAST
+// FAST-NOT: [sync-count]
+// FAST-LABEL: define void @once_mix_aiv(
+// FAST-NOT: call void @llvm.hivm.BARRIER
+// FAST: ret void
+
+// A barrier outside section.vector would also be cloned into the Cube function.
+// RUN: cat %t/mixed %t/adapter %t/stg > %t/mixed.pto
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --pto-level=level3 --enable-insert-sync \
+// RUN:   --emit-vpto-llvm-ir %t/mixed.pto -o %t/mixed.ll
+// RUN: FileCheck %s --check-prefix=VECTOR < %t/mixed.ll
+// RUN: FileCheck %s --check-prefix=CUBE < %t/mixed.ll
+// VECTOR-LABEL: define void @mixed_mix_aiv(
+// VECTOR: call simt_entry void @simt_helper(
+// VECTOR: call void @llvm.hivm.BARRIER(i64 6)
+// VECTOR-NOT: call void @llvm.hivm.BARRIER
+// VECTOR: ret void
+// CUBE-LABEL: define void @mixed_mix_aic(
+// CUBE-NOT: call void @llvm.hivm.BARRIER
+// CUBE: ret void
+
+//--- entries
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @once(%out: !pto.ptr<i32>) attributes {pto.aicore} {
+    func.call @adapter(%out) : (!pto.ptr<i32>) -> ()
+    return
+  }
+  func.func @twice(%out: !pto.ptr<i32>) attributes {pto.aicore} {
+    func.call @adapter(%out) : (!pto.ptr<i32>) -> ()
+    func.call @adapter(%out) : (!pto.ptr<i32>) -> ()
+    return
+  }
+  // The block argument leaves both writes without address records.
+  func.func @joined(%a: !pto.ptr<i32>, %b: !pto.ptr<i32>, %flag: i32)
+      attributes {pto.aicore, pto.auto_sync_tail_hint = "mte3-to-s-event0"} {
+    %zero = arith.constant 0 : i32
+    %cond = arith.cmpi ne, %flag, %zero : i32
+    cf.cond_br %cond, ^join(%a : !pto.ptr<i32>), ^join(%b : !pto.ptr<i32>)
+  ^join(%out: !pto.ptr<i32>):
+    func.call @adapter(%out) : (!pto.ptr<i32>) -> ()
+    func.call @adapter(%out) : (!pto.ptr<i32>) -> ()
+    return
+  }
+
+//--- mixed
+module attributes {pto.target_arch = "a5"} {
+  func.func @mixed(%out: !pto.ptr<i32>) attributes {pto.aicore} {
+    pto.section.vector {
+      func.call @adapter(%out) : (!pto.ptr<i32>) -> ()
+    }
+    pto.section.cube {}
+    return
+  }
+
+//--- unrelated
+  func.func private @other(%p: !pto.ptr<i32, gm>) {
+    %i = arith.constant 0 : index
+    %v = arith.constant 1 : i32
+    pto.store %v, %p[%i] : !pto.ptr<i32, gm>, index, i32
+    return
+  }
+
+//--- adapter
+  func.func private @adapter(%out: !pto.ptr<i32>) attributes {
+    pto.ptodsl.subkernel_helper = "simd", pto.tileop.effects = ["readwrite"]
+  } {
+    %p = pto.castptr %out : !pto.ptr<i32> -> !pto.ptr<i32, gm>
+    %warp = arith.constant 32 : i32
+    %one = arith.constant 1 : i32
+    pto.simt_launch @simt_helper<<<%warp, %one, %one>>>(%p) : (!pto.ptr<i32, gm>) -> ()
+    return
+  }
+
+//--- stg
+  func.func private @simt_helper(%p: !pto.ptr<i32, gm>) attributes {pto.simt_entry} {
+    %lane = pto.get_laneid : i32
+    %i = arith.index_cast %lane : i32 to index
+    pto.stg %lane, %p[%i] : !pto.ptr<i32, gm>, index, i32
+    return
+  }
+}
+
+//--- decl
+  func.func private @simt_helper(!pto.ptr<i32, gm>) attributes {pto.simt_entry}
+}

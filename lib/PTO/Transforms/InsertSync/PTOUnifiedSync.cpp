@@ -49,6 +49,7 @@
 #include "PTO/Transforms/InsertSync/SyncOracleExtract.h"
 #include "PTO/Transforms/InsertSync/SyncOracleGates.h"
 #include "PTO/Transforms/InsertSync/UnifiedSyncModel.h"
+#include "VectorWriteCompletion.h"
 #include "PTO/Transforms/Passes.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "llvm/Support/raw_ostream.h"
@@ -197,6 +198,7 @@ public:
             return failure();
         }
         if (sourceSyncNodeCount <= 1) {
+            completeVectorWrites(func, syncIR, debugEnabled);
             return success();
         }
         buildModel();

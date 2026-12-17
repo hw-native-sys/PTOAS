@@ -1,0 +1,119 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// A direct launch with a low-level SIMT body has no adapter or TileOp to trigger synchronization.
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --pto-level=level3 --enable-insert-sync \
+// RUN:   --emit-vpto-llvm-ir %s -o - | FileCheck %s --implicit-check-not='call void @llvm.hivm.BARRIER'
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --pto-level=level3 --enable-unified-sync \
+// RUN:   --emit-vpto-llvm-ir %s -o - | FileCheck %s --implicit-check-not='call void @llvm.hivm.BARRIER'
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --pto-level=level3 --emit-vpto-llvm-ir %s -o - \
+// RUN:   | FileCheck %s --check-prefix=OFF --implicit-check-not='call void @llvm.hivm.BARRIER'
+
+// Adding a scalar store also exercises the multi-node path at an explicitly drained return.
+// RUN: sed -e 's/pto\.stg /pto.store /' -e 's|// MAINLINE-ONLY: ||' %s > %t.store.pto
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --pto-level=level3 --enable-insert-sync \
+// RUN:   --emit-vpto-llvm-ir %t.store.pto -o - | FileCheck %s --implicit-check-not='call void @llvm.hivm.BARRIER'
+// RUN: pto-test-opt --pto-insert-sync %s | FileCheck %s --check-prefix=STANDALONE
+// RUN: pto-test-opt --pto-unified-sync %s | FileCheck %s --check-prefix=STANDALONE
+
+!gm = !pto.ptr<i32, gm>
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  // CHECK-LABEL: define void @direct_mix_aiv(
+  // CHECK: call simt_entry void @write_gm(
+  // CHECK: call void @llvm.hivm.BARRIER(i64 6)
+  // CHECK: ret void
+  // OFF-LABEL: define void @direct_mix_aiv(
+  // OFF: call simt_entry void @write_gm(
+  // OFF: ret void
+  func.func @direct(%out: !gm) attributes {pto.aicore} {
+    %one = arith.constant 1 : i32
+    pto.simt_launch @write_gm<<<%one, %one, %one>>>(%out) : (!gm) -> ()
+    return
+  }
+
+  // CHECK-LABEL: define void @twice_mix_aiv(
+  // CHECK: call simt_entry void @write_gm(
+  // CHECK: call simt_entry void @write_gm(
+  // CHECK: call void @llvm.hivm.BARRIER(i64 6)
+  // CHECK: ret void
+  func.func @twice(%first: !gm, %second: !gm) attributes {pto.aicore} {
+    %one = arith.constant 1 : i32
+    pto.simt_launch @write_gm<<<%one, %one, %one>>>(%first) : (!gm) -> ()
+    pto.simt_launch @write_gm<<<%one, %one, %one>>>(%second) : (!gm) -> ()
+    return
+  }
+
+  // CHECK-LABEL: define void @explicit_mix_aiv(
+  // CHECK: call simt_entry void @write_gm(
+  // CHECK: call void @llvm.hivm.BARRIER(i64 6)
+  // CHECK: ret void
+  // OFF-LABEL: define void @explicit_mix_aiv(
+  // OFF: call simt_entry void @write_gm(
+  // OFF: call void @llvm.hivm.BARRIER(i64 6)
+  // OFF: ret void
+  func.func @explicit(%out: !gm, %other: !gm) attributes {pto.aicore} {
+    %one = arith.constant 1 : i32
+    %zero = arith.constant 0 : index
+    // MAINLINE-ONLY: pto.store %one, %other[%zero] : !gm, index, i32
+    pto.simt_launch @write_gm<<<%one, %one, %one>>>(%out) : (!gm) -> ()
+    pto.barrier <PIPE_ALL>
+    return
+  }
+
+  // CHECK-LABEL: define void @read_only_mix_aiv(
+  // CHECK: call simt_entry void @read_gm(
+  // CHECK: ret void
+  func.func @read_only(%in: !gm) attributes {pto.aicore} {
+    %one = arith.constant 1 : i32
+    pto.simt_launch @read_gm<<<%one, %one, %one>>>(%in) : (!gm) -> ()
+    return
+  }
+
+  // A scalar ABI can carry an address, even when the callee cannot be inspected.
+  // STANDALONE-LABEL: func.func @address(
+  // STANDALONE: pto.simt_launch @write_address
+  // STANDALONE-NEXT: pto.barrier <PIPE_ALL>
+  // STANDALONE-NEXT: return
+  // CHECK-LABEL: define void @address_mix_aiv(
+  // CHECK: call simt_entry void @write_address(
+  // CHECK: call void @llvm.hivm.BARRIER(i64 6)
+  // CHECK: ret void
+  func.func @address(%out: !gm) attributes {pto.aicore} {
+    %one = arith.constant 1 : i32
+    %addr = pto.castptr %out : !gm -> i64
+    pto.simt_launch @write_address<<<%one, %one, %one>>>(%addr) : (i64) -> ()
+    return
+  }
+
+  // Control flow in the SIMT body must not induce a workitem barrier.
+  // CHECK-LABEL: define {{.*}}simt_entry void @write_gm(
+  // CHECK-NOT: call void @llvm.hivm.sync.workitems
+  // CHECK: ret void
+  func.func private @write_gm(%out: !gm) attributes {pto.simt_entry} {
+    %i = arith.constant 0 : index
+    %v = arith.constant 17 : i32
+    %lane = pto.get_laneid : i32
+    %zero = arith.constant 0 : i32
+    %first = arith.cmpi eq, %lane, %zero : i32
+    scf.if %first {
+      pto.stg %v, %out[%i] : !gm, index, i32
+    }
+    return
+  }
+  func.func private @read_gm(%in: !gm) attributes {pto.simt_entry} {
+    %i = arith.constant 0 : index
+    %v = pto.ldg %in[%i] : !gm, index -> i32
+    return
+  }
+  func.func private @write_address(%addr: i64) attributes {pto.simt_entry} {
+    %p = llvm.inttoptr %addr : i64 to !llvm.ptr<1>
+    %v = arith.constant 17 : i32
+    llvm.store %v, %p : i32, !llvm.ptr<1>
+    return
+  }
+}

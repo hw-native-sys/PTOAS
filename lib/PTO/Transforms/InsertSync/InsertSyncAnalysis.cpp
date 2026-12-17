@@ -272,7 +272,12 @@ void InsertSyncAnalysis::Run(bool insertBarAllAtLast) {
   }
 
   if (insertBarAllAtLast) {
-    InsertLastPipeAll();
+    // PIPE_ALL inside a SIMT entry lowers to a workitem barrier. The
+    // launching AIV owns completion, even when the body has control flow.
+    const bool simtBody = func_->hasAttr(kPTOSimtEntryAttrName) && isTargetArchA5(func_);
+    if (!simtBody) {
+        InsertLastPipeAll();
+    }
   }
 }
 

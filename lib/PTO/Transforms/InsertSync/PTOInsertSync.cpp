@@ -21,6 +21,7 @@
 #include "PTO/Transforms/InsertSync/DeduplicateSlotSync.h"
 #include "PTO/Transforms/InsertSync/SyncEventIdAllocation.h"
 #include "PTO/Transforms/InsertSync/SyncCodegen.h"
+#include "VectorWriteCompletion.h"
 #include "mlir/IR/ImplicitLocOpBuilder.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h" // [FIX] 确保 FuncOp 定义可见
 
@@ -109,8 +110,9 @@ struct PTOInsertSyncPass : public mlir::pto::impl::PTOInsertSyncBase<PTOInsertSy
             syncIR, memAnalyzer, buffer2MemInfoMap, opAccessMemInfos, func, SyncAnalysisMode::NORMALSYNC);
         translator.Build(PTOIRTranslator::FusionRegionModel::AtomicVector, inspectHelperBodies);
 
-        // 如果 IR 太简单，直接跳过
+        // One operation can still leave an asynchronous GM write outstanding.
         if (translator.getUnaggregatedSyncIRSize() <= 1) {
+            completeVectorWrites(func, syncIR, isInsertSyncDebugEnabled());
             return;
         }
 

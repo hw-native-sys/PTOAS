@@ -27,6 +27,7 @@ bool hasHelperCallFences(Operation* call);
 bool isPipeAllBarrier(Operation* op);
 func::FuncOp lookupSyncHelper(func::CallOp call);
 std::optional<PipelineType> getSyncHelperPipe(func::FuncOp callee);
+StringRef getSyncHelperEffect(func::FuncOp callee, OpOperand& operand);
 
 // Body inspection is only legal when the caller owns the whole module.
 A5MxScaleCallKind classifyA5MxScaleCall(Operation* call, bool inspectHelperBodies);

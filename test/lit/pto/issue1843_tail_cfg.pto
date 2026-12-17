@@ -1,0 +1,182 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Direct MSCATTER avoids the standalone passes' MX fallback for helper calls.
+// No barriers other than the ones checked below may appear on any path.
+// RUN: pto-test-opt --pto-insert-sync %s | FileCheck %s --implicit-check-not=pto.barrier
+// RUN: pto-test-opt --pto-unified-sync %s | FileCheck %s --implicit-check-not=pto.barrier
+// Reapplying either pass must preserve the same waits at the same exits.
+// RUN: pto-test-opt --pto-insert-sync --pto-insert-sync %s | FileCheck %s --implicit-check-not=pto.barrier
+// RUN: pto-test-opt --pto-unified-sync --pto-unified-sync %s | FileCheck %s --implicit-check-not=pto.barrier
+
+!src = !pto.tile_buf<vec, 8x16xf16>
+!idx = !pto.tile_buf<vec, 8x16xi32>
+!dst = !pto.partition_tensor_view<1x1x1x8x16xf16>
+
+module attributes {pto.target_arch = "a5"} {
+  // CHECK-LABEL: func.func @separate_returns(
+  // CHECK: pto.mscatter
+  // CHECK-NEXT: pto.barrier <PIPE_ALL>{{$}}
+  // CHECK-NEXT: return
+  // CHECK: return
+  func.func @separate_returns(%s: !src, %i: !idx, %d: !dst, %cond: i1) attributes {pto.entry} {
+    cf.cond_br %cond, ^write, ^skip
+  ^write:
+    pto.mscatter ins(%s, %i : !src, !idx) outs(%d : !dst) {coalesce = #pto<coalesce elem>}
+    return
+  ^skip:
+    return
+  }
+
+  // CHECK-LABEL: func.func @partial_wait(
+  // CHECK: pto.mscatter
+  // CHECK: cf.cond_br
+  // CHECK: pto.barrier <PIPE_ALL>
+  // CHECK-NEXT: cf.br
+  // CHECK: pto.barrier <PIPE_ALL>{{$}}
+  // CHECK-NEXT: return
+  func.func @partial_wait(%s: !src, %i: !idx, %d: !dst, %cond: i1) attributes {pto.entry} {
+    pto.mscatter ins(%s, %i : !src, !idx) outs(%d : !dst) {coalesce = #pto<coalesce elem>}
+    cf.cond_br %cond, ^wait, ^join
+  ^wait:
+    pto.barrier <PIPE_ALL>
+    cf.br ^join
+  ^join:
+    return
+  }
+
+  // The exit is also reachable without a write. A pending back edge
+  // must still propagate to that shared exit.
+  // CHECK-LABEL: func.func @back_edge(
+  // CHECK: cf.cond_br
+  // CHECK: pto.barrier <PIPE_ALL>{{$}}
+  // CHECK-NEXT: return
+  // CHECK: pto.mscatter
+  // CHECK: cf.br
+  func.func @back_edge(%s: !src, %i: !idx, %d: !dst, %count: index) attributes {pto.entry} {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    cf.br ^header(%count : index)
+  ^header(%n: index):
+    %done = arith.cmpi eq, %n, %zero : index
+    cf.cond_br %done, ^exit, ^write
+  ^exit:
+    return
+  ^write:
+    pto.mscatter ins(%s, %i : !src, !idx) outs(%d : !dst) {coalesce = #pto<coalesce elem>}
+    %next = arith.subi %n, %one : index
+    cf.br ^header(%next : index)
+  }
+
+  // A wait on the default path cannot cover the nested write in case 0.
+  // CHECK-LABEL: func.func @nested_write(
+  // CHECK: scf.index_switch
+  // CHECK: scf.execute_region
+  // CHECK: pto.mscatter
+  // CHECK: default
+  // CHECK: pto.barrier <PIPE_ALL>
+  // CHECK: }
+  // CHECK-NEXT: pto.barrier <PIPE_ALL>{{$}}
+  // CHECK-NEXT: return
+  func.func @nested_write(%s: !src, %i: !idx, %d: !dst, %sel: index) attributes {pto.entry} {
+    scf.index_switch %sel
+    case 0 {
+      scf.execute_region {
+        pto.mscatter ins(%s, %i : !src, !idx) outs(%d : !dst) {coalesce = #pto<coalesce elem>}
+        scf.yield
+      }
+      scf.yield
+    }
+    default {
+      pto.barrier <PIPE_ALL>
+      scf.yield
+    }
+    return
+  }
+
+  // Both exits of the nested region drain the preceding write.
+  // CHECK-LABEL: func.func @all_paths_wait(
+  // CHECK: pto.mscatter
+  // CHECK: scf.execute_region
+  // CHECK: pto.barrier <PIPE_ALL>
+  // CHECK: pto.barrier <PIPE_ALL>
+  // CHECK: return
+  func.func @all_paths_wait(%s: !src, %i: !idx, %d: !dst, %cond: i1) attributes {pto.entry} {
+    pto.mscatter ins(%s, %i : !src, !idx) outs(%d : !dst) {coalesce = #pto<coalesce elem>}
+    scf.execute_region {
+      cf.cond_br %cond, ^left, ^right
+    ^left:
+      pto.barrier <PIPE_ALL>
+      scf.yield
+    ^right:
+      pto.barrier <PIPE_ALL>
+      scf.yield
+    }
+    return
+  }
+
+  // The join loses the GM address mapping. A one-member fusion keeps the
+  // region as the anchor but the member still supplies the write effect.
+  // CHECK-LABEL: func.func @joined_fusion(
+  // CHECK: pto.fusion_region
+  // CHECK: pto.mscatter
+  // CHECK-NEXT: pto.yield
+  // CHECK-NEXT: }
+  // CHECK-NEXT: pto.barrier <PIPE_ALL>{{$}}
+  // CHECK-NEXT: return
+  func.func @joined_fusion(%s: !src, %i: !idx, %a: !dst, %b: !dst, %cond: i1) attributes {pto.entry} {
+    cf.cond_br %cond, ^join(%a : !dst), ^join(%b : !dst)
+  ^join(%d: !dst):
+    %r = pto.fusion_region {
+      pto.mscatter ins(%s, %i : !src, !idx) outs(%d : !dst) {coalesce = #pto<coalesce elem>}
+      pto.yield(%s) : (!src) -> ()
+    } : !src
+    return
+  }
+
+  // CHECK-LABEL: func.func @already_drained(
+  // CHECK: pto.mscatter
+  // CHECK-NEXT: pto.barrier <PIPE_ALL>{{$}}
+  // CHECK-NEXT: return
+  func.func @already_drained(%s: !src, %i: !idx, %d: !dst) attributes {pto.entry} {
+    pto.mscatter ins(%s, %i : !src, !idx) outs(%d : !dst) {coalesce = #pto<coalesce elem>}
+    pto.barrier <PIPE_ALL>
+    return
+  }
+
+  // A marked tail can turn into an MTE3-only wait during EmitC lowering.
+  // CHECK-LABEL: func.func @marked_tail(
+  // CHECK: pto.mscatter
+  // CHECK-NEXT: pto.barrier <PIPE_ALL> {pto.auto_sync_tail_barrier}
+  // CHECK-NEXT: pto.barrier <PIPE_ALL>{{$}}
+  // CHECK-NEXT: return
+  func.func @marked_tail(%s: !src, %i: !idx, %d: !dst)
+      attributes {pto.entry, pto.auto_sync_tail_hint = "mte3-to-s-event0"} {
+    pto.mscatter ins(%s, %i : !src, !idx) outs(%d : !dst) {coalesce = #pto<coalesce elem>}
+    pto.barrier <PIPE_ALL> {pto.auto_sync_tail_barrier}
+    return
+  }
+
+  // A prior barrier and a SIMT workitem barrier both leave the write pending.
+  // CHECK-LABEL: func.func @simt_scope(
+  // CHECK: pto.barrier <PIPE_ALL>
+  // CHECK: pto.mscatter
+  // CHECK: pto.section.simt
+  // CHECK: pto.barrier <PIPE_ALL>
+  // CHECK-NEXT: }
+  // CHECK-NEXT: pto.barrier <PIPE_ALL>{{$}}
+  // CHECK-NEXT: return
+  func.func @simt_scope(%s: !src, %i: !idx, %d: !dst) attributes {pto.entry} {
+    pto.barrier <PIPE_ALL>
+    pto.mscatter ins(%s, %i : !src, !idx) outs(%d : !dst) {coalesce = #pto<coalesce elem>}
+    pto.section.simt <<<32, 1, 1>>> {
+      pto.barrier <PIPE_ALL>
+    }
+    return
+  }
+}

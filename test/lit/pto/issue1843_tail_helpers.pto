@@ -1,0 +1,264 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Use the CLI so that the MX fallback for opaque calls in a multi-block
+// function cannot mask the missing address records on the join arguments.
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync --emit-pto-ir %s -o - \
+// RUN:   | FileCheck %s --implicit-check-not=pto.barrier
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-unified-sync --emit-pto-ir %s -o - \
+// RUN:   | FileCheck %s --implicit-check-not=pto.barrier
+// RUN: pto-test-opt --pto-insert-sync %s | FileCheck %s --check-prefix=STANDALONE
+// RUN: sed 's/"a5"/"a3"/' %s | pto-test-opt --pto-insert-sync | FileCheck %s --check-prefix=A3
+// A3: module
+// A3-NOT: pto.barrier
+// A3-LABEL: func.func @nested_twice(
+
+!gm = !pto.ptr<i32>
+!ub = !pto.ptr<i32, ub>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func private @write(%dst: !gm)
+      attributes {pto.ptodsl.subkernel_helper = "simd", pto.tileop.effects = ["write"]} {
+    return
+  }
+  func.func private @read(%src: !gm)
+      attributes {pto.ptodsl.subkernel_helper = "simd", pto.tileop.effects = ["read"]} {
+    return
+  }
+  func.func private @update(%tmp: !ub, %dst: !gm)
+      attributes {pto.ptodsl.subkernel_helper = "simd"} {
+    return
+  }
+  func.func private @read_to_local(%src: !gm, %dst: !ub)
+      attributes {pto.ptodsl.subkernel_helper = "simd", pto.tileop.effects = ["read", "write"]} {
+    return
+  }
+  func.func private @integer_arg(%arg: i64)
+      attributes {pto.ptodsl.subkernel_helper = "simd", pto.tileop.effects = ["write"]} {
+    return
+  }
+
+  // An unmapped GM argument can turn the only call into a placeholder.
+  // CHECK-LABEL: func.func @joined_gm(
+  // CHECK: {{^ *}}^bb{{[0-9]+}}(%[[GM:[^: ]+]]: !pto.ptr
+  // CHECK: call @write(%[[GM]])
+  // CHECK-NEXT: pto.barrier <PIPE_ALL>{{$}}
+  // CHECK-NEXT: return
+  func.func @joined_gm(%a: !gm, %b: !gm, %cond: i1) attributes {pto.entry} {
+    cf.cond_br %cond, ^left, ^right
+  ^left:
+    cf.br ^join(%a : !gm)
+  ^right:
+    cf.br ^join(%b : !gm)
+  ^join(%dst: !gm):
+    func.call @write(%dst) : (!gm) -> ()
+    return
+  }
+
+  // A mapped local write must not hide an unmapped GM write. Missing
+  // per-argument effects default to readwrite.
+  // CHECK-LABEL: func.func @partially_mapped(
+  // CHECK: {{^ *}}^bb{{[0-9]+}}(%[[DEST:[^: ]+]]: !pto.ptr
+  // CHECK: call @update({{.*}}, %[[DEST]])
+  // CHECK-NEXT: pto.barrier <PIPE_ALL>{{$}}
+  // CHECK-NEXT: return
+  func.func @partially_mapped(%a: !gm, %b: !gm, %tmp: !ub, %cond: i1)
+      attributes {pto.visibility = "external"} {
+    cf.cond_br %cond, ^left, ^right
+  ^left:
+    cf.br ^join(%a : !gm)
+  ^right:
+    cf.br ^join(%b : !gm)
+  ^join(%dst: !gm):
+    func.call @update(%tmp, %dst) : (!ub, !gm) -> ()
+    return
+  }
+
+  // CHECK-LABEL: func.func @wrapper(
+  // CHECK: call @write(
+  // CHECK-NEXT: pto.barrier <PIPE_ALL>{{$}}
+  // CHECK-NEXT: return
+  func.func @wrapper(%dst: !gm) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    func.call @write(%dst) : (!gm) -> ()
+    return
+  }
+
+  // CHECK-LABEL: func.func @local_only(
+  // CHECK: call @read_to_local(
+  // CHECK-NEXT: return
+  func.func @local_only(%src: !gm, %dst: !ub) attributes {pto.entry} {
+    func.call @read_to_local(%src, %dst) : (!gm, !ub) -> ()
+    return
+  }
+
+  // CHECK-LABEL: func.func @no_memory_operand(
+  // CHECK: call @integer_arg(
+  // CHECK-NEXT: return
+  func.func @no_memory_operand(%arg: i64) attributes {pto.entry} {
+    func.call @integer_arg(%arg) : (i64) -> ()
+    return
+  }
+
+  // CHECK-LABEL: func.func @manual(
+  // CHECK: call @write(
+  // CHECK-NEXT: pto.set_flag
+  // CHECK-NEXT: pto.wait_flag
+  // CHECK-NEXT: return
+  func.func @manual(%dst: !gm) attributes {pto.entry} {
+    func.call @write(%dst) : (!gm) -> ()
+    pto.set_flag[<PIPE_V>, <PIPE_S>, <EVENT_ID0>]
+    pto.wait_flag[<PIPE_V>, <PIPE_S>, <EVENT_ID0>]
+    return
+  }
+
+  // Private non-entries remain internal even if marked external. Module
+  // kind alone does not make an ordinary public helper an entry either.
+  // CHECK-LABEL: func.func private @private_external(
+  // CHECK: call @write(
+  // CHECK-NEXT: return
+  func.func private @private_external(%dst: !gm) attributes {pto.visibility = "external"} {
+    func.call @write(%dst) : (!gm) -> ()
+    return
+  }
+
+  // CHECK-LABEL: func.func @module_kind_only(
+  // CHECK: call @write(
+  // CHECK-NEXT: return
+  func.func @module_kind_only(%dst: !gm) {
+    func.call @write(%dst) : (!gm) -> ()
+    return
+  }
+
+  // The issue's nested call is opaque to the A5 CLI. Keep the MX fences
+  // without duplicating the final one. Standalone InsertSync does not inspect
+  // the adapter body, so the single call must get its own completion.
+  func.func private @adapter(%dst: !gm)
+      attributes {pto.ptodsl.subkernel_helper = "simd", pto.tileop.effects = ["readwrite"]} {
+    func.call @write(%dst) : (!gm) -> ()
+    return
+  }
+  // CHECK-LABEL: func.func @nested_once(
+  // CHECK: pto.barrier <PIPE_ALL>
+  // CHECK-NEXT: call @adapter(
+  // CHECK-NEXT: pto.barrier <PIPE_ALL>{{$}}
+  // CHECK-NEXT: return
+  // STANDALONE-LABEL: func.func @nested_once(
+  // STANDALONE-NOT: pto.barrier
+  // STANDALONE: call @adapter(
+  // STANDALONE-NEXT: pto.barrier <PIPE_ALL>{{$}}
+  // STANDALONE-NEXT: return
+  func.func @nested_once(%dst: !gm) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    func.call @adapter(%dst) : (!gm) -> ()
+    return
+  }
+
+  // CHECK-LABEL: func.func @nested_twice(
+  // CHECK: pto.barrier <PIPE_ALL>
+  // CHECK-NEXT: call @adapter(
+  // CHECK-NEXT: pto.barrier <PIPE_ALL>
+  // CHECK-NEXT: call @adapter(
+  // CHECK-NEXT: pto.barrier <PIPE_ALL>{{$}}
+  // CHECK-NEXT: return
+  func.func @nested_twice(%dst: !gm) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    func.call @adapter(%dst) : (!gm) -> ()
+    func.call @adapter(%dst) : (!gm) -> ()
+    return
+  }
+
+  // No compound node requests an automatic tail. Drain both writes once.
+  // CHECK-LABEL: func.func @joined_twice(
+  // CHECK: {{^ *}}^bb{{[0-9]+}}(%[[OUT:[^: ]+]]: !pto.ptr
+  // CHECK-NEXT: call @write(%[[OUT]])
+  // CHECK-NEXT: call @write(%[[OUT]])
+  // CHECK-NEXT: pto.barrier <PIPE_ALL>{{$}}
+  // CHECK-NEXT: return
+  func.func @joined_twice(%a: !gm, %b: !gm, %cond: i1) attributes {pto.entry} {
+    cf.cond_br %cond, ^join(%a : !gm), ^join(%b : !gm)
+  ^join(%dst: !gm):
+    func.call @write(%dst) : (!gm) -> ()
+    func.call @write(%dst) : (!gm) -> ()
+    return
+  }
+
+  // Only the first exit needs a new wait. The write after the explicit
+  // barrier makes it pending again, independently of the last call in IR.
+  // CHECK-LABEL: func.func @joined_exits(
+  // CHECK: call @write(
+  // CHECK-NEXT: pto.barrier <PIPE_ALL>
+  // CHECK-NEXT: call @write(
+  // CHECK-NEXT: pto.barrier <PIPE_ALL>{{$}}
+  // CHECK-NEXT: return
+  // CHECK: call @write(
+  // CHECK-NEXT: pto.barrier <PIPE_ALL>
+  // CHECK-NEXT: return
+  // CHECK: return
+  func.func @joined_exits(%a: !gm, %b: !gm, %cond: i1, %again: i1, %write: i1) attributes {pto.entry} {
+    cf.cond_br %cond, ^join(%a : !gm), ^join(%b : !gm)
+  ^join(%dst: !gm):
+    cf.cond_br %again, ^rewrite, ^other
+  ^rewrite:
+    func.call @write(%dst) : (!gm) -> ()
+    pto.barrier <PIPE_ALL>
+    func.call @write(%dst) : (!gm) -> ()
+    return
+  ^other:
+    cf.cond_br %write, ^drained, ^skip
+  ^drained:
+    func.call @write(%dst) : (!gm) -> ()
+    pto.barrier <PIPE_ALL>
+    return
+  ^skip:
+    return
+  }
+
+  // CHECK-LABEL: func.func @joined_reads(
+  // CHECK: call @read(
+  // CHECK-NEXT: call @read(
+  // CHECK-NEXT: return
+  func.func @joined_reads(%a: !gm, %b: !gm, %cond: i1) attributes {pto.entry} {
+    cf.cond_br %cond, ^join(%a : !gm), ^join(%b : !gm)
+  ^join(%src: !gm):
+    func.call @read(%src) : (!gm) -> ()
+    func.call @read(%src) : (!gm) -> ()
+    return
+  }
+
+  // CHECK-LABEL: func.func @joined_section(
+  // CHECK: pto.section.vector
+  // CHECK-NEXT: call @write(
+  // CHECK-NEXT: call @write(
+  // CHECK-NEXT: pto.barrier <PIPE_ALL>{{$}}
+  // CHECK-NEXT: }
+  // CHECK-NEXT: return
+  func.func @joined_section(%a: !gm, %b: !gm, %cond: i1) attributes {pto.entry} {
+    cf.cond_br %cond, ^join(%a : !gm), ^join(%b : !gm)
+  ^join(%dst: !gm):
+    pto.section.vector {
+      func.call @write(%dst) : (!gm) -> ()
+      func.call @write(%dst) : (!gm) -> ()
+    }
+    return
+  }
+
+  // The mapped read requests the usual tail. The earlier placeholder
+  // write requires a stronger mode on that same barrier.
+  // CHECK-LABEL: func.func @joined_hint(
+  // CHECK-SAME: pto.auto_sync_tail_hint = "setwait_mte3_to_s_event0"
+  // CHECK: call @write(
+  // CHECK-NEXT: call @read(
+  // CHECK-NEXT: pto.barrier <PIPE_ALL> {pto.auto_sync_tail_barrier, pto.auto_sync_tail_hint = "barrier_all"}
+  // CHECK-NEXT: return
+  func.func @joined_hint(%a: !gm, %b: !gm, %cond: i1)
+      attributes {pto.entry, pto.auto_sync_tail_hint = "mte3-to-s-event0"} {
+    cf.cond_br %cond, ^join(%a : !gm), ^join(%b : !gm)
+  ^join(%dst: !gm):
+    func.call @write(%dst) : (!gm) -> ()
+    func.call @read(%a) : (!gm) -> ()
+    return
+  }
+}

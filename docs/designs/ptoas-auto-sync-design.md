@@ -225,6 +225,29 @@ MLIR op，最终生成 `pto::SetFlagOp` / `pto::WaitFlagOp` / `pto::BarrierOp`�
 - 输出：`SyncIRs`（结构化 CFG 已被拉直但保留语义边界）、`Buffer2MemInfoMap`。
 - 关键守恒：`PipelineType::PIPE_UNASSIGNED` 的 op 不参与同步分析，直接跳过。
 
+#### Vector 写入的尾同步
+
+A5 的 InsertSync 和 UnifiedSync 共用 [VectorWriteCompletion](../../lib/PTO/Transforms/InsertSync/VectorWriteCompletion.cpp)。
+当 `PIPE_V` 可能异步写 GM 时，显式入口、对外导出函数和带函数级 vector 标注的公开包装函数需在返回前等待。
+调用方负责等待。VPTO 处理 SIMD helper 调用或入口直接发起的 `pto.simt_launch` 时，
+即使无需展开 TileOp，也会为可能写 GM 的调用运行所选的自动同步 Pass。
+SIMT 函数内的 `PIPE_ALL` 会降为线程屏障，无法替代调用方的等待，因此不在 SIMT 函数内追加自动尾屏障。
+
+对直接 launch，模块级串行流程检查 SIMT 函数体的写副作用。若只有声明，或独立函数 Pass
+不能安全读取其他函数体，则根据可能携带 GM 地址的实参保守判断。写入型 launch 在调用处
+保留占位节点，只用于判断尾同步，不把启动维度或所有参数当作核内写依赖。
+
+先检查节点的写集合。若地址映射不完整，按操作的写副作用或 helper 的 `pto.tileop.effects`
+和操作数类型识别 GM 写入。该检查也覆盖因映射缺失而成为占位节点的已知 helper 调用，
+不会为其他依赖分析增加别名记录。
+
+融合聚合前只有一个节点时，跳过核内依赖分析和事件分配，直接检查写入是否完成。
+若多个节点全是占位节点，`InsertLastPipeAll` 也不会请求尾屏障，`SyncCodegen` 此时复用同一检查。
+沿可达控制流传播待完成状态，合流时取逻辑或。每次写入都将状态置真，同域普通 `PIPE_ALL` 将其清零。
+只有仍有待完成写入的返回点才补普通 `pto.barrier <PIPE_ALL>`。若写入位于
+`pto.section.vector`，则在该区域末尾完成等待，使屏障随写入一起参与拆核。
+SIMT 线程屏障和高层 GM fence 无法保证排空外层 Vector 流水。流水完成也不替代运行时的跨任务发布协议。
+
 ### 4.2 `InsertSyncAnalysis::Run`（`InsertSyncAnalysis.cpp`）
 
 - 输入：`SyncIRs`（来自 4.1）、`MemoryDependentAnalyzer`、空的 `SyncOperations`。
@@ -330,14 +353,18 @@ MLIR op，最终生成 `pto::SetFlagOp` / `pto::WaitFlagOp` / `pto::BarrierOp`�
        缺少 else region，会主动建一个空 else block（含 `scf::YieldOp`）作为锚点。
   2. `func.walk` 找到每个有挂载的 op：先以 `beforeInsert=true` 处理 `pipeBefore`，
      再以 `beforeInsert=false` 反向处理 `pipeAfter`，每个 sync 走 `SyncInsert`：
-     - `PIPE_BARRIER*` → `CreateBarrierOp`，A5 上 `PIPE_V` barrier 不生成、
-       `PIPE_ALL` 推迟到尾部，相邻同类 barrier 通过 `hasNeighborBarrier` 去重；
+     - `PIPE_BARRIER*` → `CreateBarrierOp`，A5 上跳过 `PIPE_V` barrier，
+       仅将带自动尾标记的 `PIPE_ALL` 推迟到尾部，相邻同类 barrier 通过 `hasNeighborBarrier` 去重。
      - `eventIds.size()==1` → `CreateSetWaitOpForSingleBuffer`：
        直接构造 `pto::SetFlagOp` / `pto::WaitFlagOp`（`isSyncWaitType()` 区分）；
      - `eventIds.size()>1` → `CreateSetWaitOpForMultiBuffer`：通过 `GetBufferSelected`
        生成运行期选择器（`createNestedIndexModular` 缓存在 `loop2BufferCounter`）。
-  3. `AppendAutoSyncTailBarrierIfNeeded`：若分析阶段要求尾部 PIPE_ALL barrier，
-     在所有 `func::ReturnOp` 前补一条。
+  3. 若分析阶段要求尾部 `PIPE_ALL`，`AppendAutoSyncTailBarrierIfNeeded` 在各返回点生成自动尾屏障。
+     A5 上紧邻返回的普通 `PIPE_ALL` 已覆盖该出口，无需重复生成。若函数带有尾同步 hint，
+     沿控制流检查每个出口。只有仍可能存在未完成 Vector GM 写入的出口才显式使用 `barrier_all`。
+     例如 `mscatter → PIPE_ALL → tstore` 保留原有的 MTE3 定向等待。不同 Vector section 可能有不同的
+     子块执行条件，后一段内的屏障不能证明前一段已完成。无法证明已完成时保守等待。
+     无尾屏障请求时见 [Vector 写入的尾同步](#vector-写入的尾同步)。
 - 输出：MLIR 函数体内已有完整的 `pto::SetFlagOp` / `WaitFlagOp` / `BarrierOp`，
   pass 结束。
 

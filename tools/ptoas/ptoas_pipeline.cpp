@@ -1237,6 +1237,7 @@ struct CompilePipelineState {
     bool enableA5EmitCFusionPath = false;
     bool enableA5VPTOFusionPath = false;
     bool hasTileOpsToExpand = false;
+    bool syncInBackendChildren = false;
     FunctionBlockArgHintMap functionBlockArgHints;
 };
 
@@ -1634,7 +1635,7 @@ static LogicalResult appendPlanMemoryPasses(PassManager& pm, PTOBuildLevel effec
 /// BufidSync is A5-only get_buf/rls_buf synchronization. Sync
 /// runs BEFORE PTOResolveBufferSelect so it sees per-use `pto.multi_tile_get`
 /// operations and keeps their slot identity for alias and event-id analysis.
-static void appendAutoSyncPasses(PassManager& pm, StringRef arch)
+static void appendAutoSyncPasses(OpPassManager& pm, StringRef arch)
 {
     const bool a5 = arch == "a5";
     // Only a module-level serial driver may let a function pass inspect a
@@ -1661,7 +1662,7 @@ static void appendAutoSyncPasses(PassManager& pm, StringRef arch)
 }
 
 // Appends read-only synchronization gates and optional reports.
-static void appendSyncOraclePasses(PassManager& pm, const CompilePipelineState& state)
+static void appendSyncOraclePasses(OpPassManager& pm, const CompilePipelineState& state)
 {
     if (checkSyncIds) {
         pm.addNestedPass<mlir::func::FuncOp>(
@@ -1729,7 +1730,8 @@ static LogicalResult populateMainLoweringPasses(
     }
     pm.addPass(createSerialFrontendPipeLoweringPass());
     pm.addPass(pto::createPTOInferValidatePipeInitPass());
-    pm.addNestedPass<mlir::func::FuncOp>(pto::createLoweringSyncToPipePass());
+    OpPassManager& pipePM = state.syncInBackendChildren ? pm.nest<ModuleOp>() : pm;
+    pipePM.addNestedPass<mlir::func::FuncOp>(pto::createLoweringSyncToPipePass());
     if (!disableInferLayout) {
         pm.addPass(pto::createInferPTOLayoutPass());
     }
@@ -1760,14 +1762,15 @@ static LogicalResult populateMainLoweringPasses(
     pm.addPass(pto::createPTOResolveReservedBuffersPass());
     pm.addNestedPass<mlir::func::FuncOp>(pto::createPTORemoveIdentityTMovPass());
 
+    OpPassManager& syncPM = state.syncInBackendChildren ? pm.nest<ModuleOp>() : pm;
     if (state.arch == "a5") {
-        pm.addNestedPass<func::FuncOp>(pto::createPTOVerifyA5MxScaleContractPass());
+        syncPM.addNestedPass<func::FuncOp>(pto::createPTOVerifyA5MxScaleContractPass());
     }
-    appendAutoSyncPasses(pm, state.arch);
+    appendAutoSyncPasses(syncPM, state.arch);
 
     // Oracle gates. Read-only apart from diagnostics, and each fails the pipeline on
     // a violation rather than reporting and continuing.
-    appendSyncOraclePasses(pm, state);
+    appendSyncOraclePasses(syncPM, state);
 
     // Materialize each `pto.multi_tile_get` as an addressed `pto.alloc_tile`;
     // dynamic selections use an `arith.select` chain over planned addresses.
@@ -1880,8 +1883,26 @@ static LogicalResult runMainLoweringPipeline(
     return success();
 }
 
-// VPTO fast path: when no TileOp expansion is needed the shared mainline
-// pipeline can be skipped entirely.
+// A direct launch or a SIMD adapter can write GM using only low-level
+// operations such as pto.stg. Neither requires TileOp expansion.
+static bool needsVPTOCallSync(ModuleOp module, StringRef arch)
+{
+    if (arch != "a5" || (!enableInsertSync && !enableUnifiedSync)) {
+        return false;
+    }
+    WalkResult result = module.walk([](Operation* op) {
+        if (auto call = dyn_cast<func::CallOp>(op)) {
+            return pto::lookupVectorSyncHelper(call) ? WalkResult::interrupt() : WalkResult::advance();
+        }
+        auto launch = dyn_cast<pto::SimtLaunchOp>(op);
+        // The serial module walk can inspect the SIMT callee's body.
+        const bool needsSync = launch && pto::needsVectorLaunchSync(launch, true);
+        return needsSync ? WalkResult::interrupt() : WalkResult::advance();
+    });
+    return result.wasInterrupted();
+}
+
+// The VPTO fast path skips both TileOp expansion and automatic synchronization.
 static int runVPTOSkipMainlinePipeline(
     OwningOpRef<ModuleOp>& module, PTOASContext& context, const CompilePipelineState& state, PTOASCompileResult& result,
     bool emitVPTOHostStub)
@@ -2016,10 +2037,15 @@ int mlir::pto::compilePTOASModule(
     }
     state.hasTileOpsToExpand = hasUnexpandedTileOps(*module);
 
-    // The state is assembled and validated once above, so backend branches
-    // cannot observe partially validated option combinations.
-    if (effectiveBackend == PTOBackend::VPTO && !state.hasTileOpsToExpand) {
-        return runVPTOSkipMainlinePipeline(module, context, state, result, emitVPTOHostStub);
+    if (effectiveBackend == PTOBackend::VPTO) {
+        // IR output can preserve a PTODSL container. Run sync and its oracles
+        // on the children that own the symbols, just as object compilation does.
+        const bool container = module->getOps<func::FuncOp>().empty();
+        const bool syncCalls = (!state.hasTileOpsToExpand || container) && needsVPTOCallSync(*module, state.arch);
+        if (!state.hasTileOpsToExpand && !syncCalls) {
+            return runVPTOSkipMainlinePipeline(module, context, state, result, emitVPTOHostStub);
+        }
+        state.syncInBackendChildren = container && syncCalls;
     }
 
     bool mainPipelineHandled = false;

@@ -1,0 +1,196 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync --emit-pto-ir %s -o - \
+// RUN:   | FileCheck %s --check-prefix=IR --implicit-check-not=pto.barrier
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-unified-sync --emit-pto-ir %s -o - \
+// RUN:   | FileCheck %s --check-prefix=IR --implicit-check-not=pto.barrier
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync %s -o - | FileCheck %s
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-unified-sync %s -o - | FileCheck %s
+
+!src = !pto.tile_buf<vec, 8x16xf16>
+!idx = !pto.tile_buf<vec, 8x16xi32>
+!dst = !pto.partition_tensor_view<1x1x1x8x16xf16>
+
+module attributes {pto.target_arch = "a5"} {
+  // A hint for the automatic tail must not replace the Vector completion.
+  // IR-LABEL: func.func @hinted(
+  // IR: pto.mscatter
+  // IR-NEXT: pto.barrier <PIPE_ALL>{{$}}
+  // IR-NEXT: return
+  // CHECK-LABEL: AICORE void hinted(
+  // CHECK: MSCATTER
+  // CHECK: pipe_barrier(PIPE_ALL);
+  // CHECK-NOT: ptoas_auto_sync_tail(
+  // CHECK-NOT: pipe_barrier(PIPE_ALL);
+  // CHECK: return;
+  func.func @hinted(%s: !src, %i: !idx, %d: !dst)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>, pto.auto_sync_tail_hint = "mte3-to-s-event0"} {
+    pto.mscatter ins(%s, %i : !src, !idx) outs(%d : !dst) {coalesce = #pto<coalesce elem>}
+    return
+  }
+
+  // An earlier Vector GM write still matters when the final op writes locally.
+  // Override the hint on the generated barrier and preserve the function hint.
+  // IR-LABEL: func.func @hinted_writes(
+  // IR-SAME: pto.auto_sync_tail_hint = "setwait_mte3_to_s_event0"
+  // IR: pto.mscatter
+  // IR: pto.tmul
+  // IR: pto.barrier <PIPE_ALL> {pto.auto_sync_tail_barrier, pto.auto_sync_tail_hint = "barrier_all"}
+  // IR-NEXT: return
+  // CHECK-LABEL: AICORE void hinted_writes(
+  // CHECK-NOT: ptoas_auto_sync_tail(
+  // CHECK: ptoas_auto_sync_tail(PTOAutoSyncTailMode::kBarrierAll);
+  // CHECK-NOT: ptoas_auto_sync_tail(
+  // CHECK: return;
+  func.func @hinted_writes(%s: !src, %i: !idx, %d: !dst, %tmp: !src)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>, pto.auto_sync_tail_hint = "mte3-to-s-event0"} {
+    pto.mscatter ins(%s, %i : !src, !idx) outs(%d : !dst) {coalesce = #pto<coalesce elem>}
+    pto.tmul ins(%s, %s : !src, !src) outs(%tmp : !src)
+    return
+  }
+
+  // Local Vector computation followed by an MTE3 store keeps the hint.
+  // IR-LABEL: func.func @hinted_store(
+  // IR: pto.tstore
+  // IR: pto.barrier <PIPE_ALL> {pto.auto_sync_tail_barrier, pto.auto_sync_tail_hint = "setwait_mte3_to_s_event0"}
+  // IR-NEXT: return
+  // CHECK-LABEL: AICORE void hinted_store(
+  // CHECK-NOT: ptoas_auto_sync_tail(
+  // CHECK: ptoas_auto_sync_tail(PTOAutoSyncTailMode::kSetWaitMte3ToSEvent0);
+  // CHECK-NOT: ptoas_auto_sync_tail(
+  // CHECK: return;
+  func.func @hinted_store(%s: !src, %tmp: !src, %d: !dst)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>, pto.auto_sync_tail_hint = "mte3-to-s-event0"} {
+    pto.tmul ins(%s, %s : !src, !src) outs(%tmp : !src)
+    pto.tstore ins(%tmp : !src) outs(%d : !dst)
+    return
+  }
+
+  // The explicit barrier completes the scatter. Only the MTE3 store remains.
+  // IR-LABEL: func.func @drained_scatter(
+  // IR: pto.mscatter
+  // IR: pto.barrier <PIPE_ALL>{{$}}
+  // IR: pto.tstore
+  // IR-NEXT: pto.barrier <PIPE_ALL> {pto.auto_sync_tail_barrier, pto.auto_sync_tail_hint = "setwait_mte3_to_s_event0"}
+  // IR-NEXT: return
+  // CHECK-LABEL: AICORE void drained_scatter(
+  // CHECK: MSCATTER
+  // CHECK: pipe_barrier(PIPE_ALL);
+  // CHECK: TSTORE
+  // CHECK-NOT: pipe_barrier(PIPE_ALL);
+  // CHECK-NOT: ptoas_auto_sync_tail(
+  // CHECK: ptoas_auto_sync_tail(PTOAutoSyncTailMode::kSetWaitMte3ToSEvent0);
+  // CHECK-NEXT: return;
+  func.func @drained_scatter(%s: !src, %i: !idx, %a: !dst, %b: !dst)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>, pto.auto_sync_tail_hint = "mte3-to-s-event0"} {
+    pto.mscatter ins(%s, %i : !src, !idx) outs(%a : !dst) {coalesce = #pto<coalesce elem>}
+    pto.barrier <PIPE_ALL>
+    pto.tstore ins(%s : !src) outs(%b : !dst)
+    return
+  }
+
+  // Only the exit that issues a new scatter needs to override the hint.
+  // IR-LABEL: func.func @per_exit_hint(
+  // IR: pto.mscatter
+  // IR: pto.barrier <PIPE_ALL>{{$}}
+  // IR: cf.cond_br
+  // IR: pto.mscatter
+  // IR-NEXT: pto.barrier <PIPE_ALL> {pto.auto_sync_tail_barrier, pto.auto_sync_tail_hint = "barrier_all"}
+  // IR-NEXT: return
+  // IR: pto.tstore
+  // IR-NEXT: pto.barrier <PIPE_ALL> {pto.auto_sync_tail_barrier, pto.auto_sync_tail_hint = "setwait_mte3_to_s_event0"}
+  // IR-NEXT: return
+  // CHECK-LABEL: AICORE void per_exit_hint(
+  // CHECK: pipe_barrier(PIPE_ALL);
+  // CHECK: MSCATTER
+  // CHECK: ptoas_auto_sync_tail(PTOAutoSyncTailMode::kBarrierAll);
+  // CHECK-NEXT: return;
+  // CHECK: TSTORE
+  // CHECK-NOT: ptoas_auto_sync_tail(
+  // CHECK: ptoas_auto_sync_tail(PTOAutoSyncTailMode::kSetWaitMte3ToSEvent0);
+  // CHECK-NEXT: return;
+  func.func @per_exit_hint(%s: !src, %i: !idx, %a: !dst, %b: !dst, %out: !dst, %cond: i1)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>, pto.auto_sync_tail_hint = "mte3-to-s-event0"} {
+    pto.mscatter ins(%s, %i : !src, !idx) outs(%a : !dst) {coalesce = #pto<coalesce elem>}
+    pto.barrier <PIPE_ALL>
+    cf.cond_br %cond, ^pending, ^drained
+  ^pending:
+    pto.mscatter ins(%s, %i : !src, !idx) outs(%b : !dst) {coalesce = #pto<coalesce elem>}
+    return
+  ^drained:
+    pto.tstore ins(%s : !src) outs(%out : !dst)
+    return
+  }
+
+  // Sections may have different subblock guards. A later section's barrier
+  // cannot prove completion of the scatter in the first section.
+  // IR-LABEL: func.func @section_hint(
+  // IR: pto.mscatter
+  // IR: pto.section.vector
+  // IR: pto.barrier <PIPE_ALL>{{$}}
+  // IR: pto.tstore
+  // IR: pto.barrier <PIPE_ALL> {pto.auto_sync_tail_barrier, pto.auto_sync_tail_hint = "barrier_all"}
+  // CHECK-LABEL: AICORE void section_hint(
+  // CHECK: MSCATTER
+  // CHECK: pipe_barrier(PIPE_ALL);
+  // CHECK: TSTORE
+  // CHECK: ptoas_auto_sync_tail(PTOAutoSyncTailMode::kBarrierAll);
+  func.func @section_hint(%s: !src, %i: !idx, %a: !dst, %b: !dst)
+      attributes {pto.aicore, pto.auto_sync_tail_hint = "mte3-to-s-event0"} {
+    pto.section.vector {
+      pto.mscatter ins(%s, %i : !src, !idx) outs(%a : !dst) {coalesce = #pto<coalesce elem>}
+    }
+    pto.section.vector {
+      pto.barrier <PIPE_ALL>
+      pto.tstore ins(%s : !src) outs(%b : !dst)
+    }
+    return
+  }
+
+  // SectionVectorOp has no terminator. Append after the last operation,
+  // keeping the wait under the same Vector guard as the producer.
+  // IR-LABEL: func.func @section_tail(
+  // IR: pto.section.vector
+  // IR-NEXT: pto.mscatter
+  // IR-NEXT: pto.barrier <PIPE_ALL>{{$}}
+  // IR-NEXT: }
+  // IR-NEXT: return
+  // CHECK-LABEL: AICORE void section_tail(
+  // CHECK: #if defined(__DAV_VEC__)
+  // CHECK: MSCATTER
+  // CHECK: pipe_barrier(PIPE_ALL);
+  // CHECK: #endif // __DAV_VEC__
+  // CHECK-NOT: pipe_barrier(PIPE_ALL);
+  // CHECK: return;
+  func.func @section_tail(%s: !src, %i: !idx, %d: !dst) attributes {pto.aicore} {
+    pto.section.vector {
+      pto.mscatter ins(%s, %i : !src, !idx) outs(%d : !dst) {coalesce = #pto<coalesce elem>}
+    }
+    return
+  }
+
+  // A GM fence can lower to only MTE2/MTE3/FIX drains and the DDR fence.
+  // IR-LABEL: func.func @section_fence(
+  // IR: pto.fence.barrier_all
+  // IR-NEXT: pto.barrier <PIPE_ALL>{{$}}
+  // IR-NEXT: }
+  // IR-NEXT: return
+  // CHECK-LABEL: AICORE void section_fence(
+  // CHECK: MSCATTER
+  // CHECK: dsb(DSB_DDR);
+  // CHECK: pipe_barrier(PIPE_ALL);
+  // CHECK: #endif // __DAV_VEC__
+  func.func @section_fence(%s: !src, %i: !idx, %d: !dst) attributes {pto.aicore} {
+    pto.section.vector {
+      pto.mscatter ins(%s, %i : !src, !idx) outs(%d : !dst) {coalesce = #pto<coalesce elem>}
+      pto.fence.barrier_all #pto.fence_scope<gm>
+    }
+    return
+  }
+}

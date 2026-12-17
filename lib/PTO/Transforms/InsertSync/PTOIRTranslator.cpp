@@ -49,7 +49,6 @@ namespace {
 
 constexpr size_t kTileRank2D = 2;
 constexpr unsigned kMemoryEffectInlineCapacity = 4;
-constexpr llvm::StringLiteral kTileOpEffectsAttr = "pto.tileop.effects";
 
 using MemoryEffectVector =
     SmallVector<SideEffects::EffectInstance<MemoryEffects::Effect>,
@@ -994,7 +993,14 @@ std::optional<WalkResult> PTOIRTranslator::dispatchControlAndComputeOp(Operation
         UpdateYieldOpInfo(yieldOp);
     } else if (getSyncMacroModel(op)) {
         UpdateMacroOpInfo(op);
-    } else if (isa<CallOpInterface>(op)) {
+    } else if (isa<CallOpInterface, SimtLaunchOp>(op)) {
+        // Keep only the launch site for completion analysis. Do not infer
+        // address dependencies from dimensions or from read-only arguments.
+        if (auto launch = dyn_cast<SimtLaunchOp>(op)) {
+            if (mode_ != SyncAnalysisMode::NORMALSYNC || !needsVectorLaunchSync(launch, inspectHelperBodies_)) {
+                return WalkResult::advance();
+            }
+        }
         // A modeled helper already carries the call in its compound node.
         auto callOp = dyn_cast<func::CallOp>(op);
         if (!callOp || !UpdateHelperCallInfo(callOp)) {
@@ -1491,16 +1497,6 @@ static bool onlyUsesMxScale(func::FuncOp callee, unsigned index, const llvm::Den
     });
 }
 
-static StringRef getHelperEffect(ArrayAttr effects, unsigned index)
-{
-    if (effects) {
-        if (auto effect = dyn_cast<StringAttr>(effects[index])) {
-            return effect.getValue();
-        }
-    }
-    return "readwrite";
-}
-
 void PTOIRTranslator::appendHelperOperandEffects(
     Value operand, Operation* call, StringRef effect, bool a5Cube,
     SmallVector<const BaseMemInfo*>& defs, SmallVector<const BaseMemInfo*>& uses)
@@ -1537,8 +1533,6 @@ bool PTOIRTranslator::UpdateHelperCallInfo(func::CallOp callOp)
     } else if (a5Cube) {
         appendOwnedAccess(makeUnknownTileAddress({}, AddressSpace::SCALING), useVec);
     }
-    auto effects = callee->getAttrOfType<ArrayAttr>(kTileOpEffectsAttr);
-    const bool preciseEffects = effects && effects.size() == callOp.getNumOperands();
     for (OpOperand& callOperand : callOp->getOpOperands()) {
         Value operand = callOperand.get();
         const unsigned operandIndex = callOperand.getOperandNumber();
@@ -1546,7 +1540,7 @@ bool PTOIRTranslator::UpdateHelperCallInfo(func::CallOp callOp)
         if (!memoryOperand || onlyUsesMxScale(callee, operandIndex, mxUses)) {
             continue;
         }
-        const StringRef effect = getHelperEffect(preciseEffects ? effects : ArrayAttr(), operandIndex);
+        const StringRef effect = getSyncHelperEffect(callee, callOperand);
         appendHelperOperandEffects(operand, callOp, effect, a5Cube, defVec, useVec);
     }
     const bool hasNoAccess = defVec.empty() && useVec.empty();

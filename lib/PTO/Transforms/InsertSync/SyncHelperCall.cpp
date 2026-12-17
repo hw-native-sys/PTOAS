@@ -9,6 +9,7 @@
 #include "SyncHelperCall.h"
 #include "PTO/IR/TileProvenance.h"
 #include "PTO/Transforms/InsertSync/PTOIRTranslator.h"
+#include "PTO/Transforms/InsertSync/SyncCommon.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Interfaces/CallInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
@@ -84,6 +85,24 @@ std::optional<PipelineType> mlir::pto::getSyncHelperPipe(func::FuncOp callee)
         .Case("cube", PipelineType::PIPE_M)
         .Case("vector", PipelineType::PIPE_V)
         .Default(std::nullopt);
+}
+
+func::FuncOp mlir::pto::lookupVectorSyncHelper(func::CallOp call)
+{
+    auto callee = lookupSyncHelper(call);
+    return callee && getSyncHelperPipe(callee) == PipelineType::PIPE_V ? callee : func::FuncOp();
+}
+
+StringRef mlir::pto::getSyncHelperEffect(func::FuncOp callee, OpOperand& operand)
+{
+    auto effects = callee->getAttrOfType<ArrayAttr>("pto.tileop.effects");
+    const bool precise = effects && effects.size() == operand.getOwner()->getNumOperands();
+    if (precise) {
+        if (auto effect = dyn_cast<StringAttr>(effects[operand.getOperandNumber()])) {
+            return effect.getValue();
+        }
+    }
+    return "readwrite";
 }
 
 static bool hasScaleMemoryEffect(Operation* op)

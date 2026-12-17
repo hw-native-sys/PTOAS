@@ -699,6 +699,13 @@ bool checkAllParentLoopsAreForLoops(Operation *op);
 /// sync can duplicate or mismatch event dependencies and fail on NPU.
 bool hasExplicitSyncOps(func::FuncOp func);
 
+/// Resolve calls that the sync translator models on PIPE_V.
+func::FuncOp lookupVectorSyncHelper(func::CallOp call);
+
+/// A direct SIMT launch can leave a Vector GM write pending at an A5 entry.
+/// Inspect other functions only when running under the serial module driver.
+bool needsVectorLaunchSync(SimtLaunchOp launch, bool inspectHelperBodies);
+
 /// Fence opaque calls in A5 MX functions. Returns true when a multi-block CFG
 /// required whole-function barriers in place of event analysis.
 bool insertConservativeBarriersForMxCFG(func::FuncOp func, bool inspectHelperBodies = false);

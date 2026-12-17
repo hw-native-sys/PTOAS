@@ -15,6 +15,8 @@
 #include "PTO/Transforms/InsertSync/SyncMacroModel.h"
 #include "PTO/IR/PTO.h"
 #include "PTO/IR/PTOMultiBuffer.h"
+#include "SyncHelperCall.h"
+#include "VectorWriteCompletion.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -810,29 +812,50 @@ void SyncCodegen::CreateBarrierOp(IRRewriter &rewriter, Operation *op,
   (void)barrier;
 }
 
-void SyncCodegen::AppendAutoSyncTailBarrierIfNeeded(IRRewriter &rewriter) {
-  if (!pendingAutoSyncTailBarrier_) {
-    return;
-  }
-
-  SmallVector<func::ReturnOp, kReturnOpInlineCapacity> returns;
-  func_.walk([&](func::ReturnOp ret) { returns.push_back(ret); });
-  if (returns.empty()) {
-    return;
-  }
-
-  auto pipeAllAttr = getPipeAttr(rewriter, PipelineType::PIPE_ALL);
-  for (auto ret : returns) {
-    rewriter.setInsertionPoint(ret);
-    auto barrier = rewriter.create<pto::BarrierOp>(ret.getLoc(), pipeAllAttr);
-    barrier->setAttr("pto.auto_sync_tail_barrier", rewriter.getUnitAttr());
-    if (auto hintAttr =
-            func_->getAttrOfType<mlir::StringAttr>("pto.auto_sync_tail_hint")) {
-      barrier->setAttr("pto.auto_sync_tail_hint", hintAttr);
+void SyncCodegen::AppendAutoSyncTailBarrierIfNeeded(IRRewriter& rewriter)
+{
+    if (!pendingAutoSyncTailBarrier_) {
+        // InsertLastPipeAll skips placeholders, including direct SIMT
+        // launches and helpers without address records.
+        if (llvm::all_of(syncIR_, [](const auto& node) { return isa<PlaceHolderInstanceElement>(node.get()); })) {
+            completeVectorWrites(func_, syncIR_);
+        }
+        return;
     }
-  }
 
-  pendingAutoSyncTailBarrier_ = false;
+    SmallVector<func::ReturnOp, kReturnOpInlineCapacity> returns;
+    func_.walk([&](func::ReturnOp ret) { returns.push_back(ret); });
+    if (returns.empty()) {
+        return;
+    }
+
+    auto hintAttr = func_->getAttrOfType<StringAttr>("pto.auto_sync_tail_hint");
+    PendingVectorReturns pending;
+    const bool a5 = isTargetArchA5(func_);
+    if (hintAttr && a5) {
+        pending = getPendingVectorReturns(func_, syncIR_);
+    }
+    auto pipeAllAttr = getPipeAttr(rewriter, PipelineType::PIPE_ALL);
+    for (auto ret : returns) {
+        // A plain PIPE_ALL already covers every producer on this exit.
+        // A marked tail can still lower to an MTE3-only wait.
+        Operation* previous = ret->getPrevNode();
+        const bool drained = a5 && isPipeAllBarrier(previous) && !previous->hasAttr("pto.auto_sync_tail_barrier");
+        if (drained) {
+            continue;
+        }
+        rewriter.setInsertionPoint(ret);
+        auto barrier = rewriter.create<pto::BarrierOp>(ret.getLoc(), pipeAllAttr);
+        barrier->setAttr("pto.auto_sync_tail_barrier", rewriter.getUnitAttr());
+        // Override the function hint only on paths that still need a Vector drain.
+        if (pending.contains(ret.getOperation())) {
+            barrier->setAttr("pto.auto_sync_tail_hint", rewriter.getStringAttr("barrier_all"));
+        } else if (hintAttr) {
+            barrier->setAttr("pto.auto_sync_tail_hint", hintAttr);
+        }
+    }
+
+    pendingAutoSyncTailBarrier_ = false;
 }
 
 void SyncCodegen::CreateSetWaitOpForSingleBuffer(IRRewriter &rewriter,
