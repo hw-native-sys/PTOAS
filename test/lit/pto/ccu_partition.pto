@@ -1,0 +1,77 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s | pto-test-opt -o /dev/null
+// RUN: ptoas --pto-arch=a5 %s -o - | FileCheck %s --implicit-check-not="= (GlobalTensor<"
+
+// These one-row slices are dense even though their parents have row strides
+// of 8 and 16. Both groups and direct P2P arguments require runtime strides.
+// Rank 0 is explicit, so WithRoot<0> must survive extraction.
+!v = !pto.tensor_view<2x8xf16>
+!s = !pto.partition_tensor_view<1x4xf16>
+!g = !pto.comm_group<2, !pto.partition_tensor_view<1x4xf16>>
+!e = !pto.ccu_event
+
+func.func private @Distribute(%src: !g, %dst: !g) -> !e attributes {pto.ccu} {
+  %ev = pto.comm.tbroadcast(%src, %dst : !g, !g) {root = 0 : i32} -> !e
+  return %ev : !e
+}
+
+func.func private @FetchSlice(%dst: !s, %src: !s, %peer: ui32) -> !e attributes {pto.ccu} {
+  %ev = pto.comm.tget_async(%dst, %src : !s, !s) peer(%peer : ui32) -> !e
+  return %ev : !e
+}
+
+func.func @slices(%in0: !pto.ptr<f16>, %in1: !pto.ptr<f16>, %out0: !pto.ptr<f16>, %out1: !pto.ptr<f16>,
+                  %peer: ui32, %choose: i1, %count: index)
+    attributes {pto.entry, pto.kernel_kind = #pto.kernel_kind<vector>} {
+  %zero = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %two = arith.constant 2 : index
+  %four = arith.constant 4 : index
+  %eight = arith.constant 8 : index
+  %sixteen = arith.constant 16 : index
+  %root = arith.constant 0 : i32
+  %va = pto.make_tensor_view %in0, shape = [%two, %eight], strides = [%eight, %one] {layout = #pto.layout<nd>} : !v
+  %vb = pto.make_tensor_view %in1, shape = [%two, %eight], strides = [%eight, %one] {layout = #pto.layout<nd>} : !v
+  %vc = pto.make_tensor_view %out0, shape = [%two, %eight], strides = [%sixteen, %one] {layout = #pto.layout<nd>} : !v
+  %vd = pto.make_tensor_view %out1, shape = [%two, %eight], strides = [%sixteen, %one] {layout = #pto.layout<nd>} : !v
+  %a = pto.partition_view %va, offsets = [%zero, %four], sizes = [%one, %four] : !v -> !s
+  %b = pto.partition_view %vb, offsets = [%zero, %four], sizes = [%one, %four] : !v -> !s
+  %c = pto.partition_view %vc, offsets = [%zero, %four], sizes = [%one, %four] : !v -> !s
+  %d = pto.partition_view %vd, offsets = [%zero, %four], sizes = [%one, %four] : !v -> !s
+  %alt = pto.partition_view %va, offsets = [%zero, %zero], sizes = [%one, %four] : !v -> !s
+  %first = scf.if %choose -> (!s) {
+    scf.yield %a : !s
+  } else {
+    scf.yield %alt : !s
+  }
+  %in = pto.comm.make_group(%first, %b : !s, !s) root(%root : i32) -> !g
+  %out = pto.comm.make_group(%c, %d : !s, !s) root(%root : i32) -> !g
+  %ev = func.call @Distribute(%in, %out) : (!g, !g) -> !e
+  %ok = pto.comm.wait_async_event(%ev : !e) {on_failure = "trap"} -> i1
+  %recv = pto.partition_view %vc, offsets = [%one, %zero], sizes = [%one, %four] : !v -> !s
+  %send = pto.partition_view %va, offsets = [%one, %zero], sizes = [%one, %four] : !v -> !s
+  %target = arith.select %choose, %recv, %d : !s
+  %source = scf.for %i = %zero to %count step %one iter_args(%current = %send) -> (!s) {
+    %useAlt = arith.cmpi eq, %i, %one : index
+    %next = arith.select %useAlt, %alt, %current : !s
+    scf.yield %next : !s
+  }
+  %get = func.call @FetchSlice(%target, %source, %peer) : (!s, !s, ui32) -> !e
+  %fetched = pto.comm.wait_async_event(%get : !e) {on_failure = "trap"} -> i1
+  return
+}
+
+// CHECK-LABEL: __ccu__ CcuEvent Distribute(
+// CHECK: return TBROADCAST<CollEngine::CCU>(ccu::WithRoot<0>(arg1), arg0, ctx0);
+// CHECK-LABEL: __global__ __aicore__ void slices(
+// CHECK: [[EV:[a-zA-Z_0-9]+]] = Distribute(
+// CHECK: [[EV]].Wait()
+// CHECK: [[GET:[a-zA-Z_0-9]+]] = FetchSlice(
+// CHECK: [[GET]].Wait()

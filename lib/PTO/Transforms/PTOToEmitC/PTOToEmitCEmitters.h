@@ -252,7 +252,10 @@ void appendRawLocationNameHints(Location loc, SmallVectorImpl<std::string> &hint
 Value applyStaticMemrefOffset(ConversionPatternRewriter &rewriter, Location loc, Value basePtr, int64_t offset) ;
 ArrayAttr buildAccPhaseTemplateArgs(ConversionPatternRewriter &rewriter, pto::AccPhase phase) ;
 FailureOr<Value> buildAsyncScratchTileValue( ConversionPatternRewriter &rewriter, Location loc, Value originalScratch, Value emittedScratch) ;
-FailureOr<Value> buildCollectiveParallelGroup( ConversionPatternRewriter &rewriter, Location loc, ArrayRef<Value> groupGTs, int64_t root) ;
+Value emitOrderedCommCall(
+    ConversionPatternRewriter& rewriter, Location loc, Type resultType, StringRef callee, ValueRange args);
+FailureOr<Value> buildCollectiveParallelGroup(
+    ConversionPatternRewriter& rewriter, Location loc, ArrayRef<Value> groupGTs, int64_t root, Value dynamicRoot = {});
 FailureOr<Value> buildCommGlobalTensorValue(
     const ConversionPatternRewriter& rewriter, Location loc, Value originalValue, Value emittedValue,
     Operation* anchor);

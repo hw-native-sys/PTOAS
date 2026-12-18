@@ -689,46 +689,56 @@ static void setUnifiedOperandSegmentProperty(mlir::Operation *op,
   }
 }
 
-static mlir::Operation *buildGenericOpFromReader(BuildCtx &bc, Reader &r,
-                                                 mlir::Block &block,
-                                                 uint64_t opId,
-                                                 uint64_t attrId) {
-  uint64_t nameSid = r.readULEB();
-  if (nameSid >= bc.strings->size()) {
-    throw std::runtime_error("bad op_name sid");
-  }
-  std::string opName = (*bc.strings)[nameSid];
+static mlir::Operation* buildGenericOpFromReader(
+    BuildCtx& bc, Reader& r, mlir::Block& block, uint64_t opId, uint64_t attrId)
+{
+    uint64_t nameSid = r.readULEB();
+    if (nameSid >= bc.strings->size()) {
+        throw std::runtime_error("bad op_name sid");
+    }
+    std::string opName = (*bc.strings)[nameSid];
 
-  uint64_t nres = r.readULEB();
-  llvm::SmallVector<mlir::Type, kResultTypeInlineCapacity> resultTypes;
-  resultTypes.reserve(nres);
+    uint64_t nres = r.readULEB();
+    llvm::SmallVector<mlir::Type, kResultTypeInlineCapacity> resultTypes;
+    resultTypes.reserve(nres);
 
-  const size_t resStart = bc.values.size();
-  for (uint64_t i = 0; i < nres; ++i) {
-    resultTypes.push_back(getType(bc, r.readULEB()));
-    bc.values.push_back(mlir::Value());
-  }
+    const size_t resStart = bc.values.size();
+    for (uint64_t i = 0; i < nres; ++i) {
+        resultTypes.push_back(getType(bc, r.readULEB()));
+        bc.values.push_back(mlir::Value());
+    }
 
-  auto operandIds = readValueIds(r, r.readULEB());
-  auto operands = materializeOperands(bc, operandIds);
-  uint64_t nreg = r.readULEB();
+    auto operandIds = readValueIds(r, r.readULEB());
+    auto operands = materializeOperands(bc, operandIds);
+    uint64_t nreg = r.readULEB();
 
-  mlir::OperationState state(mlir::UnknownLoc::get(bc.ctx), opName);
-  state.addOperands(operands);
-  state.addTypes(resultTypes);
-  addAttrDictionary(state, getAttrDict(bc, attrId));
-  for (uint64_t i = 0; i < nreg; ++i) {
-    (void)state.addRegion();
-  }
+    mlir::OperationState state(mlir::UnknownLoc::get(bc.ctx), opName);
+    state.addOperands(operands);
+    state.addTypes(resultTypes);
+    addAttrDictionary(state, getAttrDict(bc, attrId));
+    if (opName == "pto.comm.tget_async") {
+        auto sizes = llvm::dyn_cast_or_null<mlir::DenseI32ArrayAttr>(state.attributes.get("operandSegmentSizes"));
+        if (sizes && sizes.size() == 5) {
+            llvm::SmallVector<int32_t> extended(sizes.asArrayRef());
+            extended.push_back(0);
+            state.attributes.set("operandSegmentSizes", mlir::DenseI32ArrayAttr::get(bc.ctx, extended));
+        }
+    } else if (
+        opName == "pto.comm.tput_async" && operands.size() == 3 && !state.attributes.get("operandSegmentSizes")) {
+        state.attributes.set("operandSegmentSizes", mlir::DenseI32ArrayAttr::get(bc.ctx, {1, 1, 1, 0, 0}));
+    }
+    for (uint64_t i = 0; i < nreg; ++i) {
+        (void)state.addRegion();
+    }
 
-  mlir::Operation *op = mlir::Operation::create(state);
-  block.getOperations().push_back(op);
-  registerDecodedOp(bc, opId, op);
-  assignDecodedResults(bc, resStart, op, nres);
-  for (uint64_t i = 0; i < nreg; ++i) {
-    buildRegionInto(bc, r, op->getRegion(i));
-  }
-  return op;
+    mlir::Operation* op = mlir::Operation::create(state);
+    block.getOperations().push_back(op);
+    registerDecodedOp(bc, opId, op);
+    assignDecodedResults(bc, resStart, op, nres);
+    for (uint64_t i = 0; i < nreg; ++i) {
+        buildRegionInto(bc, r, op->getRegion(i));
+    }
+    return op;
 }
 
 static void addImmediateAttrs(BuildCtx &bc, mlir::OperationState &state,
@@ -788,22 +798,42 @@ static void reserveDecodedResults(BuildCtx &bc, size_t count) {
 }
 
 static mlir::OperationState makeKnownOperationState(
-    BuildCtx &bc, uint16_t opcode, uint8_t variant, uint64_t attrId,
-    const ptobc::v0::OpInfo &info, llvm::ArrayRef<mlir::Value> operands,
-    llvm::ArrayRef<mlir::Type> resultTypes, const KnownOpImmediates &imms) {
-  const char *opNameC = ptobc::v0::fullNameFromOpcodeVariant(opcode, variant);
-  if (!opNameC) {
-    throw std::runtime_error("failed to map opcode->name");
-  }
-  mlir::OperationState state(mlir::UnknownLoc::get(bc.ctx), opNameC);
-  state.addOperands(operands);
-  state.addTypes(resultTypes);
-  addAttrDictionary(state, getAttrDict(bc, attrId));
-  addImmediateAttrs(bc, state, info, imms);
-  for (unsigned i = 0; i < info.num_regions; ++i) {
-    (void)state.addRegion();
-  }
-  return state;
+    BuildCtx& bc, uint16_t opcode, uint8_t variant, uint64_t attrId, const ptobc::v0::OpInfo& info,
+    llvm::ArrayRef<mlir::Value> operands, llvm::ArrayRef<mlir::Type> resultTypes, const KnownOpImmediates& imms)
+{
+    const char* opNameC = ptobc::v0::fullNameFromOpcodeVariant(opcode, variant);
+    if (!opNameC) {
+        throw std::runtime_error("failed to map opcode->name");
+    }
+    mlir::OperationState state(mlir::UnknownLoc::get(bc.ctx), opNameC);
+    state.addOperands(operands);
+    state.addTypes(resultTypes);
+    addAttrDictionary(state, getAttrDict(bc, attrId));
+    // Known v0 opcodes always use the original AIV form. Restore the
+    // expanded ODS segments before constructing the operation.
+    llvm::StringRef name(opNameC);
+    llvm::SmallVector<int32_t> sizes;
+    if ((name == "pto.comm.tget" || name == "pto.comm.tput") && (operands.size() == 3 || operands.size() == 4)) {
+        sizes = {1, 1, 1, operands.size() == 4, 0, 0};
+    } else if (name == "pto.comm.tnotify") {
+        sizes = {1, 1, 0, 0};
+    } else if (
+        name == "pto.comm.treduce" || name == "pto.comm.tbroadcast" || name == "pto.comm.tgather" ||
+        name == "pto.comm.tscatter") {
+        auto segments = llvm::dyn_cast_or_null<mlir::DenseI32ArrayAttr>(state.attributes.get("operandSegmentSizes"));
+        if (segments && segments.size() == (name == "pto.comm.treduce" ? 5 : 4)) {
+            sizes.append(segments.asArrayRef().begin(), segments.asArrayRef().end());
+            sizes.append({0, 0, 0});
+        }
+    }
+    if (!sizes.empty()) {
+        state.attributes.set("operandSegmentSizes", mlir::DenseI32ArrayAttr::get(bc.ctx, sizes));
+    }
+    addImmediateAttrs(bc, state, info, imms);
+    for (unsigned i = 0; i < info.num_regions; ++i) {
+        (void)state.addRegion();
+    }
+    return state;
 }
 
 static mlir::Operation *buildKnownOpFromReader(BuildCtx &bc, Reader &r,

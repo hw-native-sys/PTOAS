@@ -236,8 +236,8 @@ struct PTOBuildAsyncSessionToEmitC
 };
 
 // Keep side-effecting calls at their IR position when FormExpressions runs.
-static Value emitOrderedUrmaCall(ConversionPatternRewriter &rewriter, Location loc, Type resultType, StringRef callee,
-                                 ValueRange args)
+Value emitOrderedCommCall(
+    ConversionPatternRewriter& rewriter, Location loc, Type resultType, StringRef callee, ValueRange args)
 {
     auto expression = rewriter.create<emitc::ExpressionOp>(loc, resultType);
     expression.setDoNotInline(true);
@@ -276,8 +276,8 @@ struct PTOBuildUrmaSessionToEmitC
       args.push_back(*tile);
     }
     args.push_back(session);
-    Value initOk = emitOrderedUrmaCall(
-        rewriter, loc, boolTy, "pto::comm::BuildAsyncSession<pto::comm::DmaEngine::URMA>", args);
+    Value initOk =
+        emitOrderedCommCall(rewriter, loc, boolTy, "pto::comm::BuildAsyncSession<pto::comm::DmaEngine::URMA>", args);
     rewriter.replaceOp(op, ValueRange{session, initOk});
     return success();
   }
@@ -325,7 +325,7 @@ static LogicalResult emitUrmaTransfer(TransferOp op, const TypeConverter &conver
     if (!eventTy || !boolTy) {
         return rewriter.notifyMatchFailure(op, "failed to convert URMA event or post status type");
     }
-    Value event = emitOrderedUrmaCall(rewriter, loc, eventTy, callee, args);
+    Value event = emitOrderedCommCall(rewriter, loc, eventTy, callee, args);
     Value postFailed = rewriter.create<emitc::MemberOp>(loc, boolTy, rewriter.getStringAttr("postFailed"), event);
     Value postOk = rewriter.create<emitc::LogicalNotOp>(loc, boolTy, postFailed);
     rewriter.replaceOp(op, ValueRange{event, postOk});
@@ -438,9 +438,24 @@ struct PTOAsyncEventToEmitC : public OpConversionPattern<AsyncEventOp> {
     if (!resultTy)
       return rewriter.notifyMatchFailure(op, "failed to convert async event result type");
 
-    if (op.getEvent().getType().getEngine() == DmaEngine::Urma) {
+    if (auto wait = dyn_cast<WaitAsyncEventOp>(op.getOperation());
+        wait && isa<CcuEventType>(wait.getEvent().getType())) {
+        auto result = emitOrderedCommCall(rewriter, op.getLoc(), resultTy, "PTOAS__CCU_EVENT_WAIT", adaptor.getEvent());
+        if (wait.getOnFailure() == "trap") {
+            rewriter.create<emitc::CallOpaqueOp>(
+                op.getLoc(), TypeRange{}, "PtoCcuRequire", ArrayAttr{}, ArrayAttr{}, ValueRange{result});
+        }
+        if (op->hasAttr("pto.ccu_sync")) {
+            emitPipeBarrier(rewriter, op.getLoc(), "PIPE_ALL");
+            emitInvalidateGmCacheAll(rewriter, op.getLoc());
+            emitDsbDdr(rewriter, op.getLoc());
+        }
+        rewriter.replaceOp(op, result);
+        return success();
+    }
+    if (cast<AsyncEventType>(op.getEvent().getType()).getEngine() == DmaEngine::Urma) {
         const Value args[] = {adaptor.getEvent(), adaptor.getSession()};
-        rewriter.replaceOp(op, emitOrderedUrmaCall(rewriter, op.getLoc(), resultTy, callee, args));
+        rewriter.replaceOp(op, emitOrderedCommCall(rewriter, op.getLoc(), resultTy, callee, args));
         return success();
     }
     rewriter.replaceOpWithNewOp<emitc::CallOpaqueOp>(

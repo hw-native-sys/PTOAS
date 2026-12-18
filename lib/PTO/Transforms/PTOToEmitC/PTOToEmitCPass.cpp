@@ -12,6 +12,7 @@
 #include "PTOToEmitCPatterns.h"
 #include "PTO/Transforms/Passes.h"
 #include "PTO/Transforms/Tf32ModeSupport.h"
+#include "llvm/ADT/StringMap.h"
 #include <set>
 
 #include "mlir/Target/Cpp/CppEmitter.h"
@@ -638,6 +639,54 @@ std::vector<std::string> getEmitCSupportedOperationNames(MLIRContext *context) {
 //===----------------------------------------------------------------------===//
 
 namespace {
+// PTO-ISA rewrites every unqualified call with a CCU function's name.
+// Each marked func.call lowers to one opaque call. An additional call with
+// that name in the same entry would rewrite an unrelated AIV instruction.
+struct CcuCallSites {
+    StringRef entry;
+    llvm::StringMap<unsigned> expected;
+
+    explicit CcuCallSites(ModuleOp module)
+    {
+        for (auto fn : module.getOps<func::FuncOp>()) {
+            if (fn->hasAttr("pto.ccu_decl")) {
+                expected.try_emplace(fn.getName(), 0);
+            }
+        }
+        if (!expected.empty()) {
+            module.walk([&](func::CallOp call) {
+                if (call->hasAttr("pto.ccu_call")) {
+                    entry = call->getParentOfType<func::FuncOp>().getName();
+                    ++expected[call.getCallee()];
+                }
+            });
+        }
+    }
+
+    LogicalResult verify(ModuleOp module)
+    {
+        if (entry.empty()) {
+            return success();
+        }
+        auto fn = module.lookupSymbol<emitc::FuncOp>(entry);
+        if (!fn) {
+            return module.emitError("missing CCU caller after EmitC conversion");
+        }
+        auto result = fn.walk([&](emitc::CallOpaqueOp call) {
+            auto it = expected.find(call.getCallee());
+            if (it != expected.end()) {
+                if (!it->second) {
+                    call.emitError("CCU name conflicts with generated AIV call: ") << call.getCallee();
+                    return WalkResult::interrupt();
+                }
+                --it->second;
+            }
+            return WalkResult::advance();
+        });
+        return failure(result.wasInterrupted());
+    }
+};
+
 struct EmitPTOManualPass
     : public PassWrapper<EmitPTOManualPass, OperationPass<ModuleOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(EmitPTOManualPass)
@@ -1249,8 +1298,12 @@ static AICORE inline To ptoas_bitcast(From from) {
       populatePTOToEmitCPatterns(patterns, typeConverter, ctx, targetArch);
 
       // 4. 执行转换
+      CcuCallSites ccuCalls(mop);
       if (failed(applyPartialConversion(mop, target, std::move(patterns)))) {
           llvm::errs() << "Conversion FAILED! Rolling back executed.\n";
+          return failure();
+      }
+      if (failed(ccuCalls.verify(mop))) {
           return failure();
       }
 

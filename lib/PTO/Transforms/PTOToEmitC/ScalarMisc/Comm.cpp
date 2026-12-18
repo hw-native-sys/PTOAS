@@ -65,8 +65,7 @@ struct PTOCommCollectiveToEmitC : public OpConversionPattern<CollectiveOp> {
     if (failed(out.mainGT) || failed(out.pingTile) || failed(groupGTs))
       return rewriter.notifyMatchFailure(op,
                                          "failed to materialize " + what + " operands");
-    out.parallelGroup =
-        buildCollectiveParallelGroup(rewriter, loc, *groupGTs, op.getRoot());
+    out.parallelGroup = buildCollectiveParallelGroup(rewriter, loc, *groupGTs, *op.getRoot());
     if (failed(out.parallelGroup))
       return rewriter.notifyMatchFailure(op,
                                          "failed to materialize " + what + " group");
@@ -121,8 +120,7 @@ struct PTOCommCollectiveToEmitC : public OpConversionPattern<CollectiveOp> {
                                                 adaptor.getGroup());
     if (failed(dstGT) || failed(accTile) || failed(recvPing) || failed(groupGTs))
       return rewriter.notifyMatchFailure(op, "failed to materialize reduce operands");
-    FailureOr<Value> pg =
-        buildCollectiveParallelGroup(rewriter, loc, *groupGTs, op.getRoot());
+    FailureOr<Value> pg = buildCollectiveParallelGroup(rewriter, loc, *groupGTs, *op.getRoot());
     if (failed(pg))
       return rewriter.notifyMatchFailure(op, "failed to materialize reduce group");
 
@@ -249,26 +247,43 @@ struct PTOSignalCommToEmitC : public OpConversionPattern<SignalOp> {
   std::string callee;
 };
 
+struct MakeCcuGroupToEmitC : public OpConversionPattern<MakeGroupOp> {
+    using OpConversionPattern::OpConversionPattern;
+
+    LogicalResult matchAndRewrite(MakeGroupOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter) const override
+    {
+        // A view argument may still be represented by a target materialization
+        // while converting the entry signature. Keep that GlobalTensor value.
+        SmallVector<Value> tensors(adaptor.getMembers());
+        for (Value tensor : tensors) {
+            if (!isEmitCGlobalTensorLikeType(tensor.getType())) {
+                return op.emitOpError("expected converted CCU GlobalTensor, got ") << tensor.getType();
+            }
+        }
+        auto root = emitOrderedCommCall(
+            rewriter, op.getLoc(), adaptor.getRoot().getType(), "PtoCcuRoot<" + std::to_string(tensors.size()) + ">",
+            adaptor.getRoot());
+        auto group = buildCollectiveParallelGroup(rewriter, op.getLoc(), tensors, 0, root);
+        if (failed(group)) {
+            return op.emitOpError("failed to construct CCU parallel group");
+        }
+        rewriter.replaceOp(op, *group);
+        return success();
+    }
+};
+
 void populateScalarMiscCommPatterns(RewritePatternSet &patterns,
                         TypeConverter &typeConverter, MLIRContext *ctx) {
-  patterns.add<PTOP2PCommToEmitC<pto::TPutOp>>(typeConverter, ctx,
-                                               "pto::comm::TPUT");
-  patterns.add<PTOP2PCommToEmitC<pto::TGetOp>>(typeConverter, ctx,
-                                               "pto::comm::TGET");
-  patterns.add<PTOSignalCommToEmitC<pto::TNotifyOp>>(typeConverter, ctx,
-                                                     "pto::comm::TNOTIFY");
-  patterns.add<PTOSignalCommToEmitC<pto::TWaitOp>>(typeConverter, ctx,
-                                                   "pto::comm::TWAIT");
-  patterns.add<PTOSignalCommToEmitC<pto::TTestOp>>(typeConverter, ctx,
-                                                   "pto::comm::TTEST");
-  patterns.add<PTOCommCollectiveToEmitC<pto::TBroadcastOp>>(typeConverter, ctx,
-                                                            "TBROADCAST");
-  patterns.add<PTOCommCollectiveToEmitC<pto::CommTGatherOp>>(typeConverter, ctx,
-                                                             "TGATHER");
-  patterns.add<PTOCommCollectiveToEmitC<pto::CommTScatterOp>>(typeConverter, ctx,
-                                                              "TSCATTER");
-  patterns.add<PTOCommCollectiveToEmitC<pto::TReduceOp>>(typeConverter, ctx,
-                                                         "TREDUCE");
+    patterns.add<MakeCcuGroupToEmitC>(typeConverter, ctx);
+    patterns.add<PTOP2PCommToEmitC<pto::TPutOp>>(typeConverter, ctx, "pto::comm::TPUT");
+    patterns.add<PTOP2PCommToEmitC<pto::TGetOp>>(typeConverter, ctx, "pto::comm::TGET");
+    patterns.add<PTOSignalCommToEmitC<pto::TNotifyOp>>(typeConverter, ctx, "pto::comm::TNOTIFY");
+    patterns.add<PTOSignalCommToEmitC<pto::TWaitOp>>(typeConverter, ctx, "pto::comm::TWAIT");
+    patterns.add<PTOSignalCommToEmitC<pto::TTestOp>>(typeConverter, ctx, "pto::comm::TTEST");
+    patterns.add<PTOCommCollectiveToEmitC<pto::TBroadcastOp>>(typeConverter, ctx, "TBROADCAST");
+    patterns.add<PTOCommCollectiveToEmitC<pto::CommTGatherOp>>(typeConverter, ctx, "TGATHER");
+    patterns.add<PTOCommCollectiveToEmitC<pto::CommTScatterOp>>(typeConverter, ctx, "TSCATTER");
+    patterns.add<PTOCommCollectiveToEmitC<pto::TReduceOp>>(typeConverter, ctx, "TREDUCE");
 }
 
 } // namespace pto

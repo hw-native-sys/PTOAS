@@ -31,6 +31,7 @@ def PTO_Dialect : Dialect {
   let name = "pto";
   let cppNamespace = "::mlir::pto";
 
+  let hasOperationAttrVerify = 1;
   let useDefaultTypePrinterParser = 1;
   let useDefaultAttributePrinterParser = 1;
   let extraClassDeclaration = [{

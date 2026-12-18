@@ -41,6 +41,9 @@ ParseResult mlir::pto::TBroadcastOp::parse(OpAsmParser& parser, OperationState& 
 
 void mlir::pto::TBroadcastOp::print(OpAsmPrinter& p)
 {
+    if (getInputGroup() && getOutputGroup() && getEvent()) {
+        return printCcuCollective(p, *this);
+    }
     printCommSingleFixedOperand(p, getOperation(), getSrc(), getPing(), getPong(), getGroup());
 }
 
@@ -51,6 +54,9 @@ ParseResult mlir::pto::CommTGatherOp::parse(OpAsmParser& parser, OperationState&
 
 void mlir::pto::CommTGatherOp::print(OpAsmPrinter& p)
 {
+    if (getInputGroup() && getOutputGroup() && getEvent()) {
+        return printCcuCollective(p, *this);
+    }
     printCommSingleFixedOperand(p, getOperation(), getDst(), getPing(), getPong(), getGroup());
 }
 
@@ -59,51 +65,55 @@ ParseResult mlir::pto::CommTScatterOp::parse(OpAsmParser& parser, OperationState
     return parseCommSingleFixedOperand(parser, result);
 }
 
-void mlir::pto::CommTScatterOp::print(OpAsmPrinter &p) {
-  printCommSingleFixedOperand(p, getOperation(), getSrc(),
-                             getPing(), getPong(), getGroup());
+void mlir::pto::CommTScatterOp::print(OpAsmPrinter& p)
+{
+    if (getInputGroup() && getOutputGroup() && getEvent()) {
+        return printCcuCollective(p, *this);
+    }
+    printCommSingleFixedOperand(p, getOperation(), getSrc(), getPing(), getPong(), getGroup());
 }
 
-ParseResult mlir::pto::TReduceOp::parse(OpAsmParser &parser,
-                                        OperationState &result) {
-  OpAsmParser::UnresolvedOperand dst, acc;
-  CommRecvClause recvClause;
-  SmallVector<OpAsmParser::UnresolvedOperand, mlir::pto::kValue4> groupOps;
-  SmallVector<Type, mlir::pto::kValue4> groupTypes;
+ParseResult mlir::pto::TReduceOp::parse(OpAsmParser& parser, OperationState& result)
+{
+    OpAsmParser::UnresolvedOperand dst;
+    OpAsmParser::UnresolvedOperand acc;
+    CommRecvClause recvClause;
+    SmallVector<OpAsmParser::UnresolvedOperand, mlir::pto::kValue4> groupOps;
+    SmallVector<Type, mlir::pto::kValue4> groupTypes;
 
-  if (parser.parseLParen() || parser.parseOperand(dst) || parser.parseComma() ||
-      parser.parseOperand(acc) || parser.parseComma()) {
-    return failure();
-  }
-  if (failed(parseCommRecvClause(parser, recvClause))) {
-    return failure();
-  }
+    if (parser.parseLParen() || parser.parseOperand(dst) || parser.parseComma() || parser.parseOperand(acc)) {
+        return failure();
+    }
+    if (failed(parser.parseOptionalComma())) {
+        return parseCcuCollective(parser, result, dst, acc, 5);
+    }
+    if (failed(parseCommRecvClause(parser, recvClause))) {
+        return failure();
+    }
 
-  SmallVector<OpAsmParser::UnresolvedOperand, mlir::pto::kValue2> fixedOperands{dst, acc};
-  SmallVector<Type, mlir::pto::kValue2> fixedTypes(mlir::pto::kValue2);
-  if (failed(parseCommCollectiveTail(
-          parser, result, fixedOperands, fixedTypes, recvClause, groupOps,
-          groupTypes, {1, 1, 1, recvClause.pong ? 1 : 0},
-          {"reduceOp", "root"}))) {
-    return failure();
-  }
-  return success();
+    SmallVector<OpAsmParser::UnresolvedOperand, mlir::pto::kValue2> fixedOperands{dst, acc};
+    SmallVector<Type, mlir::pto::kValue2> fixedTypes(mlir::pto::kValue2);
+    return parseCommCollectiveTail(
+        parser, result, fixedOperands, fixedTypes, recvClause, groupOps,
+        groupTypes, {1, 1, 1, recvClause.pong ? 1 : 0}, {"reduceOp", "root"});
 }
 
-void mlir::pto::TReduceOp::print(OpAsmPrinter &p) {
-  p << "(" << getDst() << ", " << getAcc() << ", ";
-  printCommRecvClause(p, getRecvPing(), getRecvPong());
-  p << ", ";
-  printCommGroupClause(p, getGroup());
-  p << " : " << getDst().getType() << ", " << getAcc().getType() << ", "
-    << getRecvPing().getType();
-  if (getRecvPong()) {
-    p << ", " << getRecvPong().getType();
-  }
-  printCommGroupTypes(p, getGroup());
-  p << ")";
-  p.printOptionalAttrDict((*this)->getAttrs(),
-                          /*elidedAttrs=*/{"operandSegmentSizes"});
+void mlir::pto::TReduceOp::print(OpAsmPrinter& p)
+{
+    if (getInputGroup() && getOutputGroup() && getEvent()) {
+        return printCcuCollective(p, *this);
+    }
+    p << "(" << getDst() << ", " << getAcc() << ", ";
+    printCommRecvClause(p, getRecvPing(), getRecvPong());
+    p << ", ";
+    printCommGroupClause(p, getGroup());
+    p << " : " << getDst().getType() << ", " << getAcc().getType() << ", " << getRecvPing().getType();
+    if (getRecvPong()) {
+        p << ", " << getRecvPong().getType();
+    }
+    printCommGroupTypes(p, getGroup());
+    p << ")";
+    p.printOptionalAttrDict((*this)->getAttrs(), {"operandSegmentSizes"});
 }
 
 ParseResult mlir::pto::MakeTensorViewOp::parse(OpAsmParser &parser,

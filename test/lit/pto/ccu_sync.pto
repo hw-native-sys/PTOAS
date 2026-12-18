@@ -1,0 +1,67 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a5 %s -o - | FileCheck %s --implicit-check-not=PTOAS__SCALAR_GM_STORE_FLUSH
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 %s -o - | FileCheck %s --check-prefix=MANUAL
+// RUN: bash %S/Inputs/check_ccu_calls.sh %python ptoas %s %t
+
+!v = !pto.tensor_view<4xf16>
+!e = !pto.ccu_event
+func.func private @Fetch(%dst: !v, %src: !v, %peer: ui32) -> !e attributes {pto.ccu} {
+  %get = pto.comm.tget_async(%dst, %src : !v, !v) peer(%peer : ui32) -> !e
+  return %get : !e
+}
+
+func.func @repeat(%out: !pto.ptr<f16>, %in: !pto.ptr<f16>, %other: !pto.ptr<i32>,
+                  %peer: ui32, %v: i32)
+    attributes {pto.entry, pto.kernel_kind = #pto.kernel_kind<vector>} {
+  %zero = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %n = arith.constant 4 : index
+  %src = pto.make_tensor_view %in, shape = [%n], strides = [%one] : !v
+  %dst = pto.make_tensor_view %out, shape = [%n], strides = [%one] : !v
+  %sample = pto.load %in[%zero] : !pto.ptr<f16>, index -> f16
+  pto.store %sample, %in[%zero] : !pto.ptr<f16>, index, f16
+  %a = func.call @Fetch(%dst, %src, %peer) : (!v, !v, ui32) -> !e
+  pto.store %v, %other[%zero] : !pto.ptr<i32>, index, i32
+  %done = pto.comm.wait_async_event(%a : !e) {on_failure = "trap"} -> i1
+  %b = func.call @Fetch(%dst, %src, %peer) : (!v, !v, ui32) -> !e
+  %final = pto.comm.wait_async_event(%b : !e) -> i1
+  scf.if %final {
+    %result = pto.load %out[%zero] : !pto.ptr<f16>, index -> f16
+    pto.store %result, %in[%zero] : !pto.ptr<f16>, index, f16
+  }
+  return
+}
+
+// CHECK-LABEL: __global__ __aicore__ void repeat(
+// CHECK: pipe_barrier(PIPE_ALL)
+// CHECK: dcci((__gm__ void*)0, cache_line_t::ENTIRE_DATA_CACHE)
+// CHECK: dsb(DSB_DDR)
+// CHECK: [[A:[a-zA-Z_0-9]+]] = Fetch(
+// CHECK-NOT: Fetch(
+// CHECK: [[OK:[a-zA-Z_0-9]+]] = [[A]].Wait()
+// CHECK: PtoCcuRequire([[OK]])
+// CHECK: [[B:[a-zA-Z_0-9]+]] = Fetch(
+// CHECK-NOT: Fetch(
+// CHECK: [[FINAL:[a-zA-Z_0-9]+]] = [[B]].Wait()
+// CHECK-NOT: PtoCcuRequire
+// CHECK: dcci((__gm__ void*)0, cache_line_t::ENTIRE_DATA_CACHE)
+// CHECK: dsb(DSB_DDR)
+// CHECK: if ([[FINAL]])
+// CHECK-NOT: .Wait()
+// CHECK: pipe_barrier(PIPE_ALL);
+// CHECK-NEXT: dcci((__gm__ void*)0, cache_line_t::ENTIRE_DATA_CACHE);
+// CHECK-NEXT: dsb((mem_dsb_t)0);
+// CHECK-NEXT: #endif // __DAV_VEC__
+// CHECK-NOT: .Wait()
+// MANUAL-LABEL: __global__ __aicore__ void repeat(
+// MANUAL: Fetch(
+// MANUAL-NOT: pipe_barrier(PIPE_ALL)
+// MANUAL-NOT: ENTIRE_DATA_CACHE
+// MANUAL: .Wait()

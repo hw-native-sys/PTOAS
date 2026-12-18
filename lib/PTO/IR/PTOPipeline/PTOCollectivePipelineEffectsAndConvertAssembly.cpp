@@ -8,46 +8,49 @@
 
 // Included by PTO.cpp as part of the PTO IR implementation translation unit.
 
-void TBroadcastOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
-        &effects) {
-  addEffect(effects, &getSrcMutable(), MemoryEffects::Read::get());
-  addPingPongEffects(effects, getPingMutable(), getPongMutable());
-  addGroupEffects(effects, getGroupMutable(), MemoryEffects::Write::get());
+void TBroadcastOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>& effects)
+{
+    addGroupEffects(effects, getSrcMutable(), MemoryEffects::Read::get());
+    addPingPongEffects(effects, getPingMutable(), getPongMutable());
+    addGroupEffects(effects, getInputGroupMutable(), MemoryEffects::Read::get());
+    addGroupEffects(effects, getOutputGroupMutable(), MemoryEffects::Write::get());
+    addGroupEffects(effects, getGroupMutable(), MemoryEffects::Write::get());
 }
 
-void CommTGatherOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
-        &effects) {
-  addEffect(effects, &getDstMutable(), MemoryEffects::Write::get());
-  addPingPongEffects(effects, getPingMutable(), getPongMutable());
-  addGroupEffects(effects, getGroupMutable(), MemoryEffects::Read::get());
+void CommTGatherOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>& effects)
+{
+    addGroupEffects(effects, getDstMutable(), MemoryEffects::Write::get());
+    addPingPongEffects(effects, getPingMutable(), getPongMutable());
+    addGroupEffects(effects, getInputGroupMutable(), MemoryEffects::Read::get());
+    addGroupEffects(effects, getOutputGroupMutable(), MemoryEffects::Write::get());
+    addGroupEffects(effects, getGroupMutable(), MemoryEffects::Read::get());
 }
 
-void CommTScatterOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
-        &effects) {
-  addEffect(effects, &getSrcMutable(), MemoryEffects::Read::get());
-  addPingPongEffects(effects, getPingMutable(), getPongMutable());
-  addGroupEffects(effects, getGroupMutable(), MemoryEffects::Write::get());
+void CommTScatterOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>& effects)
+{
+    addGroupEffects(effects, getSrcMutable(), MemoryEffects::Read::get());
+    addPingPongEffects(effects, getPingMutable(), getPongMutable());
+    addGroupEffects(effects, getInputGroupMutable(), MemoryEffects::Read::get());
+    addGroupEffects(effects, getOutputGroupMutable(), MemoryEffects::Write::get());
+    addGroupEffects(effects, getGroupMutable(), MemoryEffects::Write::get());
 }
 
-void TReduceOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
-        &effects) {
-  addEffect(effects, &getDstMutable(), MemoryEffects::Write::get());
-  addReadWriteEffects(effects, getAccMutable());
-  addPingPongEffects(effects, getRecvPingMutable(), getRecvPongMutable());
-  addGroupEffects(effects, getGroupMutable(), MemoryEffects::Read::get());
+void TReduceOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>& effects)
+{
+    addGroupEffects(effects, getDstMutable(), MemoryEffects::Write::get());
+    addOptionalReadWriteEffects(effects, getAccMutable());
+    addPingPongEffects(effects, getRecvPingMutable(), getRecvPongMutable());
+    addGroupEffects(effects, getInputGroupMutable(), MemoryEffects::Read::get());
+    addGroupEffects(effects, getOutputGroupMutable(), MemoryEffects::Write::get());
+    addGroupEffects(effects, getGroupMutable(), MemoryEffects::Read::get());
 }
 
-void WaitAsyncEventOp::getEffects(
-    SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>
-        &effects) {
-  addEffect(effects, &getEventMutable(), MemoryEffects::Read::get());
-  addReadWriteEffects(effects, getSessionMutable());
-  addAsyncMemoryEffects(effects);
-  addEffect(effects, getOperation()->getOpResult(0), MemoryEffects::Write::get());
+void WaitAsyncEventOp::getEffects(SmallVectorImpl<SideEffects::EffectInstance<MemoryEffects::Effect>>& effects)
+{
+    addEffect(effects, &getEventMutable(), MemoryEffects::Read::get());
+    addOptionalReadWriteEffects(effects, getSessionMutable());
+    addAsyncMemoryEffects(effects);
+    addEffect(effects, getOperation()->getOpResult(0), MemoryEffects::Write::get());
 }
 
 void TestAsyncEventOp::getEffects(

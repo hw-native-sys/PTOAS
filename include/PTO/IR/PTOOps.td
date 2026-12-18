@@ -2281,7 +2281,54 @@ def TPutAsyncGatherOp : PTO_Op<"comm.tput_async_gather", [
   }];
 }
 
+// Explicit CCU fusion. Groups contain GM views in rank order. A CCU
+// dependency is a stage result, never a DMA event or a session handle.
+def PTO_CommEvent : AnyTypeOf<[AsyncEventType, CcuEventType]>;
+def PTO_CommSignal : AnyTypeOf<[PTOCommType, PtrType]>;
+
+def MakeGroupOp : PTO_Op<"comm.make_group", [Pure]> {
+  let arguments = (ins Variadic<TensorViewOrPartitionView>:$members, I32:$root);
+  let results = (outs CommGroupType:$group);
+  let assemblyFormat = [{
+    `(` $members `:` type($members) `)` `root` `(` $root `:` type($root) `)`
+    attr-dict `->` type($group)
+  }];
+  let hasVerifier = 1;
+}
+
+def ScratchLikeOp : PTO_Op<"comm.scratch_like", [SameOperandsAndResultType]> {
+  let arguments = (ins CommGroupType:$group);
+  let results = (outs CommGroupType:$scratch);
+  let assemblyFormat = "$group attr-dict `:` type($group)";
+  let hasVerifier = 1;
+}
+
+def GroupAtOp : PTO_Op<"comm.group_at", [Pure]> {
+  let arguments = (ins CommGroupType:$group, UI32:$rank);
+  let results = (outs TensorViewOrPartitionView:$view);
+  let assemblyFormat = [{
+    $group `[` $rank `]` attr-dict `:` type($group) `,` type($rank) `->` type($view)
+  }];
+  let hasVerifier = 1;
+}
+
+def TPutAsyncNotifyOp : PTO_Op<"comm.tput_async_notify", [
+    DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
+]> {
+  let arguments = (ins TensorViewOrPartitionView:$dst, TensorViewOrPartitionView:$src,
+      PtrType:$signal, I32:$value, UI32:$peer, PTO_NotifyOpAttr:$notifyOp,
+      Variadic<CcuEventType>:$deps);
+  let results = (outs CcuEventType:$event);
+  let assemblyFormat = [{
+    `(` $dst `,` $src `,` $signal `,` $value `:` type($dst) `,` type($src)
+        `,` type($signal) `,` type($value) `)` `peer` `(` $peer `:` type($peer) `)`
+    (`after` `(` $deps^ `:` type($deps) `)`)? attr-dict `->` type($event)
+  }];
+  let hasVerifier = 1;
+}
+
 def TPutAsyncOp : PTO_Op<"comm.tput_async", [
+    AttrSizedOperandSegments,
     DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
 ]> {
   let summary = "Asynchronous remote write from local GM to remote GM";
@@ -2289,16 +2336,19 @@ def TPutAsyncOp : PTO_Op<"comm.tput_async", [
   let arguments = (ins
       PTOCommType:$dst,
       PTOCommType:$src,
-      PTO_LegacyAsyncSession:$session
+      Optional<PTO_LegacyAsyncSession>:$session,
+      Optional<UI32>:$peer,
+      Variadic<CcuEventType>:$deps
   );
 
-  let results = (outs PTO_LegacyAsyncEvent:$event);
+  let results = (outs PTO_CommEvent:$event);
   let hasVerifier = 1;
 
   let assemblyFormat = [{
-    `(` $dst `,` $src `,` $session `:`
-        type($dst) `,` type($src) `,` qualified(type($session)) `)`
-    attr-dict `->` qualified(type($event))
+    `(` $dst `,` $src (`,` $session^)? `:` type($dst) `,` type($src)
+        (`,` qualified(type($session))^)? `)`
+    (`peer` `(` $peer^ `:` type($peer) `)`)?
+    (`after` `(` $deps^ `:` type($deps) `)`)? attr-dict `->` qualified(type($event))
   }];
 }
 
@@ -2311,19 +2361,25 @@ def TGetAsyncOp : PTO_Op<"comm.tget_async", [
   let arguments = (ins
       Optional<PTOCommType>:$dst,
       Optional<PTOCommType>:$src,
-      AsyncSessionType:$session,
+      Optional<AsyncSessionType>:$session,
       Optional<UI32>:$peer,
       Optional<TileBufType>:$scratch,
+      Variadic<CcuEventType>:$deps,
       OptionalAttr<PTO_UrmaCqePolicyAttr>:$cqe_policy,
       OptionalAttr<PTO_AsyncSubmitModeAttr>:$submit_mode,
       OptionalAttr<UI32Attr>:$batch_size
   );
-  let results = (outs AsyncEventType:$event, Optional<I1>:$postOk);
+  let results = (outs PTO_CommEvent:$event, Optional<I1>:$postOk);
   let hasVerifier = 1;
   let hasCustomAssemblyFormat = 1;
   let extraClassDeclaration = [{
     bool isUrma() {
-      return getSession().getType().getEngine() == ::mlir::pto::DmaEngine::Urma;
+      auto session = getSession();
+      if (!session) {
+        return false;
+      }
+      auto type = ::llvm::cast<::mlir::pto::AsyncSessionType>(session.getType());
+      return type.getEngine() == ::mlir::pto::DmaEngine::Urma;
     }
     ::mlir::pto::UrmaCqePolicy getEffectiveCqePolicy() {
       return getCqePolicy().value_or(::mlir::pto::UrmaCqePolicy::OneCqe);
@@ -2337,19 +2393,27 @@ def TGetAsyncOp : PTO_Op<"comm.tget_async", [
 def WaitAsyncEventOp : PTO_Op<"comm.wait_async_event", [
     DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
 ]> {
-  let summary = "Block until an async DMA event completes";
+  let summary = "Wait for an async DMA or CCU event and return its completion status";
+  let description = [{
+    A CCU wait calls CcuEvent::Wait() once and returns its i1 status. The
+    default policy, on_failure = "return", adds no failure handling. With
+    on_failure = "trap", a false status also requests a device trap, even
+    when the status has other users. Neither policy depends on result uses.
+    DMA waits require a session and do not accept on_failure.
+  }];
 
   let arguments = (ins
-      AsyncEventType:$event,
-      AsyncSessionType:$session
+      PTO_CommEvent:$event,
+      Optional<AsyncSessionType>:$session,
+      OptionalAttr<StrAttr>:$on_failure
   );
 
   let results = (outs I1:$completed);
   let hasVerifier = 1;
 
   let assemblyFormat = [{
-    `(` $event `,` $session `:`
-        qualified(type($event)) `,` qualified(type($session)) `)`
+    `(` $event (`,` $session^)? `:`
+        qualified(type($event)) (`,` qualified(type($session))^)? `)`
     attr-dict `->` type($completed)
   }];
 }
@@ -2375,58 +2439,60 @@ def TestAsyncEventOp : PTO_Op<"comm.test_async_event", [
 }
 
 def TPutOp : PTO_Op<"comm.tput", [
+    AttrSizedOperandSegments,
     DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
 ]> {
   let summary = "Synchronous remote write from local GM to remote GM";
   let arguments = (ins
       PTOCommType:$dst,
       PTOCommType:$src,
-      PTOCommType:$ping,
+      Optional<PTOCommType>:$ping,
       Optional<PTOCommType>:$pong,
+      Optional<UI32>:$peer,
+      Variadic<CcuEventType>:$deps,
       DefaultValuedAttr<PTO_AtomicTypeAttr, "::mlir::pto::AtomicType::AtomicNone">:$atomicType
   );
   let results = (outs);
   let hasVerifier = 1;
-  let assemblyFormat = [{
-    `(` $dst `,` $src `,` `buf` `(` $ping (`,` $pong^)? `)`
-    `:` type($dst) `,` type($src) `,` type($ping) (`,` type($pong)^)? `)`
-    attr-dict
-  }];
+  let hasCustomAssemblyFormat = 1;
 }
 
 def TGetOp : PTO_Op<"comm.tget", [
+    AttrSizedOperandSegments,
     DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
 ]> {
   let summary = "Synchronous remote read from remote GM to local GM";
   let arguments = (ins
       PTOCommType:$dst,
       PTOCommType:$src,
-      PTOCommType:$ping,
-      Optional<PTOCommType>:$pong
+      Optional<PTOCommType>:$ping,
+      Optional<PTOCommType>:$pong,
+      Optional<UI32>:$peer,
+      Variadic<CcuEventType>:$deps
   );
   let results = (outs);
   let hasVerifier = 1;
-  let assemblyFormat = [{
-    `(` $dst `,` $src `,` `buf` `(` $ping (`,` $pong^)? `)`
-    `:` type($dst) `,` type($src) `,` type($ping) (`,` type($pong)^)? `)`
-    attr-dict
-  }];
+  let hasCustomAssemblyFormat = 1;
 }
 
 def TNotifyOp : PTO_Op<"comm.tnotify", [
+    AttrSizedOperandSegments,
     DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
 ]> {
   let summary = "Send a signal notification to remote GM";
   let arguments = (ins
-      PTOCommType:$signal,
+      PTO_CommSignal:$signal,
       AnySignlessInteger:$value,
+      Optional<UI32>:$peer,
+      Variadic<CcuEventType>:$deps,
       PTO_NotifyOpAttr:$notifyOp
   );
   let results = (outs);
   let hasVerifier = 1;
   let assemblyFormat = [{
     `(` $signal `,` $value `:` type($signal) `,` type($value) `)`
-    attr-dict
+    (`peer` `(` $peer^ `:` type($peer) `)`)?
+    (`after` `(` $deps^ `:` type($deps) `)`)? attr-dict
   }];
 }
 
@@ -2435,15 +2501,16 @@ def TWaitOp : PTO_Op<"comm.twait", [
 ]> {
   let summary = "Block until signal(s) satisfy a comparison";
   let arguments = (ins
-      PTOCommType:$signal,
+      PTO_CommSignal:$signal,
       AnySignlessInteger:$cmpValue,
+      Variadic<CcuEventType>:$deps,
       PTO_WaitCmpAttr:$cmp
   );
   let results = (outs);
   let hasVerifier = 1;
   let assemblyFormat = [{
     `(` $signal `,` $cmpValue `:` type($signal) `,` type($cmpValue) `)`
-    attr-dict
+    (`after` `(` $deps^ `:` type($deps) `)`)? attr-dict
   }];
 }
 
@@ -2452,15 +2519,16 @@ def TTestOp : PTO_Op<"comm.ttest", [
 ]> {
   let summary = "Non-blocking signal comparison test";
   let arguments = (ins
-      PTOCommType:$signal,
+      PTO_CommSignal:$signal,
       AnySignlessInteger:$cmpValue,
+      Variadic<CcuEventType>:$deps,
       PTO_WaitCmpAttr:$cmp
   );
   let results = (outs I1:$result);
   let hasVerifier = 1;
   let assemblyFormat = [{
     `(` $signal `,` $cmpValue `:` type($signal) `,` type($cmpValue) `)`
-    attr-dict `->` type($result)
+    (`after` `(` $deps^ `:` type($deps) `)`)? attr-dict `->` type($result)
   }];
 }
 
@@ -2470,13 +2538,16 @@ def TBroadcastOp : PTO_Op<"comm.tbroadcast", [
 ]> {
   let summary = "Broadcast local GM data to all group members";
   let arguments = (ins
-      PTOCommType:$src,
-      PTOCommType:$ping,
+      Optional<PTOCommType>:$src,
+      Optional<PTOCommType>:$ping,
       Optional<PTOCommType>:$pong,
       Variadic<PTOCommType>:$group,
-      I32Attr:$root
+      Optional<CommGroupType>:$inputGroup,
+      Optional<CommGroupType>:$outputGroup,
+      Variadic<CcuEventType>:$deps,
+      OptionalAttr<I32Attr>:$root
   );
-  let results = (outs);
+  let results = (outs Optional<CcuEventType>:$event);
   let hasVerifier = 1;
   let hasCustomAssemblyFormat = 1;
 }
@@ -2487,13 +2558,16 @@ def CommTGatherOp : PTO_Op<"comm.tgather", [
 ]> {
   let summary = "Gather remote GM data from a communication group";
   let arguments = (ins
-      PTOCommType:$dst,
-      PTOCommType:$ping,
+      Optional<PTOCommType>:$dst,
+      Optional<PTOCommType>:$ping,
       Optional<PTOCommType>:$pong,
       Variadic<PTOCommType>:$group,
-      I32Attr:$root
+      Optional<CommGroupType>:$inputGroup,
+      Optional<CommGroupType>:$outputGroup,
+      Variadic<CcuEventType>:$deps,
+      OptionalAttr<I32Attr>:$root
   );
-  let results = (outs);
+  let results = (outs Optional<CcuEventType>:$event);
   let hasVerifier = 1;
   let hasCustomAssemblyFormat = 1;
 }
@@ -2504,13 +2578,16 @@ def CommTScatterOp : PTO_Op<"comm.tscatter", [
 ]> {
   let summary = "Scatter local GM data to a communication group";
   let arguments = (ins
-      PTOCommType:$src,
-      PTOCommType:$ping,
+      Optional<PTOCommType>:$src,
+      Optional<PTOCommType>:$ping,
       Optional<PTOCommType>:$pong,
       Variadic<PTOCommType>:$group,
-      I32Attr:$root
+      Optional<CommGroupType>:$inputGroup,
+      Optional<CommGroupType>:$outputGroup,
+      Variadic<CcuEventType>:$deps,
+      OptionalAttr<I32Attr>:$root
   );
-  let results = (outs);
+  let results = (outs Optional<CcuEventType>:$event);
   let hasVerifier = 1;
   let hasCustomAssemblyFormat = 1;
 }
@@ -2521,15 +2598,18 @@ def TReduceOp : PTO_Op<"comm.treduce", [
 ]> {
   let summary = "Reduce remote GM data from a communication group";
   let arguments = (ins
-      PTOCommType:$dst,
-      PTOCommType:$acc,
-      PTOCommType:$recvPing,
+      Optional<PTOCommType>:$dst,
+      Optional<PTOCommType>:$acc,
+      Optional<PTOCommType>:$recvPing,
       Optional<PTOCommType>:$recvPong,
       Variadic<PTOCommType>:$group,
       PTO_ReduceOpAttr:$reduceOp,
-      I32Attr:$root
+      Optional<CommGroupType>:$inputGroup,
+      Optional<CommGroupType>:$outputGroup,
+      Variadic<CcuEventType>:$deps,
+      OptionalAttr<I32Attr>:$root
   );
-  let results = (outs);
+  let results = (outs Optional<CcuEventType>:$event);
   let hasVerifier = 1;
   let hasCustomAssemblyFormat = 1;
 }

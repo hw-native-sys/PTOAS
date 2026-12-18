@@ -1,0 +1,122 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s | pto-test-opt -o /dev/null
+// RUN: ptoas --pto-arch=a5 %s -o %t.cpp
+// RUN: FileCheck %s --implicit-check-not=" = {};" < %t.cpp
+// RUN: FileCheck %s --check-prefix=PLAIN < %t.cpp
+//
+// Two-rank specialization of kernels/manual/a5/ccu_gemm_ar/aiv_kernel.cpp.
+// AIV receives unpacked base pointers and the three GroupSpan fields as arrays.
+// The caller supplies this rank as root. Each iteration builds fresh views.
+
+!v = !pto.tensor_view<?xf16>
+!g = !pto.comm_group<2, !pto.tensor_view<?xf16>>
+!e = !pto.ccu_event
+
+func.func private @WaitGroup(%ready: !pto.ptr<i32>, %group: index, %expected: i32) {
+  %stride = arith.constant 16 : index
+  %zero = arith.constant 0 : index
+  %slot = arith.muli %group, %stride : index
+  %ptr = pto.addptr %ready, %slot : !pto.ptr<i32>, index -> !pto.ptr<i32>
+  scf.while : () -> () {
+    pto.cmo.cacheinvalid %ptr single_cache_line : !pto.ptr<i32>
+    %tiles = pto.load %ptr[%zero] : !pto.ptr<i32>, index -> i32
+    %pending = arith.cmpi ne, %tiles, %expected : i32
+    scf.condition(%pending)
+  } do {
+    scf.yield
+  }
+  return
+}
+
+// kTileM * kTileN = 128 * 256. The parent may pack unequal groups.
+func.func private @BindShard(%packed: i32, %root: i32, %shardTiles: i32) -> index {
+  %tileElems = arith.constant 32768 : index
+  %rank = arith.index_castui %root : i32 to index
+  %span = arith.index_castui %shardTiles : i32 to index
+  %base = arith.index_castui %packed : i32 to index
+  %skip = arith.muli %rank, %span : index
+  %start = arith.addi %base, %skip : index
+  %offset = arith.muli %start, %tileElems : index
+  return %offset : index
+}
+
+func.func private @AllReduce(%input: !g, %output: !g) -> !e attributes {pto.ccu} {
+  %scratch = pto.comm.scratch_like %input : !g
+  %reduced = pto.comm.treduce(%input, %scratch : !g, !g) {reduceOp = #pto<reduce_op sum>} -> !e
+  %sent = pto.comm.tbroadcast(%scratch, %output : !g, !g) after(%reduced : !e) -> !e
+  return %sent : !e
+}
+
+func.func @gemm_ar_aiv(%a: !pto.ptr<f16>, %b: !pto.ptr<f16>, %c: !pto.ptr<f16>, %d: !pto.ptr<f16>,
+                        %ready: !pto.ptr<i32>, %tiles: !pto.ptr<i32>, %packedTile: !pto.ptr<i32>,
+                        %shardTiles: !pto.ptr<i32>, %groups: index, %root: i32)
+    attributes {pto.entry, pto.kernel_kind = #pto.kernel_kind<vector>} {
+  %zero = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %tileElems = arith.constant 32768 : index
+  scf.for %group = %zero to %groups step %one {
+    %expected = pto.load %tiles[%group] : !pto.ptr<i32>, index -> i32
+    func.call @WaitGroup(%ready, %group, %expected) : (!pto.ptr<i32>, index, i32) -> ()
+    %packed = pto.load %packedTile[%group] : !pto.ptr<i32>, index -> i32
+    %shard = pto.load %shardTiles[%group] : !pto.ptr<i32>, index -> i32
+    %count = arith.index_castui %shard : i32 to index
+    %elements = arith.muli %count, %tileElems : index
+    %elem = func.call @BindShard(%packed, %root, %shard) : (i32, i32, i32) -> index
+    %a0 = pto.addptr %a, %elem : !pto.ptr<f16>, index -> !pto.ptr<f16>
+    %a1 = pto.addptr %b, %elem : !pto.ptr<f16>, index -> !pto.ptr<f16>
+    %b0 = pto.addptr %c, %elem : !pto.ptr<f16>, index -> !pto.ptr<f16>
+    %b1 = pto.addptr %d, %elem : !pto.ptr<f16>, index -> !pto.ptr<f16>
+    %v0 = pto.make_tensor_view %a0, shape = [%elements], strides = [%one] : !v
+    %v1 = pto.make_tensor_view %a1, shape = [%elements], strides = [%one] : !v
+    %v2 = pto.make_tensor_view %b0, shape = [%elements], strides = [%one] : !v
+    %v3 = pto.make_tensor_view %b1, shape = [%elements], strides = [%one] : !v
+    %in = pto.comm.make_group(%v0, %v1 : !v, !v) root(%root : i32) -> !g
+    %out = pto.comm.make_group(%v2, %v3 : !v, !v) root(%root : i32) -> !g
+    %event = func.call @AllReduce(%in, %out) : (!g, !g) -> !e
+    %done = pto.comm.wait_async_event(%event : !e) {on_failure = "trap"} -> i1
+  }
+  return
+}
+
+// A second entry without a CCU call keeps the normal AIV spelling.
+func.func @ordinary_aiv() attributes {pto.entry, pto.kernel_kind = #pto.kernel_kind<vector>} {
+  return
+}
+
+// CHECK-LABEL: __ccu__ CcuEvent AllReduce(
+// CHECK: auto stage0 = TREDUCE<CollEngine::CCU>(arg0, tmp0, pto::comm::ReduceOp::Sum, ctx0);
+// CHECK-NEXT: return TBROADCAST<CollEngine::CCU>(arg1, tmp0, ctx1, stage0);
+// CHECK-LABEL: static AICORE void WaitGroup(
+// CHECK: = 16;
+// CHECK: PTOAS__DCCI_SINGLE_CACHE_LINE([[PTR:[a-zA-Z_0-9]+]]);
+// CHECK: [[TILES:[a-zA-Z_0-9]+]] = ([[PTR]])[
+// CHECK: [[TILES]] !=
+// CHECK-LABEL: static AICORE int64_t BindShard(
+// CHECK: = 32768;
+// CHECK: {{.*}} * {{.*}}
+// CHECK: {{.*}} + {{.*}}
+// CHECK: return {{.*}} * {{.*}}
+// CHECK-LABEL: __global__ __aicore__ void gemm_ar_aiv(
+// CHECK: {{for |for\(|goto }}
+// CHECK: WaitGroup(
+// CHECK: = BindShard(
+// CHECK: [[ROOT:[a-zA-Z_0-9]+]] = PtoCcuRoot<2>(
+// CHECK: [[INPUTS:[a-zA-Z_0-9]+]][{{.*}}] =
+// CHECK: [[INPUTS]][{{.*}}] =
+// CHECK: ::Create([[INPUTS]], {{.*}}, [[ROOT]]);
+// CHECK: [[OUTROOT:[a-zA-Z_0-9]+]] = PtoCcuRoot<2>(
+// CHECK: [[OUTPUTS:[a-zA-Z_0-9]+]][{{.*}}] =
+// CHECK: [[OUTPUTS]][{{.*}}] =
+// CHECK: ::Create([[OUTPUTS]], {{.*}}, [[OUTROOT]]);
+// CHECK: [[EVENT:[A-Za-z_0-9]+]] = AllReduce(
+// CHECK: [[OK:[A-Za-z_0-9]+]] = [[EVENT]].Wait()
+// CHECK: PtoCcuRequire([[OK]])
+// CHECK-NOT: AllReduce(
+// PLAIN-LABEL: __global__ AICORE void ordinary_aiv(

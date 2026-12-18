@@ -14,6 +14,7 @@
 #include "PTO/Support/CodeConstants.h"
 #include "ptoas_internal.h"
 #include "PTO/IR/TileProvenance.h"
+#include "PTO/IR/Ccu.h"
 #include "llvm/ADT/DenseSet.h"
 #include "PTO/Transforms/InsertSync/SyncCommon.h"
 #include "PTO/Transforms/VPTOBridgeTokens.h"
@@ -2030,6 +2031,15 @@ int mlir::pto::compilePTOASModule(
     }
     setFusionPipelineFlags(state, effectiveBackend);
     if (failed(validateCompileOptions(*module, state.level))) {
+        return 1;
+    }
+    if (failed(prepareCcuFusion(*module, state.arch == "a5" && effectiveBackend == PTOBackend::EmitC,
+                                state.level != PTOBuildLevel::Level3))) {
+        return 1;
+    }
+    if (emitMlirIR && llvm::any_of(module->getOps<func::FuncOp>(),
+                                   [](func::FuncOp fn) { return fn->hasAttr("pto.ccu_decl"); })) {
+        module->emitError("CCU fusion emits a single C++ source. Use pto-test-opt for an IR round trip");
         return 1;
     }
     if (failed(runPreBackendNormalization(*module, effectiveBackend))) {

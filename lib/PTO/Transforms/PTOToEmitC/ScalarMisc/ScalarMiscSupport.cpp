@@ -246,45 +246,46 @@ resolveStructMember(Operation *op, ValueRange adaptorOperands, Type structPtoTy,
 // pto.struct_set %s[i, j, ...], %v -> `s.fi.fj... = v;`.
 
 FailureOr<Value> buildCollectiveParallelGroup(
-    ConversionPatternRewriter &rewriter, Location loc,
-    ArrayRef<Value> groupGTs, int64_t root) {
-  if (groupGTs.empty())
-    return failure();
+    ConversionPatternRewriter& rewriter, Location loc, ArrayRef<Value> groupGTs, int64_t root, Value dynamicRoot)
+{
+    if (groupGTs.empty()) {
+        return failure();
+    }
 
-  auto firstTy = dyn_cast<emitc::OpaqueType>(groupGTs.front().getType());
-  if (!firstTy)
-    return failure();
+    auto firstTy = dyn_cast<emitc::OpaqueType>(groupGTs.front().getType());
+    if (!firstTy) {
+        return failure();
+    }
 
-  auto *ctx = rewriter.getContext();
-  auto arrayTy = emitc::ArrayType::get({static_cast<int64_t>(groupGTs.size())},
-                                       firstTy);
-  auto groupArray = cast<TypedValue<emitc::ArrayType>>(
-      rewriter
-          .create<emitc::VariableOp>(loc, getEmitCVariableResultType(arrayTy),
-                                     emitc::OpaqueAttr::get(ctx, "{}"))
-          .getResult());
+    auto* ctx = rewriter.getContext();
+    auto arrayTy = emitc::ArrayType::get({static_cast<int64_t>(groupGTs.size())}, firstTy);
+    // Every slot is written below. An initializer would become an invalid
+    // whole-array assignment when EmitC hoists the declaration out of a loop.
+    auto groupArray = cast<TypedValue<emitc::ArrayType>>(
+        rewriter.create<emitc::VariableOp>(loc, getEmitCVariableResultType(arrayTy), emitc::OpaqueAttr::get(ctx, ""))
+            .getResult());
 
-  auto indexTy = emitc::OpaqueType::get(ctx, "int");
-  for (auto [idx, groupVal] : llvm::enumerate(groupGTs)) {
-    Value idxVal =
-        makeEmitCIntConstant(rewriter, loc, indexTy, static_cast<int64_t>(idx));
-    Value slot =
-        rewriter.create<emitc::SubscriptOp>(loc, groupArray, ValueRange{idxVal})
-            .getResult();
-    rewriter.create<emitc::AssignOp>(loc, slot, groupVal);
-  }
+    auto indexTy = emitc::OpaqueType::get(ctx, "int");
+    for (auto [idx, groupVal] : llvm::enumerate(groupGTs)) {
+        Value idxVal = makeEmitCIntConstant(rewriter, loc, indexTy, static_cast<int64_t>(idx));
+        Value slot = rewriter.create<emitc::SubscriptOp>(loc, groupArray, ValueRange{idxVal}).getResult();
+        rewriter.create<emitc::AssignOp>(loc, slot, groupVal);
+    }
 
-  std::string pgTypeStr =
-      (Twine("pto::comm::ParallelGroup<") + firstTy.getValue() + ">").str();
-  auto pgTy = emitc::OpaqueType::get(ctx, pgTypeStr);
-  Value sizeVal = makeEmitCIntConstant(rewriter, loc, indexTy,
-                                       static_cast<int64_t>(groupGTs.size()));
-  Value rootVal = makeEmitCIntConstant(rewriter, loc, indexTy, root);
-  return rewriter
-      .create<emitc::CallOpaqueOp>(
-          loc, TypeRange{pgTy}, (Twine(pgTypeStr) + "::Create").str(),
-          ArrayAttr{}, ArrayAttr{}, ValueRange{groupArray, sizeVal, rootVal})
-      .getResult(0);
+    std::string pgTypeStr = (Twine("pto::comm::ParallelGroup<") + firstTy.getValue() + ">").str();
+    auto pgTy = emitc::OpaqueType::get(ctx, pgTypeStr);
+    Value sizeVal = makeEmitCIntConstant(rewriter, loc, indexTy, static_cast<int64_t>(groupGTs.size()));
+    if (dynamicRoot) {
+        // The CCU callee accepts a non-const lvalue reference.
+        return emitOrderedCommCall(
+            rewriter, loc, pgTy, (Twine(pgTypeStr) + "::Create").str(), ValueRange{groupArray, sizeVal, dynamicRoot});
+    }
+    Value rootVal = makeEmitCIntConstant(rewriter, loc, indexTy, root);
+    return rewriter
+        .create<emitc::CallOpaqueOp>(
+            loc, TypeRange{pgTy}, (Twine(pgTypeStr) + "::Create").str(), ArrayAttr{}, ArrayAttr{},
+            ValueRange{groupArray, sizeVal, rootVal})
+        .getResult(0);
 }
 
 FailureOr<Value> buildCommGlobalTensorValue(

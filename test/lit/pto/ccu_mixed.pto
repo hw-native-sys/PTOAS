@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s | pto-test-opt -o /dev/null
+// RUN: ptoas --pto-arch=a5 %s -o - | FileCheck %s
+
+!view = !pto.tensor_view<8192xf16>
+!group = !pto.comm_group<2, !pto.tensor_view<8192xf16>>
+
+func.func private @GetReduceNotify(%ingress: !group, %reduced: !group,
+    %src: !view, %dst: !view, %ready: !pto.ptr<i32, gm>,
+    %seq: i32, %self: ui32, %peer: ui32) -> !pto.ccu_event attributes {pto.ccu} {
+  %localIn = pto.comm.group_at %ingress[%self] : !group, ui32 -> !view
+  %localOut = pto.comm.group_at %reduced[%self] : !group, ui32 -> !view
+  %data = pto.comm.tget_async(%localIn, %src : !view, !view)
+      peer(%peer : ui32) -> !pto.ccu_event
+  %sum = pto.comm.treduce(%ingress, %reduced : !group, !group)
+      after(%data : !pto.ccu_event) {reduceOp = #pto<reduce_op sum>} -> !pto.ccu_event
+  %sent = pto.comm.tput_async_notify(%dst, %localOut, %ready, %seq :
+      !view, !view, !pto.ptr<i32, gm>, i32) peer(%peer : ui32)
+      after(%sum : !pto.ccu_event) {notifyOp = #pto<notify_op set>} -> !pto.ccu_event
+  func.return %sent : !pto.ccu_event
+}
+
+func.func @mixed(%a: !view, %b: !view, %c: !view, %d: !view, %src: !view,
+                 %dst: !view, %ready: !pto.ptr<i32, gm>, %seq: i32, %self: ui32, %peer: ui32, %root: i32)
+    attributes {pto.entry, pto.kernel_kind = #pto.kernel_kind<vector>} {
+  %in = pto.comm.make_group(%a, %b : !view, !view) root(%root : i32) -> !group
+  %out = pto.comm.make_group(%c, %d : !view, !view) root(%root : i32) -> !group
+  %ev = func.call @GetReduceNotify(%in, %out, %src, %dst, %ready, %seq, %self, %peer)
+      : (!group, !group, !view, !view, !pto.ptr<i32, gm>, i32, ui32, ui32) -> !pto.ccu_event
+  %ok = pto.comm.wait_async_event(%ev : !pto.ccu_event) {on_failure = "trap"} -> i1
+  return
+}
+
+// CHECK-LABEL: __ccu__ CcuEvent GetReduceNotify(
+// CHECK-SAME: Signal& arg4, int32_t arg5, uint32_t arg6, uint32_t arg7)
+// CHECK: auto stage0 = TGET_ASYNC<CollEngine::CCU>(arg0[arg6], arg2, ctx0, arg7);
+// CHECK-NEXT: auto stage1 = TREDUCE<CollEngine::CCU>(arg0, arg1, pto::comm::ReduceOp::Sum, ctx1, stage0);
+// CHECK-NEXT: return TPUT_ASYNC_NOTIFY<CollEngine::CCU>(arg3, arg1[arg6], arg4, arg5, NotifyOp::Set, ctx2, arg7, stage1);
+// CHECK-LABEL: __global__ __aicore__ void mixed(
+// CHECK: [[SIG:[a-zA-Z_0-9]+]] = pto::comm::Signal(
+// CHECK: [[EV:[a-zA-Z_0-9]+]] = GetReduceNotify({{.*}}, [[SIG]],
+// CHECK: [[EV]].Wait()

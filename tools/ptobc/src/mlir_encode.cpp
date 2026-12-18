@@ -19,6 +19,7 @@
 
 #include <mlir/Dialect/Arith/IR/Arith.h>
 #include <mlir/Dialect/Func/IR/FuncOps.h>
+#include <mlir/Dialect/SCF/IR/SCF.h>
 
 #include <PTO/IR/PTO.h>
 #include <mlir/IR/BuiltinOps.h>
@@ -129,6 +130,16 @@ static bool requiresGenericForExtendedPipeOp(mlir::Operation &op) {
 }
 
 static bool shouldEncodeViaGenericV0CompatibilityShim(mlir::Operation &op) {
+    // The original collective opcodes have no result field. CCU stages
+    // carry an event, and the group and dependency operands are new in v0.
+    if (auto fn = op.getParentOfType<mlir::func::FuncOp>();
+        fn && fn->hasAttr("pto.ccu") && !llvm::isa<mlir::func::ReturnOp>(op)) {
+        return true;
+    }
+    if (llvm::isa<mlir::pto::MakeGroupOp>(op) || (llvm::isa<mlir::pto::WaitAsyncEventOp>(op) &&
+                                                  llvm::isa<mlir::pto::CcuEventType>(op.getOperand(0).getType()))) {
+        return true;
+    }
   // PTOBC v0 already shipped fixed-width known-op payloads for legacy
   // pto.tci / pto.trowexpandadd forms without tmp. Newer tmp-operand forms
   // must not reuse those schemas or older .ptobc files would become
@@ -927,80 +938,107 @@ void Encoder::encodeKnownOpOperands(
   encodeKnownOperandMode(op, out, info, variantInfo, imms);
 }
 
-void Encoder::encodeKnownOp(mlir::Operation &op, Buffer &out,
-                            const ptobc::v0::OpInfo &info,
-                            const ptobc::v0::OpcodeAndVariant &variantInfo) {
-  for (auto result : op.getResults()) {
-    allocValueId(result);
-  }
-
-  out.appendU16LE(variantInfo.opcode);
-  mlir::DictionaryAttr dict = op.getAttrDictionary();
-  dict = stripKnownImmediateAttrs(op.getContext(), dict, info);
-  if (omitsDerivedOperandSegmentsInV0(variantInfo.opcode)) {
-    dict = stripAttrs(op.getContext(), dict, {"operandSegmentSizes"});
-  }
-  // The assembly printer omits default pipe ids on transfer/free ops. Keep v0
-  // byte roundtrips stable by using the same representation while encoding.
-  dict = dropDefaultZeroPipeIdForV0Encoding(op, dict);
-  writeULEB128(internAttr(file, dict), out.bytes);
-
-  if (info.has_variant_u8 != 0) {
-    out.appendU8(variantInfo.variant);
-  }
-
-  WordVector imms;
-  encodeKnownOpImmediates(op, out, info, variantInfo, imms);
-  encodeKnownOpOperands(op, out, info, variantInfo, imms);
-
-  if (info.result_type_mode == 0x01) {
-    if (op.getNumResults() != info.num_results) {
-      throw std::runtime_error("result count mismatch for op: " +
-                               op.getName().getStringRef().str());
+static mlir::DictionaryAttr encodeKnownOperandSegments(mlir::Operation& op, mlir::DictionaryAttr dict, uint16_t opcode)
+{
+    // Preserve the legacy AIV wire representation. The additional optional
+    // operands are only present in generic CCU records.
+    if (llvm::isa<mlir::pto::TReduceOp, mlir::pto::TBroadcastOp,
+                  mlir::pto::CommTGatherOp, mlir::pto::CommTScatterOp>(op)) {
+        auto sizes = dict.getAs<mlir::DenseI32ArrayAttr>("operandSegmentSizes");
+        mlir::NamedAttrList attrs(dict);
+        attrs.set(
+            "operandSegmentSizes", mlir::DenseI32ArrayAttr::get(op.getContext(), sizes.asArrayRef().drop_back(3)));
+        dict = attrs.getDictionary(op.getContext());
     }
-    for (auto result : op.getResults()) {
-      writeULEB128(internType(file, result.getType()), out.bytes);
+    if (omitsDerivedOperandSegmentsInV0(opcode) ||
+        llvm::isa<mlir::pto::TGetOp, mlir::pto::TPutOp, mlir::pto::TNotifyOp>(op)) {
+        dict = stripAttrs(op.getContext(), dict, {"operandSegmentSizes"});
     }
-  } else if (info.result_type_mode == 0x02) {
-    writeULEB128(op.getNumResults(), out.bytes);
-    for (auto result : op.getResults()) {
-      writeULEB128(internType(file, result.getType()), out.bytes);
-    }
-  } else if (info.result_type_mode != 0x00) {
-    throw std::runtime_error("unknown result_type_mode in v0 schema");
-  }
-
-  if (op.getNumRegions() != info.num_regions) {
-    throw std::runtime_error("region count mismatch for op: " +
-                             op.getName().getStringRef().str());
-  }
-  for (auto &region : op.getRegions()) {
-    encodeRegion(region, out);
-  }
+    return dict;
 }
 
-void Encoder::encodeGenericOp(mlir::Operation &op, Buffer &out) {
-  out.appendU16LE(kOpcodeGeneric);
-  writeULEB128(internAttr(file, op.getAttrDictionary()), out.bytes);
+void Encoder::encodeKnownOp(
+    mlir::Operation& op, Buffer& out, const ptobc::v0::OpInfo& info, const ptobc::v0::OpcodeAndVariant& variantInfo)
+{
+    for (auto result : op.getResults()) {
+        allocValueId(result);
+    }
 
-  auto opNameSid = file.strings.intern(op.getName().getStringRef().str());
-  writeULEB128(opNameSid, out.bytes);
+    out.appendU16LE(variantInfo.opcode);
+    mlir::DictionaryAttr dict = op.getAttrDictionary();
+    dict = stripKnownImmediateAttrs(op.getContext(), dict, info);
+    dict = encodeKnownOperandSegments(op, dict, variantInfo.opcode);
+    // The assembly printer omits default pipe ids on transfer/free ops. Keep v0
+    // byte roundtrips stable by using the same representation while encoding.
+    dict = dropDefaultZeroPipeIdForV0Encoding(op, dict);
+    writeULEB128(internAttr(file, dict), out.bytes);
 
-  writeULEB128(op.getNumResults(), out.bytes);
-  for (auto result : op.getResults()) {
-    allocValueId(result);
-    writeULEB128(internType(file, result.getType()), out.bytes);
-  }
+    if (info.has_variant_u8 != 0) {
+        out.appendU8(variantInfo.variant);
+    }
 
-  writeULEB128(op.getNumOperands(), out.bytes);
-  for (auto operand : op.getOperands()) {
-    writeULEB128(getValueId(operand), out.bytes);
-  }
+    WordVector imms;
+    encodeKnownOpImmediates(op, out, info, variantInfo, imms);
+    encodeKnownOpOperands(op, out, info, variantInfo, imms);
 
-  writeULEB128(op.getNumRegions(), out.bytes);
-  for (auto &region : op.getRegions()) {
-    encodeRegion(region, out);
-  }
+    if (info.result_type_mode == 0x01) {
+        if (op.getNumResults() != info.num_results) {
+            throw std::runtime_error("result count mismatch for op: " + op.getName().getStringRef().str());
+        }
+        for (auto result : op.getResults()) {
+            writeULEB128(internType(file, result.getType()), out.bytes);
+        }
+    } else if (info.result_type_mode == 0x02) {
+        writeULEB128(op.getNumResults(), out.bytes);
+        for (auto result : op.getResults()) {
+            writeULEB128(internType(file, result.getType()), out.bytes);
+        }
+    } else if (info.result_type_mode != 0x00) {
+        throw std::runtime_error("unknown result_type_mode in v0 schema");
+    }
+
+    if (op.getNumRegions() != info.num_regions) {
+        throw std::runtime_error("region count mismatch for op: " + op.getName().getStringRef().str());
+    }
+    for (auto& region : op.getRegions()) {
+        encodeRegion(region, out);
+    }
+}
+
+void Encoder::encodeGenericOp(mlir::Operation& op, Buffer& out)
+{
+    out.appendU16LE(kOpcodeGeneric);
+    // Older SDMA / URMA files use generic op records. Their attribute
+    // dictionary predates the CCU dependency and optional session segments.
+    auto dict = op.getAttrDictionary();
+    if (auto get = llvm::dyn_cast<mlir::pto::TGetAsyncOp>(op); get && get.getSession()) {
+        auto sizes = dict.getAs<mlir::DenseI32ArrayAttr>("operandSegmentSizes");
+        mlir::NamedAttrList attrs(dict);
+        attrs.set("operandSegmentSizes", mlir::DenseI32ArrayAttr::get(op.getContext(), sizes.asArrayRef().drop_back()));
+        dict = attrs.getDictionary(op.getContext());
+    } else if (auto put = llvm::dyn_cast<mlir::pto::TPutAsyncOp>(op); put && put.getSession()) {
+        dict = stripAttrs(op.getContext(), dict, {"operandSegmentSizes"});
+    }
+    writeULEB128(internAttr(file, dict), out.bytes);
+
+    auto opNameSid = file.strings.intern(op.getName().getStringRef().str());
+    writeULEB128(opNameSid, out.bytes);
+
+    writeULEB128(op.getNumResults(), out.bytes);
+    for (auto result : op.getResults()) {
+        allocValueId(result);
+        writeULEB128(internType(file, result.getType()), out.bytes);
+    }
+
+    writeULEB128(op.getNumOperands(), out.bytes);
+    for (auto operand : op.getOperands()) {
+        writeULEB128(getValueId(operand), out.bytes);
+    }
+
+    writeULEB128(op.getNumRegions(), out.bytes);
+    for (auto& region : op.getRegions()) {
+        encodeRegion(region, out);
+    }
 }
 
 bool Encoder::tryEncodeTscatter(mlir::Operation &op, Buffer &out) {
@@ -1050,31 +1088,34 @@ bool Encoder::tryEncodeKnownSchema(mlir::Operation &op, Buffer &out) {
 }
 
 void Encoder::encodeOp(mlir::Operation &op, Buffer &out) {
-  if (emitDebugInfo) {
-    recordOpLocation(nextOpId++, op);
-  }
-  if (auto reason = getUnsupportedV0EncodingReason(op)) {
-    throw std::runtime_error(*reason);
-  }
-  if (tryEncodeTscatter(op, out)) {
-    return;
-  }
-  if (shouldEncodeViaGenericV0CompatibilityShim(op)) {
+    if (emitDebugInfo) {
+        recordOpLocation(nextOpId++, op);
+    }
+    if (auto reason = getUnsupportedV0EncodingReason(op)) {
+        throw std::runtime_error(*reason);
+    }
+    if (tryEncodeTscatter(op, out)) {
+        return;
+    }
+    // The fixed v0 records have no result slots or loop-carried operands.
+    // Use the opt-in generic record for joins such as a selected CCU slice.
+    const bool carriesValues = op.getNumResults() && llvm::isa<mlir::scf::ForOp, mlir::scf::IfOp>(op);
+    if ((allowGeneric && carriesValues) || shouldEncodeViaGenericV0CompatibilityShim(op)) {
+        encodeGenericOp(op, out);
+        return;
+    }
+    if (tryEncodeLegacyFp(op, out)) {
+        return;
+    }
+    if (tryEncodeKnownSchema(op, out)) {
+        return;
+    }
+    if (!allowGeneric) {
+        throw std::runtime_error(
+            "op is not in v0 opcode table (and PTOBC_ALLOW_GENERIC is not set): " +
+            op.getName().getStringRef().str());
+    }
     encodeGenericOp(op, out);
-    return;
-  }
-  if (tryEncodeLegacyFp(op, out)) {
-    return;
-  }
-  if (tryEncodeKnownSchema(op, out)) {
-    return;
-  }
-  if (!allowGeneric) {
-    throw std::runtime_error(
-        "op is not in v0 opcode table (and PTOBC_ALLOW_GENERIC is not set): " +
-        op.getName().getStringRef().str());
-  }
-  encodeGenericOp(op, out);
 }
 
 PTOBCFile encodeFromMLIRModule(mlir::ModuleOp module) {

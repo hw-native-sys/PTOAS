@@ -432,6 +432,10 @@ struct FuncToEmitC : public OpConversionPattern<func::FuncOp> {
 
   LogicalResult matchAndRewrite(func::FuncOp op, OpAdaptor adaptor,
                                 ConversionPatternRewriter &rewriter) const override {
+    if (op.isDeclaration() && op->hasAttr("pto.ccu_decl")) {
+      rewriter.eraseOp(op);
+      return success();
+    }
     // Convert the function signature with the type converter.
     Type convertedTy = getTypeConverter()->convertType(op.getFunctionType());
     auto funcType = dyn_cast_or_null<FunctionType>(convertedTy);

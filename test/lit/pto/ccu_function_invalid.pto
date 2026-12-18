@@ -1,0 +1,268 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt --split-input-file --verify-diagnostics %s
+
+// expected-error @+1 {{expected 1..4 CCU stages}}
+func.func private @empty() attributes {pto.ccu} {
+  return
+}
+
+// -----
+
+// expected-error @+1 {{private single-block definition}}
+func.func private @extern() attributes {pto.ccu}
+
+// -----
+
+// expected-error @+1 {{private single-block definition}}
+func.func private @kernel() attributes {pto.entry, pto.ccu} {
+  return
+}
+
+// -----
+
+func.func private @recursive() attributes {pto.ccu} {
+  // expected-error @+1 {{only straight-line CCU communication}}
+  func.call @recursive() : () -> ()
+  return
+}
+
+// -----
+
+func.func private @branch(%signal: !pto.ptr<i32>, %v: i32) attributes {pto.ccu} {
+  // expected-error @+1 {{only straight-line CCU communication}}
+  scf.while : () -> () {
+    %cond = arith.cmpi eq, %v, %v : i32
+    scf.condition(%cond)
+  } do {
+    pto.comm.twait(%signal, %v : !pto.ptr<i32>, i32) {cmp = #pto<wait_cmp ne>}
+    scf.yield
+  }
+  return
+}
+
+// -----
+
+!g = !pto.comm_group<1, !pto.tensor_view<1xf16>>
+!e = !pto.ccu_event
+func.func private @tooMany(%a: !g, %b: !g) -> !e attributes {pto.ccu} {
+  %s0 = pto.comm.tbroadcast(%a, %b : !g, !g) -> !e
+  %s1 = pto.comm.tbroadcast(%b, %a : !g, !g) after(%s0 : !e) -> !e
+  %s2 = pto.comm.tbroadcast(%a, %b : !g, !g) after(%s1 : !e) -> !e
+  %s3 = pto.comm.tbroadcast(%b, %a : !g, !g) after(%s2 : !e) -> !e
+  // expected-error @+1 {{at most 4 CCU stages}}
+  %s4 = pto.comm.tbroadcast(%a, %b : !g, !g) after(%s3 : !e) -> !e
+  return %s4 : !e
+}
+
+// -----
+
+!g = !pto.comm_group<2, !pto.tensor_view<16xf16>>
+!e = !pto.ccu_event
+func.func private @missing(%a: !g, %b: !g) -> !e attributes {pto.ccu} {
+  %x = pto.comm.treduce(%a, %b : !g, !g) {reduceOp = #pto<reduce_op sum>} -> !e
+  // expected-error @+1 {{immediately preceding CCU event}}
+  %y = pto.comm.tbroadcast(%b, %a : !g, !g) -> !e
+  return %y : !e
+}
+
+// -----
+
+!g = !pto.comm_group<2, !pto.tensor_view<16xf16>>
+!e = !pto.ccu_event
+func.func private @wrongEdge(%a: !g, %b: !g) -> !e attributes {pto.ccu} {
+  %x = pto.comm.tbroadcast(%a, %b : !g, !g) -> !e
+  %y = pto.comm.tbroadcast(%b, %a : !g, !g) after(%x : !e) -> !e
+  // expected-error @+1 {{immediately preceding CCU event}}
+  %z = pto.comm.tbroadcast(%a, %b : !g, !g) after(%x : !e) -> !e
+  return %z : !e
+}
+
+// -----
+
+!g = !pto.comm_group<2, !pto.tensor_view<16xf16>>
+!e = !pto.ccu_event
+func.func private @readScratch(%a: !g, %b: !g) -> !e attributes {pto.ccu} {
+  %tmp = pto.comm.scratch_like %a : !g
+  // expected-error @+1 {{uninitialized CCU scratch group}}
+  %y = pto.comm.tbroadcast(%tmp, %b : !g, !g) -> !e
+  return %y : !e
+}
+
+// -----
+
+!g = !pto.comm_group<2, !pto.tensor_view<16xf16>>
+!e = !pto.ccu_event
+func.func private @wrongRoot(%a: !g, %b: !g) -> !e attributes {pto.ccu} {
+  %tmp = pto.comm.scratch_like %a : !g
+  %x = pto.comm.treduce(%a, %tmp : !g, !g) {root = 1 : i32, reduceOp = #pto<reduce_op sum>} -> !e
+  // expected-error @+1 {{fixed-root scratch reduction requires broadcast from the same root}}
+  %y = pto.comm.tbroadcast(%tmp, %b : !g, !g) after(%x : !e) {root = 0 : i32} -> !e
+  return %y : !e
+}
+
+// -----
+
+!g = !pto.comm_group<2, !pto.tensor_view<16xf16>>
+func.func private @badRank(%a: !g, %b: !g) -> !pto.ccu_event attributes {pto.ccu} {
+  // expected-error @+1 {{CCU root outside group}}
+  %ev = pto.comm.tbroadcast(%a, %b : !g, !g) {root = 2 : i32} -> !pto.ccu_event
+  return %ev : !pto.ccu_event
+}
+
+// -----
+
+!g = !pto.comm_group<16, !pto.tensor_view<16xf16>>
+func.func private @same(%a: !g) -> !pto.ccu_event attributes {pto.ccu} {
+  // expected-error @+1 {{distinct input/output groups}}
+  %ev = pto.comm.tbroadcast(%a, %a : !g, !g) -> !pto.ccu_event
+  return %ev : !pto.ccu_event
+}
+
+// -----
+
+!g = !pto.comm_group<2, !pto.tensor_view<16xf16>>
+func.func private @lateCollective(%a: !g, %b: !g, %p: !pto.ptr<i32>, %v: i32)
+    -> !pto.ccu_event attributes {pto.ccu} {
+  pto.comm.twait(%p, %v : !pto.ptr<i32>, i32) {cmp = #pto<wait_cmp ne>}
+  // expected-error @+1 {{cannot follow a bounded CCU wait}}
+  %ev = pto.comm.tbroadcast(%a, %b : !g, !g) -> !pto.ccu_event
+  return %ev : !pto.ccu_event
+}
+
+// -----
+
+func.func private @sample(%p: !pto.ptr<i32>, %v: i32) -> i1 attributes {pto.ccu} {
+  // expected-error @+1 {{CCU signal comparison requires EQ or NE}}
+  %t = pto.comm.ttest(%p, %v : !pto.ptr<i32>, i32) {cmp = #pto<wait_cmp ge>} -> i1
+  return %t : i1
+}
+
+// -----
+
+func.func private @poll(%p: !pto.ptr<i32>, %v: i32) attributes {pto.ccu} {
+  %t = pto.comm.ttest(%p, %v : !pto.ptr<i32>, i32) {cmp = #pto<wait_cmp eq>} -> i1
+  // expected-error @+1 {{CCU test must be the final stage}}
+  pto.comm.twait(%p, %v : !pto.ptr<i32>, i32) {cmp = #pto<wait_cmp eq>}
+  return
+}
+
+// -----
+
+func.func private @badNotify(%p: !pto.ptr<i32>, %v: i32, %r: ui32) attributes {pto.ccu} {
+  // expected-error @+1 {{CCU notification requires peer and Set}}
+  pto.comm.tnotify(%p, %v : !pto.ptr<i32>, i32) peer(%r : ui32) {notifyOp = #pto<notify_op atomic_add>}
+  return
+}
+
+// -----
+
+!v = !pto.tensor_view<7xi8>
+func.func private @sevenBytes(%d: !v, %s: !v, %p: ui32) attributes {pto.ccu} {
+  // expected-error @+1 {{CCU transfer size must be a multiple of 8 bytes}}
+  pto.comm.tput(%d, %s : !v, !v) peer(%p : ui32)
+  return
+}
+
+// -----
+
+!v = !pto.tensor_view<9xi8>
+func.func private @nineBytes(%d: !v, %s: !v, %p: ui32) attributes {pto.ccu} {
+  // expected-error @+1 {{CCU transfer size must be a multiple of 8 bytes}}
+  pto.comm.tget(%d, %s : !v, !v) peer(%p : ui32)
+  return
+}
+
+// -----
+
+func.func private @capacity(%d: !pto.tensor_view<7xi8>, %s: !pto.tensor_view<8xi8>, %p: ui32)
+    attributes {pto.ccu} {
+  // expected-error @+1 {{CCU destination is smaller than source}}
+  pto.comm.tget(%d, %s : !pto.tensor_view<7xi8>, !pto.tensor_view<8xi8>) peer(%p : ui32)
+  return
+}
+
+// -----
+
+func.func @dma_policy(%ev: !pto.async_event, %session: !pto.async_session) {
+  // expected-error @+1 {{on_failure is only valid for a CCU event}}
+  %ok = pto.comm.wait_async_event(%ev, %session : !pto.async_event, !pto.async_session) {on_failure = "trap"} -> i1
+  return
+}
+
+// -----
+
+func.func @dma(%ev: !pto.async_event) {
+  // expected-error @+1 {{requires a DMA session}}
+  %result = pto.comm.wait_async_event(%ev : !pto.async_event) -> i1
+  return
+}
+
+// -----
+
+!small = !pto.comm_group<2, !pto.tensor_view<16xf16>>
+!large = !pto.comm_group<2, !pto.tensor_view<32xf16>>
+!e = !pto.ccu_event
+func.func private @shapeConflict(%a: !small, %b: !small, %c: !large, %d: !large) -> !e attributes {pto.ccu} {
+  %one = pto.comm.tbroadcast(%a, %b : !small, !small) -> !e
+  // expected-error @+1 {{same normalized GM shape across stages}}
+  %two = pto.comm.tbroadcast(%c, %d : !large, !large) after(%one : !e) -> !e
+  return %two : !e
+}
+
+// -----
+
+!v = !pto.tensor_view<8xi24>
+// expected-error @+1 {{unsupported CCU argument}}
+func.func private @badWidth(%d: !v, %s: !v, %p: ui32) attributes {pto.ccu} {
+  pto.comm.tget(%d, %s : !v, !v) peer(%p : ui32)
+  return
+}
+
+// -----
+
+!v = !pto.tensor_view<8xi8>
+// expected-error @+1 {{private single-block definition with a C++ name}}
+func.func private @pipe_barrier(%d: !v, %s: !v, %p: ui32) attributes {pto.ccu} {
+  pto.comm.tget(%d, %s : !v, !v) peer(%p : ui32)
+  return
+}
+
+// -----
+
+!g = !pto.comm_group<2, !pto.tensor_view<16xf16>>
+!e = !pto.ccu_event
+func.func private @ownership(%a: !g, %b: !g) -> !e attributes {pto.ccu} {
+  %x = pto.comm.tgather(%a, %b : !g, !g) -> !e
+  // expected-error @+1 {{incompatible rank ownership}}
+  %y = pto.comm.tbroadcast(%b, %a : !g, !g) after(%x : !e) -> !e
+  return %y : !e
+}
+
+// -----
+
+!g = !pto.comm_group<2, !pto.tensor_view<16xf16>>
+!e = !pto.ccu_event
+func.func private @conflict(%a: !g, %b: !g) -> !e attributes {pto.ccu} {
+  %x = pto.comm.tbroadcast(%a, %b : !g, !g) -> !e
+  // expected-error @+1 {{incompatible roots}}
+  %y = pto.comm.tbroadcast(%a, %b : !g, !g) after(%x : !e) {root = 0 : i32} -> !e
+  return %y : !e
+}
+
+// -----
+
+!v = !pto.tensor_view<8xi8>
+!e = !pto.ccu_event
+func.func private @wrongReturn(%d: !v, %s: !v, %p: ui32) -> !e attributes {pto.ccu} {
+  %x = pto.comm.tget_async(%d, %s : !v, !v) peer(%p : ui32) -> !e
+  %y = pto.comm.tput_async(%s, %d : !v, !v) peer(%p : ui32) after(%x : !e) -> !e
+  // expected-error @+1 {{must return exactly the final CCU stage result}}
+  return %x : !e
+}

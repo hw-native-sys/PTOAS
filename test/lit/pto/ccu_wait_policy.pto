@@ -1,0 +1,62 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a5 %s -o - | FileCheck %s --implicit-check-not='.Wait()'
+// RUN: pto-test-opt --canonicalize --cse %s -o %t.opt.pto
+// RUN: FileCheck %s --check-prefix=OPT --implicit-check-not=arith.extui < %t.opt.pto
+// RUN: ptoas --pto-arch=a5 %t.opt.pto -o - | FileCheck %s --implicit-check-not='.Wait()'
+
+!v = !pto.tensor_view<4xf16>
+!e = !pto.ccu_event
+func.func private @Fetch(%dst: !v, %src: !v, %peer: ui32) -> !e attributes {pto.ccu} {
+  %get = pto.comm.tget_async(%dst, %src : !v, !v) peer(%peer : ui32) -> !e
+  return %get : !e
+}
+
+func.func @wait_policy(%dst: !v, %src: !v, %peer: ui32, %status: !pto.ptr<i32, gm>)
+    attributes {pto.entry, pto.kernel_kind = #pto.kernel_kind<vector>} {
+  %zero = arith.constant 0 : index
+  %a = func.call @Fetch(%dst, %src, %peer) : (!v, !v, ui32) -> !e
+  %ok = pto.comm.wait_async_event(%a : !e) -> i1
+  %dead = arith.extui %ok : i1 to i32
+
+  %b = func.call @Fetch(%dst, %src, %peer) : (!v, !v, ui32) -> !e
+  %unused = pto.comm.wait_async_event(%b : !e) {on_failure = "return"} -> i1
+
+  %c = func.call @Fetch(%dst, %src, %peer) : (!v, !v, ui32) -> !e
+  %checked = pto.comm.wait_async_event(%c : !e) {on_failure = "trap"} -> i1
+  %live = arith.extui %checked : i1 to i32
+  pto.store %live, %status[%zero] : !pto.ptr<i32, gm>, index, i32
+
+  %d = func.call @Fetch(%dst, %src, %peer) : (!v, !v, ui32) -> !e
+  %last = pto.comm.wait_async_event(%d : !e) {on_failure = "trap"} -> i1
+  %dead_again = arith.extui %last : i1 to i32
+  return
+}
+
+// OPT-LABEL: func.func @wait_policy(
+// OPT: pto.comm.wait_async_event({{.*}}) -> i1
+// OPT: pto.comm.wait_async_event({{.*}}) {on_failure = "return"} -> i1
+// OPT: [[CHECKED:%.*]] = pto.comm.wait_async_event({{.*}}) {on_failure = "trap"} -> i1
+// OPT: arith.extui [[CHECKED]] : i1 to i32
+// OPT: pto.comm.wait_async_event({{.*}}) {on_failure = "trap"} -> i1
+
+// CHECK-LABEL: __global__ __aicore__ void wait_policy(
+// CHECK: [[A:[a-zA-Z_0-9]+]] = Fetch(
+// CHECK: [[A]].Wait()
+// CHECK-NOT: PtoCcuRequire
+// CHECK: [[B:[a-zA-Z_0-9]+]] = Fetch(
+// CHECK: [[B]].Wait()
+// CHECK-NOT: PtoCcuRequire
+// CHECK: [[C:[a-zA-Z_0-9]+]] = Fetch(
+// CHECK: [[OK:[a-zA-Z_0-9]+]] = [[C]].Wait()
+// CHECK-NEXT: PtoCcuRequire([[OK]])
+// CHECK: (int32_t) [[OK]]
+// CHECK: [[D:[a-zA-Z_0-9]+]] = Fetch(
+// CHECK: [[LAST:[a-zA-Z_0-9]+]] = [[D]].Wait()
+// CHECK-NEXT: PtoCcuRequire([[LAST]])

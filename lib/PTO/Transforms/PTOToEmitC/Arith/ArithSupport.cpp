@@ -355,7 +355,12 @@ void applyFuncSpecifiers(func::FuncOp op,
                            std::to_string(schedMode.getInt()) + ")";
       specifiers.push_back(schedModeSpecifier);
     }
-    specifiers.push_back("__global__ AICORE");
+    // PTO-ISA scans the unpreprocessed entry signature. Look for the actual
+    // call, including inside a loop, before converting the function body.
+    auto calls = op.walk([](func::CallOp call) {
+      return call->hasAttr("pto.ccu_call") ? WalkResult::interrupt() : WalkResult::advance();
+    });
+    specifiers.push_back(calls.wasInterrupted() ? "__global__ __aicore__" : "__global__ AICORE");
     emitcFunc.setSpecifiersAttr(rewriter.getStrArrayAttr(specifiers));
   } else if (op.isPrivate()) {
     emitcFunc.setSpecifiersAttr(rewriter.getStrArrayAttr({"static", "AICORE"}));

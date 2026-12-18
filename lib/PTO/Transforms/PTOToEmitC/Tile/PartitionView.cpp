@@ -13,6 +13,7 @@ constexpr unsigned kPartitionViewPatternBenefit = 2;
 
 #include "../PTOToEmitCEmitters.h"
 #include "TileInternal.h"
+#include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include <limits>
 
 using namespace mlir;
@@ -345,6 +346,22 @@ struct PTOPartitionViewStaticToEmitC
         if (!hasMatchingRank) {
             return rewriter.notifyMatchFailure(op, "rank mismatch");
         }
+
+        // CCU operands and control-flow joins use the type converter's common
+        // GlobalTensor type. SCF structural conversion may already have inserted
+        // a materialization on a yield or loop initial value.
+        auto requiresRuntimeStrides = [&](Operation* user) {
+            if (auto castOp = dyn_cast<UnrealizedConversionCastOp>(user)) {
+                return castOp->getNumResults() == 1 &&
+                       castOp.getResult(0).getType() == getTypeConverter()->convertType(resTy);
+            }
+            return isa<MakeGroupOp, arith::SelectOp, BranchOpInterface, RegionBranchOpInterface,
+                       RegionBranchTerminatorOpInterface>(user) || user->hasAttr("pto.ccu_call");
+        };
+        if (llvm::any_of(op.getResult().getUsers(), requiresRuntimeStrides)) {
+            return rewriter.notifyMatchFailure(op, "CCU operands and joined views use runtime strides");
+        }
+
         bool hasStaticShape = !llvm::is_contained(resTy.getShape(), ShapedType::kDynamic);
         bool hasStaticPartition = hasStaticShape && partitionViewHasStaticResultShape(op);
         if (!hasStaticPartition) {

@@ -214,6 +214,7 @@ void rewriteTileGetSetValueMarkers(std::string &cpp) {
 
 void rewriteAsyncEventMarkers(std::string &cpp) {
   static const MarkerRewriteSpec kAsyncEventMarkerRewrites[] = {
+      {"PTOAS__CCU_EVENT_WAIT", "Wait", 1},
       {"PTOAS__ASYNC_EVENT_WAIT", "Wait", 2},
       {"PTOAS__ASYNC_EVENT_TEST", "Test", 2},
   };
@@ -595,17 +596,16 @@ static std::string getLineIndent(llvm::StringRef line) {
   return line.take_front(firstNonSpace).str();
 }
 
-static bool isAICOREFunctionStart(llvm::StringRef trimmed) {
-  const bool isCommentOrEmpty =
-      trimmed.empty() || trimmed.starts_with("#") ||
-      trimmed.starts_with("//");
-  if (isCommentOrEmpty) {
-    return false;
-  }
-  if (!trimmed.contains("AICORE")) {
-    return false;
-  }
-  return trimmed.contains("(");
+static bool isAICOREFunctionStart(llvm::StringRef trimmed)
+{
+    const bool isCommentOrEmpty = trimmed.empty() || trimmed.starts_with("#") || trimmed.starts_with("//");
+    if (isCommentOrEmpty) {
+        return false;
+    }
+    if (!trimmed.contains("AICORE") && !trimmed.contains("__aicore__")) {
+        return false;
+    }
+    return trimmed.contains("(");
 }
 
 static int countBraceDelta(llvm::StringRef line) {

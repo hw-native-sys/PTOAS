@@ -1,0 +1,73 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s | pto-test-opt -o /dev/null
+// RUN: ptoas --pto-arch=a5 %s -o %t.cpp
+// RUN: FileCheck %s --check-prefix=SRC --implicit-check-not=ptoCcuContext_ --implicit-check-not=SubmitCcuProgram --implicit-check-not='AllReduce(' < %t.cpp
+// RUN: ptoas --pto-arch=a5 --enable-insert-sync %s -o - | FileCheck %s --check-prefix=SRC
+// RUN: ptoas --pto-arch=a5 --enable-unified-sync %s -o - | FileCheck %s --check-prefix=SRC
+// RUN: not ptoas --pto-arch=a3 %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=ARCH
+// RUN: not ptoas --pto-arch=a5 --pto-backend=vpto %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=ARCH
+// RUN: not ptoas --pto-arch=a5 --emit-pto-ir %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=DUMP
+// ARCH: CCU fusion requires A5 EmitC
+// DUMP: CCU fusion emits a single C++ source
+
+!view = !pto.tensor_view<8192xf16>
+!group = !pto.comm_group<2, !pto.tensor_view<8192xf16>>
+
+module {
+  func.func private @AllReduce(%input: !group, %output: !group)
+      -> !pto.ccu_event attributes {pto.ccu} {
+    %tmp = pto.comm.scratch_like %input : !group
+    %reduced = pto.comm.treduce(%input, %tmp : !group, !group)
+        {root = 1 : i32, reduceOp = #pto<reduce_op sum>} -> !pto.ccu_event
+    %sent = pto.comm.tbroadcast(%tmp, %output : !group, !group)
+        after(%reduced : !pto.ccu_event) {root = 1 : i32} -> !pto.ccu_event
+    func.return %sent : !pto.ccu_event
+  }
+
+  func.func @sum_kernel(%a0: !pto.ptr<f16>, %a1: !pto.ptr<f16>,
+                        %b0: !pto.ptr<f16>, %b1: !pto.ptr<f16>,
+                        %status: !pto.ptr<i32, gm>)
+      attributes {pto.entry, pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %n = arith.constant 8192 : index
+    %one = arith.constant 1 : index
+    %zero = arith.constant 0 : index
+    %root = arith.constant 1 : i32
+    %v0 = pto.make_tensor_view %a0, shape = [%n], strides = [%one] : !view
+    %v1 = pto.make_tensor_view %a1, shape = [%n], strides = [%one] : !view
+    %v2 = pto.make_tensor_view %b0, shape = [%n], strides = [%one] : !view
+    %v3 = pto.make_tensor_view %b1, shape = [%n], strides = [%one] : !view
+    %in = pto.comm.make_group(%v0, %v1 : !view, !view) root(%root : i32) -> !group
+    %out = pto.comm.make_group(%v2, %v3 : !view, !view) root(%root : i32) -> !group
+    %ev = func.call @AllReduce(%in, %out) : (!group, !group) -> !pto.ccu_event
+    %done = pto.comm.wait_async_event(%ev : !pto.ccu_event) -> i1
+    %ok = arith.extui %done : i1 to i32
+    pto.store %ok, %status[%zero] : !pto.ptr<i32, gm>, index, i32
+    func.return
+  }
+}
+
+// SRC-LABEL: __ccu__ CcuEvent AllReduce(
+// SRC-SAME: ParallelGroup<{{.*}}>& arg0, {{.*}}ParallelGroup<{{.*}}>& arg1)
+// SRC-NEXT: auto tmp0 = ccu::ScratchLike(arg0[0]);
+// SRC-NEXT: auto ctx0 = ccu::GetContext();
+// SRC-NEXT: auto ctx1 = ccu::GetContext();
+// SRC-NEXT: auto stage0 = TREDUCE<CollEngine::CCU>(ccu::WithRoot<1>(arg0), tmp0, pto::comm::ReduceOp::Sum, ctx0);
+// SRC-NEXT: return TBROADCAST<CollEngine::CCU>(ccu::WithRoot<1>(arg1), tmp0, ctx1, stage0);
+// SRC-LABEL: __global__ __aicore__ void sum_kernel(
+// SRC: [[IN:[a-zA-Z_0-9]+]] = {{.*}}::Create(
+// SRC: [[OUT:[a-zA-Z_0-9]+]] = {{.*}}::Create(
+// SRC: pipe_barrier(PIPE_ALL)
+// SRC: [[EVENT:[a-zA-Z_0-9]+]] = AllReduce([[IN]], [[OUT]]);
+// SRC: [[DONE:[a-zA-Z_0-9]+]] = [[EVENT]].Wait();
+// SRC: pipe_barrier(PIPE_ALL)
+// SRC: (int32_t) [[DONE]];
+// SRC: pipe_barrier(PIPE_ALL);
+// SRC-NEXT: dcci((__gm__ void*)0, cache_line_t::ENTIRE_DATA_CACHE);
+// SRC-NEXT: dsb((mem_dsb_t)0);

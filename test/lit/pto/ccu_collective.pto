@@ -1,0 +1,42 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s | pto-test-opt -o /dev/null
+// RUN: ptoas --pto-arch=a5 %s -o - | FileCheck %s
+
+!view = !pto.tensor_view<16xf16>
+!g = !pto.comm_group<2, !pto.tensor_view<16xf16>>
+!e = !pto.ccu_event
+
+func.func private @FourStages(%a: !g, %b: !g, %c: !g) -> !e attributes {pto.ccu} {
+  %e0 = pto.comm.tgather(%a, %b : !g, !g) {root = 0 : i32} -> !e
+  %e1 = pto.comm.tscatter(%b, %c : !g, !g) after(%e0 : !e) {root = 0 : i32} -> !e
+  %e2 = pto.comm.treduce(%c, %a : !g, !g) after(%e1 : !e) {root = 0 : i32, reduceOp = #pto<reduce_op min>} -> !e
+  %e3 = pto.comm.treduce(%a, %c : !g, !g) after(%e2 : !e) {root = 0 : i32, reduceOp = #pto<reduce_op max>} -> !e
+  return %e3 : !e
+}
+
+func.func @four(%v0: !view, %v1: !view, %v2: !view, %v3: !view, %v4: !view, %v5: !view)
+    attributes {pto.entry, pto.kernel_kind = #pto.kernel_kind<vector>} {
+  %root = arith.constant 0 : i32
+  %a = pto.comm.make_group(%v0, %v1 : !view, !view) root(%root : i32) -> !g
+  %b = pto.comm.make_group(%v2, %v3 : !view, !view) root(%root : i32) -> !g
+  %c = pto.comm.make_group(%v4, %v5 : !view, !view) root(%root : i32) -> !g
+  %ev = func.call @FourStages(%a, %b, %c) : (!g, !g, !g) -> !e
+  %ok = pto.comm.wait_async_event(%ev : !e) {on_failure = "trap"} -> i1
+  return
+}
+
+// CHECK-LABEL: __ccu__ CcuEvent FourStages(
+// CHECK-COUNT-4: ccu::GetContext();
+// CHECK-NEXT: auto stage0 = TGATHER<CollEngine::CCU>(ccu::WithRoot<0>(arg0), arg1, ctx0);
+// CHECK-NEXT: auto stage1 = TSCATTER<CollEngine::CCU>(ccu::WithRoot<0>(arg2), arg1, ctx1, stage0);
+// CHECK-NEXT: auto stage2 = TREDUCE<CollEngine::CCU>(ccu::WithRoot<0>(arg2), arg0, pto::comm::ReduceOp::Min, ctx2, stage1);
+// CHECK-NEXT: return TREDUCE<CollEngine::CCU>(ccu::WithRoot<0>(arg0), arg2, pto::comm::ReduceOp::Max, ctx3, stage2);
+// CHECK-LABEL: __global__ __aicore__ void four(
+// CHECK: FourStages(

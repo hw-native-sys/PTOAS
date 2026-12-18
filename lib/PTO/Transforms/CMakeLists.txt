@@ -179,6 +179,7 @@ add_mlir_dialect_library(PTOTransforms
   TileOp/PTOLowerToOpLibCalls.cpp
   TileOp/PTOInstantiateAndInlineOpLib.cpp
   PTOToEmitC/PTOToEmitCCommon.cpp
+  PTOToEmitC/CcuFusion.cpp
   PTOToEmitC/PTOToEmitCTypeConverter.cpp
   PTOToEmitC/PTOToEmitCPass.cpp
   PTOToEmitC/Arith/ArithBinary.cpp

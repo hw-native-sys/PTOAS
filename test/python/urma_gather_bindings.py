@@ -78,7 +78,7 @@ def check_gather_bindings() -> None:
         raise RuntimeError("URMA transfer bindings produced invalid IR")
 
     with InsertionPoint.at_block_terminator(block):
-        for operand, segments in (("dst", "1, 0, 1, 1, 0"), ("src", "0, 1, 1, 1, 0")):
+        for operand, segments in (("dst", "1, 0, 1, 1, 0, 0"), ("src", "0, 1, 1, 1, 0, 0")):
             malformed = pto.TGetAsyncOp(event_type, i1, scalar.session, peer=count, **{operand: view})
             assembly = malformed.operation.get_asm(assume_verified=True)
             malformed.operation.erase()
@@ -106,6 +106,15 @@ def check_legacy_async_builders() -> None:
         session = pto.BuildAsyncSessionOp(scratch, workspace).result
         prefetch_session = pto.GetPrefetchAsyncSessionOp(prefetch_context).result
         put = pto.TPutAsyncOp(view, view, session).result
+        event = pto.AsyncEventType.get()
+        explicit = (
+            pto.TPutAsyncOp(event, view, view, session).result,
+            pto.comm_tput_async(event, view, view, session),
+            pto.TPutAsyncOp(view, view, session, event=event).result,
+            pto.comm_tput_async(view, view, session, event=event),
+            pto.TGetAsyncOp(view, view, session, event=event).result,
+            pto.comm_tget_async(view, view, session, event=event),
+        )
         get = pto.TGetAsyncOp(view, view, session).result
         get_with_keywords = pto.TGetAsyncOp(dst=view, src=view, session=session).result
         get_func = pto.comm_tget_async(view, view, session)
@@ -115,7 +124,8 @@ def check_legacy_async_builders() -> None:
     event_type = pto.AsyncEventType.get()
     if session.type != session_type or prefetch_session.type != session_type:
         raise RuntimeError("legacy async session result inference changed")
-    if any(event.type != event_type for event in (put, get, get_with_keywords, get_func, get_kw, prefetch)):
+    events = (*explicit, put, get, get_with_keywords, get_func, get_kw, prefetch)
+    if any(result.type != event_type for result in events):
         raise RuntimeError("legacy async event result inference changed")
     if not module.operation.verify() or not Module.parse(str(module)).operation.verify():
         raise RuntimeError("legacy async builders produced invalid IR")

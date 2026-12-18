@@ -158,6 +158,13 @@ add_test(NAME ptobc_fp_extended_v0_compatibility
     ${CMAKE_CURRENT_LIST_DIR}/fp_extended_v0_compatibility.sh
 )
 
+add_test(NAME ptobc_ccu_fusion_v0_roundtrip
+  COMMAND ${CMAKE_COMMAND} -E env
+    PTOBC_BIN=$<TARGET_FILE:ptobc>
+    PTOAS_BIN=${CMAKE_BINARY_DIR}/tools/ptoas/ptoas
+    ${CMAKE_CURRENT_LIST_DIR}/ccu_fusion_v0_roundtrip.sh
+)
+
 add_test(NAME ptobc_comm_p2p_dynamic_v0_encode
   COMMAND ${CMAKE_COMMAND} -E env
     PTOBC_BIN=$<TARGET_FILE:ptobc>

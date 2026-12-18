@@ -1,0 +1,62 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s | pto-test-opt -o /dev/null
+// RUN: ptoas --pto-arch=a5 %s -o - | FileCheck %s
+
+!v = !pto.tensor_view<8xi8>
+!s = !pto.ptr<i32, gm>
+!e = !pto.ccu_event
+
+func.func private @Exchange(%dst: !v, %src: !v, %peer: ui32) -> !e attributes {pto.ccu} {
+  %get = pto.comm.tget_async(%dst, %src : !v, !v) peer(%peer : ui32) -> !e
+  %put = pto.comm.tput_async(%src, %dst : !v, !v) peer(%peer : ui32) after(%get : !e) -> !e
+  return %put : !e
+}
+
+func.func private @Publish(%dst: !v, %src: !v, %peer: ui32, %ready: !s, %seq: i32) attributes {pto.ccu} {
+  pto.comm.tget(%dst, %src : !v, !v) peer(%peer : ui32)
+  pto.comm.tput(%src, %dst : !v, !v) peer(%peer : ui32)
+  pto.comm.tnotify(%ready, %seq : !s, i32) peer(%peer : ui32) {notifyOp = #pto<notify_op set>}
+  pto.comm.twait(%ready, %seq : !s, i32) {cmp = #pto<wait_cmp ne>}
+  return
+}
+
+func.func private @SampleReady(%ready: !s, %seq: i32) -> i1 attributes {pto.ccu} {
+  %matched = pto.comm.ttest(%ready, %seq : !s, i32) {cmp = #pto<wait_cmp eq>} -> i1
+  return %matched : i1
+}
+
+func.func @transfer(%dst: !v, %src: !v, %peer: ui32, %ready: !s, %seq: i32, %status: !s)
+    attributes {pto.entry, pto.kernel_kind = #pto.kernel_kind<vector>} {
+  %event = func.call @Exchange(%dst, %src, %peer) : (!v, !v, ui32) -> !e
+  %ok = pto.comm.wait_async_event(%event : !e) {on_failure = "trap"} -> i1
+  func.call @Publish(%dst, %src, %peer, %ready, %seq) : (!v, !v, ui32, !s, i32) -> ()
+  %readyNow = func.call @SampleReady(%ready, %seq) : (!s, i32) -> i1
+  %result = arith.extui %readyNow : i1 to i32
+  %zero = arith.constant 0 : index
+  pto.store %result, %status[%zero] : !s, index, i32
+  return
+}
+
+// CHECK-LABEL: __ccu__ CcuEvent Exchange(
+// CHECK: auto stage0 = TGET_ASYNC<CollEngine::CCU>(arg0, arg1, ctx0, arg2);
+// CHECK-NEXT: return TPUT_ASYNC<CollEngine::CCU>(arg1, arg0, ctx1, arg2, stage0);
+// CHECK-LABEL: __ccu__ void Publish(
+// CHECK: TGET<CollEngine::CCU>(arg0, arg1, ctx0, arg2);
+// CHECK-NEXT: TPUT<CollEngine::CCU>(arg1, arg0, ctx1, arg2);
+// CHECK-NEXT: TNOTIFY<CollEngine::CCU>(arg3, arg4, NotifyOp::Set, ctx2, arg2);
+// CHECK-NEXT: TWAIT<CollEngine::CCU>(arg3, arg4, pto::comm::WaitCmp::NE, ctx3);
+// CHECK-LABEL: __ccu__ bool SampleReady(
+// CHECK: return TTEST<CollEngine::CCU>(arg0, arg1, pto::comm::WaitCmp::EQ, ctx0);
+// CHECK-LABEL: __global__ __aicore__ void transfer(
+// CHECK: Exchange(
+// CHECK: .Wait();
+// CHECK: Publish(
+// CHECK: SampleReady(
+// CHECK-NOT: .Wait()

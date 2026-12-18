@@ -92,46 +92,67 @@ static LogicalResult verifyRootedCommOp(Operation *op, Value data,
   return success();
 }
 
-LogicalResult TBroadcastOp::verify() {
-  return verifyRootedCommOp(getOperation(), getSrc(), "src", getPing(),
-                            getPong(), getGroup(), getRoot(),
-                            /*exactGroupType=*/true);
+LogicalResult TBroadcastOp::verify()
+{
+    if (pto::inCcuFunction(*this) || getInputGroup() || getOutputGroup() || getEvent() || !getDeps().empty()) {
+        return pto::verifyCcuStage(*this);
+    }
+    if (!getRoot() || !getSrc() || !getPing()) {
+        return emitOpError("requires AIV data, staging buffers and root");
+    }
+    return verifyRootedCommOp(getOperation(), getSrc(), "src", getPing(), getPong(), getGroup(), *getRoot(), true);
 }
 
-LogicalResult CommTGatherOp::verify() {
-  return verifyRootedCommOp(getOperation(), getDst(), "dst", getPing(),
-                            getPong(), getGroup(), getRoot(),
-                            /*exactGroupType=*/false);
+LogicalResult CommTGatherOp::verify()
+{
+    if (pto::inCcuFunction(*this) || getInputGroup() || getOutputGroup() || getEvent() || !getDeps().empty()) {
+        return pto::verifyCcuStage(*this);
+    }
+    if (!getRoot() || !getDst() || !getPing()) {
+        return emitOpError("requires AIV data, staging buffers and root");
+    }
+    return verifyRootedCommOp(getOperation(), getDst(), "dst", getPing(), getPong(), getGroup(), *getRoot(), false);
 }
 
-LogicalResult CommTScatterOp::verify() {
-  return verifyRootedCommOp(getOperation(), getSrc(), "src", getPing(),
-                            getPong(), getGroup(), getRoot(),
-                            /*exactGroupType=*/false);
+LogicalResult CommTScatterOp::verify()
+{
+    if (pto::inCcuFunction(*this) || getInputGroup() || getOutputGroup() || getEvent() || !getDeps().empty()) {
+        return pto::verifyCcuStage(*this);
+    }
+    if (!getRoot() || !getSrc() || !getPing()) {
+        return emitOpError("requires AIV data, staging buffers and root");
+    }
+    return verifyRootedCommOp(getOperation(), getSrc(), "src", getPing(), getPong(), getGroup(), *getRoot(), false);
 }
 
-LogicalResult TReduceOp::verify() {
-  if (failed(verifyCommGlobalLike(*this, getDst(), "dst")) ||
-      failed(verifyCommStagingTileLike(*this, getAcc(), "acc")) ||
-      failed(verifyCommStagingTileLike(*this, getRecvPing(), "recv_ping")) ||
-      failed(verifyCommPingPongSameType(*this, getRecvPing(), getRecvPong(),
-                                        "recv_ping", "recv_pong")) ||
-      failed(verifyCommGlobalGroup(*this, getGroup(), "group"))) {
-    return failure();
-  }
-  if (getRoot() >= static_cast<uint32_t>(getGroup().size())) {
-    return emitOpError("expects root to index into group operands");
-  }
-  if (getElemTy(getDst().getType()) != getElemTy(getGroup().front().getType())) {
-    return emitOpError("expects dst element type to match group member type");
-  }
-  if (getAcc().getType() != getRecvPing().getType()) {
-    return emitOpError("expects acc and recv_ping to have identical types");
-  }
-  if (getElemTy(getAcc().getType()) != getElemTy(getDst().getType())) {
-    return emitOpError("expects accumulator/receive tiles to match dst element type");
-  }
-  return success();
+LogicalResult TReduceOp::verify()
+{
+    if (pto::inCcuFunction(*this) || getInputGroup() || getOutputGroup() || getEvent() || !getDeps().empty()) {
+        return pto::verifyCcuStage(*this);
+    }
+    if (!getRoot() || !getDst() || !getAcc() || !getRecvPing()) {
+        return emitOpError("requires AIV data, staging buffers and root");
+    }
+    if (failed(verifyCommGlobalLike(*this, getDst(), "dst")) ||
+        failed(verifyCommStagingTileLike(*this, getAcc(), "acc")) ||
+        failed(verifyCommStagingTileLike(*this, getRecvPing(), "recv_ping")) ||
+        failed(verifyCommPingPongSameType(*this, getRecvPing(), getRecvPong(), "recv_ping", "recv_pong")) ||
+        failed(verifyCommGlobalGroup(*this, getGroup(), "group"))) {
+        return failure();
+    }
+    if (*getRoot() >= static_cast<uint32_t>(getGroup().size())) {
+        return emitOpError("expects root to index into group operands");
+    }
+    if (getElemTy(getDst().getType()) != getElemTy(getGroup().front().getType())) {
+        return emitOpError("expects dst element type to match group member type");
+    }
+    if (getAcc().getType() != getRecvPing().getType()) {
+        return emitOpError("expects acc and recv_ping to have identical types");
+    }
+    if (getElemTy(getAcc().getType()) != getElemTy(getDst().getType())) {
+        return emitOpError("expects accumulator/receive tiles to match dst element type");
+    }
+    return success();
 }
 
 LogicalResult AicInitializePipeOp::verify() {

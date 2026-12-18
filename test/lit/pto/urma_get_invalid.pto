@@ -95,14 +95,14 @@ module attributes {pto.target_arch = "a5"} {
       attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
     %s, %init = pto.comm.build_urma_session workspace(%ws : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
     // expected-error @+1 {{expects dst and src together}}
-    %ev, %ok = "pto.comm.tget_async"(%dst, %s, %peer) <{operandSegmentSizes = array<i32: 1, 0, 1, 1, 0>}>
+    %ev, %ok = "pto.comm.tget_async"(%dst, %s, %peer) <{operandSegmentSizes = array<i32: 1, 0, 1, 1, 0, 0>}>
         : (!pto.tensor_view<32xf32>, !pto.async_session<urma>, ui32) -> (!pto.async_event<urma>, i1)
     return
   }
 }
 // MALFORMED: error: 'pto.comm.tget_async' op expects dst and src together
 // MALFORMED: note: see current operation: {{.*}}"pto.comm.tget_async"(%{{[^,]+}}, %{{[^,]+}}, %{{[^)]+}})
-// MALFORMED-SAME: operandSegmentSizes = array<i32: 1, 0, 1, 1, 0>
+// MALFORMED-SAME: operandSegmentSizes = array<i32: 1, 0, 1, 1, 0, 0>
 // MALFORMED-SAME: : (!pto.tensor_view<32xf32>, !pto.async_session<urma>, ui32)
 
 // -----
@@ -112,14 +112,14 @@ module attributes {pto.target_arch = "a5"} {
       attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
     %s, %init = pto.comm.build_urma_session workspace(%ws : !pto.ptr<i8, gm>) -> !pto.async_session<urma>, i1
     // expected-error @+1 {{expects dst and src together}}
-    %ev, %ok = "pto.comm.tget_async"(%src, %s, %peer) <{operandSegmentSizes = array<i32: 0, 1, 1, 1, 0>}>
+    %ev, %ok = "pto.comm.tget_async"(%src, %s, %peer) <{operandSegmentSizes = array<i32: 0, 1, 1, 1, 0, 0>}>
         : (!pto.tensor_view<32xf32>, !pto.async_session<urma>, ui32) -> (!pto.async_event<urma>, i1)
     return
   }
 }
 // MALFORMED: error: 'pto.comm.tget_async' op expects dst and src together
 // MALFORMED: note: see current operation: {{.*}}"pto.comm.tget_async"(%{{[^,]+}}, %{{[^,]+}}, %{{[^)]+}})
-// MALFORMED-SAME: operandSegmentSizes = array<i32: 0, 1, 1, 1, 0>
+// MALFORMED-SAME: operandSegmentSizes = array<i32: 0, 1, 1, 1, 0, 0>
 // MALFORMED-SAME: : (!pto.tensor_view<32xf32>, !pto.async_session<urma>, ui32)
 
 // -----

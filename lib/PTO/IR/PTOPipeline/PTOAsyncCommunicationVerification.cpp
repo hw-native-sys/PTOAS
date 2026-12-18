@@ -327,8 +327,24 @@ static LogicalResult verifyAsyncEventSession(Operation* op, Value event, Value s
     return success();
 }
 
-LogicalResult pto::WaitAsyncEventOp::verify() {
-  return verifyAsyncEventSession(getOperation(), getEvent(), getSession());
+LogicalResult pto::WaitAsyncEventOp::verify()
+{
+    if (isa<pto::CcuEventType>(getEvent().getType())) {
+        if (getSession() || pto::inCcuFunction(*this) || !getEvent().getDefiningOp<func::CallOp>()) {
+            return emitOpError("requires a CCU call result outside pto.ccu and no session");
+        }
+        if (auto policy = getOnFailure(); policy && *policy != "return" && *policy != "trap") {
+            return emitOpError("expected on_failure to be 'return' or 'trap'");
+        }
+        return success();
+    }
+    if (getOnFailure()) {
+        return emitOpError("on_failure is only valid for a CCU event");
+    }
+    if (!getSession()) {
+        return emitOpError("requires a DMA session for a DMA event");
+    }
+    return verifyAsyncEventSession(getOperation(), getEvent(), getSession());
 }
 
 LogicalResult pto::TestAsyncEventOp::verify() {
@@ -354,8 +370,16 @@ static LogicalResult verifyAsyncTransferOp(Operation *op, Value dst, Value src) 
   return success();
 }
 
-LogicalResult TPutAsyncOp::verify() {
-  return verifyAsyncTransferOp(getOperation(), getDst(), getSrc());
+LogicalResult TPutAsyncOp::verify()
+{
+    const bool ccuResult = isa<pto::CcuEventType>(getEvent().getType());
+    if (pto::inCcuFunction(*this) || !getDeps().empty() || !getSession() || getPeer() || ccuResult) {
+        return pto::verifyCcuStage(*this);
+    }
+    if (cast<pto::AsyncEventType>(getEvent().getType()).getEngine()) {
+        return emitOpError("requires an unparameterized PTO async event");
+    }
+    return verifyAsyncTransferOp(getOperation(), getDst(), getSrc());
 }
 
 static ParseResult parseAsyncGetOperand(OpAsmParser &parser, StringRef keyword, OperationState &result, bool &present)
@@ -374,6 +398,66 @@ static ParseResult parseAsyncGetOperand(OpAsmParser &parser, StringRef keyword, 
     return parser.resolveOperand(operand, type, result.operands);
 }
 
+static ParseResult parseCommTransfer(OpAsmParser& parser, OperationState& result)
+{
+    SmallVector<OpAsmParser::UnresolvedOperand> args(2);
+    SmallVector<Type> types;
+    auto loc = parser.getCurrentLocation();
+    if (parser.parseLParen() || parser.parseOperand(args[0]) || parser.parseComma() || parser.parseOperand(args[1])) {
+        return failure();
+    }
+    if (succeeded(parser.parseOptionalComma())) {
+        SmallVector<OpAsmParser::UnresolvedOperand> buffers;
+        if (parser.parseKeyword("buf") || parser.parseOperandList(buffers, OpAsmParser::Delimiter::Paren)) {
+            return failure();
+        }
+        if (buffers.empty() || buffers.size() > 2) {
+            return parser.emitError(loc, "expected one or two staging buffers");
+        }
+        args.append(buffers);
+    }
+    bool peer = false;
+    int32_t deps = 0;
+    if (parser.parseColonTypeList(types) || parser.parseRParen() ||
+        parser.resolveOperands(args, types, loc, result.operands) ||
+        parseAsyncGetOperand(parser, "peer", result, peer) || parseCommDependencies(parser, result, deps) ||
+        parser.parseOptionalAttrDict(result.attributes)) {
+        return failure();
+    }
+    result.addAttribute(
+        "operandSegmentSizes",
+        parser.getBuilder().getDenseI32ArrayAttr({1, 1, args.size() >= 3, args.size() == 4, peer, deps}));
+    return success();
+}
+
+template <typename Op>
+static void printCommTransfer(OpAsmPrinter& p, Op op)
+{
+    p << "(" << op.getDst() << ", " << op.getSrc();
+    if (op.getPing()) {
+        p << ", buf(" << op.getPing();
+        if (op.getPong()) {
+            p << ", " << op.getPong();
+        }
+        p << ")";
+    }
+    p << " : ";
+    llvm::interleaveComma(op->getOperands().take_front(2 + !!op.getPing() + !!op.getPong()).getTypes(), p);
+    p << ")";
+    if (Value peer = op.getPeer()) {
+        p << " peer(" << peer << " : " << peer.getType() << ")";
+    }
+    printCommDependencies(p, op.getDeps());
+    p.printOptionalAttrDict(op->getAttrs(), {"operandSegmentSizes"});
+}
+
+ParseResult TPutOp::parse(OpAsmParser& parser, OperationState& result) { return parseCommTransfer(parser, result); }
+
+ParseResult TGetOp::parse(OpAsmParser& parser, OperationState& result) { return parseCommTransfer(parser, result); }
+
+void TPutOp::print(OpAsmPrinter& p) { printCommTransfer(p, *this); }
+void TGetOp::print(OpAsmPrinter& p) { printCommTransfer(p, *this); }
+
 ParseResult TGetAsyncOp::parse(OpAsmParser &parser, OperationState &result)
 {
     auto loc = parser.getCurrentLocation();
@@ -385,22 +469,25 @@ ParseResult TGetAsyncOp::parse(OpAsmParser &parser, OperationState &result)
         return failure();
     }
     const auto operandCount = operands.size();
-    const bool hasPayload = operandCount == 3;
+    const bool hasSession = operandCount != 2;
+    const bool hasPayload = operandCount == 3 || !hasSession;
+    int32_t deps = 0;
     if (!hasPayload && operandCount != 1) {
         return parser.emitError(loc, "expected (dst, src, session) or (session)");
     }
     bool hasPeer = false;
     bool hasScratch = false;
-    const auto parseClausesFailed = parser.resolveOperands(operands, types, loc, result.operands) ||
-                                    parseAsyncGetOperand(parser, "peer", result, hasPeer) ||
-                                    parseAsyncGetOperand(parser, "scratch", result, hasScratch) ||
-                                    parser.parseOptionalAttrDict(result.attributes) || parser.parseArrow() ||
-                                    parser.parseTypeList(result.types);
+    const auto parseClausesFailed =
+        parser.resolveOperands(operands, types, loc, result.operands) ||
+        parseAsyncGetOperand(parser, "peer", result, hasPeer) ||
+        parseAsyncGetOperand(parser, "scratch", result, hasScratch) || parseCommDependencies(parser, result, deps) ||
+        parser.parseOptionalAttrDict(result.attributes) || parser.parseArrow() || parser.parseTypeList(result.types);
     if (parseClausesFailed) {
         return failure();
     }
-    result.addAttribute("operandSegmentSizes",
-                        parser.getBuilder().getDenseI32ArrayAttr({hasPayload, hasPayload, 1, hasPeer, hasScratch}));
+    auto sizes =
+        parser.getBuilder().getDenseI32ArrayAttr({hasPayload, hasPayload, hasSession, hasPeer, hasScratch, deps});
+    result.addAttribute("operandSegmentSizes", sizes);
     return success();
 }
 
@@ -417,19 +504,26 @@ void TGetAsyncOp::print(OpAsmPrinter &printer)
     }
     printer << '(';
     if (hasPayload) {
-        printer << dst << ", " << src << ", ";
+        printer << dst << ", " << src << (getSession() ? ", " : "");
     }
-    printer << getSession() << " : ";
+    if (getSession()) {
+        printer << getSession();
+    }
+    printer << " : ";
     if (hasPayload) {
-        printer << dst.getType() << ", " << src.getType() << ", ";
+        printer << dst.getType() << ", " << src.getType() << (getSession() ? ", " : "");
     }
-    printer << getSession().getType() << ')';
+    if (getSession()) {
+        printer << getSession().getType();
+    }
+    printer << ')';
     if (Value peer = getPeer()) {
         printer << " peer(" << peer << " : " << peer.getType() << ')';
     }
     if (Value scratch = getScratch()) {
         printer << " scratch(" << scratch << " : " << scratch.getType() << ')';
     }
+    printCommDependencies(printer, getDeps());
     printer.printOptionalAttrDict((*this)->getAttrs(), {"operandSegmentSizes"});
     printer << " -> ";
     llvm::interleaveComma(getResultTypes(), printer, [&](Type type) { printer << type; });
@@ -558,9 +652,12 @@ static LogicalResult verifySdmaGet(TGetAsyncOp op)
 
 LogicalResult TGetAsyncOp::verify()
 {
-    const auto sessionEngine = getSession().getType().getEngine();
-    const auto eventEngine = getEvent().getType().getEngine();
-    if (sessionEngine != eventEngine) {
+    const auto dmaEvent = dyn_cast<pto::AsyncEventType>(getEvent().getType());
+    if (pto::inCcuFunction(*this) || !getDeps().empty() || !getSession() || !dmaEvent) {
+        return pto::verifyCcuStage(*this);
+    }
+    const auto sessionEngine = cast<pto::AsyncSessionType>(getSession().getType()).getEngine();
+    if (sessionEngine != dmaEvent.getEngine()) {
         return emitOpError("requires matching async event and session engine types");
     }
     if (!isUrma()) {
@@ -571,8 +668,7 @@ LogicalResult TGetAsyncOp::verify()
         return emitOpError("requires peer and a post status result for URMA");
     }
     const auto mode = getEffectiveSubmitMode();
-    if (failed(verifyUrmaTransferBase(getOperation(), getSession(), getEvent().getType(), mode,
-                                      getBatchSizeAttr()))) {
+    if (failed(verifyUrmaTransferBase(getOperation(), getSession(), dmaEvent, mode, getBatchSizeAttr()))) {
         return failure();
     }
     Value scratch = getScratch();
@@ -611,14 +707,20 @@ static LogicalResult verifyCommTransferOp(Operation *op, Value dst, Value src,
   return success();
 }
 
-LogicalResult TPutOp::verify() {
-  return verifyCommTransferOp(getOperation(), getDst(), getSrc(), getPing(),
-                              getPong());
+LogicalResult TPutOp::verify()
+{
+    if (pto::inCcuFunction(*this) || !getDeps().empty() || getPeer() || !getPing()) {
+        return pto::verifyCcuStage(*this);
+    }
+    return verifyCommTransferOp(getOperation(), getDst(), getSrc(), getPing(), getPong());
 }
 
-LogicalResult TGetOp::verify() {
-  return verifyCommTransferOp(getOperation(), getDst(), getSrc(), getPing(),
-                              getPong());
+LogicalResult TGetOp::verify()
+{
+    if (pto::inCcuFunction(*this) || !getDeps().empty() || getPeer() || !getPing()) {
+        return pto::verifyCcuStage(*this);
+    }
+    return verifyCommTransferOp(getOperation(), getDst(), getSrc(), getPing(), getPong());
 }
 
 static LogicalResult verifyCommSignalI32(Operation *op, Value signal,
@@ -631,18 +733,28 @@ static LogicalResult verifyCommSignalI32(Operation *op, Value signal,
   return success();
 }
 
-LogicalResult TNotifyOp::verify() {
-  return verifyCommSignalI32(getOperation(), getSignal(), getValue(), "value");
+LogicalResult TNotifyOp::verify()
+{
+    if (pto::inCcuFunction(*this) || !getDeps().empty() || getPeer() || isa<pto::PtrType>(getSignal().getType())) {
+        return pto::verifyCcuStage(*this);
+    }
+    return verifyCommSignalI32(getOperation(), getSignal(), getValue(), "value");
 }
 
-LogicalResult TWaitOp::verify() {
-  return verifyCommSignalI32(getOperation(), getSignal(), getCmpValue(),
-                             "cmp_value");
+LogicalResult TWaitOp::verify()
+{
+    if (pto::inCcuFunction(*this) || !getDeps().empty() || isa<pto::PtrType>(getSignal().getType())) {
+        return pto::verifyCcuStage(*this);
+    }
+    return verifyCommSignalI32(getOperation(), getSignal(), getCmpValue(), "cmp_value");
 }
 
-LogicalResult TTestOp::verify() {
-  return verifyCommSignalI32(getOperation(), getSignal(), getCmpValue(),
-                             "cmp_value");
+LogicalResult TTestOp::verify()
+{
+    if (pto::inCcuFunction(*this) || !getDeps().empty() || isa<pto::PtrType>(getSignal().getType())) {
+        return pto::verifyCcuStage(*this);
+    }
+    return verifyCommSignalI32(getOperation(), getSignal(), getCmpValue(), "cmp_value");
 }
 
 static LogicalResult verifySyncAllWorkspaceCapacity(Operation *op,

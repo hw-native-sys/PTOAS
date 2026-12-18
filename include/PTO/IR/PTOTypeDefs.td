@@ -428,6 +428,17 @@ def StructType : TypeDef<PTO_Dialect, "Struct"> {
   }];
 }
 
+def CommGroupType : TypeDef<PTO_Dialect, "CommGroup"> {
+  let mnemonic = "comm_group";
+  let parameters = (ins "int64_t":$ranks, "::mlir::Type":$view);
+  let assemblyFormat = "`<` $ranks `,` $view `>`";
+  let genVerifyDecl = 1;
+}
+
+def CcuEventType : TypeDef<PTO_Dialect, "CcuEvent"> {
+  let mnemonic = "ccu_event";
+}
+
 def PipeType : TypeDef<PTO_Dialect, "Pipe"> {
   let mnemonic = "pipe";
   let summary = "Opaque pipe handle type for TPUSH/TPOP communication";

@@ -239,6 +239,7 @@ static ParseResult parseCommCollectiveTail(
     }
     SmallVector<int32_t, mlir::pto::kValue5> segmentSizes(operandSegmentsPrefix.begin(), operandSegmentsPrefix.end());
     segmentSizes.push_back(static_cast<int32_t>(groupOps.size()));
+    segmentSizes.append({0, 0, 0});
     result.addAttribute("operandSegmentSizes", parser.getBuilder().getDenseI32ArrayAttr(segmentSizes));
     return success();
 }
@@ -268,6 +269,65 @@ static void printCommGroupClause(OpAsmPrinter& p, ValueRange group)
 
 } // namespace
 
+// The assembly may be parsed before the enclosing function is attached.
+// Disambiguate from recv(...) by the second SSA operand alone.
+static ParseResult parseCommDependencies(OpAsmParser& parser, OperationState& result, int32_t& count)
+{
+    if (failed(parser.parseOptionalKeyword("after"))) {
+        return success();
+    }
+    SmallVector<OpAsmParser::UnresolvedOperand> events;
+    SmallVector<Type> types;
+    auto loc = parser.getCurrentLocation();
+    if (parser.parseLParen() || parser.parseOperandList(events) || parser.parseColonTypeList(types) ||
+        parser.parseRParen() || parser.resolveOperands(events, types, loc, result.operands)) {
+        return failure();
+    }
+    count = static_cast<int32_t>(events.size());
+    return success();
+}
+
+static void printCommDependencies(OpAsmPrinter& p, ValueRange events)
+{
+    if (!events.empty()) {
+        p << " after(";
+        p.printOperands(events);
+        p << " : ";
+        llvm::interleaveComma(events.getTypes(), p);
+        p << ")";
+    }
+}
+
+static ParseResult parseCcuCollective(
+    OpAsmParser& parser, OperationState& result, OpAsmParser::UnresolvedOperand source,
+    OpAsmParser::UnresolvedOperand dest, unsigned legacySegments)
+{
+    SmallVector<Type> types;
+    int32_t deps = 0;
+    auto loc = parser.getCurrentLocation();
+    if (parser.parseColonTypeList(types) || parser.parseRParen() ||
+        parser.resolveOperands({source, dest}, types, loc, result.operands) ||
+        parseCommDependencies(parser, result, deps) || parser.parseOptionalAttrDict(result.attributes) ||
+        parser.parseArrow() || parser.parseTypeList(result.types)) {
+        return failure();
+    }
+    SmallVector<int32_t> segments(legacySegments, 0);
+    segments.append({1, 1, deps});
+    result.addAttribute("operandSegmentSizes", parser.getBuilder().getDenseI32ArrayAttr(segments));
+    return success();
+}
+
+template <typename Op>
+static void printCcuCollective(OpAsmPrinter& p, Op op)
+{
+    Value src = op.getInputGroup();
+    Value dst = op.getOutputGroup();
+    p << "(" << src << ", " << dst << " : " << src.getType() << ", " << dst.getType() << ")";
+    printCommDependencies(p, op.getDeps());
+    p.printOptionalAttrDict(op->getAttrs(), {"operandSegmentSizes"});
+    p << " -> " << op.getEvent().getType();
+}
+
 static ParseResult parseCommSingleFixedOperand(OpAsmParser& parser, OperationState& result)
 {
     OpAsmParser::UnresolvedOperand src;
@@ -277,6 +337,13 @@ static ParseResult parseCommSingleFixedOperand(OpAsmParser& parser, OperationSta
 
     if (parser.parseLParen() || parser.parseOperand(src) || parser.parseComma()) {
         return failure();
+    }
+    OpAsmParser::UnresolvedOperand dest;
+    if (auto parsed = parser.parseOptionalOperand(dest); parsed.has_value()) {
+        if (failed(*parsed)) {
+            return failure();
+        }
+        return parseCcuCollective(parser, result, src, dest, 4);
     }
     if (failed(parseCommRecvClause(parser, recvClause))) {
         return failure();

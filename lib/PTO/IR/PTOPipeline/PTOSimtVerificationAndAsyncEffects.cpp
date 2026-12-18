@@ -245,10 +245,11 @@ static void addOptionalReadWriteEffects(MemoryEffectList &effects,
     addReadWriteEffects(effects, *it);
 }
 
-static void addPingPongEffects(MemoryEffectList &effects, OpOperand &ping,
-                               mlir::MutableOperandRange pong) {
-  addReadWriteEffects(effects, ping);
-  addOptionalReadWriteEffects(effects, pong);
+static void addPingPongEffects(
+    MemoryEffectList& effects, mlir::MutableOperandRange ping, mlir::MutableOperandRange pong)
+{
+    addOptionalReadWriteEffects(effects, ping);
+    addOptionalReadWriteEffects(effects, pong);
 }
 
 static void addGroupEffects(MemoryEffectList &effects,
@@ -258,23 +259,23 @@ static void addGroupEffects(MemoryEffectList &effects,
     addEffect(effects, &operand, effect);
 }
 
-static void addAsyncTransferEffects(MemoryEffectList &effects,
-                                    OpOperand &dst, OpOperand &src,
-                                    OpOperand &session, OpResult event) {
-  addEffect(effects, &dst, MemoryEffects::Write::get());
-  addEffect(effects, &src, MemoryEffects::Read::get());
-  addReadWriteEffects(effects, session);
-  addEffect(effects, event, MemoryEffects::Write::get());
-  addAsyncMemoryEffects(effects);
+static void addAsyncTransferEffects(
+    MemoryEffectList& effects, OpOperand& dst, OpOperand& src, mlir::MutableOperandRange session, OpResult event)
+{
+    addEffect(effects, &dst, MemoryEffects::Write::get());
+    addEffect(effects, &src, MemoryEffects::Read::get());
+    addOptionalReadWriteEffects(effects, session);
+    addEffect(effects, event, MemoryEffects::Write::get());
+    addAsyncMemoryEffects(effects);
 }
 
-static void addSyncTransferEffects(MemoryEffectList &effects,
-                                   OpOperand &dst, OpOperand &src,
-                                   OpOperand &ping,
-                                   mlir::MutableOperandRange pong) {
-  addEffect(effects, &dst, MemoryEffects::Write::get());
-  addEffect(effects, &src, MemoryEffects::Read::get());
-  addPingPongEffects(effects, ping, pong);
+static void addSyncTransferEffects(
+    MemoryEffectList& effects, OpOperand& dst, OpOperand& src, mlir::MutableOperandRange ping,
+    mlir::MutableOperandRange pong)
+{
+    addEffect(effects, &dst, MemoryEffects::Write::get());
+    addEffect(effects, &src, MemoryEffects::Read::get());
+    addPingPongEffects(effects, ping, pong);
 }
 
 void BuildAsyncSessionOp::getEffects(
@@ -295,7 +296,11 @@ void pto::BuildUrmaSessionOp::getEffects(MemoryEffectList &effects) {
 
 template <typename TransferOp> static void addUrmaTransferEffects(TransferOp op, MemoryEffectList &effects)
 {
-    addReadWriteEffects(effects, op.getSessionMutable());
+    if constexpr (std::is_same_v<TransferOp, TGetAsyncOp>) {
+        addOptionalReadWriteEffects(effects, op.getSessionMutable());
+    } else {
+        addReadWriteEffects(effects, op.getSessionMutable());
+    }
     addOptionalReadWriteEffects(effects, op.getScratchMutable());
     for (OpResult result : op.getOperation()->getResults()) {
         addEffect(effects, result, MemoryEffects::Write::get());

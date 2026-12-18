@@ -217,6 +217,16 @@ addConversion([Ctx](pto::AsyncSessionType type) -> Type {
   return emitc::OpaqueType::get(Ctx, "pto::comm::AsyncSession");
 });
 
+addConversion([Ctx](pto::CcuEventType) -> Type { return emitc::OpaqueType::get(Ctx, "pto::comm::CcuEvent"); });
+
+addConversion([this, Ctx](pto::CommGroupType type) -> Type {
+    auto tensor = dyn_cast_or_null<emitc::OpaqueType>(convertType(type.getView()));
+    if (!tensor) {
+        return {};
+    }
+    return emitc::OpaqueType::get(Ctx, ("pto::comm::ParallelGroup<" + tensor.getValue() + ">").str());
+});
+
 addConversion([Ctx](pto::AsyncEventType type) -> Type {
   (void)type;
   return emitc::OpaqueType::get(Ctx, "pto::comm::AsyncEvent");

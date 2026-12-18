@@ -1032,37 +1032,76 @@ if "TScatter" not in __all__:
     __all__.append("TScatter")
 
 
-_GeneratedTGetAsyncOp = TGetAsyncOp
+def _comm_builder(cls, func, positional, *, collective=False, async_op=False):
+    """Keep AIV/DMA positional arguments while exposing CCU fields by name."""
+    def adapt(args, kwargs, *, snake):
+        # The generated class uses camelCase, its free function snake_case.
+        fields = positional if not snake else tuple(_snake_name(k) for k in positional)
+        explicit_type = bool(args) and isinstance(args[0], _ods_ir.Type)
+        if async_op and explicit_type:
+            if cls is _pto_ops_gen.TGetAsyncOp:
+                fields = ("event", "post_ok" if snake else "postOk", "session")
+            else:
+                fields = ("event", "dst", "src", "session")
+        if len(args) > len(fields):
+            raise TypeError(f"too many positional arguments for {cls.__name__}")
+        for field, arg in zip(fields, args):
+            if field in kwargs:
+                raise TypeError(f"multiple values for {field}")
+            kwargs[field] = arg
+        if cls is not _pto_ops_gen.WaitAsyncEventOp:
+            kwargs.setdefault("deps", ())
+        if collective:
+            kwargs.setdefault("group", ())
+            kwargs.setdefault("event", None)
+        if async_op:
+            if "event" not in kwargs:
+                kwargs["event"] = AsyncEventType.get(_ods_get_default_loc_context(kwargs.get("loc")))
+            if cls is _pto_ops_gen.TGetAsyncOp:
+                kwargs.setdefault("post_ok" if snake else "postOk", None)
+        return kwargs
+
+    class CompatOp(cls):
+        def __init__(self, *args, **kwargs):
+            super().__init__(**adapt(args, kwargs, snake=False))
+
+    def build(*args, **kwargs):
+        fields = adapt(args, kwargs, snake=True)
+        if not (collective and fields["event"] is None):
+            return func(**fields)
+        op = cls(**{_camel_name(k): v for k, v in fields.items()})
+        return op.operation
+
+    CompatOp.__name__ = cls.__name__
+    globals()[cls.__name__] = CompatOp
+    globals()[cls.__name__[:-2]] = CompatOp
+    if cls.__name__[:-2] not in __all__:
+        __all__.append(cls.__name__[:-2])
+    globals()[func.__name__] = build
 
 
-def _has_explicit_get_results(args, kwargs):
-    return "event" in kwargs or (bool(args) and isinstance(args[0], _ods_ir.Type))
+def _snake_name(name):
+    return "".join("_" + c.lower() if c.isupper() else c for c in name)
 
 
-class TGetAsyncOp(_GeneratedTGetAsyncOp):
-    """Keep inferred SDMA results alongside the explicit URMA builder."""
-
-    def __init__(self, *args, **kwargs):
-        if _has_explicit_get_results(args, kwargs):
-            super().__init__(*args, **kwargs)
-        else:
-            self._init_sdma(*args, **kwargs)
-
-    def _init_sdma(self, dst, src, session, *, loc=None, ip=None):
-        event = AsyncEventType.get(_ods_get_default_loc_context(loc))
-        super().__init__(event, None, session, dst=dst, src=src, loc=loc, ip=ip)
+def _camel_name(name):
+    first, *parts = name.split("_")
+    return first + "".join(part.capitalize() for part in parts)
 
 
-def comm_tget_async(*args, **kwargs):
-    """Infer the legacy SDMA event or return the explicitly requested results."""
-    if _has_explicit_get_results(args, kwargs):
-        return _pto_ops_gen.comm_tget_async(*args, **kwargs)
-    return TGetAsyncOp(*args, **kwargs).result
-
-
-TGetAsync = TGetAsyncOp
-if "TGetAsync" not in __all__:
-    __all__.append("TGetAsync")
+_comm_builder(TBroadcastOp, comm_tbroadcast, ("src", "ping", "group", "root"), collective=True)
+_comm_builder(CommTGatherOp, comm_tgather, ("dst", "ping", "group", "root"), collective=True)
+_comm_builder(CommTScatterOp, comm_tscatter, ("src", "ping", "group", "root"), collective=True)
+_comm_builder(TReduceOp, comm_treduce, ("dst", "acc", "recvPing", "group", "reduceOp", "root"), collective=True)
+_comm_builder(TPutOp, comm_tput, ("dst", "src", "ping"))
+_comm_builder(TGetOp, comm_tget, ("dst", "src", "ping"))
+_comm_builder(TPutAsyncNotifyOp, comm_tput_async_notify, ("dst", "src", "signal", "value", "peer", "notifyOp", "deps"))
+_comm_builder(TNotifyOp, comm_tnotify, ("signal", "value", "notifyOp"))
+_comm_builder(TWaitOp, comm_twait, ("signal", "cmpValue", "cmp"))
+_comm_builder(TTestOp, comm_ttest, ("signal", "cmpValue", "cmp"))
+_comm_builder(TGetAsyncOp, comm_tget_async, ("dst", "src", "session"), async_op=True)
+_comm_builder(TPutAsyncOp, comm_tput_async, ("dst", "src", "session"), async_op=True)
+_comm_builder(WaitAsyncEventOp, comm_wait_async_event, ("event", "session"))
 
 
 # -----------------------------------------------------------------------------

@@ -50,6 +50,42 @@ struct ReturnToEmitC : public OpConversionPattern<func::ReturnOp> {
   }
 };
 
+static void emitCcuFence(ConversionPatternRewriter& rewriter, Location loc)
+{
+    emitPipeBarrier(rewriter, loc, "PIPE_ALL");
+    emitInvalidateGmCacheAll(rewriter, loc);
+    emitDsbDdr(rewriter, loc);
+}
+
+static void emitCcuCall(
+    func::CallOp op, ValueRange operands, ArrayRef<Type> resultTypes, ConversionPatternRewriter& rewriter)
+{
+    auto loc = op.getLoc();
+    SmallVector<Value> args;
+    for (auto [original, value] : llvm::zip(op.getOperands(), operands)) {
+        if (isa<PtrType>(original.getType())) {
+            auto signal = emitc::OpaqueType::get(op.getContext(), "pto::comm::Signal");
+            value = emitOrderedCommCall(rewriter, loc, signal, "pto::comm::Signal", value);
+        }
+        args.push_back(value);
+    }
+    bool sync = op->hasAttr("pto.ccu_sync");
+    if (sync) {
+        emitCcuFence(rewriter, loc);
+    }
+    bool asynchronous = !resultTypes.empty() && isa<CcuEventType>(op.getResult(0).getType());
+    if (resultTypes.empty()) {
+        rewriter.create<emitc::CallOpaqueOp>(loc, TypeRange{}, op.getCallee(), ArrayAttr{}, ArrayAttr{}, args);
+        rewriter.eraseOp(op);
+    } else {
+        Value result = emitOrderedCommCall(rewriter, loc, resultTypes.front(), op.getCallee(), args);
+        rewriter.replaceOp(op, result);
+    }
+    if (sync && !asynchronous) {
+        emitCcuFence(rewriter, loc);
+    }
+}
+
 struct CallToEmitC : public OpConversionPattern<func::CallOp> {
   using OpConversionPattern<func::CallOp>::OpConversionPattern;
 
@@ -64,6 +100,11 @@ struct CallToEmitC : public OpConversionPattern<func::CallOp> {
             getTypeConverter()->convertTypes(op.getResultTypes(), resultTypes)))
       return rewriter.notifyMatchFailure(op,
                                          "failed to convert call result types");
+
+    if (op->hasAttr("pto.ccu_call")) {
+        emitCcuCall(op, adaptor.getOperands(), resultTypes, rewriter);
+        return success();
+    }
 
     SmallVector<Value> operands;
     operands.reserve(adaptor.getOperands().size());
