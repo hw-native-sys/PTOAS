@@ -1242,9 +1242,7 @@ emitc::OpaqueType getRuntimeGlobalTensorOpaqueType(
 
 std::string getRuntimeMxStrideType(Type elemTy, StringRef layoutEnum)
 {
-    bool hasExplicitMxStride = layoutEnum.ends_with("MX_A_ND") || layoutEnum.ends_with("MX_A_DN") ||
-                               layoutEnum.ends_with("MX_B_ND") || layoutEnum.ends_with("MX_B_DN");
-    if (hasExplicitMxStride) {
+    if (isNonPackedMxLayout(layoutEnum)) {
         return "pto::Stride<-1, -1, -1, 2, 1>";
     }
     bool hasBaseMxShape = layoutEnum.ends_with("MX_A_ZZ") || layoutEnum.ends_with("MX_B_NN");

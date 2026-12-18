@@ -149,89 +149,116 @@ struct SubviewToEmitCPattern : public OpConversionPattern<memref::SubViewOp> {
     return resolveStaticTypeStrides(sourceType, rewriter, strides);
   }
 
-  LogicalResult matchAndRewrite(memref::SubViewOp op, OpAdaptor adaptor,
-                                ConversionPatternRewriter &rewriter) const override {
-    auto loc = op.getLoc();
-
-    auto srcType = mlir::cast<MemRefType>(op.getSource().getType());
-
-    // 1. 获取 Source 的 Strides (支持动态 Stride 收集)
-    SmallVector<OpFoldResult> sourceStrides;
-    if (failed(resolveSourceStrides(op.getSource(), rewriter, sourceStrides)))
-      return rewriter.notifyMatchFailure(
-          op, "cannot resolve exact source strides; refusing to assume a "
-              "compact layout");
-
-    // 2. 计算运行时 Offset
-    FailureOr<Value> totalOffset = computeTotalOffset(op, adaptor, rewriter,
-                                                      sourceStrides);
-    if (failed(totalOffset))
-      return rewriter.notifyMatchFailure(op, "failed to compute subview offset");
-
-    // 3. 生成新指针
-    Value newPtr =
-        computeOffsetPointer(op, adaptor, rewriter, srcType, *totalOffset);
-
-    // For non-GM memrefs, keep the raw pointer (no GlobalTensor).
-    if (!isGlobalMemref(srcType)) {
-      Type dstTy = getTypeConverter()->convertType(op.getType());
-      if (!dstTy)
-        return failure();
-      if (newPtr.getType() != dstTy)
-        newPtr = rewriter.create<emitc::CastOp>(loc, dstTy, newPtr);
-      rewriter.replaceOp(op, newPtr);
-      return success();
+    LogicalResult matchAndRewrite(
+        memref::SubViewOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter) const override
+    {
+        auto srcType = cast<MemRefType>(op.getSource().getType());
+        SmallVector<OpFoldResult> sourceStrides;
+        if (failed(resolveSourceStrides(op.getSource(), rewriter, sourceStrides))) {
+            return rewriter.notifyMatchFailure(op, "cannot resolve exact source strides");
+        }
+        bool isGlobal = isGlobalMemref(srcType);
+        auto layout = isGlobal ? resolveLayoutForGlobalTensor(op, op.getSource()) : std::nullopt;
+        auto mapping = layout ? getNonPackedMxStrideMapping(layoutToEmitCString(*layout)) : std::nullopt;
+        if (mapping && failed(verifyNonPackedMxSubview(op, rewriter, sourceStrides, *mapping))) {
+            return failure();
+        }
+        Value totalOffset = computeTotalOffset(op, adaptor, rewriter, sourceStrides, mapping);
+        Value newPtr = computeOffsetPointer(op, adaptor, rewriter, srcType, totalOffset);
+        if (!isGlobal) {
+            Type dstTy = getTypeConverter()->convertType(op.getType());
+            if (!dstTy) {
+                return failure();
+            }
+            bool requiresCast = newPtr.getType() != dstTy;
+            if (requiresCast) {
+                newPtr = rewriter.create<emitc::CastOp>(op.getLoc(), dstTy, newPtr);
+            }
+            rewriter.replaceOp(op, newPtr);
+            return success();
+        }
+        return emitGlobalTensor(op, adaptor, rewriter, srcType, sourceStrides, newPtr, layout);
     }
 
-    return emitGlobalTensor(op, adaptor, rewriter, srcType, sourceStrides,
-                            newPtr);
-  }
-
-  // Fold every dimension's offset*stride contribution into one index value.
-  FailureOr<Value> computeTotalOffset(
-      memref::SubViewOp op, OpAdaptor adaptor,
-      ConversionPatternRewriter &rewriter,
-      const SmallVectorImpl<OpFoldResult> &sourceStrides) const {
-    auto loc = op.getLoc();
-    auto *ctx = rewriter.getContext();
-    auto srcType = mlir::cast<MemRefType>(op.getSource().getType());
-    int64_t rank = srcType.getRank();
-    Type indexTy = emitc::OpaqueType::get(ctx, "int64_t");
-
-    auto mkIndex = [&rewriter, loc, indexTy, ctx](int64_t v) -> Value {
-      return rewriter.create<emitc::ConstantOp>(
-          loc, indexTy, emitc::OpaqueAttr::get(ctx, std::to_string(v)));
-    };
-    auto asIndex = [&rewriter, loc, indexTy](Value value) -> Value {
-      if (value.getType() == indexTy)
-        return value;
-      return rewriter.create<emitc::CastOp>(loc, indexTy, value).getResult();
-    };
-
-    auto staticOffsets = op.getStaticOffsets();
-    auto dynamicOffsets = adaptor.getOffsets();
-    int dynOffIdx = kZeroIndexValue;
-    Value totalOffset = mkIndex(kZeroIndexValue);
-    for (int i = kZeroIndexValue; i < rank; ++i) {
-      Value offVal;
-      if (staticOffsets[i] == ShapedType::kDynamic) {
-        Value rawDyn = dynamicOffsets[dynOffIdx++];
-        offVal = asIndex(rawDyn);
-      } else {
-        offVal = mkIndex(staticOffsets[i]);
-      }
-
-      Value strideVal = mkIndex(kUnitIndexValue);
-      if (i < static_cast<int>(sourceStrides.size()))
-        strideVal = ofrToEmitCIndexValue(rewriter, loc, indexTy, sourceStrides[i]);
-
-      Value term =
-          rewriter.create<emitc::MulOp>(loc, indexTy, offVal, strideVal);
-      totalOffset =
-          rewriter.create<emitc::AddOp>(loc, indexTy, totalOffset, term);
+    LogicalResult verifyNonPackedMxSubview(
+        memref::SubViewOp op, ConversionPatternRewriter& rewriter, ArrayRef<OpFoldResult> sourceStrides,
+        NonPackedMxStrideMapping mapping) const
+    {
+        auto steps = op.getMixedStrides();
+        auto offsets = op.getMixedOffsets();
+        bool hasRankTwoOperands = sourceStrides.size() == kTileRank && steps.size() == kTileRank &&
+                                  offsets.size() == kTileRank;
+        bool hasScaleResult = op.getType().getRank() == kTileRank && isF8E8M0ElemType(op.getType().getElementType());
+        if (!hasRankTwoOperands || !hasScaleResult) {
+            return rewriter.notifyMatchFailure(op, "non-packed MX subview requires rank-2 scale views");
+        }
+        unsigned minorDim = mapping.getMinorDim();
+        unsigned pairDim = mapping.getPairDim();
+        bool hasUnitMinorStride = extractStaticInt(sourceStrides[minorDim]) == 1;
+        bool hasUnitSteps = extractStaticInt(steps[minorDim]) == 1 && extractStaticInt(steps[pairDim]) == 1;
+        if (!hasUnitMinorStride || !hasUnitSteps) {
+            return rewriter.notifyMatchFailure(op, "MX subview requires unit minor stride and unit scale-pair step");
+        }
+        auto pairOffset = extractStaticInt(offsets[pairDim]);
+        if (pairOffset && *pairOffset % kValue2 != 0) {
+            return rewriter.notifyMatchFailure(op, "MX subview must start at a scale-pair boundary");
+        }
+        if (!hasValidMxSubviewAddress(offsets, steps, sourceStrides, mapping)) {
+            return rewriter.notifyMatchFailure(op, "invalid MX subview source stride, step, or offset");
+        }
+        return success();
     }
-    return totalOffset;
-  }
+
+    bool hasValidMxSubviewAddress(
+        ArrayRef<OpFoldResult> offsets, ArrayRef<OpFoldResult> steps, ArrayRef<OpFoldResult> sourceStrides,
+        NonPackedMxStrideMapping mapping) const
+    {
+        auto majorStride = extractStaticInt(sourceStrides[mapping.majorDim]);
+        auto majorStep = extractStaticInt(steps[mapping.majorDim]);
+        bool hasInvalidMajorStride = (majorStride && *majorStride <= 0) || (majorStep && *majorStep <= 0);
+        if (hasInvalidMajorStride) {
+            return false;
+        }
+        auto minorOffset = extractStaticInt(offsets[mapping.getMinorDim()]);
+        auto majorOffset = extractStaticInt(offsets[mapping.majorDim]);
+        int64_t minorTerm = 0;
+        int64_t majorTerm = 0;
+        int64_t total = 0;
+        if (minorOffset && llvm::MulOverflow(*minorOffset, mapping.minorAddressStride, minorTerm)) {
+            return false;
+        }
+        if (majorOffset && majorStride && llvm::MulOverflow(*majorOffset, *majorStride, majorTerm)) {
+            return false;
+        }
+        return !llvm::AddOverflow(minorTerm, majorTerm, total);
+    }
+
+    // Apply the source's physical address coefficients to the logical offsets.
+    Value computeTotalOffset(
+        memref::SubViewOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter,
+        ArrayRef<OpFoldResult> sourceStrides, const std::optional<NonPackedMxStrideMapping>& mapping) const
+    {
+        Location loc = op.getLoc();
+        auto dynamicOffsets = adaptor.getOffsets();
+        size_t dynamicIndex = 0;
+        Value totalOffset = makeViewIndexConstant(rewriter, loc, 0);
+        Type indexTy = totalOffset.getType();
+        for (auto [dim, offset] : llvm::enumerate(op.getStaticOffsets())) {
+            Value offsetValue;
+            if (ShapedType::isDynamic(offset)) {
+                offsetValue = castViewIndexToEmitC(rewriter, loc, dynamicOffsets[dynamicIndex]);
+                ++dynamicIndex;
+            } else {
+                offsetValue = makeViewIndexConstant(rewriter, loc, offset);
+            }
+            bool isMxMinor = mapping && dim == mapping->getMinorDim();
+            Value strideValue = isMxMinor ? makeViewIndexConstant(rewriter, loc, mapping->minorAddressStride) :
+                                            ofrToEmitCIndexValue(rewriter, loc, indexTy, sourceStrides[dim]);
+            Value term = rewriter.create<emitc::MulOp>(loc, indexTy, offsetValue, strideValue);
+            totalOffset = rewriter.create<emitc::AddOp>(loc, indexTy, totalOffset, term);
+        }
+        return totalOffset;
+    }
 
   // Resolve the source base pointer and apply the subview offset to it.
   Value computeOffsetPointer(memref::SubViewOp op, OpAdaptor adaptor,
@@ -314,59 +341,42 @@ struct SubviewToEmitCPattern : public OpConversionPattern<memref::SubViewOp> {
     return mkIndex(kZeroIndexValue);
   }
 
-  // Build the Shape/Stride/GlobalTensor construction for GM subviews.
-  // Compose per-dimension subview strides: source stride x step, keeping
-  // static products in the template list and dynamic ones as runtime values.
-  LogicalResult composeSubviewStrides(
-      memref::SubViewOp op,
-      const SmallVectorImpl<OpFoldResult> &sourceStrides,
-      ConversionPatternRewriter &rewriter, Type indexTy,
-      const std::function<Value(int64_t)> &mkIndex,
-      SmallVectorImpl<int64_t> &strideTemplateVec,
-      SmallVectorImpl<Value> &strideValues) const {
-    int64_t rank = sourceStrides.size();
-    auto subViewSteps = op.getMixedStrides();
-    const Location loc = op.getLoc();
+    // Compose each subview stride from the corresponding source stride and step.
+    LogicalResult composeSubviewStrides(
+        memref::SubViewOp op, ArrayRef<OpFoldResult> sourceStrides, ConversionPatternRewriter& rewriter, Type indexTy,
+        const std::function<Value(int64_t)>& mkIndex, SmallVectorImpl<int64_t>& strideTemplateVec,
+        SmallVectorImpl<Value>& strideValues) const
+    {
+        auto subViewSteps = op.getMixedStrides();
+        Location loc = op.getLoc();
+        for (auto [dim, srcStrideOfr] : llvm::enumerate(sourceStrides)) {
+            OpFoldResult stepOfr =
+                dim < subViewSteps.size() ? subViewSteps[dim] : rewriter.getIndexAttr(kUnitIndexValue);
+            auto srcStatic = extractStaticInt(srcStrideOfr);
+            auto stepStatic = extractStaticInt(stepOfr);
+            if (srcStatic && stepStatic) {
+                int64_t finalStride = 0;
+                if (llvm::MulOverflow(*srcStatic, *stepStatic, finalStride)) {
+                    return rewriter.notifyMatchFailure(op, "source stride and subview step product overflows");
+                }
+                strideTemplateVec.push_back(finalStride);
+                strideValues.push_back(mkIndex(finalStride));
+                continue;
+            }
 
-    for (int i = kZeroIndexValue; i < rank; ++i) {
-      OpFoldResult srcStrideOfr =
-          (i < static_cast<int>(sourceStrides.size())) ? sourceStrides[i]
-                                                       : rewriter.getIndexAttr(kUnitIndexValue);
-      OpFoldResult stepOfr = (i < static_cast<int>(subViewSteps.size()))
-                                 ? subViewSteps[i]
-                                 : rewriter.getIndexAttr(kUnitIndexValue);
-
-      auto srcStatic = extractStaticInt(srcStrideOfr);
-      auto stepStatic = extractStaticInt(stepOfr);
-      if (srcStatic && stepStatic) {
-        int64_t finalStride = kZeroIndexValue;
-        const bool strideOverflows =
-            llvm::MulOverflow(*srcStatic, *stepStatic, finalStride);
-        if (strideOverflows) {
-          return rewriter.notifyMatchFailure(
-              op, "source stride and subview step product overflows");
+            strideTemplateVec.push_back(ShapedType::kDynamic);
+            Value srcV = materializeStrideValue(srcStrideOfr, rewriter, indexTy, mkIndex, loc);
+            Value stepV = materializeStrideValue(stepOfr, rewriter, indexTy, mkIndex, loc);
+            if (stepStatic == kUnitIndexValue) {
+                strideValues.push_back(srcV);
+            } else if (srcStatic == kUnitIndexValue) {
+                strideValues.push_back(stepV);
+            } else {
+                strideValues.push_back(rewriter.create<emitc::MulOp>(loc, indexTy, srcV, stepV));
+            }
         }
-        strideTemplateVec.push_back(finalStride);
-        strideValues.push_back(mkIndex(finalStride));
-        continue;
-      }
-
-      strideTemplateVec.push_back(kPtoDynamicValue);
-      Value srcV = materializeStrideValue(srcStrideOfr, rewriter, indexTy,
-                                           mkIndex, loc);
-      Value stepV = materializeStrideValue(stepOfr, rewriter, indexTy,
-                                           mkIndex, loc);
-      if (stepStatic && *stepStatic == kUnitIndexValue) {
-        strideValues.push_back(srcV);
-      } else if (srcStatic && *srcStatic == kUnitIndexValue) {
-        strideValues.push_back(stepV);
-      } else {
-        strideValues.push_back(rewriter.create<emitc::MulOp>(
-            op.getLoc(), indexTy, srcV, stepV));
-      }
+        return success();
     }
-    return success();
-  }
 
   // Right-aligned 5D shape/stride bundle: template dims plus runtime values.
   struct Aligned5DDims {
@@ -417,138 +427,105 @@ struct SubviewToEmitCPattern : public OpConversionPattern<memref::SubViewOp> {
     return dims;
   }
 
-  // Resolve the layout enum for the subview result: the special scale
-  // spec's layout wins, then the explicitly resolved layout, then local
-  // inference from shape/strides.
-  std::string resolveSubviewLayoutEnum(
-      memref::SubViewOp op, const SmallVectorImpl<int64_t> &shapeParamsVec,
-      const SmallVectorImpl<int64_t> &strideTemplateVec,
-      MemRefType resTy) const {
-    auto resolvedLayout = resolveLayoutForGlobalTensor(op, op.getSource());
-    auto specialScaleSpec = getSpecialGlobalTensorTypeSpecForLayout(
-        resolvedLayout, resTy.getShape(), resTy.getElementType());
-    if (specialScaleSpec)
-      return specialScaleSpec->layoutEnum;
-    if (resolvedLayout)
-      return layoutToEmitCString(*resolvedLayout);
-    if (auto inferred = inferLayout5D(
-            shapeParamsVec, strideTemplateVec,
-            getPTOStorageElemByteSize(resTy.getElementType())))
-      return layoutToEmitCString(*inferred);
-    return "pto::Layout::ND";
-  }
-
-  LogicalResult emitGlobalTensor(memref::SubViewOp op, OpAdaptor adaptor,
-                                 ConversionPatternRewriter &rewriter,
-                                 MemRefType srcType,
-                                 const SmallVectorImpl<OpFoldResult> &sourceStrides,
-                                 Value newPtr) const {
-    auto loc = op.getLoc();
-    auto *ctx = rewriter.getContext();
-    Type indexTy = emitc::OpaqueType::get(ctx, "int64_t");
-
-    auto mkIndex = [&rewriter, loc, indexTy, ctx](int64_t v) -> Value {
-      return rewriter.create<emitc::ConstantOp>(
-          loc, indexTy, emitc::OpaqueAttr::get(ctx, std::to_string(v)));
-    };
-
-    // When emitting C++ with `declareVariablesAtTop`, value declarations are
-    // hoisted before body statements. Avoid introducing local `using` aliases
-    // for templated types (Shape/Stride/GlobalTensor) because those aliases
-    // would appear after the hoisted declarations and break compilation
-    // (`unknown type name`).
-    //
-    // Instead, use the fully spelled template types as EmitC opaque types.
-
-    auto resTy = mlir::cast<MemRefType>(op.getResult().getType());
-    std::string elemTypeStr = getElemTypeStringForGT(resTy.getElementType());
-
-    GlobalTensorTypes types;
-    if (failed(resolveGlobalTensorTypes(op, rewriter, srcType, sourceStrides,
-                                        indexTy, mkIndex, types)))
-      return failure();
-
-    return emitGlobalTensorObjects(op, rewriter, elemTypeStr,
-                                    types.shapeCppType, types.strideCppType,
-                                    types.layoutEnum,
-                                    types.useDynamicMx2DConstructor,
-                                    adaptor, newPtr,
-                                    types.dims);
-  }
-
-  // Shape/Stride template parameters, aligned 5D dims and layout token for
-  // the GlobalTensor lowering of a subview.
-  struct GlobalTensorTypes {
-    Aligned5DDims dims;
-    std::string shapeCppType;
-    std::string strideCppType;
-    std::string layoutEnum;
-    bool useDynamicMx2DConstructor = false;
-  };
-
-  void resolveGlobalTensorDescriptorTypes(memref::SubViewOp op, MemRefType resTy, GlobalTensorTypes& out) const
-  {
-      auto resolvedLayout = resolveLayoutForGlobalTensor(op, op.getSource());
-      auto specialScaleSpec =
-          getSpecialGlobalTensorTypeSpecForLayout(resolvedLayout, resTy.getShape(), resTy.getElementType());
-      out.useDynamicMx2DConstructor =
-          specialScaleSpec && llvm::any_of(resTy.getShape(), [](int64_t dim) { return ShapedType::isDynamic(dim); });
-      out.shapeCppType = specialScaleSpec ? specialScaleSpec->shapeTypeExpr :
-                                            "pto::Shape<" + joinIntTemplateParams(out.dims.shape) + ">";
-      out.strideCppType = specialScaleSpec ? specialScaleSpec->strideTypeExpr :
-                                             "pto::Stride<" + joinIntTemplateParams(out.dims.stride) + ">";
-  }
-
-  // Resolve the Shape/Stride C++ types (with special scaling-layout
-  // spellings) and right-align the subview to 5 dims.
-  LogicalResult
-  resolveGlobalTensorTypes(memref::SubViewOp op,
-                           ConversionPatternRewriter &rewriter,
-                           MemRefType srcType,
-                           const SmallVectorImpl<OpFoldResult> &sourceStrides,
-                           Type indexTy,
-                           const std::function<Value(int64_t)> &mkIndex,
-                           GlobalTensorTypes &out) const {
-    auto loc = op.getLoc();
-    int64_t rank = srcType.getRank();
-    auto resTy = mlir::cast<MemRefType>(op.getResult().getType());
-
-    // 生成 Shape 模板参数
-    SmallVector<int64_t> shapeParamsVec;
-    SmallVector<Value> sizeValues;
-    auto resShape = resTy.getShape();
-    auto mixedSizes = op.getMixedSizes();
-    sizeValues.reserve(rank);
-    for (int i = kZeroIndexValue; i < resTy.getRank(); ++i) {
-      if (resShape[i] == ShapedType::kDynamic) {
-        shapeParamsVec.push_back(kPtoDynamicValue);
-      } else {
-        shapeParamsVec.push_back(resShape[i]);
-      }
-      if (i < static_cast<int>(mixedSizes.size())) {
-        sizeValues.push_back(ofrToEmitCIndexValue(rewriter, loc, indexTy, mixedSizes[i]));
-      } else {
-        sizeValues.push_back(
-            mkIndex(resShape[i] == ShapedType::kDynamic ? kUnitIndexValue
-                                                        : resShape[i]));
-      }
+    std::pair<SmallVector<int64_t>, SmallVector<Value>> collectSubviewSizes(
+        memref::SubViewOp op, ConversionPatternRewriter& rewriter, ArrayRef<int64_t> shape,
+        Type indexTy, const std::function<Value(int64_t)>& mkIndex) const
+    {
+        std::pair<SmallVector<int64_t>, SmallVector<Value>> result;
+        auto& [shapeParams, sizes] = result;
+        auto mixedSizes = op.getMixedSizes();
+        for (auto [dim, extent] : llvm::enumerate(shape)) {
+            const bool isDynamic = ShapedType::isDynamic(extent);
+            shapeParams.push_back(isDynamic ? kPtoDynamicValue : extent);
+            if (dim < mixedSizes.size()) {
+                sizes.push_back(ofrToEmitCIndexValue(rewriter, op.getLoc(), indexTy, mixedSizes[dim]));
+            } else {
+                sizes.push_back(mkIndex(isDynamic ? kUnitIndexValue : extent));
+            }
+        }
+        return result;
     }
-    SmallVector<int64_t> strideTemplateVec;
-    SmallVector<Value> strideValues;
-    if (failed(composeSubviewStrides(op, sourceStrides, rewriter, indexTy,
-                                     mkIndex, strideTemplateVec,
-                                     strideValues)))
-      return failure();
 
-    // 右对齐到 5 维
-    out.dims = buildRightAligned5DDims(
-        rewriter, loc, mkIndex, rank, shapeParamsVec, strideTemplateVec,
-        sizeValues, strideValues);
-    resolveGlobalTensorDescriptorTypes(op, resTy, out);
-    out.layoutEnum = resolveSubviewLayoutEnum(op, shapeParamsVec,
-                                              strideTemplateVec, resTy);
-    return success();
-  }
+    LogicalResult emitGlobalTensor(
+        memref::SubViewOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter, MemRefType srcType,
+        ArrayRef<OpFoldResult> sourceStrides, Value newPtr, std::optional<Layout> layout) const
+    {
+        Location loc = op.getLoc();
+        Type indexTy = emitc::OpaqueType::get(rewriter.getContext(), "int64_t");
+        auto mkIndex = [&rewriter, loc](int64_t value) {
+            return makeViewIndexConstant(rewriter, loc, value);
+        };
+        auto resTy = cast<MemRefType>(op.getResult().getType());
+        auto resShape = resTy.getShape();
+        auto [shapeParamsVec, sizeValues] = collectSubviewSizes(op, rewriter, resShape, indexTy, mkIndex);
+        SmallVector<int64_t> strideTemplateVec;
+        SmallVector<Value> strideValues;
+        LogicalResult composed =
+            composeSubviewStrides(op, sourceStrides, rewriter, indexTy, mkIndex, strideTemplateVec, strideValues);
+        if (failed(composed)) {
+            return failure();
+        }
+
+        Type elemTy = resTy.getElementType();
+        std::string layoutEnum = layout ? layoutToEmitCString(*layout) : "pto::Layout::ND";
+        bool hasDynamicShape = llvm::is_contained(resShape, ShapedType::kDynamic);
+        if (auto mapping = getNonPackedMxStrideMapping(layoutEnum)) {
+            return emitNonPackedMxSubview(
+                op, rewriter, newPtr, resTy, *layout, *mapping, strideTemplateVec, sizeValues, strideValues);
+        }
+
+        std::replace(strideTemplateVec.begin(), strideTemplateVec.end(), ShapedType::kDynamic, kPtoDynamicValue);
+        auto dims = buildRightAligned5DDims(
+            rewriter, loc, mkIndex, srcType.getRank(), shapeParamsVec, strideTemplateVec, sizeValues, strideValues);
+        auto spec = getSpecialGlobalTensorTypeSpecForLayout(layout, resShape, elemTy);
+        if (!layout) {
+            unsigned elemBytes = getPTOStorageElemByteSize(elemTy);
+            if (auto inferred = inferLayout5D(shapeParamsVec, strideTemplateVec, elemBytes)) {
+                layoutEnum = layoutToEmitCString(*inferred);
+            }
+        }
+        // Spell out the template types so hoisted declarations can use them.
+        std::string shapeCppType =
+            spec ? spec->shapeTypeExpr : "pto::Shape<" + joinIntTemplateParams(dims.shape) + ">";
+        std::string strideCppType =
+            spec ? spec->strideTypeExpr : "pto::Stride<" + joinIntTemplateParams(dims.stride) + ">";
+        return emitGlobalTensorObjects(op, rewriter, getElemTypeStringForGT(elemTy), shapeCppType, strideCppType,
+                                       layoutEnum, spec && hasDynamicShape, adaptor, newPtr, dims);
+    }
+
+    LogicalResult emitNonPackedMxSubview(
+        memref::SubViewOp op, ConversionPatternRewriter &rewriter, Value ptr, MemRefType resTy,
+        Layout layout, NonPackedMxStrideMapping mapping, ArrayRef<int64_t> staticStrides,
+        ValueRange sizes, ValueRange strides) const
+    {
+        auto shape = resTy.getShape();
+        Type elemTy = resTy.getElementType();
+        FailureOr<Value> result = failure();
+        bool hasDynamicShape = llvm::is_contained(shape, ShapedType::kDynamic);
+        bool hasDynamicStrides = llvm::is_contained(staticStrides, ShapedType::kDynamic);
+        if (hasDynamicShape || hasDynamicStrides) {
+            SmallVector<int64_t, kTileRank> knownSizes;
+            for (auto [size, extent] : llvm::zip_equal(op.getMixedSizes(), shape)) {
+                knownSizes.push_back(extractStaticInt(size).value_or(extent));
+            }
+            if (!isValidNonPackedMxDescriptor(knownSizes, staticStrides, mapping)) {
+                return rewriter.notifyMatchFailure(op, "invalid MX subview shape or stride");
+            }
+            result = buildRuntimeGlobalTensor(
+                rewriter, op.getLoc(), ptr, elemTy, shape, sizes, strides, layoutToEmitCString(layout));
+        } else {
+            auto spec = getSpecialGlobalTensorTypeSpecForLayout(layout, shape, elemTy, staticStrides);
+            if (!spec) {
+                return rewriter.notifyMatchFailure(op, "invalid static MX shape or stride");
+            }
+            result = buildGlobalTensorViewFromPointer(rewriter, op.getLoc(), ptr, elemTy, shape, staticStrides, spec);
+        }
+        if (failed(result)) {
+            return rewriter.notifyMatchFailure(op, "failed to build MX subview descriptor");
+        }
+        rewriter.replaceOp(op, *result);
+        return success();
+    }
 
   // Instantiate the Shape/Stride/GlobalTensor objects and replace the op.
   LogicalResult emitGlobalTensorObjects(

@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: not ptoas --pto-arch=a5 --pto-level=level3 %t/static_result.pto -o - 2>&1 | FileCheck %s --check-prefix=PITCH
+// RUN: not ptoas --pto-arch=a5 --pto-level=level3 %t/dynamic_result.pto -o - 2>&1 | FileCheck %s --check-prefix=PITCH
+// RUN: not ptoas --pto-arch=a5 --pto-level=level3 %t/dynamic_shape_overflow.pto -o - 2>&1 | FileCheck %s --check-prefix=SIZE
+
+// MX_A_DN encodes twice the logical column stride in DIM_2.
+// PITCH: error: failed to legalize operation 'pto.{{make_tensor_view|partition_view}}'
+// SIZE: error: failed to legalize operation 'pto.partition_view'
+
+//--- static_result.pto
+!tile = !pto.tile_buf<mat, 16x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @overflow_mx_a_dn(%src: !pto.ptr<!pto.f8E8M0>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %four = arith.constant 4 : index
+    %sixteen = arith.constant 16 : index
+    %pitch = arith.constant 4611686018427387904 : index
+    %addr = arith.constant 0 : i64
+    %view = pto.make_tensor_view %src, shape = [%pitch, %four], strides = [%one, %pitch]
+      {layout = #pto.layout<mx_a_dn>} : !pto.tensor_view<?x?x!pto.f8E8M0>
+    %part = pto.partition_view %view, offsets = [%zero, %zero], sizes = [%sixteen, %four]
+      : !pto.tensor_view<?x?x!pto.f8E8M0> -> !pto.partition_tensor_view<16x4x!pto.f8E8M0>
+    %dst = pto.alloc_tile addr = %addr : !tile
+    pto.tload ins(%part : !pto.partition_tensor_view<16x4x!pto.f8E8M0>) outs(%dst : !tile)
+      {layout = #pto.layout<mx_a_dn>}
+    return
+  }
+}
+
+//--- dynamic_result.pto
+!tile = !pto.tile_buf<mat, 16x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @dynamic_result(%src: !pto.ptr<!pto.f8E8M0>, %width: index)
+      attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %four = arith.constant 4 : index
+    %sixteen = arith.constant 16 : index
+    %pitch = arith.constant 4611686018427387904 : index
+    %addr = arith.constant 0 : i64
+    %view = pto.make_tensor_view %src, shape = [%pitch, %width], strides = [%one, %pitch]
+      {layout = #pto.layout<mx_a_dn>} : !pto.tensor_view<?x?x!pto.f8E8M0>
+    %part = pto.partition_view %view, offsets = [%zero, %zero], sizes = [%sixteen, %four]
+      : !pto.tensor_view<?x?x!pto.f8E8M0> -> !pto.partition_tensor_view<?x?x!pto.f8E8M0>
+    %dst = pto.alloc_tile addr = %addr : !tile
+    pto.tload ins(%part : !pto.partition_tensor_view<?x?x!pto.f8E8M0>) outs(%dst : !tile)
+      {layout = #pto.layout<mx_a_dn>}
+    return
+  }
+}
+
+//--- dynamic_shape_overflow.pto
+!tile = !pto.tile_buf<mat, 16x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @dynamic_shape_overflow(%src: !pto.ptr<!pto.f8E8M0>, %height: index, %width: index)
+      attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %four = arith.constant 4 : index
+    %rows = arith.constant 2305843009213693952 : index
+    %addr = arith.constant 0 : i64
+    %view = pto.make_tensor_view %src, shape = [%height, %width], strides = [%width, %one]
+      {layout = #pto.layout<mx_a_nd>} : !pto.tensor_view<?x?x!pto.f8E8M0>
+    %part = pto.partition_view %view, offsets = [%zero, %zero], sizes = [%rows, %four]
+      : !pto.tensor_view<?x?x!pto.f8E8M0> -> !pto.partition_tensor_view<?x?x!pto.f8E8M0>
+    %dst = pto.alloc_tile addr = %addr : !tile
+    pto.tload ins(%part : !pto.partition_tensor_view<?x?x!pto.f8E8M0>) outs(%dst : !tile)
+      {layout = #pto.layout<mx_a_nd>}
+    return
+  }
+}

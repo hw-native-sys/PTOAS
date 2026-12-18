@@ -926,6 +926,10 @@ This op captures both static and dynamic shapes. It represents a logical slice w
   (`mx_b_nn`) must be a multiple of 16. The scale-group offset and size
   must be multiples of 2. These constraints also apply to dynamic values.
   The slice retains the physical strides of the packed source.
+- For non-packed MX layouts, the column offset and size must be even for
+  `mx_a_nd` and `mx_a_dn`, and the row offset and size must be even for
+  `mx_b_nd` and `mx_b_dn`. The caller must preserve this alignment for
+  runtime values. The slice retains the physical strides of the source.
 
 **Notes:**
 
@@ -1398,14 +1402,29 @@ For each element (i, j) in the tile valid region:
   - Runtime: all source partition extents must be positive; the destination valid region must be non-negative.
   - `cache_policy=l2_bypass` requests a non-allocating L2 load for this transfer.
 - **Implementation checks (A5)**
-  - The source partition and destination tile element types must be one of `i8/i16/i32/i64/f16/bf16/f32/f8E4M3*/f8E5M2*/!pto.hif8/!pto.f4E1M2x2/!pto.f4E2M1x2`.
+  - The source partition and destination tile element types must be one of `i8/i16/i32/i64/f16/bf16/f32/f8E4M3*/f8E5M2*/!pto.f8E8M0/!pto.hif8/!pto.f4E1M2x2/!pto.f4E2M1x2`.
   - The destination tile element size must be `1`, `2`, `4`, or `8` bytes, and must match the source partition element size.
   - For `i64`, the destination tile `pad` must be `null` or `zero`.
   - `cache_policy=l2_bypass` requests a non-allocating L2 load for this transfer.
 
+- **Non-packed MX loads (A5)**
+  - Source and destination elements use `f8E8M0`. The destination requires
+    `loc=mat` and `fractal=32`.
+  - For `mx_a_nd` and `mx_a_dn`, both `blayout` and `slayout` must be
+    `row_major`. Matrix loads require an even `valid_col`.
+  - For `mx_b_nd` and `mx_b_dn`, both layouts must be `col_major`, and
+    both the physical destination row count and `valid_row` must be even.
+  - An A-scale tile with one static row loads `valid_col` bytes from a
+    single-row partition. The extent can be odd and must fit in the source row.
+    For `mx_a_dn`, the read must fit in the first scale pair (`valid_col <= 2`).
+    If `valid_col` is dynamic, the source width must be known to be 2 from its
+    type or a constant partition size, or the destination tile's physical
+    width must be at most 2.
+  - The caller must satisfy these constraints for runtime values.
+
 **Hardware Mapping:**
 
-- Executes on the **DMA pipeline** (`PIPE_MTE2`, GM -> UB)
+- Executes on the **DMA pipeline** (`PIPE_MTE2`, GM to the destination tile's local memory)
 
 **Basic Example:**
 

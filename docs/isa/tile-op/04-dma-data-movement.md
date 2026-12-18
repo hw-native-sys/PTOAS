@@ -30,13 +30,30 @@ pto.tload ins(%src : !pto.partition_tensor_view<...>)
 **Constraints:**
 
 - Tile element type ∈ `{i8, i16, i32, i64, f16, bf16, f32}`.
-- Destination tile must use `loc=vec`.
+- A2/A3 destination tiles use `loc=vec` or `loc=mat`.
 - Destination tile element type and source partition element type must have the same bitwidth.
 - Runtime: source partition extents and destination valid region must be positive.
 - `l2_bypass` is supported on A2/A3 and A5.
 - The optional `offset` operand is supported by the EmitC backend.
 - When using `l2_bypass`, the caller supplies the byte displacement to the L2 bypass address alias for the target environment.
 - The adjusted address must be valid and satisfy the source element's alignment requirements.
+
+On A5, non-packed MX loads require `f8E8M0` source and destination elements and a destination
+with `loc=mat` and `fractal=32`. For A-scale loads, both `blayout` and `slayout` must be
+`row_major`. For B-scale loads, both must be `col_major`.
+Matrix loads transfer pairs of scale bytes and require an even `valid_col` for `mx_a_nd` or
+`mx_a_dn`. For `mx_b_nd` or `mx_b_dn`, both the physical destination row count
+and `valid_row` must be even. These requirements also apply to runtime values.
+
+An A-scale MAT tile with one static row uses a bytewise vector load.
+It loads the first `valid_col` bytes of a single-row `mx_a_nd` or `mx_a_dn`
+partition. The extent can be odd and must fit in the source row.
+For `mx_a_dn`, the bytes read must fit within the first scale pair
+(`valid_col <= 2`). For dynamic `valid_col`, the source width must be known to
+be 2 from its type or a constant partition size, or the physical destination
+width must be at most 2.
+For runtime values, the caller must provide exactly one source row and keep
+`valid_col` within its width.
 
 **Pipeline:** `PIPE_MTE2`.
 

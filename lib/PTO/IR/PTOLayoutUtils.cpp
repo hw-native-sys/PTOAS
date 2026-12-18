@@ -159,6 +159,34 @@ static std::string expectedActual(StringRef name, int64_t expected,
 
 } // namespace
 
+SmallVector<int64_t> mlir::pto::getLogicalViewShape(Value view)
+{
+    ArrayRef<int64_t> declaredShape;
+    ValueRange extents;
+    if (auto tensor = dyn_cast<TensorViewType>(view.getType())) {
+        declaredShape = tensor.getShape();
+        if (auto make = view.getDefiningOp<MakeTensorViewOp>()) {
+            extents = make.getShape();
+        }
+    } else if (auto partitionType = dyn_cast<PartitionTensorViewType>(view.getType())) {
+        declaredShape = partitionType.getShape();
+        if (auto partition = view.getDefiningOp<PartitionViewOp>()) {
+            extents = partition.getSizes();
+        }
+    }
+
+    SmallVector<int64_t> shape(declaredShape.begin(), declaredShape.end());
+    const bool hasExtents = extents.size() == shape.size();
+    if (hasExtents) {
+        for (auto [dim, extent] : llvm::zip_equal(shape, extents)) {
+            if (ShapedType::isDynamic(dim)) {
+                dim = getConstantIntValue(extent).value_or(dim);
+            }
+        }
+    }
+    return shape;
+}
+
 bool mlir::pto::isMxLayout(Layout layout)
 {
   switch (layout) {
@@ -185,6 +213,33 @@ std::optional<int64_t> mlir::pto::getNZC0StorageElems(unsigned storageElemBytes)
 bool mlir::pto::supportsWideAccNZ(Type elemType)
 {
     return elemType.isF32() || elemType.isSignlessInteger(kValue32) || elemType.isSignedInteger(kValue32);
+}
+
+std::optional<unsigned> mlir::pto::getNonPackedMxScalePairDim(Layout layout)
+{
+    switch (layout) {
+        case Layout::MX_A_ND:
+        case Layout::MX_A_DN:
+            return 1;
+        case Layout::MX_B_ND:
+        case Layout::MX_B_DN:
+            return 0;
+        default:
+            return std::nullopt;
+    }
+}
+
+bool mlir::pto::isA5MxAVectorLoadTile(TileBufType tile)
+{
+    const bool isScaleTile = tile && tile.getRank() == kValue2 && isa<F8E8M0Type>(tile.getElementType());
+    if (!isScaleTile) {
+        return false;
+    }
+    auto space = dyn_cast_or_null<AddressSpaceAttr>(tile.getMemorySpace());
+    return space && space.getAddressSpace() == AddressSpace::MAT && tile.getShape().front() == 1 &&
+           tile.getSFractalSizeI32() == kValue32 &&
+           tile.getBLayoutValueI32() == static_cast<int32_t>(BLayout::RowMajor) &&
+           tile.getSLayoutValueI32() == static_cast<int32_t>(SLayout::RowMajor);
 }
 
 static std::optional<std::string>

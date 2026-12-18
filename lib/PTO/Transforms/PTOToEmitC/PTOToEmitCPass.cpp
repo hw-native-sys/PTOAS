@@ -830,9 +830,7 @@ struct EmitPTOManualPass
     const bool hasBypassOffset =
         load.getOffset() && policy &&
         policy.getValue() == pto::LoadCachePolicy::L2Bypass;
-    if (hasBypassOffset) {
-      flags.globalTensorData = true;
-    }
+    flags.globalTensorData = flags.globalTensorData || hasBypassOffset || usesA5MxAVectorLoad(load);
   }
 
   static HelperFlags collectHelperFlags(ModuleOp mop) {

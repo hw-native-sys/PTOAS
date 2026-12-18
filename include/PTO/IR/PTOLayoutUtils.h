@@ -12,6 +12,7 @@
 #include "PTO/IR/PTO.h"
 #include "PTO/Support/CodeConstants.h"
 #include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/SmallVector.h"
 
 #include <array>
 #include <optional>
@@ -28,6 +29,15 @@ std::optional<int64_t> getNZC0StorageElems(unsigned storageElemBytes);
 bool supportsWideAccNZ(Type elemType);
 
 bool isMxLayout(Layout layout);
+
+/// Axis held in two-byte scale pairs by a non-packed MX load.
+std::optional<unsigned> getNonPackedMxScalePairDim(Layout layout);
+
+/// The A5 single-row A-scale tile selects the bytewise vector load.
+bool isA5MxAVectorLoadTile(TileBufType tile);
+
+/// Resolve tensor view extents from the type and constant shape or size operands.
+SmallVector<int64_t> getLogicalViewShape(Value view);
 
 /// Valid extents proven by the type or a locally tracked tile descriptor.
 std::array<std::optional<int64_t>, kValue2> getKnownTileValidShapeAt(Value tile, Operation* at);

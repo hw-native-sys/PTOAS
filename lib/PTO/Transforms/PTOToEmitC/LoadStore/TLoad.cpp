@@ -13,6 +13,7 @@
 
 #include "../PTOToEmitCEmitters.h"
 #include "LoadStoreInternal.h"
+#include "PTO/IR/PTOLayoutUtils.h"
 
 using namespace mlir;
 using namespace mlir::pto;
@@ -88,6 +89,41 @@ static FailureOr<Value> offsetTLoadSource(
   return adjustedSrc;
 }
 
+bool usesA5MxAVectorLoad(TLoadOp op)
+{
+    const bool isA5 = getTargetArch(op) == PTOArch::A5;
+    const bool isVectorTile = isA5MxAVectorLoadTile(dyn_cast<TileBufType>(op.getDst().getType()));
+    if (!isA5 || !isVectorTile) {
+        return false;
+    }
+    Value source = op.getSrc();
+    auto layout = getLayoutAttrFromViewType(source.getType());
+    if (!layout) {
+        layout = resolveLayoutFromValueChain(source);
+    }
+    return layout == Layout::MX_A_ND || layout == Layout::MX_A_DN;
+}
+
+static FailureOr<Value> buildMxAVectorLoadSource(
+    ConversionPatternRewriter& rewriter, TLoadOp op, Value src, Value dst)
+{
+    Location loc = op.getLoc();
+    auto type = cast<PartitionTensorViewType>(op.getSrc().getType());
+    Value data = materializeGlobalTensorDataPointer(rewriter, loc, src, type);
+    Type elem = type.getElementType();
+
+    // The flat descriptor spans exactly the bytes requested by the destination.
+    auto validCol = getKnownTileValidShapeAt(op.getDst(), op)[1];
+    if (validCol) {
+        return buildGlobalTensorViewFromPointer(rewriter, loc, data, elem, {*validCol});
+    }
+    auto indexType = emitc::OpaqueType::get(rewriter.getContext(), "int64_t");
+    Value width = rewriter.create<emitc::CallOpaqueOp>(
+        loc, TypeRange{indexType}, "PTOAS__TILE_GET_VALID_COL", ArrayAttr{}, ArrayAttr{}, ValueRange{dst}).getResult(0);
+    Value unitStride = makeViewIndexConstant(rewriter, loc, 1);
+    return buildRuntimeGlobalTensor(rewriter, loc, data, elem, {ShapedType::kDynamic}, {width}, {unitStride});
+}
+
 struct PTOAddPtrToEmitC : public OpConversionPattern<pto::AddPtrOp> {
   using OpConversionPattern<pto::AddPtrOp>::OpConversionPattern;
 
@@ -128,6 +164,14 @@ struct PTOTLoadToTLOAD : public OpConversionPattern<pto::TLoadOp> {
     if (failed(convertTransferSource(rewriter, op, src, op.getSrc(),
                                      op.getDst().getType())))
       return failure();
+
+    if (usesA5MxAVectorLoad(op)) {
+        auto flat = buildMxAVectorLoadSource(rewriter, op, src, dst);
+        if (failed(flat)) {
+            return failure();
+        }
+        src = *flat;
+    }
 
     ArrayAttr templateArgs;
     if (auto hint = op.getL2HintAttr()) {

@@ -157,43 +157,6 @@ static std::optional<pto::Layout> getLogicalViewLayout(Value value)
     return std::nullopt;
 }
 
-static bool getLogicalViewShape(Value value, SmallVectorImpl<int64_t>& shape)
-{
-    if (auto make = value.getDefiningOp<pto::MakeTensorViewOp>()) {
-        auto type = dyn_cast<pto::TensorViewType>(make.getResult().getType());
-        if (!type) {
-            return false;
-        }
-        shape.assign(type.getShape().begin(), type.getShape().end());
-        for (auto [index, operand] : llvm::enumerate(make.getShape())) {
-            if (shape[index] == ShapedType::kDynamic) {
-                if (auto constant = getConstIndexValue(operand)) {
-                    shape[index] = *constant;
-                }
-            }
-        }
-        return true;
-    }
-
-    if (auto partition = value.getDefiningOp<pto::PartitionViewOp>()) {
-        auto type = dyn_cast<pto::PartitionTensorViewType>(partition.getResult().getType());
-        if (!type) {
-            return false;
-        }
-        shape.assign(type.getShape().begin(), type.getShape().end());
-        for (auto [index, operand] : llvm::enumerate(partition.getSizes())) {
-            if (shape[index] == ShapedType::kDynamic) {
-                if (auto constant = getConstIndexValue(operand)) {
-                    shape[index] = *constant;
-                }
-            }
-        }
-        return true;
-    }
-
-    return false;
-}
-
 static FailureOr<int64_t> getStaticNZPartitionC0(
     Operation* op, pto::PartitionTensorViewType type, StringRef operandName)
 {

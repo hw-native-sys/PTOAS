@@ -371,6 +371,26 @@ std::optional<mlir::pto::Layout> getLayoutAttrFromViewType(Type type) ;
 FailureOr<std::string> getPipeDataTypeToken(Value value) ;
 Type getPointerLikeElementType(Type type) ;
 Value getRuntimeGlobalTensorMetadata( ConversionPatternRewriter &rewriter, Location loc, Value tensor, Value logicalDim, int64_t rank, bool isStride) ;
+struct NonPackedMxStrideMapping {
+    unsigned majorDim;
+    int64_t minorAddressStride;
+
+    unsigned getMinorDim() const
+    {
+        return 1 - majorDim;
+    }
+
+    unsigned getPairDim() const
+    {
+        return minorAddressStride == 1 ? getMinorDim() : majorDim;
+    }
+};
+
+bool usesA5MxAVectorLoad(TLoadOp op);
+std::optional<NonPackedMxStrideMapping> getNonPackedMxStrideMapping(StringRef layoutEnum);
+bool isValidNonPackedMxDescriptor(ArrayRef<int64_t> shape, ArrayRef<int64_t> strides, NonPackedMxStrideMapping mapping);
+SmallVector<Value, kTileRank> getRuntimeNonPackedMxViewStrides(
+    ConversionPatternRewriter &rewriter, Location loc, Value tensor, StringRef layoutEnum);
 emitc::OpaqueType getRuntimeGlobalTensorOpaqueType( MLIRContext *ctx, Type elemTy, ArrayRef<int64_t> shape, StringRef layoutEnum) ;
 std::string getRuntimeMxStrideType(Type elemTy, StringRef layoutEnum) ;
 // Fractal MX storage covers complete 16-element blocks; logical views may
@@ -379,7 +399,8 @@ void alignRuntimeMxFractalShape(
     ConversionPatternRewriter& rewriter, Location loc, StringRef layoutEnum, SmallVectorImpl<Value>& shape);
 emitc::OpaqueType getSignedIntOpaqueType(MLIRContext *ctx, unsigned bitWidth) ;
 Value getSourceEmitCVariable(Value value) ;
-std::optional<SpecialGlobalTensorTypeSpec> getSpecialGlobalTensorTypeSpecForLayout(std::optional<mlir::pto::Layout> layout, ArrayRef<int64_t> shape, Type elemTy) ;
+std::optional<SpecialGlobalTensorTypeSpec> getSpecialGlobalTensorTypeSpecForLayout(
+    std::optional<mlir::pto::Layout> layout, ArrayRef<int64_t> shape, Type elemTy, ArrayRef<int64_t> strides = {});
 std::optional<SpecialGlobalTensorTypeSpec> getSpecialScaleGlobalTensorTypeSpec(Operation *anchor, MemRefType mrTy) ;
 std::optional<SpecialGlobalTensorTypeSpec> getSpecialScaleGlobalTensorTypeSpecForTileValue(Value dstValue, ArrayRef<int64_t> shape, Type elemTy) ;
 std::optional<int64_t> getStaticIndexLikeValue(Value value) ;
@@ -408,6 +429,7 @@ bool isF8E8M0ElemType(Type elemTy) ;
 bool isGmCmoSpace(pto::AddressSpace space) ;
 bool isInVectorKernel(Operation *op) ;
 bool isLowPrecisionCubeOperandType(Type elemTy) ;
+bool isNonPackedMxLayout(StringRef layoutEnum);
 bool isSetFFTsPointerLikeType(Type ty) ;
 bool isTriviallyInlineableExecuteRegion(scf::ExecuteRegionOp op) ;
 std::string joinIntTemplateParams(ArrayRef<int64_t> values) ;

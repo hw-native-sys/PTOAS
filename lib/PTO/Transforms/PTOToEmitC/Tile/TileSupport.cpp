@@ -166,16 +166,6 @@ FailureOr<Value> buildGlobalTensorViewFromPointer(
         return failure();
 
     auto* ctx = rewriter.getContext();
-    SmallVector<int64_t> rowMajorStrides;
-    ArrayRef<int64_t> effectiveStrides = strides;
-    if (effectiveStrides.empty()) {
-        rowMajorStrides = buildRowMajorStrides(shape);
-        effectiveStrides = rowMajorStrides;
-    }
-    SmallVector<int64_t, mlir::pto::kValue5> shape5D;
-    SmallVector<int64_t, mlir::pto::kValue5> stride5D;
-    buildGlobalTensorShapeAndStride(shape, effectiveStrides, shape5D, stride5D);
-
     std::string shapeType;
     std::string strideType;
     if (specialSpec) {
@@ -183,6 +173,15 @@ FailureOr<Value> buildGlobalTensorViewFromPointer(
         strideType = specialSpec->strideTypeExpr;
         layoutEnum = specialSpec->layoutEnum;
     } else {
+        SmallVector<int64_t> rowMajorStrides;
+        ArrayRef<int64_t> effectiveStrides = strides;
+        if (effectiveStrides.empty()) {
+            rowMajorStrides = buildRowMajorStrides(shape);
+            effectiveStrides = rowMajorStrides;
+        }
+        SmallVector<int64_t, kValue5> shape5D;
+        SmallVector<int64_t, kValue5> stride5D;
+        buildGlobalTensorShapeAndStride(shape, effectiveStrides, shape5D, stride5D);
         shapeType = "pto::Shape<" + joinIntTemplateParams(shape5D) + ">";
         strideType = "pto::Stride<" + joinIntTemplateParams(stride5D) + ">";
     }
@@ -240,12 +239,104 @@ std::pair<SmallVector<Value, mlir::pto::kValue5>, SmallVector<Value, mlir::pto::
     return {shapeValues, strideValues};
 }
 
+// Non-packed MX descriptors encode the major logical stride in DIM_2.
+constexpr int64_t kNonPackedMxPhysicalStrideDim = 2;
+
+std::optional<NonPackedMxStrideMapping> getNonPackedMxStrideMapping(StringRef layoutEnum)
+{
+    if (layoutEnum == "pto::Layout::MX_A_ND") {
+        return NonPackedMxStrideMapping{0, 1};
+    }
+    if (layoutEnum == "pto::Layout::MX_A_DN") {
+        return NonPackedMxStrideMapping{1, kValue2};
+    }
+    if (layoutEnum == "pto::Layout::MX_B_ND") {
+        return NonPackedMxStrideMapping{0, kValue2};
+    }
+    if (layoutEnum == "pto::Layout::MX_B_DN") {
+        return NonPackedMxStrideMapping{1, 1};
+    }
+    return std::nullopt;
+}
+
+bool isNonPackedMxLayout(StringRef layoutEnum)
+{
+    return getNonPackedMxStrideMapping(layoutEnum).has_value();
+}
+
+static std::optional<std::pair<int64_t, int64_t>> getNonPackedMxDescriptorProducts(
+    ArrayRef<int64_t> shape, ArrayRef<int64_t> strides, NonPackedMxStrideMapping mapping)
+{
+    bool hasRankTwo = shape.size() == kTileRank && strides.size() == kTileRank;
+    if (!hasRankTwo) {
+        return std::nullopt;
+    }
+    auto isNonPositive = [](int64_t value) { return !ShapedType::isDynamic(value) && value <= 0; };
+    int64_t majorStride = strides[mapping.majorDim];
+    int64_t minorStride = strides[mapping.getMinorDim()];
+    int64_t pairExtent = shape[mapping.getPairDim()];
+    bool hasNonPositiveMetadata = llvm::any_of(shape, isNonPositive) || isNonPositive(majorStride);
+    bool hasInvalidMinorStride = !ShapedType::isDynamic(minorStride) && minorStride != 1;
+    bool hasPartialPair = !ShapedType::isDynamic(pairExtent) && pairExtent % kValue2 != 0;
+    if (hasNonPositiveMetadata || hasInvalidMinorStride || hasPartialPair) {
+        return std::nullopt;
+    }
+    int64_t physicalStride = ShapedType::kDynamic;
+    int64_t totalElements = ShapedType::kDynamic;
+    bool strideOverflows = !ShapedType::isDynamic(majorStride) &&
+                           llvm::MulOverflow(majorStride, mapping.minorAddressStride, physicalStride);
+    if (strideOverflows) {
+        return std::nullopt;
+    }
+    bool shapeOverflows =
+        !llvm::is_contained(shape, ShapedType::kDynamic) && llvm::MulOverflow(shape[0], shape[1], totalElements);
+    if (shapeOverflows) {
+        return std::nullopt;
+    }
+    return std::pair{totalElements, physicalStride};
+}
+
+bool isValidNonPackedMxDescriptor(ArrayRef<int64_t> shape, ArrayRef<int64_t> strides, NonPackedMxStrideMapping mapping)
+{
+    return getNonPackedMxDescriptorProducts(shape, strides, mapping).has_value();
+}
+
+static std::optional<SpecialGlobalTensorTypeSpec> getStaticNonPackedMxSpec(
+    ArrayRef<int64_t> shape, ArrayRef<int64_t> strides, StringRef element, StringRef layout,
+    NonPackedMxStrideMapping mapping)
+{
+    bool hasStaticStrides = !llvm::is_contained(strides, ShapedType::kDynamic);
+    bool hasStaticShape = !llvm::is_contained(shape, ShapedType::kDynamic);
+    if (!hasStaticStrides || !hasStaticShape) {
+        return std::nullopt;
+    }
+    auto products = getNonPackedMxDescriptorProducts(shape, strides, mapping);
+    if (!products) {
+        return std::nullopt;
+    }
+    auto [totalElements, physicalStride] = *products;
+    SmallVector<int64_t, kValue5> physicalStrides{totalElements, totalElements, physicalStride, kValue2, 1};
+    std::string dims = element.str() + ", " + std::to_string(shape[0]) + ", " + std::to_string(shape[1]) +
+                       ", " + layout.str();
+    return SpecialGlobalTensorTypeSpec{
+        "TileShape2D<" + dims + ">", "pto::Stride<" + joinIntTemplateParams(physicalStrides) + ">", layout.str()};
+}
+
 std::optional<SpecialGlobalTensorTypeSpec> getSpecialGlobalTensorTypeSpecForLayout(
-    std::optional<mlir::pto::Layout> layout, ArrayRef<int64_t> shape, Type elemTy)
+    std::optional<mlir::pto::Layout> layout, ArrayRef<int64_t> shape, Type elemTy, ArrayRef<int64_t> strides)
 {
     bool hasScaleElementType = isF8E8M0ElemType(elemTy);
     size_t shapeRank = shape.size();
     if (!layout || !hasScaleElementType || shapeRank != kTileRank) {
+        return std::nullopt;
+    }
+
+    std::string layoutEnum = layoutToEmitCString(*layout);
+    std::string elemType = getEmitCScalarTypeToken(elemTy);
+    if (auto mapping = getNonPackedMxStrideMapping(layoutEnum)) {
+        return getStaticNonPackedMxSpec(shape, strides, elemType, layoutEnum, *mapping);
+    }
+    if (*layout != Layout::MX_A_ZZ && *layout != Layout::MX_B_NN) {
         return std::nullopt;
     }
 
@@ -256,58 +347,18 @@ std::optional<SpecialGlobalTensorTypeSpec> getSpecialGlobalTensorTypeSpecForLayo
 
     // PTO-ISA divides the fractal axis by 16 without rounding. Preserve the
     // logical view in IR, but describe the complete blocks already in GM.
-    if (*layout == mlir::pto::Layout::MX_A_ZZ || *layout == mlir::pto::Layout::MX_B_NN) {
-        int64_t& extent = *layout == mlir::pto::Layout::MX_A_ZZ ? logicalRows : logicalCols;
-        constexpr int64_t block = 16;
-        if (extent != ptoDynamic) {
-            bool isOutOfRange = extent < 0 || extent > std::numeric_limits<int64_t>::max() - (block - 1);
-            if (isOutOfRange) {
-                return std::nullopt;
-            }
-            extent = ((extent + block - 1) / block) * block;
-        }
-    }
-
-    std::string elemTypeStr = getEmitCScalarTypeToken(elemTy);
-    switch (*layout) {
-        case mlir::pto::Layout::MX_A_ZZ: {
-            int64_t rows = logicalRows;
-            int64_t cols = logicalCols;
-            return SpecialGlobalTensorTypeSpec{
-                "TileShape2D<" + elemTypeStr + ", " + std::to_string(rows) + ", " + std::to_string(cols) +
-                    ", pto::Layout::MX_A_ZZ>",
-                "BaseShape2D<" + elemTypeStr + ", " + std::to_string(rows) + ", " + std::to_string(cols) +
-                    ", pto::Layout::MX_A_ZZ>",
-                "pto::Layout::MX_A_ZZ",
-            };
-        }
-        case mlir::pto::Layout::MX_B_NN: {
-            int64_t rows = logicalRows;
-            int64_t cols = logicalCols;
-            return SpecialGlobalTensorTypeSpec{
-                "TileShape2D<" + elemTypeStr + ", " + std::to_string(rows) + ", " + std::to_string(cols) +
-                    ", pto::Layout::MX_B_NN>",
-                "BaseShape2D<" + elemTypeStr + ", " + std::to_string(rows) + ", " + std::to_string(cols) +
-                    ", pto::Layout::MX_B_NN>",
-                "pto::Layout::MX_B_NN",
-            };
-        }
-        case mlir::pto::Layout::MX_A_ND:
-        case mlir::pto::Layout::MX_A_DN:
-        case mlir::pto::Layout::MX_B_ND:
-        case mlir::pto::Layout::MX_B_DN: {
-            std::string layoutName = layoutToEmitCString(*layout);
-            return SpecialGlobalTensorTypeSpec{
-                "TileShape2D<" + elemTypeStr + ", " + std::to_string(logicalRows) + ", " + std::to_string(logicalCols) +
-                    ", " + layoutName + ">",
-                "BaseShape2D<" + elemTypeStr + ", " + std::to_string(logicalRows) + ", " + std::to_string(logicalCols) +
-                    ", " + layoutName + ">",
-                layoutName,
-            };
-        }
-        default:
+    int64_t& extent = *layout == Layout::MX_A_ZZ ? logicalRows : logicalCols;
+    constexpr int64_t block = 16;
+    if (extent != ptoDynamic) {
+        bool isOutOfRange = extent < 0 || extent > std::numeric_limits<int64_t>::max() - (block - 1);
+        if (isOutOfRange) {
             return std::nullopt;
+        }
+        extent = ((extent + block - 1) / block) * block;
     }
+    std::string dims = elemType + ", " + std::to_string(logicalRows) + ", " + std::to_string(logicalCols) +
+                       ", " + layoutEnum;
+    return SpecialGlobalTensorTypeSpec{"TileShape2D<" + dims + ">", "BaseShape2D<" + dims + ">", layoutEnum};
 }
 
 void alignRuntimeMxFractalShape(
@@ -377,9 +428,8 @@ static FailureOr<Value> buildRuntimeMxGlobalTensor(
     SmallVector<Value, kValue2> logicalShape(runtimeShape.begin(), runtimeShape.end());
     alignRuntimeMxFractalShape(rewriter, loc, layoutEnum, logicalShape);
     SmallVector<Value, kValue5> strideValues;
-    bool hasExplicitMxStride = layoutEnum.ends_with("MX_A_ND") || layoutEnum.ends_with("MX_A_DN") ||
-                               layoutEnum.ends_with("MX_B_ND") || layoutEnum.ends_with("MX_B_DN");
-    if (!hasExplicitMxStride) {
+    auto mapping = getNonPackedMxStrideMapping(layoutEnum);
+    if (!mapping) {
         // Packed partitions retain physical strides from the backing tensor.
         ValueRange strideArgs = hasPackedMxBackingStrides ? runtimeStrides : ValueRange(logicalShape);
         strideValues.assign(strideArgs.begin(), strideArgs.end());
@@ -393,20 +443,14 @@ static FailureOr<Value> buildRuntimeMxGlobalTensor(
                       .getResult(0);
     Value rows = castViewIndexToEmitC(rewriter, loc, runtimeShape[0]);
     Value cols = castViewIndexToEmitC(rewriter, loc, runtimeShape[1]);
-    Value rowStride = castViewIndexToEmitC(rewriter, loc, runtimeStrides[0]);
-    Value colStride = castViewIndexToEmitC(rewriter, loc, runtimeStrides[1]);
     Value totalElements = rewriter.create<emitc::MulOp>(loc, rows.getType(), rows, cols).getResult();
     Value two = makeViewIndexConstant(rewriter, loc, mlir::pto::kValue2);
     Value one = makeViewIndexConstant(rewriter, loc, 1);
-    Value packedStride = colStride;
-    if (layoutEnum.ends_with("MX_A_ND")) {
-        packedStride = rowStride;
-    } else if (layoutEnum.ends_with("MX_A_DN")) {
-        packedStride = rewriter.create<emitc::MulOp>(loc, rowStride.getType(), colStride, two).getResult();
-    } else if (layoutEnum.ends_with("MX_B_ND")) {
-        packedStride = rewriter.create<emitc::MulOp>(loc, rowStride.getType(), rowStride, two).getResult();
+    Value physicalStride = castViewIndexToEmitC(rewriter, loc, runtimeStrides[mapping->majorDim]);
+    if (mapping->minorAddressStride != 1) {
+        physicalStride = rewriter.create<emitc::MulOp>(loc, physicalStride.getType(), physicalStride, two);
     }
-    strideValues = {totalElements, totalElements, packedStride, two, one};
+    strideValues = {totalElements, totalElements, physicalStride, two, one};
     return createRuntimeGlobalTensorWithShape(
         rewriter, loc, ptr, elemTy, staticShape, layoutEnum, shape, strideType, strideValues);
 }
@@ -478,6 +522,25 @@ Value getRuntimeGlobalTensorMetadata(
     return rewriter
         .create<emitc::CallOpaqueOp>(loc, dim.getType(), marker, ArrayAttr{}, ArrayAttr{}, ValueRange{tensor, dim})
         .getResult(0);
+}
+
+SmallVector<Value, kTileRank> getRuntimeNonPackedMxViewStrides(
+    ConversionPatternRewriter& rewriter, Location loc, Value tensor, StringRef layoutEnum)
+{
+    auto mapping = getNonPackedMxStrideMapping(layoutEnum);
+    if (!mapping) {
+        return {};
+    }
+    Value dim = makeViewIndexConstant(rewriter, loc, kNonPackedMxPhysicalStrideDim);
+    constexpr bool isStride = true;
+    Value majorStride = getRuntimeGlobalTensorMetadata(rewriter, loc, tensor, dim, kValue5, isStride);
+    if (mapping->minorAddressStride != 1) {
+        Value factor = makeViewIndexConstant(rewriter, loc, kValue2);
+        majorStride = rewriter.create<emitc::DivOp>(loc, majorStride.getType(), majorStride, factor);
+    }
+    SmallVector<Value, kTileRank> strides(kTileRank, makeViewIndexConstant(rewriter, loc, 1));
+    strides[mapping->majorDim] = majorStride;
+    return strides;
 }
 
 std::optional<int64_t> getStaticIndexLikeValue(Value value)
@@ -582,6 +645,9 @@ LogicalResult getStaticTensorViewStrides(
 {
     strides.clear();
 
+    while (auto partition = source.getDefiningOp<pto::PartitionViewOp>()) {
+        source = partition.getSource();
+    }
     if (auto makeView = source.getDefiningOp<pto::MakeTensorViewOp>()) {
         if (static_cast<int64_t>(makeView.getStrides().size()) != rank) {
             return failure();
@@ -597,18 +663,36 @@ LogicalResult getStaticTensorViewStrides(
     }
 
     Value src = peelUnrealized(convertedSource);
-    if (auto opaqueTy = dyn_cast<emitc::OpaqueType>(src.getType())) {
-        SmallVector<int64_t, mlir::pto::kValue5> stride5D;
-        StringRef token = opaqueTy.getValue();
-        bool hasParsedStride = parseIntegerTemplateList(token, "pto::Stride<", stride5D) ||
-                               parseIntegerTemplateList(token, "Stride<", stride5D);
-        if (hasParsedStride && static_cast<int64_t>(stride5D.size()) >= rank) {
-            strides.append(stride5D.end() - rank, stride5D.end());
-            return success();
-        }
+    auto opaqueTy = dyn_cast<emitc::OpaqueType>(src.getType());
+    if (!opaqueTy) {
+        return failure();
     }
 
-    return failure();
+    SmallVector<int64_t, kValue5> stride5D;
+    StringRef token = opaqueTy.getValue();
+    bool hasParsedStride = parseIntegerTemplateList(token, "pto::Stride<", stride5D) ||
+                           parseIntegerTemplateList(token, "Stride<", stride5D);
+    bool hasValidRank = rank >= 0 && static_cast<int64_t>(stride5D.size()) >= rank;
+    if (!hasParsedStride || !hasValidRank) {
+        return failure();
+    }
+
+    StringRef layoutEnum = token.rsplit(',').second.trim();
+    bool hasMxRanks = rank == kTileRank && stride5D.size() == kValue5;
+    bool hasLayoutEnum = layoutEnum.consume_back(">");
+    auto mapping = (hasMxRanks && hasLayoutEnum) ? getNonPackedMxStrideMapping(layoutEnum) : std::nullopt;
+    if (!mapping) {
+        strides.append(stride5D.end() - rank, stride5D.end());
+        return success();
+    }
+
+    int64_t physicalStride = stride5D[kNonPackedMxPhysicalStrideDim];
+    if (physicalStride <= 0 || physicalStride % mapping->minorAddressStride != 0) {
+        return failure();
+    }
+    strides.assign(kTileRank, 1);
+    strides[mapping->majorDim] = physicalStride / mapping->minorAddressStride;
+    return success();
 }
 
 } // namespace pto

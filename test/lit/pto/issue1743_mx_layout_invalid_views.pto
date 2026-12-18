@@ -14,6 +14,8 @@
 // RUN: not ptoas --pto-arch=a5 --emit-pto-ir %t/b_packed.pto 2>&1 | FileCheck %s --check-prefix=B-PACKED
 // RUN: not ptoas --pto-arch=a5 --emit-pto-ir %t/stride.pto 2>&1 | FileCheck %s --check-prefix=STRIDE
 // RUN: not ptoas --pto-arch=a5 --emit-pto-ir %t/layout_mismatch.pto 2>&1 | FileCheck %s --check-prefix=LAYOUT
+// RUN: not ptoas --pto-arch=a5 --emit-pto-ir %t/odd_pair_offset.pto 2>&1 | FileCheck %s --check-prefix=PAIR-OFFSET
+// RUN: not ptoas --pto-arch=a5 --emit-pto-ir %t/odd_pair_size.pto 2>&1 | FileCheck %s --check-prefix=PAIR-SIZE
 
 // RUN: not ptoas --pto-arch=a3 --emit-pto-ir %t/arch.pto 2>&1 | FileCheck %s --check-prefix=ARCH
 // RUN: not ptoas --pto-arch=a2 --emit-pto-ir %t/arch.pto 2>&1 | FileCheck %s --check-prefix=ARCH
@@ -29,6 +31,8 @@
 // B-PACKED: MX layout=mx_b_nn requires packed dimension 0 to be divisible by 2
 // STRIDE: MX layout=mx_a_nd requires a contiguous row-major view
 // LAYOUT: layout mismatch between source and result
+// PAIR-OFFSET: MX partition offset at dim 1 must start at a scale-pair boundary
+// PAIR-SIZE: MX partition size at dim 0 must contain whole scale pairs
 
 //--- rank.pto
 module {
@@ -90,6 +94,35 @@ module {
     %rows = arith.constant 4 : index
     %cols = arith.constant 4 : index
     %view = pto.make_tensor_view %ptr, shape = [%rows, %cols], strides = [%cols, %c1] {layout = #pto.layout<mx_a_nd>} : !pto.tensor_view<?x?x!pto.f8E8M0>
+    return
+  }
+}
+
+//--- odd_pair_offset.pto
+module {
+  func.func @odd_pair_offset(%ptr: !pto.ptr<!pto.f8E8M0, gm>) {
+    %one = arith.constant 1 : index
+    %two = arith.constant 2 : index
+    %four = arith.constant 4 : index
+    %view = pto.make_tensor_view %ptr, shape = [%four, %four], strides = [%one, %four]
+      {layout = #pto.layout<mx_a_dn>} : !pto.tensor_view<4x4x!pto.f8E8M0>
+    %part = pto.partition_view %view, offsets = [%one, %one], sizes = [%two, %two]
+      : !pto.tensor_view<4x4x!pto.f8E8M0> -> !pto.partition_tensor_view<2x2x!pto.f8E8M0>
+    return
+  }
+}
+
+//--- odd_pair_size.pto
+module {
+  func.func @odd_pair_size(%ptr: !pto.ptr<!pto.f8E8M0, gm>) {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %three = arith.constant 3 : index
+    %four = arith.constant 4 : index
+    %view = pto.make_tensor_view %ptr, shape = [%four, %four], strides = [%four, %one]
+      {layout = #pto.layout<mx_b_nd>} : !pto.tensor_view<4x4x!pto.f8E8M0>
+    %part = pto.partition_view %view, offsets = [%zero, %zero], sizes = [%three, %four]
+      : !pto.tensor_view<4x4x!pto.f8E8M0> -> !pto.partition_tensor_view<?x?x!pto.f8E8M0>
     return
   }
 }

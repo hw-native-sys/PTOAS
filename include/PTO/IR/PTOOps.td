@@ -333,9 +333,9 @@ def PartitionViewOp : PTO_Op<"partition_view", [AttrSizedOperandSegments,
   let description = [{
     Captures a specific calculation region from a large view.
     It carries offsets (where to read) and sizes (how much to read).
-    Packed MX views retain the source's physical strides. Their offsets must
-    begin on a 16-lane block and a scale-group pair, and their scale-group
-    size must be even.
+    MX views retain the source's physical strides. The offset and size on
+    the scale-pair dimension must be even, including at runtime for dynamic
+    operands. Packed MX offsets must also begin on a 16-lane block.
     
     IR Example:
       %1 = pto.partition_view %0, offsets=[...], sizes=[...] 
@@ -720,6 +720,19 @@ def TLoadOp  : PTO_TOp<"tload", [
     The optional offset is a byte displacement added to the source address
     only when cache_policy is l2_bypass. It defaults to zero and does not
     change the source view's shape, strides, or layout.
+
+    On A5, non-packed MX loads require f8E8M0 source and destination elements,
+    a MAT destination, and fractal=32. A-scale destinations require row-major
+    base and fractal layouts, and B-scale destinations require column-major
+    base and fractal layouts. Matrix loads require an even valid_col for
+    MX_A_ND/MX_A_DN. For MX_B_ND/MX_B_DN, both the physical destination row
+    count and valid_row must be even.
+    The A-scale vector load into a statically one-row MAT tile loads valid_col
+    bytes from a single-row MX_A_ND or MX_A_DN source. Its valid_col must fit
+    within the source width. For MX_A_DN it must also fit within the first
+    scale pair. If valid_col is dynamic, the source width must be known to
+    be 2 or the physical destination width must be at most 2.
+    The caller must satisfy these constraints for runtime values.
   }];
 
   let arguments = (ins

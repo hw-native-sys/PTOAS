@@ -7,19 +7,19 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, EITHER EXPRESS OR IMPLIED.
 // See the License for the specific language governing permissions and limitations under the License.
 
-// Dynamic MX subviews must pass both logical dimensions to the 2D constructors.
+// TileShape2D takes both logical dimensions. Non-packed MX uses the backing stride.
 // RUN: ptoas --pto-arch=a5 --pto-level=level2 %s -o - | FileCheck %s
 
 module {
   func.func @dynamic_mx_subview(
       %base: memref<?x!pto.f8E8M0, #pto.address_space<gm>>,
-      %cols: index)
+      %pitch: index, %cols: index)
       -> memref<16x?x!pto.f8E8M0, strided<[?, 1], offset: ?>,
                  #pto.address_space<gm>> {
     %c0 = arith.constant 0 : index
     %c1 = arith.constant 1 : index
     %view = memref.reinterpret_cast %base to
-      offset: [0], sizes: [16, %cols], strides: [%cols, %c1]
+      offset: [0], sizes: [16, %pitch], strides: [%pitch, %c1]
       {layout = #pto.layout<mx_a_nd>}
       : memref<?x!pto.f8E8M0, #pto.address_space<gm>> to
         memref<16x?x!pto.f8E8M0, strided<[?, 1], offset: ?>,
@@ -35,9 +35,72 @@ module {
   }
 
 // CHECK-LABEL: dynamic_mx_subview(
-// CHECK: TileShape2D<float8_e8m0_t, 16, -1, pto::Layout::MX_A_ND> {{.*}}([[ROWS:[^,]+]], [[COLS:[^)]+]])
-// CHECK: BaseShape2D<float8_e8m0_t, 16, -1, pto::Layout::MX_A_ND> {{.*}}([[ROWS]], [[COLS]])
+// CHECK-SAME: int64_t [[PITCH:v[0-9]+]], int64_t [[WIDTH:v[0-9]+]]
+// CHECK: TileShape2D<float8_e8m0_t, -1, -1, pto::Layout::MX_A_ND> {{.*}}({{v[0-9]+}}, [[WIDTH]])
+// CHECK: pto::Stride<-1, -1, -1, 2, 1> {{.*}}([[TOTAL:v[0-9]+]], [[TOTAL]], {{(\(int64_t\) )?}}[[PITCH]], {{.*}})
 // CHECK: PTOAS__GLOBAL_TENSOR_DATA(
+
+  func.func @static_mx_subview(
+      %base: memref<?x!pto.f8E8M0, #pto.address_space<gm>>)
+      -> memref<16x4x!pto.f8E8M0, strided<[1280, 1], offset: 644>,
+                 #pto.address_space<gm>> {
+    %view = memref.reinterpret_cast %base to
+      offset: [0], sizes: [80, 512], strides: [640, 1]
+      {layout = #pto.layout<mx_a_nd>}
+      : memref<?x!pto.f8E8M0, #pto.address_space<gm>> to
+        memref<80x512x!pto.f8E8M0, strided<[640, 1]>, #pto.address_space<gm>>
+    %part = memref.subview %view[1, 4] [16, 4] [2, 1]
+        {layout = #pto.layout<mx_a_nd>}
+      : memref<80x512x!pto.f8E8M0, strided<[640, 1]>, #pto.address_space<gm>> to
+        memref<16x4x!pto.f8E8M0, strided<[1280, 1], offset: 644>, #pto.address_space<gm>>
+    return %part : memref<16x4x!pto.f8E8M0, strided<[1280, 1], offset: 644>, #pto.address_space<gm>>
+  }
+
+// CHECK-LABEL: static_mx_subview(
+// CHECK: TileShape2D<float8_e8m0_t, 16, 4, pto::Layout::MX_A_ND>
+// CHECK: pto::Stride<64, 64, 1280, 2, 1>
+// CHECK: PTOAS__GLOBAL_TENSOR_DATA(
+
+  func.func @mx_a_dn_subview(%base: memref<?x!pto.f8E8M0, #pto.address_space<gm>>)
+      -> memref<16x4x!pto.f8E8M0, strided<[1, 512], offset: 1027>, #pto.address_space<gm>> {
+    %view = memref.reinterpret_cast %base to
+      offset: [0], sizes: [512, 8], strides: [1, 512]
+      {layout = #pto.layout<mx_a_dn>}
+      : memref<?x!pto.f8E8M0, #pto.address_space<gm>> to
+        memref<512x8x!pto.f8E8M0, strided<[1, 512]>, #pto.address_space<gm>>
+    %part = memref.subview %view[3, 2] [16, 4] [1, 1]
+      : memref<512x8x!pto.f8E8M0, strided<[1, 512]>, #pto.address_space<gm>> to
+        memref<16x4x!pto.f8E8M0, strided<[1, 512], offset: 1027>, #pto.address_space<gm>>
+    return %part : memref<16x4x!pto.f8E8M0, strided<[1, 512], offset: 1027>, #pto.address_space<gm>>
+  }
+
+// CHECK-LABEL: mx_a_dn_subview(
+// CHECK: const int64_t [[ROW:v[0-9]+]] = 3;
+// CHECK: const int64_t [[PAIR_BYTES:v[0-9]+]] = 2;
+// CHECK: pto::Stride<64, 64, 1024, 2, 1>
+// CHECK: GlobalTensor{{.*}} + ({{.*}}[[ROW]] * [[PAIR_BYTES]] + {{.*}})
+
+  func.func @mx_b_nd_subview(%base: memref<?x!pto.f8E8M0, #pto.address_space<gm>>,
+                             %pitch: index, %col: index, %cols: index)
+      -> memref<4x?x!pto.f8E8M0, strided<[?, 1], offset: ?>, #pto.address_space<gm>> {
+    %view = memref.reinterpret_cast %base to
+      offset: [0], sizes: [8, %pitch], strides: [%pitch, 1]
+      {layout = #pto.layout<mx_b_nd>}
+      : memref<?x!pto.f8E8M0, #pto.address_space<gm>> to
+        memref<8x?x!pto.f8E8M0, strided<[?, 1]>, #pto.address_space<gm>>
+    %part = memref.subview %view[2, %col] [4, %cols] [1, 1]
+      : memref<8x?x!pto.f8E8M0, strided<[?, 1]>, #pto.address_space<gm>> to
+        memref<4x?x!pto.f8E8M0, strided<[?, 1], offset: ?>, #pto.address_space<gm>>
+    return %part : memref<4x?x!pto.f8E8M0, strided<[?, 1], offset: ?>, #pto.address_space<gm>>
+  }
+
+// CHECK-LABEL: mx_b_nd_subview(
+// CHECK-SAME: int64_t [[PITCH:v[0-9]+]], int64_t [[COL:v[0-9]+]], int64_t [[WIDTH:v[0-9]+]]
+// CHECK: const int64_t [[PAIR_ROW:v[0-9]+]] = 2;
+// CHECK: const int64_t [[PAIR_BYTES:v[0-9]+]] = 2;
+// CHECK: TileShape2D<float8_e8m0_t, -1, -1, pto::Layout::MX_B_ND> {{.*}}({{v[0-9]+}}, [[WIDTH]])
+// CHECK: pto::Stride<-1, -1, -1, 2, 1> {{.*}}([[TOTAL:v[0-9]+]], [[TOTAL]], {{(\(int64_t\) )?}}[[PITCH]] * {{v[0-9]+}},
+// CHECK: GlobalTensor{{.*}} + ({{.*}}[[PAIR_ROW]] * [[PITCH]] + {{.*}}[[COL]] * [[PAIR_BYTES]])
 
   func.func @dynamic_b_nn_subview(
       %base: memref<?x!pto.f8E8M0, #pto.address_space<gm>>,

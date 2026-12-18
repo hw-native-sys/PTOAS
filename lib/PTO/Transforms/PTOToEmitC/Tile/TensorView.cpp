@@ -43,6 +43,14 @@ struct PTOMakeTensorViewToEmitC
     } else if (auto attr = resultType.getLayoutAttr()) {
       layout = layoutToEmitCString(attr.getLayout());
     }
+    if (auto mapping = getNonPackedMxStrideMapping(layout)) {
+        auto strides = llvm::map_to_vector(op.getStrides(), [](Value stride) {
+            return getStaticIndexLikeValue(stride).value_or(ShapedType::kDynamic);
+        });
+        if (!isValidNonPackedMxDescriptor(getLogicalViewShape(op.getResult()), strides, *mapping)) {
+            return rewriter.notifyMatchFailure(op, "invalid MX tensor view shape or stride");
+        }
+    }
     auto result = buildRuntimeGlobalTensor(
         rewriter, op.getLoc(), adaptor.getPtr(),
         resultType.getElementType(), resultType.getShape(), adaptor.getShape(),

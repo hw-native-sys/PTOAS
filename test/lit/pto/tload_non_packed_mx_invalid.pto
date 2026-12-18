@@ -1,0 +1,223 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt --split-input-file --verify-diagnostics %s
+
+!src = !pto.partition_tensor_view<1x4x!pto.f8E8M0, #pto.layout<mx_a_dn>>
+!dst = !pto.tile_buf<mat, 1x4x!pto.f8E8M0, valid=1x3, blayout=row_major, slayout=row_major, fractal=32>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @single_row_column_major_multiple_pairs(%part: !src) {
+    %tile = pto.alloc_tile : !dst
+    // expected-error @+1 {{A5 single-row MX_A_DN tload requires valid_col to fit in the first scale pair}}
+    pto.tload ins(%part : !src) outs(%tile : !dst)
+    return
+  }
+}
+
+// -----
+
+!src = !pto.partition_tensor_view<1x?x!pto.f8E8M0, #pto.layout<mx_a_dn>>
+!dst = !pto.tile_buf<mat, 1x4x!pto.f8E8M0, valid=?x?, blayout=row_major, slayout=row_major, fractal=32>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @single_row_column_major_unknown_width(%part: !src, %tile: !dst) {
+    // expected-error @+1 {{A5 single-row MX_A_DN tload requires valid_col to fit in the first scale pair}}
+    pto.tload ins(%part : !src) outs(%tile : !dst)
+    return
+  }
+}
+
+// -----
+
+!src = !pto.partition_tensor_view<16x4x!pto.f8E8M0, #pto.layout<mx_a_nd>>
+!dst = !pto.tile_buf<mat, 16x4x!pto.f8E8M0, valid=1x3, blayout=row_major, slayout=row_major, fractal=32>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @odd_valid_col(%part: !src) {
+    %tile = pto.alloc_tile : !dst
+    // expected-error @+1 {{A5 mx_a_nd tload requires even destination valid_col}}
+    pto.tload ins(%part : !src) outs(%tile : !dst)
+    return
+  }
+}
+
+// -----
+
+!src = !pto.partition_tensor_view<4x16x!pto.f8E8M0, #pto.layout<mx_b_dn>>
+!dst = !pto.tile_buf<mat, 4x16x!pto.f8E8M0, valid=?x?, blayout=col_major, slayout=col_major, fractal=32>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @odd_alloc_operand(%part: !src) {
+    %c3 = arith.constant 3 : index
+    %c16 = arith.constant 16 : index
+    %tile = pto.alloc_tile valid_row = %c3 valid_col = %c16 : !dst
+    // expected-error @+1 {{A5 mx_b_dn tload requires even destination valid_row}}
+    pto.tload ins(%part : !src) outs(%tile : !dst)
+    return
+  }
+}
+
+// -----
+
+!src = !pto.partition_tensor_view<1x2x!pto.f8E8M0, #pto.layout<mx_a_nd>>
+!dst = !pto.tile_buf<mat, 1x4x!pto.f8E8M0, valid=1x3, blayout=row_major, slayout=row_major, fractal=32>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @vector_width_exceeds_partition(%part: !src) {
+    %tile = pto.alloc_tile : !dst
+    // expected-error @+1 {{A5 MX A-scale vector tload valid_col exceeds the source width}}
+    pto.tload ins(%part : !src) outs(%tile : !dst)
+    return
+  }
+}
+
+// -----
+
+!src = !pto.partition_tensor_view<16x4x!pto.f8E8M0, #pto.layout<mx_a_nd>>
+!dst = !pto.tile_buf<vec, 16x4x!pto.f8E8M0>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @non_mat_destination(%part: !src, %tile: !dst) {
+    // expected-error @+1 {{A5 non-packed MX tload requires a destination with loc=mat}}
+    pto.tload ins(%part : !src) outs(%tile : !dst)
+    return
+  }
+}
+
+// -----
+
+!src = !pto.partition_tensor_view<16x4x!pto.f8E8M0, #pto.layout<mx_a_nd>>
+!dst = !pto.tile_buf<mat, 1x4x!pto.f8E8M0, blayout=row_major, slayout=row_major, fractal=32>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @multiple_source_rows(%part: !src, %tile: !dst) {
+    // expected-error @+1 {{A5 MX A-scale vector tload requires a single source row}}
+    pto.tload ins(%part : !src) outs(%tile : !dst)
+    return
+  }
+}
+
+// -----
+
+!src = !pto.partition_tensor_view<1x32x!pto.f8E8M0, #pto.layout<mx_a_nd>>
+!dst = !pto.tile_buf<mat, 1x32x!pto.f8E8M0, blayout=row_major, slayout=row_major, fractal=512>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @vector_fractal_512(%part: !src, %tile: !dst) {
+    // expected-error @+1 {{A5 non-packed MX tload requires destination fractal=32}}
+    pto.tload ins(%part : !src) outs(%tile : !dst)
+    return
+  }
+}
+
+// -----
+
+!src = !pto.partition_tensor_view<16x4x!pto.f8E8M0, #pto.layout<mx_a_nd>>
+!dst = !pto.tile_buf<mat, 16x4xi8, blayout=row_major, slayout=row_major, fractal=32>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @non_scale_destination(%part: !src, %tile: !dst) {
+    // expected-error @+1 {{A5 non-packed MX tload requires f8E8M0 source and destination elements}}
+    pto.tload ins(%part : !src) outs(%tile : !dst)
+    return
+  }
+}
+
+// -----
+
+!src = !pto.partition_tensor_view<16x4xi8, #pto.layout<mx_a_nd>>
+!dst = !pto.tile_buf<mat, 16x4x!pto.f8E8M0, blayout=row_major, slayout=row_major, fractal=32>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @non_scale_source(%part: !src, %tile: !dst) {
+    // expected-error @+1 {{A5 non-packed MX tload requires f8E8M0 source and destination elements}}
+    pto.tload ins(%part : !src) outs(%tile : !dst)
+    return
+  }
+}
+
+// -----
+
+!src = !pto.partition_tensor_view<16x4x!pto.f8E8M0, #pto.layout<mx_a_nd>>
+!dst = !pto.tile_buf<mat, 16x4x!pto.f8E8M0, blayout=row_major, slayout=none_box, fractal=32>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @a_scale_without_fractal_layout(%part: !src, %tile: !dst) {
+    // expected-error @+1 {{A5 A-scale tload requires destination blayout=row_major and slayout=row_major}}
+    pto.tload ins(%part : !src) outs(%tile : !dst)
+    return
+  }
+}
+
+// -----
+
+!src = !pto.partition_tensor_view<4x16x!pto.f8E8M0, #pto.layout<mx_b_nd>>
+!dst = !pto.tile_buf<mat, 4x16x!pto.f8E8M0, blayout=row_major, slayout=row_major, fractal=32>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @b_scale_with_a_layout(%part: !src, %tile: !dst) {
+    // expected-error @+1 {{A5 B-scale tload requires destination blayout=col_major and slayout=col_major}}
+    pto.tload ins(%part : !src) outs(%tile : !dst)
+    return
+  }
+}
+
+// -----
+
+!src = !pto.partition_tensor_view<16x4x!pto.f8E8M0, #pto.layout<mx_a_dn>>
+!dst = !pto.tile_buf<mat, 16x4x!pto.f8E8M0, valid=16x3, blayout=row_major, slayout=row_major, fractal=32>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @odd_column_major_a_valid_col(%part: !src, %tile: !dst) {
+    // expected-error @+1 {{A5 mx_a_dn tload requires even destination valid_col}}
+    pto.tload ins(%part : !src) outs(%tile : !dst)
+    return
+  }
+}
+
+// -----
+
+!src = !pto.partition_tensor_view<4x16x!pto.f8E8M0, #pto.layout<mx_b_nd>>
+!dst = !pto.tile_buf<mat, 4x16x!pto.f8E8M0, valid=3x16, blayout=col_major, slayout=col_major, fractal=32>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @odd_row_major_b_valid_row(%part: !src, %tile: !dst) {
+    // expected-error @+1 {{A5 mx_b_nd tload requires even destination valid_row}}
+    pto.tload ins(%part : !src) outs(%tile : !dst)
+    return
+  }
+}
+
+// -----
+
+!src = !pto.partition_tensor_view<2x32x!pto.f8E8M0, #pto.layout<mx_b_nd>>
+!dst = !pto.tile_buf<mat, 3x32x!pto.f8E8M0, valid=2x32, blayout=col_major, slayout=col_major, fractal=32>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @odd_physical_rows_mx_b_nd(%part: !src) {
+    %tile = pto.alloc_tile : !dst
+    // expected-error @+1 {{A5 B-scale tload requires an even destination physical row count}}
+    pto.tload ins(%part : !src) outs(%tile : !dst)
+    return
+  }
+}
+
+// -----
+
+!src = !pto.partition_tensor_view<2x32x!pto.f8E8M0, #pto.layout<mx_b_dn>>
+!dst = !pto.tile_buf<mat, 3x32x!pto.f8E8M0, valid=2x32, blayout=col_major, slayout=col_major, fractal=32>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @odd_physical_rows_mx_b_dn(%part: !src) {
+    %tile = pto.alloc_tile : !dst
+    // expected-error @+1 {{A5 B-scale tload requires an even destination physical row count}}
+    pto.tload ins(%part : !src) outs(%tile : !dst)
+    return
+  }
+}

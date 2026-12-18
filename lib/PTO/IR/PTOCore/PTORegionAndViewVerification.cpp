@@ -77,21 +77,6 @@ static bool matchesIndexValue(Value lhs, Value rhs)
     return lhsConstant && rhsConstant && *lhsConstant == *rhsConstant;
 }
 
-static SmallVector<int64_t> getResolvedMakeTensorViewShape(
-    mlir::pto::MakeTensorViewOp op, mlir::pto::TensorViewType resultType)
-{
-    SmallVector<int64_t> shape(resultType.getShape());
-    for (auto [index, dim] : llvm::enumerate(shape)) {
-        if (dim != ShapedType::kDynamic) {
-            continue;
-        }
-        if (auto constant = getConstIndexValue(op.getShape()[index])) {
-            shape[index] = *constant;
-        }
-    }
-    return shape;
-}
-
 static LogicalResult verifyMxContiguousStrides(mlir::pto::MakeTensorViewOp op, Layout layout)
 {
     bool columnMajor = layout == Layout::MX_A_DN || layout == Layout::MX_B_DN;
@@ -105,6 +90,11 @@ static LogicalResult verifyMxContiguousStrides(mlir::pto::MakeTensorViewOp op, L
                                 << (columnMajor ? "column-major" : "row-major") << " view";
     }
     return success();
+}
+
+static unsigned getMxScalePairDim(Layout layout)
+{
+    return layout == Layout::MX_A_ND || layout == Layout::MX_A_DN || layout == Layout::MX_A_ZZ ? 1 : 0;
 }
 
 static LogicalResult verifyMxLayout(mlir::pto::MakeTensorViewOp op,
@@ -126,10 +116,7 @@ static LogicalResult verifyMxLayout(mlir::pto::MakeTensorViewOp op,
                                 << " requires f8E8M0 scale elements";
     }
 
-    bool isPackedOnSecondDim = layout == Layout::MX_A_ND ||
-                               layout == Layout::MX_A_DN ||
-                               layout == Layout::MX_A_ZZ;
-    unsigned packedDim = isPackedOnSecondDim ? 1 : 0;
+    unsigned packedDim = getMxScalePairDim(layout);
     int64_t packedExtent = shape[packedDim];
     bool isPackedExtentStatic = !ShapedType::isDynamic(packedExtent);
     if (isPackedExtentStatic && packedExtent % mlir::pto::kValue2 != 0) {
@@ -156,7 +143,7 @@ static LogicalResult verifyMakeTensorViewLayout(
         return success();
     }
 
-    SmallVector<int64_t> shape = getResolvedMakeTensorViewShape(op, resultType);
+    SmallVector<int64_t> shape = pto::getLogicalViewShape(op.getResult());
     SmallVector<int64_t> strides = getConstantOrDynamicValues(op.getStrides());
     Layout layout = layoutAttr.getLayout();
     bool isMx = pto::isMxLayout(layout);
@@ -245,21 +232,15 @@ static FailureOr<PartitionSourceInfo> getPartitionSourceInfo(mlir::pto::Partitio
     if (auto tensorView = dyn_cast<mlir::pto::TensorViewType>(op.getSource().getType())) {
         info.elementType = tensorView.getElementType();
         info.rank = tensorView.getRank();
-        info.shape.assign(tensorView.getShape().begin(), tensorView.getShape().end());
     } else if (auto partitionView = dyn_cast<mlir::pto::PartitionTensorViewType>(op.getSource().getType())) {
         info.elementType = partitionView.getElementType();
         info.rank = partitionView.getRank();
-        info.shape.assign(partitionView.getShape().begin(), partitionView.getShape().end());
     } else {
         op.emitOpError("expects tensor_view or partition_tensor_view source");
         return failure();
     }
     info.layout = getViewLayoutAttr(op.getSource());
-
-    SmallVector<int64_t> logicalShape;
-    if (getLogicalViewShape(op.getSource(), logicalShape)) {
-        info.shape = std::move(logicalShape);
-    }
+    info.shape = pto::getLogicalViewShape(op.getSource());
     return info;
 }
 
@@ -384,6 +365,35 @@ static LogicalResult verifyPackedMxPartition(PartitionViewOp op, PartitionTensor
     return success();
 }
 
+static LogicalResult verifyNonPackedMxPartition(PartitionViewOp op, PartitionTensorViewType resultType,
+                                                const PartitionSourceInfo& source)
+{
+    auto layoutAttr = source.layout ? source.layout : resultType.getLayoutAttr();
+    if (!layoutAttr) {
+        return success();
+    }
+    Layout layout = layoutAttr.getLayout();
+    auto scalePairDim = pto::getNonPackedMxScalePairDim(layout);
+    if (!scalePairDim) {
+        return success();
+    }
+    bool isRankTwo = source.rank == pto::kValue2 && resultType.getRank() == pto::kValue2;
+    if (!isRankTwo) {
+        return op.emitOpError("non-packed MX partitions require rank-2 views");
+    }
+    unsigned pairDim = *scalePairDim;
+    auto pairOffset = getConstIndexValue(op.getOffsets()[pairDim]);
+    auto pairSize = getConstIndexValue(op.getSizes()[pairDim]).value_or(resultType.getDimSize(pairDim));
+    if (pairOffset && *pairOffset % pto::kValue2 != 0) {
+        return op.emitOpError() << "MX partition offset at dim " << pairDim << " must start at a scale-pair boundary";
+    }
+    bool hasStaticPairSize = !ShapedType::isDynamic(pairSize);
+    if (hasStaticPairSize && pairSize % pto::kValue2 != 0) {
+        return op.emitOpError() << "MX partition size at dim " << pairDim << " must contain whole scale pairs";
+    }
+    return success();
+}
+
 LogicalResult mlir::pto::PartitionViewOp::verify()
 {
     auto resultType = dyn_cast<mlir::pto::PartitionTensorViewType>(getResult().getType());
@@ -399,6 +409,9 @@ LogicalResult mlir::pto::PartitionViewOp::verify()
         return failure();
     }
     if (failed(verifyPackedMxPartition(*this, resultType, *source))) {
+        return failure();
+    }
+    if (failed(verifyNonPackedMxPartition(*this, resultType, *source))) {
         return failure();
     }
     return verifyNZPartition(*this, *source);

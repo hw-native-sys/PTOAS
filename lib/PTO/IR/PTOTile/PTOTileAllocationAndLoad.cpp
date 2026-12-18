@@ -582,6 +582,83 @@ static LogicalResult verifyTLoadA5PadAndVecLayout(TLoadOp op, Type dstElem, Type
     return success();
 }
 
+static LogicalResult verifyA5NonPackedMxLoadTypes(TLoadOp op, TileBufType dst, bool isAScale)
+{
+    const bool hasMatDestination = dst && getPTOMemorySpaceEnum(dst) == AddressSpace::MAT;
+    if (!hasMatDestination) {
+        return op.emitOpError("A5 non-packed MX tload requires a destination with loc=mat");
+    }
+    auto src = cast<PartitionTensorViewType>(op.getSrc().getType());
+    const bool hasScaleElements = isa<pto::F8E8M0Type>(src.getElementType()) &&
+                                  isa<pto::F8E8M0Type>(dst.getElementType());
+    if (!hasScaleElements) {
+        return op.emitOpError("A5 non-packed MX tload requires f8E8M0 source and destination elements");
+    }
+    const bool hasScaleFractal = dst.getSFractalSizeI32() == pto::kValue32;
+    if (!hasScaleFractal) {
+        return op.emitOpError("A5 non-packed MX tload requires destination fractal=32");
+    }
+    auto bLayout = isAScale ? BLayout::RowMajor : BLayout::ColMajor;
+    auto sLayout = isAScale ? SLayout::RowMajor : SLayout::ColMajor;
+    const bool hasScaleLayout = dst.getBLayoutValueI32() == static_cast<int32_t>(bLayout) &&
+                                dst.getSLayoutValueI32() == static_cast<int32_t>(sLayout);
+    if (!hasScaleLayout) {
+        StringRef direction = isAScale ? "row_major" : "col_major";
+        return op.emitOpError() << "A5 " << (isAScale ? "A-scale" : "B-scale")
+                                << " tload requires destination blayout=" << direction << " and slayout=" << direction;
+    }
+    const int64_t rows = dst.getShape().front();
+    const bool hasOddRows = !ShapedType::isDynamic(rows) && rows % pto::kValue2 != 0;
+    if (!isAScale && hasOddRows) {
+        return op.emitOpError("A5 B-scale tload requires an even destination physical row count");
+    }
+    return success();
+}
+
+static LogicalResult verifyTLoadA5NonPackedMx(TLoadOp op, TileBufType dst)
+{
+    auto layout = getLogicalViewLayout(op.getSrc());
+    auto pairDim = layout ? pto::getNonPackedMxScalePairDim(*layout) : std::nullopt;
+    if (!pairDim) {
+        return success();
+    }
+    const bool isAScale = *pairDim == 1;
+    if (failed(verifyA5NonPackedMxLoadTypes(op, dst, isAScale))) {
+        return failure();
+    }
+    const bool isVectorLoad = isAScale && pto::isA5MxAVectorLoadTile(dst);
+    if (isVectorLoad) {
+        const auto shape = pto::getLogicalViewShape(op.getSrc());
+        const bool isSingleRowSource = shape.size() == pto::kValue2 &&
+                                       (ShapedType::isDynamic(shape.front()) || shape.front() == 1);
+        if (!isSingleRowSource) {
+            return op.emitOpError("A5 MX A-scale vector tload requires a single source row");
+        }
+        const int64_t srcCols = shape[1];
+        const auto validCol = pto::getKnownTileValidShapeAt(op.getDst(), op)[1];
+        const bool hasStaticWidth = !ShapedType::isDynamic(srcCols);
+        if (validCol && hasStaticWidth && *validCol > srcCols) {
+            return op.emitOpError("A5 MX A-scale vector tload valid_col exceeds the source width");
+        }
+        if (*layout == Layout::MX_A_DN) {
+            const int64_t dstCols = dst.getShape()[1];
+            const bool dstFitsFirstPair = !ShapedType::isDynamic(dstCols) && dstCols <= pto::kValue2;
+            const bool dynamicColIsBounded = srcCols == pto::kValue2 || dstFitsFirstPair;
+            const bool fitsFirstPair = validCol ? *validCol <= pto::kValue2 : dynamicColIsBounded;
+            if (!fitsFirstPair) {
+                return op.emitOpError("A5 single-row MX_A_DN tload requires valid_col to fit in the first scale pair");
+            }
+        }
+        return success();
+    }
+    auto valid = pto::getKnownTileValidShapeAt(op.getDst(), op)[*pairDim];
+    if (valid && *valid % pto::kValue2 != 0) {
+        return op.emitOpError() << "A5 " << stringifyLayout(*layout) << " tload requires even destination "
+                                << (*pairDim == 0 ? "valid_row" : "valid_col");
+    }
+    return success();
+}
+
 static LogicalResult verifyTLoadA5Types(TLoadOp op)
 {
     auto common = verifyTLoadOperandTypes(op, true);
@@ -611,6 +688,9 @@ static LogicalResult verifyTLoadA5Types(TLoadOp op)
         return failure();
     }
     if (failed(verifyTLoadConvTileLayoutPair(op, PTOArch::A5, srcPart, dstTile))) {
+        return failure();
+    }
+    if (failed(verifyTLoadA5NonPackedMx(op, dyn_cast<TileBufType>(dstTile)))) {
         return failure();
     }
     return verifyTLoadA5PadAndVecLayout(op, dstElem, dstTile);

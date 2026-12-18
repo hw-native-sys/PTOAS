@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 %t/minor_step.pto -o - 2>&1 | FileCheck %s
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 %t/dynamic_minor_step.pto -o - 2>&1 | FileCheck %s
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 %t/pair_step.pto -o - 2>&1 | FileCheck %s
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 %t/negative_pitch.pto -o - 2>&1 | FileCheck %s
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 %t/zero_shape.pto -o - 2>&1 | FileCheck %s
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 %t/odd_width_dynamic_pitch.pto -o - 2>&1 | FileCheck %s
+// CHECK: error: failed to legalize operation 'memref.subview'
+
+//--- minor_step.pto
+module {
+  func.func @minor_step(%view: memref<16x8x!pto.f8E8M0>)
+      -> memref<16x4x!pto.f8E8M0, strided<[8, 2]>> {
+    %part = memref.subview %view[0, 0] [16, 4] [1, 2] {layout = #pto.layout<mx_a_nd>}
+      : memref<16x8x!pto.f8E8M0> to memref<16x4x!pto.f8E8M0, strided<[8, 2]>>
+    return %part : memref<16x4x!pto.f8E8M0, strided<[8, 2]>>
+  }
+}
+
+//--- dynamic_minor_step.pto
+module {
+  func.func @dynamic_minor_step(%view: memref<16x8x!pto.f8E8M0>, %step: index)
+      -> memref<16x4x!pto.f8E8M0, strided<[8, ?]>> {
+    %part = memref.subview %view[0, 0] [16, 4] [1, %step] {layout = #pto.layout<mx_a_nd>}
+      : memref<16x8x!pto.f8E8M0> to memref<16x4x!pto.f8E8M0, strided<[8, ?]>>
+    return %part : memref<16x4x!pto.f8E8M0, strided<[8, ?]>>
+  }
+}
+
+//--- pair_step.pto
+module {
+  func.func @pair_step(%view: memref<16x8x!pto.f8E8M0, strided<[1, 16]>>)
+      -> memref<16x4x!pto.f8E8M0, strided<[1, 32]>> {
+    %part = memref.subview %view[0, 0] [16, 4] [1, 2] {layout = #pto.layout<mx_a_dn>}
+      : memref<16x8x!pto.f8E8M0, strided<[1, 16]>> to memref<16x4x!pto.f8E8M0, strided<[1, 32]>>
+    return %part : memref<16x4x!pto.f8E8M0, strided<[1, 32]>>
+  }
+}
+
+//--- negative_pitch.pto
+module {
+  func.func @negative_pitch(%view: memref<16x8x!pto.f8E8M0, strided<[-1, 1]>>)
+      -> memref<16x4x!pto.f8E8M0, strided<[-1, 1]>> {
+    %part = memref.subview %view[0, 0] [16, 4] [1, 1] {layout = #pto.layout<mx_a_nd>}
+      : memref<16x8x!pto.f8E8M0, strided<[-1, 1]>> to memref<16x4x!pto.f8E8M0, strided<[-1, 1]>>
+    return %part : memref<16x4x!pto.f8E8M0, strided<[-1, 1]>>
+  }
+}
+
+//--- zero_shape.pto
+module {
+  func.func @zero_shape(%view: memref<16x8x!pto.f8E8M0>)
+      -> memref<0x4x!pto.f8E8M0, strided<[8, 1]>> {
+    %part = memref.subview %view[0, 0] [0, 4] [1, 1] {layout = #pto.layout<mx_a_nd>}
+      : memref<16x8x!pto.f8E8M0> to memref<0x4x!pto.f8E8M0, strided<[8, 1]>>
+    return %part : memref<0x4x!pto.f8E8M0, strided<[8, 1]>>
+  }
+}
+
+
+//--- odd_width_dynamic_pitch.pto
+module {
+  func.func @odd_width_dynamic_pitch(%base: memref<?x!pto.f8E8M0, #pto.address_space<gm>>, %pitch: index)
+      -> memref<16x3x!pto.f8E8M0, strided<[?, 1]>, #pto.address_space<gm>> {
+    %view = memref.reinterpret_cast %base to
+      offset: [0], sizes: [16, %pitch], strides: [%pitch, 1]
+      {layout = #pto.layout<mx_a_nd>}
+      : memref<?x!pto.f8E8M0, #pto.address_space<gm>> to
+        memref<16x?x!pto.f8E8M0, strided<[?, 1]>, #pto.address_space<gm>>
+    %part = memref.subview %view[0, 0] [16, 3] [1, 1]
+      : memref<16x?x!pto.f8E8M0, strided<[?, 1]>, #pto.address_space<gm>> to
+        memref<16x3x!pto.f8E8M0, strided<[?, 1]>, #pto.address_space<gm>>
+    return %part : memref<16x3x!pto.f8E8M0, strided<[?, 1]>, #pto.address_space<gm>>
+  }
+}

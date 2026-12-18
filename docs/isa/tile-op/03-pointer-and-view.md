@@ -208,6 +208,8 @@ These instructions build the address, view, and tile-buffer metadata that later 
 **Constraints:**
 
 - `offsets`/`sizes` counts must match the rank of `source`.
+- MX partitions preserve the physical strides of the source. On the scale-pair axis (columns for MX A and rows for MX B), both the offset and the size must be even. The caller must maintain this alignment for runtime values. Packed MX partitions additionally require a 16-lane-aligned offset on the other axis.
+- EmitC lowering of a GM `memref.subview` with a non-packed MX layout requires a unit step on the scale-pair axis and a unit logical stride on the minor axis. Its scale-pair offset and size have the same alignment requirement as `pto.partition_view`.
 
 **Example:**
 

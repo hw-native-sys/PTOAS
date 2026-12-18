@@ -1,0 +1,238 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 %t/views.pto -o - | FileCheck %s --implicit-check-not='trap()'
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 %t/argument.pto -o - | FileCheck %s --check-prefix=ARGUMENT
+// RUN: ptoas --pto-arch=a5 --pto-level=level2 %t/planned.pto -o - | FileCheck %s --check-prefix=PLANNED
+
+//--- views.pto
+
+!vector_a = !pto.tile_buf<mat, 1x4x!pto.f8E8M0, blayout=row_major, slayout=row_major, fractal=32>
+!dynamic_vector_a = !pto.tile_buf<mat, 1x4x!pto.f8E8M0, valid=?x?, blayout=row_major, slayout=row_major, fractal=32>
+!pair_a = !pto.tile_buf<mat, 1x2x!pto.f8E8M0, blayout=row_major, slayout=row_major, fractal=32>
+!matrix_a = !pto.tile_buf<mat, 16x4x!pto.f8E8M0, valid=?x?, blayout=row_major, slayout=row_major, fractal=32>
+!matrix_b = !pto.tile_buf<mat, 4x16x!pto.f8E8M0, valid=?x?, blayout=col_major, slayout=col_major, fractal=32>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @single_row_shared_view(%src: !pto.ptr<!pto.f8E8M0>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %c8 = arith.constant 8 : index
+    %c1024 = arith.constant 1024 : index
+    %vector_addr = arith.constant 0 : i64
+    %matrix_addr = arith.constant 512 : i64
+    %view = pto.make_tensor_view %src, shape = [%c1, %c1024], strides = [%c1024, %c1]
+      {layout = #pto.layout<mx_a_nd>} : !pto.tensor_view<?x?x!pto.f8E8M0>
+    %part = pto.partition_view %view, offsets = [%c0, %c8], sizes = [%c1, %c4]
+      : !pto.tensor_view<?x?x!pto.f8E8M0> -> !pto.partition_tensor_view<1x4x!pto.f8E8M0>
+    %vec = pto.alloc_tile addr = %vector_addr : !vector_a
+    %mat = pto.alloc_tile addr = %matrix_addr valid_row = %c1 valid_col = %c4 : !matrix_a
+    pto.tload ins(%part : !pto.partition_tensor_view<1x4x!pto.f8E8M0>) outs(%vec : !vector_a)
+    pto.tload ins(%part : !pto.partition_tensor_view<1x4x!pto.f8E8M0>) outs(%mat : !matrix_a)
+    return
+  }
+
+  func.func @single_row_dynamic_width(%src: !pto.ptr<!pto.f8E8M0>, %width: index, %valid_col: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c1024 = arith.constant 1024 : index
+    %addr = arith.constant 0 : i64
+    %view = pto.make_tensor_view %src, shape = [%c1, %c1024], strides = [%c1024, %c1]
+      {layout = #pto.layout<mx_a_nd>} : !pto.tensor_view<?x?x!pto.f8E8M0>
+    %part = pto.partition_view %view, offsets = [%c0, %c0], sizes = [%c1, %width]
+      : !pto.tensor_view<?x?x!pto.f8E8M0> -> !pto.partition_tensor_view<1x?x!pto.f8E8M0>
+    %vec = pto.alloc_tile addr = %addr valid_row = %c1 valid_col = %valid_col : !dynamic_vector_a
+    pto.tload ins(%part : !pto.partition_tensor_view<1x?x!pto.f8E8M0>) outs(%vec : !dynamic_vector_a)
+    return
+  }
+
+  func.func @single_row_column_major_pair(%src: !pto.ptr<!pto.f8E8M0>) {
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c3 = arith.constant 3 : index
+    %c4 = arith.constant 4 : index
+    %c80 = arith.constant 80 : index
+    %addr = arith.constant 0 : i64
+    %view = pto.make_tensor_view %src, shape = [%c80, %c4], strides = [%c1, %c80]
+      {layout = #pto.layout<mx_a_dn>} : !pto.tensor_view<?x?x!pto.f8E8M0>
+    %part = pto.partition_view %view, offsets = [%c3, %c2], sizes = [%c1, %c2]
+      : !pto.tensor_view<?x?x!pto.f8E8M0> -> !pto.partition_tensor_view<1x2x!pto.f8E8M0>
+    %vec = pto.alloc_tile addr = %addr : !pair_a
+    pto.tload ins(%part : !pto.partition_tensor_view<1x2x!pto.f8E8M0>) outs(%vec : !pair_a)
+    return
+  }
+
+  func.func @column_major_pair_constant_width(%src: !pto.ptr<!pto.f8E8M0>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c4 = arith.constant 4 : index
+    %c80 = arith.constant 80 : index
+    %addr = arith.constant 0 : i64
+    %view = pto.make_tensor_view %src, shape = [%c80, %c4], strides = [%c1, %c80]
+      {layout = #pto.layout<mx_a_dn>} : !pto.tensor_view<?x?x!pto.f8E8M0>
+    %part = pto.partition_view %view, offsets = [%c0, %c2], sizes = [%c1, %c2]
+      : !pto.tensor_view<?x?x!pto.f8E8M0> -> !pto.partition_tensor_view<1x?x!pto.f8E8M0>
+    %vec = pto.alloc_tile addr = %addr : !pair_a
+    pto.tload ins(%part : !pto.partition_tensor_view<1x?x!pto.f8E8M0>) outs(%vec : !pair_a)
+    return
+  }
+
+  func.func @column_major_pair_dynamic_rows(%src: !pto.ptr<!pto.f8E8M0>, %rows: index, %valid_col: index) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c4 = arith.constant 4 : index
+    %c80 = arith.constant 80 : index
+    %addr = arith.constant 0 : i64
+    %view = pto.make_tensor_view %src, shape = [%c80, %c4], strides = [%c1, %c80]
+      {layout = #pto.layout<mx_a_dn>} : !pto.tensor_view<?x?x!pto.f8E8M0>
+    %part = pto.partition_view %view, offsets = [%c0, %c2], sizes = [%rows, %c2]
+      : !pto.tensor_view<?x?x!pto.f8E8M0> -> !pto.partition_tensor_view<?x?x!pto.f8E8M0>
+    %vec = pto.alloc_tile addr = %addr valid_row = %c1 valid_col = %valid_col : !dynamic_vector_a
+    pto.tload ins(%part : !pto.partition_tensor_view<?x?x!pto.f8E8M0>) outs(%vec : !dynamic_vector_a)
+    return
+  }
+
+  func.func @runtime_pair_extents(
+      %a: !pto.partition_tensor_view<16x4x!pto.f8E8M0, #pto.layout<mx_a_nd>>,
+      %b: !pto.partition_tensor_view<4x16x!pto.f8E8M0, #pto.layout<mx_b_nd>>,
+      %valid_col: index, %valid_row: index) {
+    %c16 = arith.constant 16 : index
+    %a_addr = arith.constant 0 : i64
+    %b_addr = arith.constant 512 : i64
+    %at = pto.alloc_tile addr = %a_addr valid_row = %c16 valid_col = %valid_col : !matrix_a
+    %bt = pto.alloc_tile addr = %b_addr valid_row = %valid_row valid_col = %c16 : !matrix_b
+    pto.tload ins(%a : !pto.partition_tensor_view<16x4x!pto.f8E8M0, #pto.layout<mx_a_nd>>) outs(%at : !matrix_a)
+    pto.tload ins(%b : !pto.partition_tensor_view<4x16x!pto.f8E8M0, #pto.layout<mx_b_nd>>) outs(%bt : !matrix_b)
+    return
+  }
+}
+
+// CHECK-LABEL: void single_row_shared_view(
+// CHECK: GlobalTensor<float8_e8m0_t, TileShape2D<float8_e8m0_t, 1, 4, pto::Layout::MX_A_ND>, pto::Stride<4, 4, 1024, 2, 1>, pto::Layout::MX_A_ND> [[MX:[a-zA-Z_0-9]+]]
+// CHECK: GlobalTensor<float8_e8m0_t, pto::Shape<1, 1, 1, 1, 4>, pto::Stride<4, 4, 4, 4, 1>, pto::Layout::ND> [[FLAT:[a-zA-Z_0-9]+]]
+// CHECK: TLOAD({{.*}}, [[FLAT]]);
+// CHECK: TLOAD({{.*}}, [[MX]]);
+
+// CHECK-LABEL: void single_row_dynamic_width(
+// CHECK: int64_t [[VECTOR_COLS:[a-zA-Z_0-9]+]] = {{.*}}.GetValidCol();
+// CHECK: GlobalTensor<float8_e8m0_t, pto::Shape<1, 1, 1, 1, -1>, pto::Stride<-1, -1, -1, -1, -1>, pto::Layout::ND> [[DYNAMIC:[a-zA-Z_0-9]+]]
+// CHECK: TLOAD({{.*}}, [[DYNAMIC]]);
+
+// CHECK-LABEL: void single_row_column_major_pair(
+// CHECK: GlobalTensor<float8_e8m0_t, TileShape2D<float8_e8m0_t, 1, 2, pto::Layout::MX_A_DN>, pto::Stride<2, 2, 160, 2, 1>, pto::Layout::MX_A_DN>
+// CHECK: GlobalTensor<float8_e8m0_t, pto::Shape<1, 1, 1, 1, 2>, pto::Stride<2, 2, 2, 2, 1>, pto::Layout::ND> [[PAIR:[a-zA-Z_0-9]+]]
+// CHECK: TLOAD({{.*}}, [[PAIR]]);
+
+// CHECK-LABEL: void column_major_pair_constant_width(
+// CHECK-NOT: .GetShape(
+// CHECK: GlobalTensor<float8_e8m0_t, pto::Shape<1, 1, 1, 1, 2>, pto::Stride<2, 2, 2, 2, 1>, pto::Layout::ND> [[CONSTANT_PAIR:[a-zA-Z_0-9]+]]
+// CHECK: TLOAD({{.*}}, [[CONSTANT_PAIR]]);
+
+// CHECK-LABEL: void column_major_pair_dynamic_rows(
+// CHECK-NOT: .GetShape(
+// CHECK: int64_t [[PAIR_COLS:[a-zA-Z_0-9]+]] = {{.*}}.GetValidCol();
+// CHECK: GlobalTensor<float8_e8m0_t, pto::Shape<1, 1, 1, 1, -1>, pto::Stride<-1, -1, -1, -1, -1>, pto::Layout::ND> [[DYNAMIC_PAIR:[a-zA-Z_0-9]+]]
+// CHECK: TLOAD({{.*}}, [[DYNAMIC_PAIR]]);
+
+// CHECK-LABEL: void runtime_pair_extents(
+// CHECK-NOT: .GetValid
+// CHECK: TLOAD(
+// CHECK-NOT: .GetValid
+// CHECK: TLOAD(
+// CHECK-NOT: .GetValid
+
+//--- argument.pto
+!src = !pto.partition_tensor_view<1x4x!pto.f8E8M0, #pto.layout<mx_a_nd>>
+!dst = !pto.tile_buf<mat, 1x4x!pto.f8E8M0, blayout=row_major, slayout=row_major, fractal=32>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @load_partition_argument(%part: !src) {
+    %addr = arith.constant 0 : i64
+    %vec = pto.alloc_tile addr = %addr : !dst
+    pto.tload ins(%part : !src) outs(%vec : !dst)
+    return
+  }
+}
+
+// ARGUMENT: static AICORE inline auto PTOAS__GLOBAL_TENSOR_DATA(Tensor &tensor)
+// ARGUMENT-LABEL: void load_partition_argument(
+// ARGUMENT: PTOAS__GLOBAL_TENSOR_DATA(
+// ARGUMENT: GlobalTensor<float8_e8m0_t, pto::Shape<1, 1, 1, 1, 4>, pto::Stride<4, 4, 4, 4, 1>, pto::Layout::ND> [[ARG:[a-zA-Z_0-9]+]]
+// ARGUMENT: TLOAD({{.*}}, [[ARG]]);
+
+
+//--- planned.pto
+!src_nd = !pto.partition_tensor_view<1x4x!pto.f8E8M0, #pto.layout<mx_a_nd>>
+!src_dn = !pto.partition_tensor_view<1x2x!pto.f8E8M0, #pto.layout<mx_a_dn>>
+!src_dn_wide = !pto.partition_tensor_view<1x4x!pto.f8E8M0, #pto.layout<mx_a_dn>>
+!src_dn_dynamic = !pto.partition_tensor_view<1x?x!pto.f8E8M0, #pto.layout<mx_a_dn>>
+!dst_nd = !pto.tile_buf<mat, 1x4x!pto.f8E8M0, valid=1x3, blayout=row_major, slayout=row_major, fractal=32>
+!dst_dn = !pto.tile_buf<mat, 1x2x!pto.f8E8M0, blayout=row_major, slayout=row_major, fractal=32>
+!dst_dn_prefix = !pto.tile_buf<mat, 1x4x!pto.f8E8M0, valid=1x2, blayout=row_major, slayout=row_major, fractal=32>
+!dst_dn_runtime = !pto.tile_buf<mat, 1x2x!pto.f8E8M0, valid=?x?, blayout=row_major, slayout=row_major, fractal=32>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<cube>} {
+  func.func @planned_nd_vector(%part: !src_nd) {
+    %tile = pto.alloc_tile : !dst_nd
+    pto.tload ins(%part : !src_nd) outs(%tile : !dst_nd)
+    return
+  }
+
+  func.func @planned_dn_vector(%part: !src_dn) {
+    %tile = pto.alloc_tile : !dst_dn
+    pto.tload ins(%part : !src_dn) outs(%tile : !dst_dn)
+    return
+  }
+
+  func.func @planned_dn_wide_prefix(%part: !src_dn_wide) {
+    %tile = pto.alloc_tile : !dst_dn_prefix
+    pto.tload ins(%part : !src_dn_wide) outs(%tile : !dst_dn_prefix)
+    return
+  }
+
+  func.func @planned_dn_dynamic_prefix(%part: !src_dn_dynamic) {
+    %tile = pto.alloc_tile : !dst_dn_prefix
+    pto.tload ins(%part : !src_dn_dynamic) outs(%tile : !dst_dn_prefix)
+    return
+  }
+
+  func.func @planned_dn_dynamic_bounded_destination(%part: !src_dn_dynamic, %valid_col: index) {
+    %c1 = arith.constant 1 : index
+    %tile = pto.alloc_tile valid_row = %c1 valid_col = %valid_col : !dst_dn_runtime
+    pto.tload ins(%part : !src_dn_dynamic) outs(%tile : !dst_dn_runtime)
+    return
+  }
+}
+
+// PLANNED-LABEL: void planned_nd_vector(
+// PLANNED: TASSIGN([[NDTILE:[a-zA-Z_0-9]+]], {{.*}});
+// PLANNED: GlobalTensor<float8_e8m0_t, pto::Shape<1, 1, 1, 1, 3>, pto::Stride<3, 3, 3, 3, 1>, pto::Layout::ND> [[ND:[a-zA-Z_0-9]+]]
+// PLANNED: TLOAD([[NDTILE]], [[ND]]);
+
+// PLANNED-LABEL: void planned_dn_vector(
+// PLANNED: TASSIGN([[DNTILE:[a-zA-Z_0-9]+]], {{.*}});
+// PLANNED: GlobalTensor<float8_e8m0_t, pto::Shape<1, 1, 1, 1, 2>, pto::Stride<2, 2, 2, 2, 1>, pto::Layout::ND> [[DN:[a-zA-Z_0-9]+]]
+// PLANNED: TLOAD([[DNTILE]], [[DN]]);
+
+// PLANNED-LABEL: void planned_dn_wide_prefix(
+// PLANNED: TASSIGN([[WIDETILE:[a-zA-Z_0-9]+]], {{.*}});
+// PLANNED: GlobalTensor<float8_e8m0_t, pto::Shape<1, 1, 1, 1, 2>, pto::Stride<2, 2, 2, 2, 1>, pto::Layout::ND> [[WIDE_PREFIX:[a-zA-Z_0-9]+]]
+// PLANNED: TLOAD([[WIDETILE]], [[WIDE_PREFIX]]);
+
+// PLANNED-LABEL: void planned_dn_dynamic_prefix(
+// PLANNED: GlobalTensor<float8_e8m0_t, pto::Shape<1, 1, 1, 1, 2>, pto::Stride<2, 2, 2, 2, 1>, pto::Layout::ND> [[DYNAMIC_PREFIX:[a-zA-Z_0-9]+]]
+// PLANNED: TLOAD({{.*}}, [[DYNAMIC_PREFIX]]);
+
+// PLANNED-LABEL: void planned_dn_dynamic_bounded_destination(
+// PLANNED: int64_t {{.*}} = {{.*}}.GetValidCol();
+// PLANNED: GlobalTensor<float8_e8m0_t, pto::Shape<1, 1, 1, 1, -1>, pto::Stride<-1, -1, -1, -1, -1>, pto::Layout::ND> [[BOUNDED:[a-zA-Z_0-9]+]]
+// PLANNED: TLOAD({{.*}}, [[BOUNDED]]);

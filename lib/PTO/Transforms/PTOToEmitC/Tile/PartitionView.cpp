@@ -13,6 +13,7 @@ constexpr unsigned kPartitionViewPatternBenefit = 2;
 
 #include "../PTOToEmitCEmitters.h"
 #include "TileInternal.h"
+#include <limits>
 
 using namespace mlir;
 using namespace mlir::pto;
@@ -140,320 +141,319 @@ static FailureOr<Value> buildPackedMxPartition(ConversionPatternRewriter &rewrit
                                     layoutToEmitCString(layout), hasPackedMxBackingStrides);
 }
 
+static int64_t getPartitionAddressStride(
+    unsigned dim, int64_t stride, const std::optional<NonPackedMxStrideMapping>& mapping)
+{
+    // The source strides describe logical axes. The minor address advances
+    // by a complete scale pair in MX_A_DN and MX_B_ND.
+    return mapping && dim == mapping->getMinorDim() ? mapping->minorAddressStride : stride;
+}
+
+static FailureOr<int64_t> getStaticPartitionOffset(
+    ValueRange offsets, ArrayRef<int64_t> strides, const std::optional<NonPackedMxStrideMapping>& mapping)
+{
+    int64_t totalOffset = 0;
+    for (auto [dim, values] : llvm::enumerate(llvm::zip_equal(offsets, strides))) {
+        auto [value, stride] = values;
+        auto offset = getStaticIndexLikeValue(value);
+        int64_t addressStride = getPartitionAddressStride(dim, stride, mapping);
+        if (!offset || ShapedType::isDynamic(addressStride)) {
+            continue;
+        }
+        int64_t term = 0;
+        bool overflows =
+            llvm::MulOverflow(*offset, addressStride, term) || llvm::AddOverflow(totalOffset, term, totalOffset);
+        if (overflows) {
+            return failure();
+        }
+    }
+    return totalOffset;
+}
+
+static LogicalResult validateRuntimeMxPartition(
+    PartitionViewOp op, Value source, NonPackedMxStrideMapping mapping)
+{
+    auto shape = getLogicalViewShape(op.getResult());
+    SmallVector<int64_t, kTileRank> strides;
+    if (failed(getStaticTensorViewStrides(op.getSource(), source, kTileRank, strides))) {
+        strides.assign(kTileRank, ShapedType::kDynamic);
+    }
+    // A static pattern failure can reach this path, so check the known arithmetic
+    // before emitting runtime descriptor products or offset terms.
+    if (!isValidNonPackedMxDescriptor(shape, strides, mapping)) {
+        return failure();
+    }
+    return success(succeeded(getStaticPartitionOffset(op.getOffsets(), strides, mapping)));
+}
+
 struct PTOPartitionViewToEmitC
     : public OpConversionPattern<mlir::pto::PartitionViewOp> {
   using OpConversionPattern<mlir::pto::PartitionViewOp>::OpConversionPattern;
 
-  LogicalResult matchAndRewrite(mlir::pto::PartitionViewOp op,
-                                OpAdaptor adaptor,
-                                ConversionPatternRewriter &rewriter) const override {
-    auto resultType =
-        dyn_cast<pto::PartitionTensorViewType>(op.getResult().getType());
-    Type sourceElementType;
-    int64_t sourceRank = 0;
-    if (auto sourceType =
-            dyn_cast<pto::TensorViewType>(op.getSource().getType())) {
-      sourceElementType = sourceType.getElementType();
-      sourceRank = sourceType.getRank();
-    } else if (auto sourceType = dyn_cast<pto::PartitionTensorViewType>(
-                   op.getSource().getType())) {
-      sourceElementType = sourceType.getElementType();
-      sourceRank = sourceType.getRank();
-    }
-    if (!sourceElementType || !resultType) {
-      return rewriter.notifyMatchFailure(
-          op, "expected tensor_view or partition_tensor_view source and "
-              "partition_tensor_view result");
+    LogicalResult matchAndRewrite(
+        mlir::pto::PartitionViewOp op, OpAdaptor adaptor, ConversionPatternRewriter &rewriter) const override
+    {
+        auto resultType = dyn_cast<pto::PartitionTensorViewType>(op.getResult().getType());
+        Type sourceElementType;
+        int64_t sourceRank = 0;
+        if (auto sourceType = dyn_cast<pto::TensorViewType>(op.getSource().getType())) {
+            sourceElementType = sourceType.getElementType();
+            sourceRank = sourceType.getRank();
+        } else if (auto sourceType = dyn_cast<pto::PartitionTensorViewType>(op.getSource().getType())) {
+            sourceElementType = sourceType.getElementType();
+            sourceRank = sourceType.getRank();
+        }
+        if (!sourceElementType || !resultType) {
+            return rewriter.notifyMatchFailure(
+                op, "expected tensor_view or partition_tensor_view source and partition_tensor_view result");
+        }
+
+        Value source = peelGlobalTensorConversionBridge(adaptor.getSource());
+        auto layout = resolveLayoutForGlobalTensor(op, op.getSource());
+        if (layout && isPackedMxLayout(layout)) {
+            auto result = buildPackedMxPartition(rewriter, op, adaptor, resultType, source, *layout);
+            if (failed(result)) {
+                return rewriter.notifyMatchFailure(op, "failed to lower packed MX partition");
+            }
+            rewriter.replaceOp(op, *result);
+            return success();
+        }
+
+        std::string layoutEnum = layout ? layoutToEmitCString(*layout) : "pto::Layout::ND";
+        auto mapping = getNonPackedMxStrideMapping(layoutEnum);
+        if (mapping && failed(validateRuntimeMxPartition(op, source, *mapping))) {
+            return rewriter.notifyMatchFailure(op, "invalid MX shape, stride, or partition offset");
+        }
+        auto sourceStrides = gatherRuntimeSourceStrides(op, rewriter, source, sourceRank, layoutEnum);
+        if (failed(sourceStrides)) {
+            return failure();
+        }
+        return emitRuntimePartitionGlobalTensor(
+            op, adaptor, rewriter, resultType, source, sourceElementType, *sourceStrides, layoutEnum, mapping);
     }
 
-    Value source = peelGlobalTensorConversionBridge(adaptor.getSource());
+    // Read logical strides from the source operation or its lowered descriptor.
+    FailureOr<SmallVector<Value, kPartitionStrideDimCount>> gatherRuntimeSourceStrides(
+        mlir::pto::PartitionViewOp op, ConversionPatternRewriter &rewriter, Value source,
+        int64_t sourceRank, StringRef layoutEnum) const
+    {
+        SmallVector<Value, kPartitionStrideDimCount> sourceStrides;
+        sourceStrides.reserve(sourceRank);
+        if (auto makeView = op.getSource().getDefiningOp<pto::MakeTensorViewOp>()) {
+            bool hasStrideRank = makeView.getStrides().size() == static_cast<size_t>(sourceRank);
+            if (!hasStrideRank) {
+                return rewriter.notifyMatchFailure(op, "source stride rank mismatch");
+            }
+            for (Value stride : makeView.getStrides()) {
+                Value mapped = rewriter.getRemappedValue(stride);
+                if (!mapped) {
+                    return rewriter.notifyMatchFailure(op, "source stride is not remapped");
+                }
+                sourceStrides.push_back(castViewIndexToEmitC(rewriter, op.getLoc(), mapped));
+            }
+            return sourceStrides;
+        }
 
-    auto layout = resolveLayoutForGlobalTensor(op, op.getSource());
-    if (layout && isPackedMxLayout(layout)) {
-        auto result = buildPackedMxPartition(rewriter, op, adaptor, resultType, source, *layout);
+        if (sourceRank == kTileRank) {
+            auto logicalStrides = getRuntimeNonPackedMxViewStrides(rewriter, op.getLoc(), source, layoutEnum);
+            if (!logicalStrides.empty()) {
+                sourceStrides.append(logicalStrides.begin(), logicalStrides.end());
+                return sourceStrides;
+            }
+        }
+        constexpr bool isStride = true;
+        for (int64_t dim = 0; dim < sourceRank; ++dim) {
+            Value logicalDim = makeViewIndexConstant(rewriter, op.getLoc(), dim);
+            sourceStrides.push_back(
+                getRuntimeGlobalTensorMetadata(rewriter, op.getLoc(), source, logicalDim, sourceRank, isStride));
+        }
+        return sourceStrides;
+    }
+
+    LogicalResult emitRuntimePartitionGlobalTensor(
+        PartitionViewOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter, PartitionTensorViewType resultType,
+        Value source, Type sourceElementType, ValueRange sourceStrides, StringRef layoutEnum,
+        const std::optional<NonPackedMxStrideMapping>& mapping) const
+    {
+        Location loc = op.getLoc();
+        Value linearOffset = makeViewIndexConstant(rewriter, loc, 0);
+        Type indexTy = linearOffset.getType();
+        for (auto [dim, values] : llvm::enumerate(llvm::zip(adaptor.getOffsets(), sourceStrides))) {
+            auto [offset, stride] = values;
+            bool isMinor = mapping && dim == mapping->getMinorDim();
+            if (isMinor && mapping->minorAddressStride != 1) {
+                stride = makeViewIndexConstant(rewriter, loc, mapping->minorAddressStride);
+            }
+            Value term = rewriter.create<emitc::MulOp>(
+                loc, indexTy, castViewIndexToEmitC(rewriter, loc, offset), stride);
+            linearOffset = rewriter.create<emitc::AddOp>(loc, indexTy, linearOffset, term);
+        }
+
+        std::string elemTypeStr = getElemTypeStringForGT(sourceElementType);
+        auto ptrType = emitc::PointerType::get(emitc::OpaqueType::get(rewriter.getContext(), "__gm__ " + elemTypeStr));
+        Value data = rewriter
+                         .create<emitc::CallOpaqueOp>(
+                             loc, ptrType, "PTOAS__GLOBAL_TENSOR_DATA", ArrayAttr{}, ArrayAttr{}, ValueRange{source})
+                         .getResult(0);
+        Value ptr = rewriter.create<emitc::AddOp>(loc, ptrType, data, linearOffset);
+
+        auto convLayout = getConvLayoutFromViewType(resultType);
+        if (!convLayout) {
+            convLayout = resolveConvLayoutForGlobalTensor(op.getSource());
+        }
+        std::string layoutString = convLayout ? convLayoutToEmitCString(*convLayout) : layoutEnum.str();
+        auto result = buildRuntimeGlobalTensor(
+            rewriter, loc, ptr, resultType.getElementType(), resultType.getShape(), adaptor.getSizes(),
+            sourceStrides, layoutString);
         if (failed(result)) {
-            return rewriter.notifyMatchFailure(op, "failed to lower packed MX partition");
+            return rewriter.notifyMatchFailure(op, "failed to build partition GlobalTensor descriptor");
         }
         rewriter.replaceOp(op, *result);
         return success();
     }
-
-    auto sourceStrides =
-        gatherRuntimeSourceStrides(op, rewriter, source, sourceRank);
-    if (failed(sourceStrides))
-      return failure();
-
-    return emitRuntimePartitionGlobalTensor(
-        op, adaptor, rewriter, resultType, source, sourceElementType,
-        *sourceStrides);
-  }
-
-  // Collect the per-dimension source strides: static strides come from the
-  // make_tensor_view template token, dynamic ones from runtime metadata.
-  FailureOr<SmallVector<Value, kPartitionStrideDimCount>>
-  gatherRuntimeSourceStrides(mlir::pto::PartitionViewOp op,
-                             ConversionPatternRewriter &rewriter, Value source,
-                             int64_t sourceRank) const {
-    SmallVector<Value, kPartitionStrideDimCount> sourceStrides;
-    sourceStrides.reserve(sourceRank);
-sourceStrides.reserve(sourceRank);
-if (auto makeView = op.getSource().getDefiningOp<pto::MakeTensorViewOp>()) {
-  if (makeView.getStrides().size() !=
-      static_cast<size_t>(sourceRank)) {
-    return rewriter.notifyMatchFailure(op, "source stride rank mismatch");
-  }
-  for (Value stride : makeView.getStrides()) {
-    Value mapped = rewriter.getRemappedValue(stride);
-    if (!mapped) {
-      return rewriter.notifyMatchFailure(op, "source stride is not remapped");
-    }
-    sourceStrides.push_back(castViewIndexToEmitC(rewriter, op.getLoc(),
-                                                 mapped));
-  }
-} else {
-  for (int64_t dim = 0; dim < sourceRank; ++dim) {
-    Value logicalDim = makeViewIndexConstant(rewriter, op.getLoc(), dim);
-    sourceStrides.push_back(getRuntimeGlobalTensorMetadata(
-        rewriter, op.getLoc(), source, logicalDim, sourceRank,
-        /*isStride=*/true));
-  }
-}
-    return sourceStrides;
-  }
-
-  // Fold offsets*strides into a linear byte offset and wrap the data pointer
-  // into a runtime-shaped GlobalTensor descriptor.
-  LogicalResult emitRuntimePartitionGlobalTensor(
-      mlir::pto::PartitionViewOp op, OpAdaptor adaptor,
-      ConversionPatternRewriter &rewriter,
-      pto::PartitionTensorViewType resultType, Value source,
-      Type sourceElementType, const SmallVector<Value, kPartitionStrideDimCount> &sourceStrides) const {
-Value linearOffset = makeViewIndexConstant(rewriter, op.getLoc(), 0);
-for (auto [offset, stride] :
-     llvm::zip(adaptor.getOffsets(), sourceStrides)) {
-  Value term = rewriter
-                   .create<emitc::MulOp>(
-                       op.getLoc(), linearOffset.getType(),
-                       castViewIndexToEmitC(rewriter, op.getLoc(), offset),
-                       stride)
-                   .getResult();
-  linearOffset = rewriter
-                     .create<emitc::AddOp>(op.getLoc(),
-                                           linearOffset.getType(),
-                                           linearOffset, term)
-                     .getResult();
-}
-
-std::string elemTypeStr = getElemTypeStringForGT(sourceElementType);
-auto ptrType = emitc::PointerType::get(emitc::OpaqueType::get(
-    rewriter.getContext(), "__gm__ " + elemTypeStr));
-Value data = rewriter
-                 .create<emitc::CallOpaqueOp>(
-                     op.getLoc(), ptrType, "PTOAS__GLOBAL_TENSOR_DATA",
-                     ArrayAttr{}, ArrayAttr{}, ValueRange{source})
-                 .getResult(0);
-Value ptr = rewriter
-
-                .create<emitc::AddOp>(op.getLoc(), ptrType, data,
-                                      linearOffset)
-                .getResult();
-
-auto convLayout = getConvLayoutFromViewType(resultType);
-if (!convLayout)
-  convLayout = resolveConvLayoutForGlobalTensor(op.getSource());
-auto layout = resolveLayoutForGlobalTensor(op.getOperation(), op.getSource());
-std::string layoutString =
-    convLayout ? convLayoutToEmitCString(*convLayout)
-               : (layout ? layoutToEmitCString(*layout) : "pto::Layout::ND");
-auto result = buildRuntimeGlobalTensor(
-    rewriter, op.getLoc(), ptr, resultType.getElementType(),
-    resultType.getShape(), adaptor.getSizes(), sourceStrides, layoutString);
-if (failed(result))
-  return rewriter.notifyMatchFailure(
-      op, "failed to build partition GlobalTensor descriptor");
-rewriter.replaceOp(op, *result);
-return success();
-  }
 };
 
 struct PTOPartitionViewStaticToEmitC
     : public OpConversionPattern<mlir::pto::PartitionViewOp> {
-  using OpConversionPattern<
-      mlir::pto::PartitionViewOp>::OpConversionPattern;
+    using OpConversionPattern<mlir::pto::PartitionViewOp>::OpConversionPattern;
 
-  // Verified source shape/strides and split static/dynamic offset terms.
-  struct StaticPartitionInputs {
-    SmallVector<int64_t> srcStrides;
-    int64_t staticLinearOffset = 0;
-    SmallVector<std::pair<Value, int64_t>> dynamicOffsetTerms;
-  };
+    struct StaticPartitionInputs {
+        SmallVector<int64_t> srcStrides;
+        int64_t staticLinearOffset = 0;
+        SmallVector<std::pair<Value, int64_t>> dynamicOffsetTerms;
+    };
 
-  LogicalResult matchAndRewrite(mlir::pto::PartitionViewOp op,
-                                OpAdaptor adaptor,
-                                ConversionPatternRewriter &rewriter) const override {
-    auto resTy = dyn_cast<pto::PartitionTensorViewType>(op.getResult().getType());
-    Type srcElemTy;
-    int64_t srcRank = 0;
-    if (auto srcTy = dyn_cast<pto::TensorViewType>(op.getSource().getType())) {
-      srcElemTy = srcTy.getElementType();
-      srcRank = srcTy.getRank();
-    } else if (auto srcTy =
-                   dyn_cast<pto::PartitionTensorViewType>(
-                       op.getSource().getType())) {
-      srcElemTy = srcTy.getElementType();
-      srcRank = srcTy.getRank();
-    }
-    if (!srcElemTy || !resTy) {
-      return rewriter.notifyMatchFailure(
-          op, "expected tensor_view or partition_tensor_view source and "
-              "partition_tensor_view result");
-    }
-
-    if (op.getOffsets().size() != static_cast<size_t>(srcRank) ||
-        op.getSizes().size() != static_cast<size_t>(srcRank)) {
-      return rewriter.notifyMatchFailure(op, "rank mismatch");
-    }
-
-    if (!partitionViewHasStaticResultShape(op)) {
-      return rewriter.notifyMatchFailure(
-          op, "globaltensor partition_view requires static result shape");
-    }
-
-    if (isPackedMxLayout(resolveLayoutForGlobalTensor(op, op.getSource()))) {
-        return rewriter.notifyMatchFailure(op, "packed MX partitions use physical source strides");
-    }
-
-    auto inputs = resolveStaticPartitionInputs(op, adaptor, rewriter, srcRank);
-    if (failed(inputs))
-      return failure();
-
-    return emitStaticPartitionGlobalTensor(op, adaptor, rewriter, resTy,
-                                           srcElemTy, *inputs);
-  }
-
-  // Verify the source strides are fully static and split the offsets into a
-  // static linear contribution plus dynamic (value, stride) terms.
-  FailureOr<StaticPartitionInputs>
-  resolveStaticPartitionInputs(mlir::pto::PartitionViewOp op,
-                               OpAdaptor adaptor,
-                               ConversionPatternRewriter &rewriter,
-                               int64_t srcRank) const {
-    StaticPartitionInputs inputs;
-    if (failed(getStaticTensorViewStrides(op.getSource(), adaptor.getSource(),
-                                          srcRank, inputs.srcStrides))) {
-      return rewriter.notifyMatchFailure(
-          op, "cannot resolve exact partition source strides; refusing to "
-              "assume a compact layout");
-    }
-    for (auto [idx, values] :
-         llvm::enumerate(llvm::zip(op.getOffsets(), adaptor.getOffsets()))) {
-      Value originalOffset = std::get<0>(values);
-      Value convertedOffset = std::get<1>(values);
-      int64_t stride = inputs.srcStrides[idx];
-      if (stride == ShapedType::kDynamic) {
-        return rewriter.notifyMatchFailure(
-            op, "dynamic source stride is not supported");
-      }
-
-      if (auto cst = getStaticIndexLikeValue(originalOffset)) {
-        if (*cst != 0) {
-          inputs.staticLinearOffset += (*cst) * stride;
+    LogicalResult matchAndRewrite(
+        PartitionViewOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter) const override
+    {
+        auto resTy = dyn_cast<pto::PartitionTensorViewType>(op.getResult().getType());
+        Type srcElemTy;
+        int64_t srcRank = 0;
+        if (auto viewTy = dyn_cast<pto::TensorViewType>(op.getSource().getType())) {
+            srcElemTy = viewTy.getElementType();
+            srcRank = viewTy.getRank();
+        } else if (auto partTy = dyn_cast<pto::PartitionTensorViewType>(op.getSource().getType())) {
+            srcElemTy = partTy.getElementType();
+            srcRank = partTy.getRank();
         }
-        continue;
-      }
-      inputs.dynamicOffsetTerms.push_back({convertedOffset, stride});
+        if (!srcElemTy || !resTy) {
+            return rewriter.notifyMatchFailure(
+                op, "expected tensor_view or partition_tensor_view source and partition_tensor_view result");
+        }
+        bool hasMatchingRank = op.getOffsets().size() == static_cast<size_t>(srcRank) &&
+                               op.getSizes().size() == static_cast<size_t>(srcRank);
+        if (!hasMatchingRank) {
+            return rewriter.notifyMatchFailure(op, "rank mismatch");
+        }
+        bool hasStaticShape = !llvm::is_contained(resTy.getShape(), ShapedType::kDynamic);
+        bool hasStaticPartition = hasStaticShape && partitionViewHasStaticResultShape(op);
+        if (!hasStaticPartition) {
+            return rewriter.notifyMatchFailure(op, "globaltensor partition_view requires static result shape");
+        }
+
+        auto layout = resolveLayoutForGlobalTensor(op, op.getSource());
+        if (isPackedMxLayout(layout)) {
+            return rewriter.notifyMatchFailure(op, "packed MX partitions use physical source strides");
+        }
+        auto mapping = layout ? getNonPackedMxStrideMapping(layoutToEmitCString(*layout)) : std::nullopt;
+        auto inputs = resolveStaticPartitionInputs(op, adaptor, rewriter, srcRank, mapping);
+        if (failed(inputs)) {
+            return failure();
+        }
+        return emitStaticPartitionGlobalTensor(op, adaptor, rewriter, resTy, srcElemTy, *inputs, layout);
     }
-    return inputs;
-  }
 
-  // Materialize the offset-applied GM pointer and wrap it into a static-shape
-  // GlobalTensor view.
-  // Apply the static + dynamic offset terms to the base data pointer,
-  // falling back to a static byte offset when no dynamic terms exist.
-  Value applyPartitionOffsetTerms(
-      ConversionPatternRewriter &rewriter, Location loc, Value data,
-      const StaticPartitionInputs &inputs, Type indexTy,
-      const std::function<Value(int64_t)> &mkIndex) const {
-    auto asIndex = [&rewriter, loc, indexTy](Value value) -> Value {
-      if (value.getType() == indexTy)
-        return value;
-      return rewriter.create<emitc::CastOp>(loc, indexTy, value).getResult();
-    };
-
-    if (inputs.dynamicOffsetTerms.empty())
-      return applyStaticMemrefOffset(rewriter, loc, data,
-                                     inputs.staticLinearOffset);
-
-    Value totalOffset = mkIndex(inputs.staticLinearOffset);
-    for (auto [offsetValue, stride] : inputs.dynamicOffsetTerms) {
-      Value term = asIndex(offsetValue);
-      if (stride != 1) {
-        Value strideValue = mkIndex(stride);
-        term = rewriter.create<emitc::MulOp>(loc, indexTy, term, strideValue)
-                      .getResult();
-      }
-      totalOffset = rewriter
-                        .create<emitc::AddOp>(loc, indexTy, totalOffset, term)
-                        .getResult();
+    // Split the offsets into a static contribution plus dynamic terms.
+    FailureOr<StaticPartitionInputs> resolveStaticPartitionInputs(
+        PartitionViewOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter, int64_t srcRank,
+        const std::optional<NonPackedMxStrideMapping>& mapping) const
+    {
+        StaticPartitionInputs inputs;
+        LogicalResult resolved =
+            getStaticTensorViewStrides(op.getSource(), adaptor.getSource(), srcRank, inputs.srcStrides);
+        bool hasStaticStrides = succeeded(resolved) && !llvm::is_contained(inputs.srcStrides, ShapedType::kDynamic);
+        if (!hasStaticStrides) {
+            return rewriter.notifyMatchFailure(op, "cannot resolve exact static partition source strides");
+        }
+        auto staticOffset = getStaticPartitionOffset(op.getOffsets(), inputs.srcStrides, mapping);
+        if (failed(staticOffset)) {
+            return rewriter.notifyMatchFailure(op, "static partition offset overflows");
+        }
+        inputs.staticLinearOffset = *staticOffset;
+        for (auto [dim, values] : llvm::enumerate(llvm::zip_equal(op.getOffsets(), adaptor.getOffsets()))) {
+            auto [originalOffset, convertedOffset] = values;
+            if (!getStaticIndexLikeValue(originalOffset)) {
+                int64_t stride = getPartitionAddressStride(dim, inputs.srcStrides[dim], mapping);
+                inputs.dynamicOffsetTerms.push_back({convertedOffset, stride});
+            }
+        }
+        return inputs;
     }
-    return rewriter
-        .create<emitc::AddOp>(loc, data.getType(), data, totalOffset)
-        .getResult();
-  }
 
-  LogicalResult emitStaticPartitionGlobalTensor(
-      mlir::pto::PartitionViewOp op, OpAdaptor adaptor,
-      ConversionPatternRewriter &rewriter, pto::PartitionTensorViewType resTy,
-      Type srcElemTy, const StaticPartitionInputs &inputs) const {
-    auto *ctx = rewriter.getContext();
-    std::string elemTypeStr = getElemTypeStringForGT(srcElemTy);
-    auto ptrTy = emitc::PointerType::get(
-        emitc::OpaqueType::get(ctx, "__gm__ " + elemTypeStr));
-    Value src = peelUnrealized(adaptor.getSource());
-    Value data = materializeGlobalTensorDataPointer(
-        rewriter, op.getLoc(), src, op.getSource().getType());
-    if (data.getType() != ptrTy) {
-      data = rewriter.create<emitc::CastOp>(op.getLoc(), ptrTy, data)
-                 .getResult();
+    Value applyPartitionOffsetTerms(
+        ConversionPatternRewriter& rewriter, Location loc, Value data, const StaticPartitionInputs& inputs) const
+    {
+        int64_t staticOffset = inputs.staticLinearOffset;
+        bool fitsUnsigned = staticOffset >= 0 && staticOffset <= std::numeric_limits<unsigned>::max();
+        bool hasStaticOffset = inputs.dynamicOffsetTerms.empty();
+        if (hasStaticOffset && fitsUnsigned) {
+            return applyStaticMemrefOffset(rewriter, loc, data, staticOffset);
+        }
+
+        Value totalOffset = makeViewIndexConstant(rewriter, loc, staticOffset);
+        Type indexTy = totalOffset.getType();
+        for (auto [offsetValue, stride] : inputs.dynamicOffsetTerms) {
+            Value term = castViewIndexToEmitC(rewriter, loc, offsetValue);
+            if (stride != 1) {
+                Value strideValue = makeViewIndexConstant(rewriter, loc, stride);
+                term = rewriter.create<emitc::MulOp>(loc, indexTy, term, strideValue);
+            }
+            totalOffset = rewriter.create<emitc::AddOp>(loc, indexTy, totalOffset, term);
+        }
+        return rewriter.create<emitc::AddOp>(loc, data.getType(), data, totalOffset);
     }
-    Type indexTy = emitc::OpaqueType::get(ctx, "int64_t");
-    auto mkIndex = [&rewriter, &op, indexTy](int64_t value) {
-      return makeEmitCIntConstant(rewriter, op.getLoc(), indexTy, value);
-    };
-    Value ptr = applyPartitionOffsetTerms(rewriter, op.getLoc(), data,
-                                           inputs, indexTy, mkIndex);
-    auto resultOr = buildGlobalTensorViewFromPointer(
-        rewriter, op.getLoc(), ptr, resTy.getElementType(), resTy.getShape(),
-        inputs.srcStrides,
-        getSpecialGlobalTensorTypeSpecForLayout(
-            resolveLayoutForGlobalTensor(op.getOperation(), op.getSource()),
-            resTy.getShape(), resTy.getElementType()),
-        (getConvLayoutFromViewType(resTy)
-             ? getConvLayoutFromViewType(resTy)
-             : resolveConvLayoutForGlobalTensor(op.getSource()))
-            ? convLayoutToEmitCString(
-                  *(getConvLayoutFromViewType(resTy)
-                        ? getConvLayoutFromViewType(resTy)
-                        : resolveConvLayoutForGlobalTensor(op.getSource())))
-            : (resolveLayoutForGlobalTensor(op.getOperation(), op.getSource())
-                   ? layoutToEmitCString(
-                         *resolveLayoutForGlobalTensor(op.getOperation(),
-                                                       op.getSource()))
-                   : "pto::Layout::ND"));
-    if (failed(resultOr))
-      return rewriter.notifyMatchFailure(
-          op, "failed to materialize partition GlobalTensor");
 
-    rewriter.replaceOp(op, *resultOr);
-    return success();
-  }
+    LogicalResult emitStaticPartitionGlobalTensor(
+        PartitionViewOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter, PartitionTensorViewType resTy,
+        Type srcElemTy, const StaticPartitionInputs& inputs, std::optional<Layout> layout) const
+    {
+        auto convLayout = getConvLayoutFromViewType(resTy);
+        if (!convLayout) {
+            convLayout = resolveConvLayoutForGlobalTensor(op.getSource());
+        }
+        std::string layoutEnum = layout ? layoutToEmitCString(*layout) : "pto::Layout::ND";
+        auto specialSpec = getSpecialGlobalTensorTypeSpecForLayout(
+            layout, resTy.getShape(), resTy.getElementType(), inputs.srcStrides);
+        bool useNonPackedMx = isNonPackedMxLayout(layoutEnum);
+        if (useNonPackedMx && !specialSpec) {
+            return rewriter.notifyMatchFailure(op, "invalid static MX shape or stride");
+        }
+
+        Location loc = op.getLoc();
+        std::string elemTypeStr = getElemTypeStringForGT(srcElemTy);
+        auto ptrTy = emitc::PointerType::get(emitc::OpaqueType::get(rewriter.getContext(), "__gm__ " + elemTypeStr));
+        Value src = peelUnrealized(adaptor.getSource());
+        Value data = materializeGlobalTensorDataPointer(rewriter, loc, src, op.getSource().getType());
+        bool requiresCast = data.getType() != ptrTy;
+        if (requiresCast) {
+            data = rewriter.create<emitc::CastOp>(loc, ptrTy, data);
+        }
+        Value ptr = applyPartitionOffsetTerms(rewriter, loc, data, inputs);
+        auto resultOr = buildGlobalTensorViewFromPointer(
+            rewriter, loc, ptr, resTy.getElementType(), resTy.getShape(), inputs.srcStrides, specialSpec,
+            convLayout ? convLayoutToEmitCString(*convLayout) : layoutEnum);
+        if (failed(resultOr)) {
+            return rewriter.notifyMatchFailure(op, "failed to materialize partition GlobalTensor");
+        }
+        rewriter.replaceOp(op, *resultOr);
+        return success();
+    }
 };
 
-void populateTilePartitionViewPatterns(RewritePatternSet &patterns,
-                        TypeConverter &typeConverter, MLIRContext *ctx) {
-  patterns.add<PTOPartitionViewToEmitC>(typeConverter, ctx);
-  patterns.add<PTOPartitionViewStaticToEmitC>(typeConverter, ctx,
-                                              PatternBenefit(kPartitionViewPatternBenefit));
+void populateTilePartitionViewPatterns(RewritePatternSet& patterns, TypeConverter& typeConverter, MLIRContext* ctx)
+{
+    patterns.add<PTOPartitionViewToEmitC>(typeConverter, ctx);
+    patterns.add<PTOPartitionViewStaticToEmitC>(typeConverter, ctx, PatternBenefit(kPartitionViewPatternBenefit));
 }
 
 } // namespace pto
