@@ -52,6 +52,7 @@
 #include "mlir/Support/LLVM.h"
 #include "mlir/Transforms/DialectConversion.h"
 
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/MathExtras.h"
@@ -84,6 +85,21 @@ inline ArrayAttr buildPrecisionTemplateArgs(Builder &builder,
                               (llvm::Twine("pto::") + algorithm +
                                "::HIGH_PRECISION")
                                   .str())});
+}
+
+// The phase-aware store, extract and insert overloads take STPhase before
+// the tile types. A missing phase must preserve the original overload.
+inline ArrayAttr prependSTPhase(Builder& builder, STPhase phase, ArrayAttr args)
+{
+    if (phase == STPhase::Unspecified) {
+        return args;
+    }
+    SmallVector<Attribute> result{emitc::OpaqueAttr::get(
+        builder.getContext(), phase == STPhase::Partial ? "STPhase::Partial" : "STPhase::Final")};
+    if (args) {
+        llvm::append_range(result, args);
+    }
+    return builder.getArrayAttr(result);
 }
 
 // Three-input arithmetic ops without a native pto-isa implementation

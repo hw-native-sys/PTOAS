@@ -15,22 +15,53 @@ constexpr unsigned kByteElemBitWidth = 8;
 constexpr int64_t kFp4PackedDimFactor = 2;
 constexpr unsigned kLogicalTileRank = 2;
 
-static LogicalResult verifyTStoreA2Acc(TStoreOp op,
-                                       pto::TileBufType srcTile,
-                                       Type dstElem) {
-  if (failed(verifyTStoreA2AccTypes(op, srcTile.getElementType(), dstElem)))
-    return failure();
-  auto shape = srcTile.getShape();
-  if (shape[1] != ShapedType::kDynamic &&
-      (shape[1] < 1 || shape[1] > kA2A3AccStoreMaxCols))  // A2/A3 architecture limit
-    return op.emitOpError(
-        "expects A2/A3 acc tstore src cols to be in [1, 4095]");
-  auto valid = srcTile.getValidShape();
-  if (valid[1] != ShapedType::kDynamic &&
-      (valid[1] < 0 || valid[1] > kA2A3AccStoreMaxCols))  // A2/A3 architecture limit
-    return op.emitOpError(
-        "expects A2/A3 acc tstore src valid_shape[1] to be in [0, 4095]");
-  return success();
+// Check the ISA quantized Acc2GM and atomic-add overloads for phased FP
+// stores, without changing the accepted forms of existing unphased IR.
+static LogicalResult verifyPhasedFpStore(TStoreOp op, Type src, Type dst, bool isA5)
+{
+    const bool phasedFp = op.getFp() && op.getStPhase() != pto::STPhase::Unspecified;
+    if (!phasedFp) {
+        return success();
+    }
+    const bool validPair = isA5 ? isA5AccStorePreQuantDstType(src, dst)
+                          : (dst.isInteger(kByteElemBitWidth) ||
+                             (src.isInteger(kI32ElemBitWidth) && dst.isF16()));
+    if (!validPair || src.isUnsignedInteger(kI32ElemBitWidth)) {
+        return op.emitOpError() << "unsupported " << (isA5 ? "A5" : "A2/A3")
+                              << " FP tstore source/destination types for stPhase: "
+                              << src << " to " << dst;
+    }
+    const bool atomicDst = dst.isF16() || dst.isBF16() || dst.isF32() ||
+                           (dst.isInteger(kByteElemBitWidth) && !dst.isUnsignedInteger(kByteElemBitWidth));
+    const bool atomicAdd = op.getAtomicType() == pto::AtomicType::AtomicAdd;
+    if (atomicAdd && !atomicDst) {
+        return op.emitOpError("phased FP tstore with atomic_add requires i8/f16/bf16/f32 dst");
+    }
+    return success();
+}
+
+static LogicalResult verifyTStoreA2Acc(TStoreOp op, pto::TileBufType srcTile, Type dstElem)
+{
+    if (failed(verifyTStoreA2AccTypes(op, srcTile.getElementType(), dstElem))) {
+        return failure();
+    }
+    constexpr bool kIsA5 = false;
+    if (failed(verifyPhasedFpStore(op, srcTile.getElementType(), dstElem, kIsA5))) {
+        return failure();
+    }
+    auto shape = srcTile.getShape();
+    if (shape[1] != ShapedType::kDynamic &&
+            (shape[1] < 1 || shape[1] > kA2A3AccStoreMaxCols)) { // A2/A3 architecture limit
+        return op.emitOpError(
+            "expects A2/A3 acc tstore src cols to be in [1, 4095]");
+    }
+    auto valid = srcTile.getValidShape();
+    if (valid[1] != ShapedType::kDynamic &&
+            (valid[1] < 0 || valid[1] > kA2A3AccStoreMaxCols)) { // A2/A3 architecture limit
+        return op.emitOpError(
+            "expects A2/A3 acc tstore src valid_shape[1] to be in [0, 4095]");
+    }
+    return success();
 }
 
 static LogicalResult verifyTStoreA2A3(TStoreOp op) {
@@ -72,24 +103,30 @@ static LogicalResult verifyTStoreA5Vec(TStoreOp op,
   return success();
 }
 
-static LogicalResult verifyTStoreA5Acc(TStoreOp op, Type srcElem,
-                                       Type dstElem) {
-  if (!(srcElem.isInteger(kI32ElemBitWidth) || srcElem.isF32())) {
-    return op.emitOpError(
-        "expects A5 acc tstore src element type to be i32 or f32");
-  }
-  if (op.getPreQuantScalar() &&
-      !isA5AccStorePreQuantDstType(srcElem, dstElem)) {
-    return op.emitOpError(
-        "expects A5 acc preQuantScalar tstore dst type to be i8/ui8/f16/bf16/f32/hif8/f8E4M3");
-  }
-  if (!op.getPreQuantScalar() && !op.getFp() &&
-      !(dstElem.isInteger(kI32ElemBitWidth) || dstElem.isF32() || dstElem.isF16() ||
-        dstElem.isBF16())) {
-    return op.emitOpError(
-        "expects A5 acc tstore dst element type to be i32/f32/f16/bf16");
-  }
-  return success();
+static LogicalResult verifyTStoreA5Acc(TStoreOp op, Type srcElem, Type dstElem)
+{
+    const bool validSrc = srcElem.isInteger(kI32ElemBitWidth) || srcElem.isF32();
+    if (!validSrc) {
+        return op.emitOpError(
+            "expects A5 acc tstore src element type to be i32 or f32");
+    }
+    constexpr bool kIsA5 = true;
+    if (failed(verifyPhasedFpStore(op, srcElem, dstElem, kIsA5))) {
+        return failure();
+    }
+    const bool hasInvalidPreQuant = op.getPreQuantScalar() && !isA5AccStorePreQuantDstType(srcElem, dstElem);
+    if (hasInvalidPreQuant) {
+        return op.emitOpError(
+            "expects A5 acc preQuantScalar tstore dst type to be i8/ui8/f16/bf16/f32/hif8/f8E4M3");
+    }
+    const bool hasInvalidPlainDst =
+        !op.getPreQuantScalar() && !op.getFp() &&
+        !(dstElem.isInteger(kI32ElemBitWidth) || dstElem.isF32() || dstElem.isF16() || dstElem.isBF16());
+    if (hasInvalidPlainDst) {
+        return op.emitOpError(
+            "expects A5 acc tstore dst element type to be i32/f32/f16/bf16");
+    }
+    return success();
 }
 
 static LogicalResult verifyTStoreA5(TStoreOp op) {
@@ -163,10 +200,6 @@ LogicalResult TStoreOp::verify()
     bool hasPreQuant = static_cast<bool>(getPreQuantScalar());
     if (hasFp && hasPreQuant) {
         return emitOpError("expects fp and preQuantScalar to be mutually exclusive");
-    }
-    const bool hasFpWithNonDefaultPhase = hasFp && getStPhase() != pto::STPhase::Unspecified;
-    if (hasFpWithNonDefaultPhase) {
-        return emitOpError("expects fp form to use the default stPhase");
     }
     auto verifyA2A3 = [this]() { return verifyTStoreA2A3(*this); };
     auto verifyA5 = [this]() { return verifyTStoreA5(*this); };

@@ -1,0 +1,107 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt --split-input-file --verify-diagnostics %s -o /dev/null
+
+!src = !pto.tile_buf<acc, 32x32xf32, blayout=col_major, slayout=row_major>
+!dst = !pto.tile_buf<vec, 32x32xf32, blayout=col_major, slayout=row_major>
+module attributes {pto.target_arch = "a5"} {
+  func.func @textract_wrong_route(%src: !src, %dst: !dst, %i: index) {
+    // expected-error @+1 {{a non-Unspecified stPhase requires src=acc, dst=mat}}
+    pto.textract ins(%src, %i, %i : !src, index, index) outs(%dst : !dst) {stPhase = #pto<st_phase final>}
+    return
+  }
+}
+
+// -----
+
+!src = !pto.tile_buf<vec, 32x32xf32, blayout=col_major, slayout=row_major>
+!dst = !pto.tile_buf<mat, 32x32xf32, blayout=col_major, slayout=row_major>
+module attributes {pto.target_arch = "a5"} {
+  func.func @tinsert_wrong_route(%src: !src, %dst: !dst, %i: index) {
+    // expected-error @+1 {{a non-Unspecified stPhase requires src=acc, dst=mat}}
+    pto.tinsert ins(%src, %i, %i : !src, index, index) outs(%dst : !dst) {stPhase = #pto<st_phase final>}
+    return
+  }
+}
+
+// -----
+
+!src = !pto.tile_buf<acc, 32x32xf32, blayout=col_major, slayout=row_major>
+!fp = !pto.tile_buf<scaling, 1x32xui64>
+!dst = !pto.partition_tensor_view<32x32xf16>
+module attributes {pto.target_arch = "a3"} {
+  func.func @store_fp_phase(%src: !src, %fp: !fp, %dst: !dst) {
+    // expected-error @+1 {{unsupported A2/A3 FP tstore}}
+    pto.tstore ins(%src : !src fp %fp : !fp) outs(%dst : !dst) {stPhase = #pto<st_phase partial>}
+    return
+  }
+}
+
+// -----
+
+!src = !pto.tile_buf<acc, 32x32xf32, blayout=col_major, slayout=row_major>
+!fp = !pto.tile_buf<scaling, 1x32xui64>
+!dst = !pto.partition_tensor_view<32x32xi32>
+module attributes {pto.target_arch = "a5"} {
+  func.func @store_fp_phase(%src: !src, %fp: !fp, %dst: !dst) {
+    // expected-error @+1 {{unsupported A5 FP tstore}}
+    pto.tstore ins(%src : !src fp %fp : !fp) outs(%dst : !dst) {stPhase = #pto<st_phase partial>}
+    return
+  }
+}
+
+// -----
+
+!src = !pto.tile_buf<vec, 32x32xf32, blayout=col_major, slayout=row_major>
+!fp = !pto.tile_buf<scaling, 1x32xui64>
+!dst = !pto.partition_tensor_view<32x32xf32>
+module attributes {pto.target_arch = "a5"} {
+  func.func @store_fp_phase(%src: !src, %fp: !fp, %dst: !dst) {
+    // expected-error @+1 {{expects fp/preQuantScalar form to use loc=acc src}}
+    pto.tstore ins(%src : !src fp %fp : !fp) outs(%dst : !dst) {stPhase = #pto<st_phase partial>}
+    return
+  }
+}
+
+// -----
+
+!src = !pto.tile_buf<acc, 32x32xf32, blayout=col_major, slayout=row_major>
+!fp = !pto.tile_buf<scaling, 1x32xui64>
+!dst = !pto.partition_tensor_view<32x32xf16>
+module attributes {pto.target_arch = "a5"} {
+  func.func @store_fp_phase(%src: !src, %fp: !fp, %dst: !dst) {
+    pto.tstore ins(%src : !src fp %fp : !fp) outs(%dst : !dst) {stPhase = #pto<st_phase partial>}
+    return
+  }
+}
+
+// -----
+
+!src = !pto.tile_buf<acc, 32x32xf32, blayout=col_major, slayout=row_major>
+!fp = !pto.tile_buf<scaling, 1x32xui64>
+!dst = !pto.partition_tensor_view<32x32xi8>
+module attributes {pto.target_arch = "a3"} {
+  func.func @store_fp_phase(%src: !src, %fp: !fp, %dst: !dst) {
+    pto.tstore ins(%src : !src fp %fp : !fp) outs(%dst : !dst) {stPhase = #pto<st_phase partial>}
+    return
+  }
+}
+
+// -----
+
+!src = !pto.tile_buf<acc, 32x32xf32, blayout=col_major, slayout=row_major>
+!fp = !pto.tile_buf<scaling, 1x32xui64>
+!dst = !pto.partition_tensor_view<32x32xui8>
+module attributes {pto.target_arch = "a5"} {
+  func.func @store_fp_phase(%src: !src, %fp: !fp, %dst: !dst) {
+    // expected-error @+1 {{phased FP tstore with atomic_add requires i8/f16/bf16/f32 dst}}
+    pto.tstore ins(%src : !src fp %fp : !fp) outs(%dst : !dst) {stPhase = #pto<st_phase partial>, atomicType = #pto<atomic_type atomic_add>}
+    return
+  }
+}

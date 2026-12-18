@@ -586,8 +586,23 @@ static LogicalResult verifyTExtractA5(TExtractOp op)
     return success();
 }
 
+template <typename OpTy>
+static LogicalResult verifyAccToMatStorePhase(OpTy op)
+{
+    const bool phased = op.getStPhase() != pto::STPhase::Unspecified;
+    const bool accToMat = getPTOMemorySpaceEnum(op.getSrc().getType()) == pto::AddressSpace::ACC &&
+                          getPTOMemorySpaceEnum(op.getDst().getType()) == pto::AddressSpace::MAT;
+    if (phased && !accToMat) {
+        return op.emitOpError("a non-Unspecified stPhase requires src=acc, dst=mat");
+    }
+    return success();
+}
+
 mlir::LogicalResult mlir::pto::TExtractOp::verify()
 {
+    if (failed(verifyAccToMatStorePhase(*this))) {
+        return failure();
+    }
     if (isa<pto::ConvTileBufType>(getSrc().getType())) {
         const bool allowLowPrecision = getVerifierTargetArch(getOperation()) == VerifierTargetArch::A5;
         return verifyConvTileTExtract(*this, allowLowPrecision);

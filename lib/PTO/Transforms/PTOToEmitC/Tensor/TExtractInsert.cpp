@@ -95,7 +95,8 @@ struct PTOExtractToEmitC : public OpConversionPattern<pto::TExtractOp> {
     const bool hasMode = static_cast<bool>(op.getAccToVecModeAttr());
     rewriter.create<emitc::CallOpaqueOp>(
         loc, TypeRange{}, hasFp && !hasMode ? "TEXTRACT_FP" : "TEXTRACT",
-        ArrayAttr{}, *templateArgs, collectOperands(op, adaptor, rewriter));
+        ArrayAttr{}, prependSTPhase(rewriter, op.getStPhase(), *templateArgs),
+        collectOperands(op, adaptor, rewriter));
     rewriter.eraseOp(op);
     return success();
   }
@@ -188,7 +189,8 @@ struct PTOInsertToEmitC : public OpConversionPattern<pto::TInsertOp> {
     const bool hasMode = static_cast<bool>(op.getAccToVecModeAttr());
     rewriter.create<emitc::CallOpaqueOp>(
         loc, TypeRange{}, fp && !hasMode ? "TINSERT_FP" : "TINSERT",
-        ArrayAttr{}, templateArgs, operands);
+        ArrayAttr{}, prependSTPhase(rewriter, op.getStPhase(), templateArgs),
+        operands);
     rewriter.eraseOp(op);
     return success();
   }

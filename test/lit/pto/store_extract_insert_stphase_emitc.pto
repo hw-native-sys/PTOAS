@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 %s | FileCheck %s
+
+!view = !pto.partition_tensor_view<32x32xf16>
+!acc = !pto.tile_buf<acc, 32x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!mat = !pto.tile_buf<mat, 32x32xf16, blayout=col_major, slayout=row_major, fractal=512>
+!quant = !pto.tile_buf<mat, 32x32xi8, blayout=col_major, slayout=row_major, fractal=512>
+!fp = !pto.tile_buf<scaling, 1x32xui64>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func private @store_phase(%dst: !view, %src: !acc, %fp: !fp) {
+    pto.tstore ins(%src : !acc fp %fp : !fp) outs(%dst : !view)
+    pto.tstore ins(%src : !acc fp %fp : !fp) outs(%dst : !view)
+      {stPhase = #pto<st_phase partial>}
+    pto.tstore ins(%src : !acc fp %fp : !fp) outs(%dst : !view)
+      {stPhase = #pto<st_phase final>, atomicType = #pto<atomic_type atomic_add>, reluPreMode = #pto<relu_pre_mode normal_relu>}
+    pto.tstore ins(%src : !acc fp %fp : !fp) outs(%dst : !view)
+      {l2_hint = #pto.store_l2_hint<normal_persistent>, stPhase = #pto<st_phase final>}
+    pto.tstore ins(%src : !acc fp %fp : !fp) outs(%dst : !view)
+      {l2_hint = #pto.store_l2_hint<not_alloc_clean>, stPhase = #pto<st_phase partial>, atomicType = #pto<atomic_type atomic_add>, reluPreMode = #pto<relu_pre_mode normal_relu>}
+    return
+  }
+
+  func.func private @extract_insert_phase(%src: !acc, %dst: !mat, %qdst: !quant, %fp: !fp, %q: i64, %r: index, %c: index) {
+    pto.textract ins(%src, %r, %c : !acc, index, index) outs(%dst : !mat)
+    pto.textract ins(%src, %r, %c : !acc, index, index) outs(%dst : !mat)
+      {stPhase = #pto<st_phase unspecified>}
+    pto.textract ins(%src, %r, %c : !acc, index, index) outs(%dst : !mat)
+      {stPhase = #pto<st_phase partial>}
+    pto.textract ins(%src, %r, %c : !acc, index, index) outs(%dst : !mat)
+      {stPhase = #pto<st_phase final>, reluPreMode = #pto<relu_pre_mode normal_relu>}
+    pto.textract ins(%src, %r, %c, %q : !acc, index, index, i64) outs(%qdst : !quant)
+      {stPhase = #pto<st_phase partial>}
+    pto.textract ins(%src, %r, %c, %q : !acc, index, index, i64) outs(%qdst : !quant)
+      {stPhase = #pto<st_phase final>, reluPreMode = #pto<relu_pre_mode normal_relu>}
+    pto.textract ins(%src, %r, %c : !acc, index, index fp %fp : !fp) outs(%qdst : !quant)
+      {stPhase = #pto<st_phase partial>}
+    pto.textract ins(%src, %r, %c : !acc, index, index fp %fp : !fp) outs(%qdst : !quant)
+      {stPhase = #pto<st_phase final>, reluPreMode = #pto<relu_pre_mode normal_relu>}
+    pto.tinsert ins(%src, %r, %c : !acc, index, index) outs(%dst : !mat)
+    pto.tinsert ins(%src, %r, %c : !acc, index, index) outs(%dst : !mat)
+      {stPhase = #pto<st_phase final>}
+    pto.tinsert ins(%src, %r, %c : !acc, index, index) outs(%dst : !mat)
+      {stPhase = #pto<st_phase partial>, reluPreMode = #pto<relu_pre_mode normal_relu>}
+    pto.tinsert ins(%src, %r, %c : !acc, index, index pre_quant %q : i64) outs(%qdst : !quant)
+      {stPhase = #pto<st_phase final>}
+    pto.tinsert ins(%src, %r, %c : !acc, index, index pre_quant %q : i64) outs(%qdst : !quant)
+      {stPhase = #pto<st_phase partial>, reluPreMode = #pto<relu_pre_mode normal_relu>}
+    pto.tinsert ins(%src, %r, %c : !acc, index, index fp %fp : !fp) outs(%qdst : !quant)
+      {stPhase = #pto<st_phase final>}
+    pto.tinsert ins(%src, %r, %c : !acc, index, index fp %fp : !fp) outs(%qdst : !quant)
+      {stPhase = #pto<st_phase partial>, reluPreMode = #pto<relu_pre_mode normal_relu>}
+    return
+  }
+}
+
+// CHECK-LABEL: store_phase(
+// CHECK: TSTORE_FP([[DST:[a-zA-Z0-9_]+]], [[SRC:[a-zA-Z0-9_]+]], [[FP:[a-zA-Z0-9_]+]]);
+// CHECK: TSTORE_FP<STPhase::Partial>([[DST]], [[SRC]], [[FP]]);
+// CHECK: TSTORE_FP<STPhase::Final, {{.*}}AtomicType::AtomicAdd, ReluPreMode::NormalRelu>([[DST]], [[SRC]], [[FP]]);
+// CHECK: TSTORE<pto::TStoreL2Hint::NormalPersistent, STPhase::Final>([[DST]], [[SRC]], [[FP]]);
+// CHECK: TSTORE<pto::TStoreL2Hint::NotAllocClean, STPhase::Partial, {{.*}}AtomicType::AtomicAdd, ReluPreMode::NormalRelu>([[DST]], [[SRC]], [[FP]]);
+// CHECK-LABEL: extract_insert_phase(
+// CHECK-COUNT-2: TEXTRACT(
+// CHECK: TEXTRACT<STPhase::Partial>(
+// CHECK: TEXTRACT<STPhase::Final, {{.*}}ReluPreMode::NormalRelu>(
+// CHECK: TEXTRACT<STPhase::Partial>(
+// CHECK: TEXTRACT<STPhase::Final, {{.*}}ReluPreMode::NormalRelu>(
+// CHECK: TEXTRACT_FP<STPhase::Partial>(
+// CHECK: TEXTRACT_FP<STPhase::Final, {{.*}}ReluPreMode::NormalRelu>(
+// CHECK: TINSERT(
+// CHECK: TINSERT<STPhase::Final>(
+// CHECK: TINSERT<STPhase::Partial, {{.*}}ReluPreMode::NormalRelu>(
+// CHECK: TINSERT<STPhase::Final, {{.*}}ReluPreMode::NoRelu>(
+// CHECK: TINSERT<STPhase::Partial, {{.*}}ReluPreMode::NormalRelu>(
+// CHECK: TINSERT_FP<STPhase::Final>(
+// CHECK: TINSERT_FP<STPhase::Partial, {{.*}}ReluPreMode::NormalRelu>(

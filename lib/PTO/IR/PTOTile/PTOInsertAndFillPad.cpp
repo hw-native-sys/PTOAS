@@ -32,10 +32,14 @@ static LogicalResult verifyTInsertA5(TInsertOp op) {
       "acc->mat, acc->vec, vec->mat, or vec->vec");
 }
 
-mlir::LogicalResult mlir::pto::TInsertOp::verify() {
-  auto verifyA2A3 = [this]() -> LogicalResult { return verifyTInsertA2A3(*this); };
-  auto verifyA5 = [this]() -> LogicalResult { return verifyTInsertA5(*this); };
-  return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
+mlir::LogicalResult mlir::pto::TInsertOp::verify()
+{
+    if (failed(verifyAccToMatStorePhase(*this))) {
+        return failure();
+    }
+    auto verifyA2A3 = [this]() -> LogicalResult { return verifyTInsertA2A3(*this); };
+    auto verifyA5 = [this]() -> LogicalResult { return verifyTInsertA5(*this); };
+    return dispatchVerifierByArch(getOperation(), verifyA2A3, verifyA5);
 }
 
 static bool isColMajorRowMajorNZTileBuf(pto::TileBufType ty) {

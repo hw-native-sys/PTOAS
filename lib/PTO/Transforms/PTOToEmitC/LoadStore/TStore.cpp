@@ -313,6 +313,9 @@ targs = ArrayAttr{};
       targs = ArrayAttr{};
     }
 
+    // The hinted FP overload starts with <hint, phase>; TSTORE_FP starts
+    // with <phase>. Both can deduce all three tile types without atomic/ReLU.
+    targs = prependSTPhase(rewriter, op.getStPhase(), targs);
     auto hintedArgs = prependStoreL2Hint(op, targs, rewriter);
     if (failed(hintedArgs)) {
       return failure();

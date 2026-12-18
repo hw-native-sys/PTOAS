@@ -4931,6 +4931,7 @@ def TExtractOp : PTO_TOp<"textract", [
   AttrSizedOperandSegments,
   PTO_DpsInitOpInterface,
   OpPipeInterface,
+  UFAccConsumerOpInterface,
   DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
 ]> {
   let summary = "Extract sub-tile window from src into dst (tilebuf, DPS)";
@@ -4943,7 +4944,8 @@ def TExtractOp : PTO_TOp<"textract", [
     Optional<PTODpsType>:$fp,
     Optional<I64>:$preQuantScalar,
     OptionalAttr<PTO_AccToVecModeAttr>:$accToVecMode,
-    DefaultValuedAttr<PTO_ReluPreModeAttr, "::mlir::pto::ReluPreMode::NoRelu">:$reluPreMode
+    DefaultValuedAttr<PTO_ReluPreModeAttr, "::mlir::pto::ReluPreMode::NoRelu">:$reluPreMode,
+    DefaultValuedAttr<PTO_STPhaseAttr, "::mlir::pto::STPhase::Unspecified">:$stPhase
   );
 
   let results = (outs);
@@ -5023,6 +5025,7 @@ def TInsertOp : PTO_TOp<"tinsert", [
   AttrSizedOperandSegments,
   PTO_DpsInitOpInterface,
   OpPipeInterface,
+  UFAccConsumerOpInterface,
   DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
 ]> {
   let summary = "Insert src sub-tile into dst at (indexRow, indexCol) (tilebuf, DPS)";
@@ -5036,7 +5039,8 @@ def TInsertOp : PTO_TOp<"tinsert", [
     Optional<I64>:$preQuantScalar,
     OptionalAttr<PTO_AccToVecModeAttr>:$accToVecMode,
     DefaultValuedAttr<PTO_ReluPreModeAttr, "::mlir::pto::ReluPreMode::NoRelu">:$reluPreMode,
-    OptionalAttr<PTO_TInsertModeAttr>:$tinsertMode
+    OptionalAttr<PTO_TInsertModeAttr>:$tinsertMode,
+    DefaultValuedAttr<PTO_STPhaseAttr, "::mlir::pto::STPhase::Unspecified">:$stPhase
   );
 
   let results = (outs);

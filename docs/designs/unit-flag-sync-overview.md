@@ -135,7 +135,9 @@ UF 覆盖一条依赖，需同时满足：
 
 **消费侧**（带 `stPhase`，`Final` 时清位）：
 
-`tstore`、`tmov` —— 两者都**仅在源操作数位于 ACC 时**参与。`tmov` 也用于 L1→L0A/L0B 等搬运，那类走 MTE 流水，与 UF 无关。
+`tstore`（ACC→GM）、`tmov`（从 ACC 搬出），以及 `textract`、`tinsert` 的 ACC→MAT 路径。`Partial` 检查标志但不清位，`Final` 检查后清位。例如，对同一块 ACC 先做 `textract(partial)` 再做 `tstore(final)`，两次搬出都检查同一个就绪标志，只有最后一次清位。普通的 L1→L0A/L0B 搬运与 UF 无关。
+
+在这些消费者中，当前只有 `tstore` 可以作为消除显式同步的端点。其余消费者同样影响 flag，分析不能跨过一次 `Final` 消费，把后续的 store 错配给同一个生产者。
 
 相位为 `Unspecified` 或不带相位属性的算子，硬件上 `unitFlag=0`，对 flag 透明。
 
