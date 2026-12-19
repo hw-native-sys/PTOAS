@@ -1,0 +1,105 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+
+// RUN: env PTOAS_SYNC_NZ_TINSERT=0 ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync %s -o - | FileCheck %s --check-prefixes=OFF,COMMON
+// RUN: env PTOAS_SYNC_NZ_TINSERT=1 ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync %s -o - | FileCheck %s --check-prefixes=ON,COMMON
+
+!ub = !pto.tile_buf<loc=vec, dtype=bf16, rows=16, cols=32, v_row=16, v_col=32, blayout=col_major, slayout=row_major, fractal=512, pad=0>
+!mat = !pto.tile_buf<loc=mat, dtype=bf16, rows=16, cols=64, v_row=16, v_col=64, blayout=col_major, slayout=row_major, fractal=512, pad=0>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @disjoint() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %row = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %zero = arith.constant 0 : i64
+    %src = pto.alloc_tile addr = %zero : !ub
+    %dst = pto.alloc_tile addr = %zero : !mat
+    pto.tinsert ins(%src, %row, %row : !ub, index, index) outs(%dst : !mat)
+    pto.tinsert ins(%src, %row, %c32 : !ub, index, index) outs(%dst : !mat)
+    return
+  }
+  func.func @overlap() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %row = arith.constant 0 : index
+    %c16 = arith.constant 16 : index
+    %zero = arith.constant 0 : i64
+    %src = pto.alloc_tile addr = %zero : !ub
+    %dst = pto.alloc_tile addr = %zero : !mat
+    pto.tinsert ins(%src, %row, %row : !ub, index, index) outs(%dst : !mat)
+    pto.tinsert ins(%src, %row, %c16 : !ub, index, index) outs(%dst : !mat)
+    return
+  }
+  func.func @overlap_across_allocations() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %row = arith.constant 0 : index
+    %zero = arith.constant 0 : i64
+    %offset = arith.constant 512 : i64
+    %src = pto.alloc_tile addr = %zero : !ub
+    %dst0 = pto.alloc_tile addr = %zero : !mat
+    %dst1 = pto.alloc_tile addr = %offset : !mat
+    pto.tinsert ins(%src, %row, %row : !ub, index, index) outs(%dst0 : !mat)
+    pto.tinsert ins(%src, %row, %row : !ub, index, index) outs(%dst1 : !mat)
+    return
+  }
+  func.func @unknown_column(%column: index) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %row = arith.constant 0 : index
+    %zero = arith.constant 0 : i64
+    %src = pto.alloc_tile addr = %zero : !ub
+    %dst = pto.alloc_tile addr = %zero : !mat
+    pto.tinsert ins(%src, %row, %row : !ub, index, index) outs(%dst : !mat)
+    pto.tinsert ins(%src, %row, %column : !ub, index, index) outs(%dst : !mat)
+    return
+  }
+  func.func @dynamic_alloc_same_root(%addr: i64) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %row = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %zero = arith.constant 0 : i64
+    %src = pto.alloc_tile addr = %zero : !ub
+    %dst = pto.alloc_tile addr = %addr : !mat
+    pto.tinsert ins(%src, %row, %row : !ub, index, index) outs(%dst : !mat)
+    pto.tinsert ins(%src, %row, %c32 : !ub, index, index) outs(%dst : !mat)
+    return
+  }
+  func.func @dynamic_alloc_different_roots(%addr0: i64, %addr1: i64) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %row = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %zero = arith.constant 0 : i64
+    %src = pto.alloc_tile addr = %zero : !ub
+    %dst0 = pto.alloc_tile addr = %addr0 : !mat
+    %dst1 = pto.alloc_tile addr = %addr1 : !mat
+    pto.tinsert ins(%src, %row, %row : !ub, index, index) outs(%dst0 : !mat)
+    pto.tinsert ins(%src, %row, %c32 : !ub, index, index) outs(%dst1 : !mat)
+    return
+  }
+}
+
+// COMMON-LABEL: void disjoint(
+// COMMON: TINSERT(
+// OFF: pipe_barrier(PIPE_MTE3);
+// ON-NOT: pipe_barrier(PIPE_MTE3);
+// COMMON: TINSERT(
+// COMMON-LABEL: void overlap(
+// COMMON: TINSERT(
+// COMMON: pipe_barrier(PIPE_MTE3);
+// COMMON: TINSERT(
+// COMMON-LABEL: void overlap_across_allocations(
+// COMMON: TINSERT(
+// COMMON: pipe_barrier(PIPE_MTE3);
+// COMMON: TINSERT(
+// COMMON-LABEL: void unknown_column(
+// COMMON: TINSERT(
+// COMMON: pipe_barrier(PIPE_MTE3);
+// COMMON: TINSERT(
+// COMMON-LABEL: void dynamic_alloc_same_root(
+// COMMON: TINSERT(
+// OFF: pipe_barrier(PIPE_MTE3);
+// ON-NOT: pipe_barrier(PIPE_MTE3);
+// COMMON: TINSERT(
+// COMMON-LABEL: void dynamic_alloc_different_roots(
+// COMMON: TINSERT(
+// COMMON: pipe_barrier(PIPE_MTE3);
+// COMMON: TINSERT(

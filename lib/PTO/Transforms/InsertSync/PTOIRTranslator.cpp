@@ -33,6 +33,7 @@
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/FormatVariadic.h"
+#include "llvm/Support/Process.h"
 // [P0 新增] 引入副作用接口和 PTO 接口
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 
@@ -837,6 +838,10 @@ static SmallVector<uint64_t> getHelperScaleAddresses(
 // ============================================================================
 void PTOIRTranslator::Build(FusionRegionModel fusionRegionModel, bool inspectHelperBodies)
 {
+    const auto refineTInsert = llvm::sys::Process::GetEnv("PTOAS_SYNC_NZ_TINSERT");
+    refineTInsertWrites_ = mode_ == SyncAnalysisMode::NORMALSYNC && pto::isTargetArchA5(func_.getOperation()) &&
+                           refineTInsert && *refineTInsert == "1";
+
     fusionRegionModel_ = fusionRegionModel;
     inspectHelperBodies_ = inspectHelperBodies;
     func_.walk([this](Operation* op) {
@@ -1351,7 +1356,9 @@ void PTOIRTranslator::UpdatePTOOpInfoWithPipeline(Operation* op, pto::PipelineTy
                     UpdateDefUseVec({val}, useVec, op);
                 }
             } else if (isa<MemoryEffects::Write>(effect.getEffect())) {
-                UpdateDefUseVec({val}, defVec, op);
+                if (!refineTInsertWrites_ || !updateTInsertWriteRegion(op, val, defVec)) {
+                    UpdateDefUseVec({val}, defVec, op);
+                }
             }
         }
     } else {
@@ -2146,6 +2153,111 @@ void PTOIRTranslator::UpdateDefUseVec(ValueRange values, SmallVector<const BaseM
             }
         }
     }
+}
+
+static bool isNzTile512(pto::TileBufType type)
+{
+    return type && isStaticRank2Shape(type.getShape()) &&
+           type.getBLayoutValueI32() == static_cast<int32_t>(pto::BLayout::ColMajor) &&
+           type.getSLayoutValueI32() == static_cast<int32_t>(pto::SLayout::RowMajor) &&
+           type.getSFractalSizeI32() == mlir::pto::kValue512;
+}
+
+bool PTOIRTranslator::updateTInsertWriteRegion(Operation* op, Value dest, SmallVector<const BaseMemInfo*>& vec)
+{
+    auto insert = dyn_cast<pto::TInsertOp>(op);
+    if (!insert || insert.getDst() != dest || insert.getFp() || insert.getPreQuantScalar() ||
+        insert.getAccToVecModeAttr() || insert.getReluPreMode() != pto::ReluPreMode::NoRelu) {
+        return false;
+    }
+
+    auto split = insert.getTinsertModeAttr();
+    if (split && split.getValue() != pto::TInsertMode::SPLIT2 && split.getValue() != pto::TInsertMode::SPLIT4) {
+        return false;
+    }
+    auto src = dyn_cast<pto::TileBufType>(insert.getSrc().getType());
+    auto dst = dyn_cast<pto::TileBufType>(dest.getType());
+    if (!isNzTile512(src) || !isNzTile512(dst) || getTileAddressSpace(src) != pto::AddressSpace::VEC ||
+        getTileAddressSpace(dst) != pto::AddressSpace::MAT ||
+        dst.getCompactModeI32() != static_cast<int32_t>(pto::CompactMode::Null) ||
+        src.getElementType() != dst.getElementType() || !dst.getElementType().isIntOrFloat()) {
+        return false;
+    }
+
+    // The A5 NZ UB->L1 DMA rounds the written column span to 32-byte C0
+    // blocks. For a whole aligned column band, overapproximate each burst by
+    // all physical destination rows. Non-byte types and partial C0s fall back.
+    const unsigned width = dst.getElementType().getIntOrFloatBitWidth();
+    constexpr unsigned kBits8 = mlir::pto::kValue8;
+    constexpr unsigned kBits16 = mlir::pto::kValue16;
+    constexpr unsigned kBits32 = mlir::pto::kValue32;
+    constexpr int64_t kDmaBlockBytes = mlir::pto::kValue32;
+    constexpr int64_t kFractalRows = mlir::pto::kValue16;
+    constexpr int64_t kMaxTileExtent = std::numeric_limits<uint16_t>::max();
+    if (width != kBits8 && width != kBits16 && width != kBits32) {
+        return false;
+    }
+    const int64_t elemBytes = static_cast<int64_t>(width / kBits8);
+    const int64_t colsPerBlock = kDmaBlockBytes / elemBytes;
+    int64_t row = 0;
+    int64_t col = 0;
+    auto srcShape = src.getShape();
+    auto dstShape = dst.getShape();
+    if (!getConstIndexValue(insert.getIndexRow(), row) || row != 0 || !getConstIndexValue(insert.getIndexCol(), col) ||
+        col < 0 || srcShape[0] <= 0 || srcShape[1] <= 0 || dstShape[0] <= 0 || dstShape[1] <= 0 ||
+        srcShape[0] > dstShape[0] || dstShape[0] % kFractalRows != 0 || col % colsPerBlock != 0 ||
+        srcShape[1] % colsPerBlock != 0 || dstShape[1] % colsPerBlock != 0 || col > dstShape[1] - srcShape[1] ||
+        dstShape[0] > kMaxTileExtent || dstShape[1] > kMaxTileExtent) {
+        return false;
+    }
+
+    auto mayRebind = [](Value tile) {
+        return tile && llvm::any_of(tile.getUsers(), [](Operation* user) { return isa<TAssignOp, TPopOp>(user); });
+    };
+    if (!isLocallyBoundTile(dest) || mayRebind(dest)) {
+        return false;
+    }
+
+    const uint64_t bytesPerColumn = static_cast<uint64_t>(dstShape[0]) * static_cast<uint64_t>(elemBytes);
+    const uint64_t totalBytes = static_cast<uint64_t>(dstShape[1]) * bytesPerColumn;
+    const uint64_t offset = static_cast<uint64_t>(col) * bytesPerColumn;
+    const uint64_t length = static_cast<uint64_t>(srcShape[1]) * bytesPerColumn;
+    auto it = buffer2MemInfoMap_.find(dest);
+    if (it == buffer2MemInfoMap_.end() || it->second.empty()) {
+        return false;
+    }
+
+    // Restrict this proof to full-layout aliases of allocations. A dynamic
+    // allocation may still alias a different root, so keep its unknown-range
+    // bit. Only offsets within the same exact root are then distinguishable.
+    for (const auto& info : it->second) {
+        auto alloc = info && info->rootBuffer ? info->rootBuffer.getDefiningOp<pto::AllocTileOp>() : pto::AllocTileOp();
+        if (!alloc || info->scope != pto::AddressSpace::MAT || info->impreciseBase || info->baseAddresses.size() != 1 ||
+            info->allocateSize != totalBytes ||
+            info->baseAddresses[0] > std::numeric_limits<uint64_t>::max() - totalBytes || mayRebind(info->rootBuffer)) {
+            return false;
+        }
+        // A root evaluated inside a loop can have a different address in the
+        // next iteration. Never use offsets from that case to disprove a carried
+        // edge. A constant physical address is stable even inside a loop.
+        if (!info->hasKnownPhysicalAddresses && alloc->getBlock() != &func_.getBody().front()) {
+            return false;
+        }
+        auto allocation = dyn_cast<pto::TileBufType>(info->rootBuffer.getType());
+        if (!isNzTile512(allocation) || allocation.getShape() != dstShape ||
+            allocation.getElementType() != dst.getElementType() ||
+            allocation.getCompactModeI32() != dst.getCompactModeI32()) {
+            return false;
+        }
+    }
+
+    for (const auto& info : it->second) {
+        auto access = info->clone(dest);
+        access->baseAddresses[0] += offset;
+        access->allocateSize = length;
+        appendOwnedAccess(std::move(access), vec);
+    }
+    return true;
 }
 
 // TEXTRACT 源与目标为同 dtype/布局的 MAT->LEFT/RIGHT 搬运，目标为非 compact

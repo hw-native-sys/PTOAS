@@ -11,13 +11,17 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
+#include "PTO/Support/CodeConstants.h"
 #include "PTO/Transforms/InsertSync/RemoveRedundantSync.h"
 
 #include <algorithm>
+#include <array>
+#include <limits>
 #include <vector>
 
 #include "llvm/ADT/STLExtras.h"
-
+#include "llvm/Support/Process.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 
 #define DEBUG_TYPE "pto-inject-sync"
 
@@ -108,6 +112,162 @@ void RemoveRedundantSync::Run()
         }
     }
     RemoveSlotRedundantSync();
+    const auto pruneBarriers = llvm::sys::Process::GetEnv("PTOAS_SYNC_PRUNE_PIPE_BARRIERS");
+    if (syncAnalysisMode_ == SyncAnalysisMode::NORMALSYNC && pruneBarriers && *pruneBarriers == "1") {
+        removeCoveredPipeBarriers();
+    }
+}
+
+namespace {
+
+constexpr unsigned kMaxPipeBarrierPruneWindow = mlir::pto::kValue64;
+
+bool isDataPipe(PipelineType pipe)
+{
+    switch (pipe) {
+        case PipelineType::PIPE_M:
+        case PipelineType::PIPE_MTE1:
+        case PipelineType::PIPE_MTE2:
+        case PipelineType::PIPE_MTE3:
+        case PipelineType::PIPE_FIX:
+        case PipelineType::PIPE_V:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// A static set issued after the last operation on the candidate pipe
+// orders that operation before a matching wait on another pipe. We only
+// use it to replace a barrier when another complete ordered edge returns
+// to the candidate pipe, or when a retained barrier already drains that pipe.
+bool hasStraightLineDrain(const SyncIRs& ir, const SyncOperation& barrier, size_t syncCount)
+{
+    const unsigned first = barrier.GetDepSyncIRIndex();
+    const unsigned end = barrier.GetSyncIRIndex();
+    const PipelineType pipe = barrier.GetSrcPipe();
+    if (first >= end || end >= ir.size() || end - first > kMaxPipeBarrierPruneWindow ||
+        ir.size() > std::numeric_limits<unsigned>::max()) {
+        return false;
+    }
+
+    auto* producer = dyn_cast<CompoundInstanceElement>(ir[first].get());
+    auto* consumer = dyn_cast<CompoundInstanceElement>(ir[end].get());
+    if (!producer || !consumer || !producer->elementOp || !consumer->elementOp || producer->kPipeValue != pipe ||
+        consumer->kPipeValue != pipe || producer->elementOp->getBlock() != consumer->elementOp->getBlock() ||
+        producer->elementOp == consumer->elementOp || !producer->elementOp->isBeforeInBlock(consumer->elementOp)) {
+        return false;
+    }
+
+    // Do not reason across a branch, region, back edge or an opaque skipped op.
+    // Requiring the latest operation on the same pipe as the starting anchor
+    // also preserves earlier dependencies that used this barrier transitively.
+    unsigned last = first;
+    SmallVector<Operation*> modeled;
+    for (unsigned i = first; i <= end; ++i) {
+        auto* element = dyn_cast<CompoundInstanceElement>(ir[i].get());
+        if (!element || !element->elementOp || element->macroOpInstanceId != -1 ||
+            element->elementOp->getNumRegions() != 0 ||
+            element->elementOp->getBlock() != producer->elementOp->getBlock() ||
+            (!modeled.empty() && !modeled.back()->isBeforeInBlock(element->elementOp))) {
+            return false;
+        }
+        modeled.push_back(element->elementOp);
+        if (i != end && element->kPipeValue == pipe) {
+            last = i;
+        }
+    }
+    for (Operation* op = producer->elementOp->getNextNode(); op && op != consumer->elementOp; op = op->getNextNode()) {
+        if (!llvm::is_contained(modeled, op) && (op->getNumRegions() != 0 || !isMemoryEffectFree(op))) {
+            return false;
+        }
+    }
+
+    SmallVector<const SyncOperation*> posted(syncCount, nullptr);
+    std::array<bool, static_cast<unsigned>(PipelineType::PIPE_NUM)> ordered{};
+    const auto pipeIndex = static_cast<unsigned>(pipe);
+    auto visit = [&](const SyncOperation* sync) {
+        if (!sync || sync->uselessSync || sync->isCompensation || sync->IsAutoSyncTailBarrier() ||
+            sync->GetForEndIndex() || sync->needsLoopCompensation() || sync->hasExplicitSlotProtocol ||
+            sync->slotBoundaryMasks) {
+            return;
+        }
+        if (sync->GetType() == SyncOperation::TYPE::PIPE_BARRIER && sync->GetSrcPipe() == sync->GetDstPipe() &&
+            (sync->GetSrcPipe() == PipelineType::PIPE_ALL || sync->GetSrcPipe() == pipe)) {
+            ordered[pipeIndex] = true;
+            return;
+        }
+        if (sync->eventIdNum != 1 || isSlotKeyedSync(sync) || sync->GetMechanism() != SyncOperation::MECHANISM::EVENT ||
+            sync->GetSrcPipe() == sync->GetDstPipe() || !isDataPipe(sync->GetSrcPipe()) ||
+            !isDataPipe(sync->GetDstPipe()) || sync->GetSyncIndex() >= posted.size()) {
+            return;
+        }
+        const unsigned key = sync->GetSyncIndex();
+        const unsigned from = static_cast<unsigned>(sync->GetSrcPipe());
+        const unsigned to = static_cast<unsigned>(sync->GetDstPipe());
+        if (sync->GetType() == SyncOperation::TYPE::SET_EVENT) {
+            if (from == pipeIndex || ordered[from]) {
+                posted[key] = sync;
+            }
+        } else if (
+            sync->GetType() == SyncOperation::TYPE::WAIT_EVENT && posted[key] &&
+            posted[key]->GetSrcPipe() == sync->GetSrcPipe() && posted[key]->GetDstPipe() == sync->GetDstPipe()) {
+            ordered[to] = true;
+            posted[key] = nullptr;
+        }
+    };
+    for (const auto* sync : ir[last]->pipeAfter) {
+        visit(sync);
+    }
+    for (unsigned i = last + 1; i <= end; ++i) {
+        for (const auto* sync : ir[i]->pipeBefore) {
+            if (sync == &barrier) {
+                break;
+            }
+            visit(sync);
+        }
+        if (i != end) {
+            for (const auto* sync : ir[i]->pipeAfter) {
+                visit(sync);
+            }
+        }
+    }
+    return ordered[pipeIndex];
+}
+
+} // namespace
+
+void RemoveRedundantSync::removeCoveredPipeBarriers()
+{
+    for (auto& group : syncOperations_) {
+        if (group.size() != 1) {
+            continue;
+        }
+        auto* barrier = group.front().get();
+        if (!barrier || barrier->uselessSync || barrier->isCompensation || barrier->IsAutoSyncTailBarrier() ||
+            barrier->GetForEndIndex() || barrier->needsLoopCompensation() ||
+            barrier->GetType() != SyncOperation::TYPE::PIPE_BARRIER || barrier->GetSrcPipe() != barrier->GetDstPipe()) {
+            continue;
+        }
+        switch (barrier->GetSrcPipe()) {
+            case PipelineType::PIPE_MTE1:
+            case PipelineType::PIPE_MTE2:
+            case PipelineType::PIPE_MTE3:
+            case PipelineType::PIPE_FIX:
+                break;
+            default:
+                continue;
+        }
+        if (!hasStraightLineDrain(syncIR_, *barrier, syncOperations_.size())) {
+            continue;
+        }
+        auto& before = syncIR_[barrier->GetSyncIRIndex()]->pipeBefore;
+        auto iter = std::find(before.begin(), before.end(), barrier);
+        if (iter != before.end()) {
+            before.erase(iter);
+            barrier->uselessSync = true;
+        }
+    }
 }
 
 bool RemoveRedundantSync::CheckAllSync(const SyncOperation *setFlag,
