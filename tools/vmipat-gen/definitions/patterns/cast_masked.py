@@ -313,30 +313,66 @@ def _register_integer_narrow(pattern, vreg, n, pto, source_target,
         return tuple(results)
 
 
-def _narrow_single(pto, src, pred, rounding, saturate):
-    return tuple(pto.vcvt(value, mask, part="EVEN", rnd=rounding,
-                          sat=saturate, result=physical_type(builtin.f16),
+def _narrow_single(pto, src, pred, rounding, saturate, target, part="EVEN"):
+    return tuple(pto.vcvt(value, mask, part=part, rnd=rounding,
+                          sat=saturate, result=physical_type(target),
                           role="semantic") for value, mask in zip(src, pred))
 
 
-def _narrow_pairs(pto, src, pred, rounding, saturate):
+def _narrow_pairs(pto, src, pred, rounding, saturate, target,
+                  parts=("EVEN", "ODD")):
     # Channels are part-major: output j combines source j and source j+arity.
     arity = len(src) // 2
-    full = pto.pset_b16(pattern='PAT_ALL', result=pto.mask(granularity=MaskGranularity.B16),
-                        role="predicateSetup")
+    result_bits = STORAGE_BITS[target]
+    result_mask_type = pto.mask(granularity=MaskGranularity(result_bits))
+    full = getattr(pto, f"pset_b{result_bits}")(
+        pattern='PAT_ALL', result=result_mask_type, role="predicateSetup")
     results = []
     for index in range(arity):
-        even = pto.vcvt(src[index], pred[index], part="EVEN", rnd=rounding,
-                        sat=saturate, result=physical_type(builtin.f16), role="semantic")
-        odd = pto.vcvt(src[index + arity], pred[index + arity], part="ODD",
+        even = pto.vcvt(src[index], pred[index], part=parts[0], rnd=rounding,
+                        sat=saturate, result=physical_type(target), role="semantic")
+        odd = pto.vcvt(src[index + arity], pred[index + arity], part=parts[1],
                        rnd=rounding, sat=saturate,
-                       result=physical_type(builtin.f16), role="semantic")
-        results.append(pto.vor(even, odd, full, result=physical_type(builtin.f16),
+                       result=physical_type(target), role="semantic")
+        results.append(pto.vor(even, odd, full, result=physical_type(target),
                                role="merge"))
     return tuple(results)
 
 
-def _narrow_group(pto, src, pred, rounding, saturate, slots):
+def _narrow_quads(pto, src, pred, rounding, saturate, target):
+    # One result carrier per four adjacent source carriers; every conversion
+    # consumes the predicate belonging to its own source chunk.
+    result_bits = STORAGE_BITS[target]
+    result_mask_type = pto.mask(granularity=MaskGranularity(result_bits))
+    full = getattr(pto, f"pset_b{result_bits}")(
+        pattern='PAT_ALL', result=result_mask_type, role="predicateSetup")
+    results = []
+    for chunk in range(len(src) // 4):
+        partials = [
+            pto.vcvt(src[chunk * 4 + index], pred[chunk * 4 + index], part=part,
+                     rnd=rounding, sat=saturate, result=physical_type(target),
+                     role="semantic")
+            for index, part in enumerate(("P0", "P1", "P2", "P3"))
+        ]
+        merged = partials[0]
+        for partial in partials[1:]:
+            merged = pto.vor(merged, partial, full,
+                             result=physical_type(target), role="merge")
+        results.append(merged)
+    return tuple(results)
+
+
+def _narrow_fp8_single(pto, src, pred, rounding, saturate, target):
+    return _narrow_single(pto, src, pred, rounding, saturate, target,
+                          part="P0")
+
+
+def _narrow_fp8_pairs(pto, src, pred, rounding, saturate, target):
+    return _narrow_pairs(pto, src, pred, rounding, saturate, target,
+                         parts=("P0", "P2"))
+
+
+def _narrow_group(pto, src, pred, rounding, saturate, slots, target, part):
     prefix = pto.pset_b32(pattern=f"PAT_VL{slots}",
         result=pto.mask(granularity=MaskGranularity.B32),
                           role="predicateSetup")
@@ -344,37 +380,45 @@ def _narrow_group(pto, src, pred, rounding, saturate, slots):
                         role="predicateSetup")
     masks = tuple(pto.pand(mask, prefix, full, result=pto.mask(granularity=MaskGranularity.B32),
                            role="predicateSetup") for mask in pred)
-    return _narrow_single(pto, src, masks, rounding, saturate)
+    return _narrow_single(pto, src, masks, rounding, saturate, target,
+                          part=part)
 
 
-def _register_narrow_f16(pattern, vreg, n, pto, source_layout,
-                         result_layout, counts, emit):
+def _register_narrow_float(pattern, vreg, n, pto, target, source_layout,
+                           result_layout, counts, emit, roundings=("R", "A", "Z")):
     source = vreg[n, builtin.f32, source_layout]
     predicate = Mask[n, MaskGranularity.B32, source_layout]
-    result = vreg[n, builtin.f16, result_layout]
-    name = f"masked_truncf_f32_f16_{_slug(source_layout)}_to_{_slug(result_layout)}"
+    result = vreg[n, target, result_layout]
+    name = (f"masked_truncf_f32_{_slug(target)}_"
+            f"{_slug(source_layout)}_to_{_slug(result_layout)}")
 
     @pattern("pto.vmi.truncf", N=counts, name=f"{name}_default",
              attrs={"saturate": ("SAT", "NOSAT")})
     def default(src: source, pred: predicate, saturate) -> result:
-        return emit(pto, src, pred, "R", saturate)
+        return emit(pto, src, pred, "R", saturate, target)
 
     @pattern("pto.vmi.truncf", N=counts, name=name,
-             attrs={"rounding": ("R", "A", "Z"),
+             attrs={"rounding": roundings,
                     "saturate": ("SAT", "NOSAT")})
     def rounded(src: source, pred: predicate, rounding, saturate) -> result:
-        return emit(pto, src, pred, rounding, saturate)
+        return emit(pto, src, pred, rounding, saturate, target)
 
 
-def _register_narrow_group_f16(pattern, vreg, n, pto, groups, slots):
+def _register_narrow_group(pattern, vreg, n, pto, target, groups, slots,
+                           roundings=("R", "A", "Z")):
     source_layout = layout_types.group(groups, slots=slots)
-    result_layout = source_layout if slots == 1 else source_layout.with_stride(2)
+    result_bits = STORAGE_BITS[target]
+    stride = 32 // result_bits
+    part = "P0" if result_bits == 8 else "EVEN"
+    result_layout = (source_layout if slots == 1
+                     else source_layout.with_stride(stride))
 
-    def emit(pto, src, pred, rounding, saturate):
-        return _narrow_group(pto, src, pred, rounding, saturate, slots)
+    def emit(pto, src, pred, rounding, saturate, target):
+        return _narrow_group(pto, src, pred, rounding, saturate, slots, target,
+                             part)
 
-    _register_narrow_f16(pattern, vreg, n, pto, source_layout,
-                         result_layout, (groups,), emit)
+    _register_narrow_float(pattern, vreg, n, pto, target, source_layout,
+                           result_layout, (groups,), emit, roundings=roundings)
 
 
 def _register_direct_rows(pattern, vreg, n, pto):
@@ -426,16 +470,33 @@ def _register_float_rows(pattern, vreg, n, pto):
             _register_same_width_sitofp(
                 pattern, vreg, n, pto, layout_types.group(groups, slots=slots), (groups,))
 
-    for layout in (C, D2, D4):
-        _register_narrow_f16(pattern, vreg, n, pto, layout,
-                             layout.with_stride(2), COUNTS, _narrow_single)
-    for source_layout, result_layout, counts in (
-            (D2, C, COUNTS[1:]), (D4, D2, COUNTS[2:])):
-        _register_narrow_f16(pattern, vreg, n, pto, source_layout,
-                             result_layout, counts, _narrow_pairs)
-    for groups in (1, 2, 4, 8):
-        for slots in (1, 8):
-            _register_narrow_group_f16(pattern, vreg, n, pto, groups, slots)
+    for target in (builtin.f16, builtin.bf16):
+        for layout in (C, D2, D4):
+            _register_narrow_float(pattern, vreg, n, pto, target, layout,
+                                   layout.with_stride(2), COUNTS, _narrow_single)
+        for source_layout, result_layout, counts in (
+                (D2, C, COUNTS[1:]), (D4, D2, COUNTS[2:])):
+            _register_narrow_float(pattern, vreg, n, pto, target, source_layout,
+                                   result_layout, counts, _narrow_pairs)
+        for groups in (1, 2, 4, 8):
+            for slots in (1, 8):
+                _register_narrow_group(pattern, vreg, n, pto, target, groups, slots)
+
+    for target in FP8:
+        roundings = ("R", "A", "H", "Z")
+        _register_narrow_float(pattern, vreg, n, pto, target, C,
+                               C.with_stride(4), COUNTS, _narrow_fp8_single,
+                               roundings=roundings)
+        _register_narrow_float(pattern, vreg, n, pto, target, D2,
+                               C.with_stride(2), COUNTS[1:], _narrow_fp8_pairs,
+                               roundings=roundings)
+        _register_narrow_float(pattern, vreg, n, pto, target, D4,
+                               C, COUNTS[2:], _narrow_quads,
+                               roundings=roundings)
+        for groups in (1, 2, 4, 8):
+            for slots in (1, 8):
+                _register_narrow_group(pattern, vreg, n, pto, target, groups,
+                                       slots, roundings=roundings)
 
 
 def _register_same_width_rows(pattern, vreg, n, pto):
