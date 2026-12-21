@@ -368,6 +368,7 @@ static void registerPTOEnums4(py::module_& m)
         .value("TMATMUL", MlirPTOSyncOpType::TMATMUL)
         .value("TVEC", MlirPTOSyncOpType::TVEC)
         .value("TVECWAIT_EVENT", MlirPTOSyncOpType::TVECWAIT_EVENT)
+        .value("TSCALAR", MlirPTOSyncOpType::TSCALAR)
         .export_values();
 }
 

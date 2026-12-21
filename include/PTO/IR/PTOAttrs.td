@@ -581,6 +581,7 @@ def PTO_SYNC_TMOV_V2M     : I32EnumAttrCase<"TMOV_V2M", 7>;
 def PTO_SYNC_TMATMUL      : I32EnumAttrCase<"TMATMUL", 8>;
 def PTO_SYNC_TVEC         : I32EnumAttrCase<"TVEC", 9>;
 def PTO_SYNC_TVECWAIT     : I32EnumAttrCase<"TVECWAIT_EVENT", 10>;
+def PTO_SYNC_TSCALAR      : I32EnumAttrCase<"TSCALAR", 11>;
 
 def PTO_SyncOpTypeEnum : PTO_I32Enum<
   "SyncOpType", "PTO High Level Sync Op Type", [
@@ -594,7 +595,8 @@ def PTO_SyncOpTypeEnum : PTO_I32Enum<
     PTO_SYNC_TMOV_V2M,
     PTO_SYNC_TMATMUL,
     PTO_SYNC_TVEC,
-    PTO_SYNC_TVECWAIT
+    PTO_SYNC_TVECWAIT,
+    PTO_SYNC_TSCALAR
   ]>;
 
 // Canonical sync endpoint type attribute used by record_event/wait_event.

@@ -409,6 +409,7 @@ __all__ = [
     "TMATMUL",
     "TVEC",
     "TVECWAIT_EVENT",
+    "TSCALAR",
     # Aliases for EVENT enums
     "EVENT_ID0",
     "EVENT_ID1",
@@ -816,6 +817,7 @@ TMOV_V2M = SyncOpType.TMOV_V2M
 TMATMUL = SyncOpType.TMATMUL
 TVEC = SyncOpType.TVEC
 TVECWAIT_EVENT = SyncOpType.TVECWAIT_EVENT
+TSCALAR = SyncOpType.TSCALAR
 
 EVENT_ID0 = EVENT.EVENT_ID0
 EVENT_ID1 = EVENT.EVENT_ID1

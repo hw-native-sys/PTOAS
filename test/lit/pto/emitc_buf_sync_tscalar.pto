@@ -1,0 +1,241 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 %t/static.pto -o - | FileCheck %s --check-prefix=STATIC
+// RUN: ptoas --pto-arch=a5 --pto-level=level2 %t/static.pto -o - | FileCheck %s --check-prefix=STATIC
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 %t/dynamic.pto -o - | FileCheck %s --check-prefix=DYN
+// RUN: ptoas --pto-arch=a3 --mlir-print-ir-after=pto-lowering-sync-to-pipe %t/events.pto -o - 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=EVENT --implicit-check-not=pto.barrier --implicit-check-not='pipe_barrier(PIPE_S)'
+// RUN: ptoas --pto-arch=a5 --mlir-print-ir-after=pto-lowering-sync-to-pipe %t/events.pto -o - 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=EVENT --implicit-check-not=pto.barrier --implicit-check-not='pipe_barrier(PIPE_S)'
+//
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --enable-bufid_sync %t/static.pto -o - 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=MANUAL -DOP=pto.get_buf
+// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --enable-bufid_sync %t/dynamic.pto -o - 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=MANUAL -DOP=pto.get_buf_dyn
+// MANUAL: --enable-bufid_sync cannot be combined with manual intra-core synchronization op '[[OP]]'
+//
+// RUN: ptoas --pto-arch=a5 --check-sync-ids --check-sync-interference --check-sync-self-coverage \
+// RUN:   --dump-sync-extract --emit-pto-ir %t/oracle.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=ORACLE
+// Remove only the token pairs to expose the same V-to-S dependency.
+// RUN: sed '/pto.get_buf/d; /pto.rls_buf/d' %t/oracle.pto > %t/uncovered.pto
+// RUN: not ptoas --pto-arch=a5 --check-sync-self-coverage --emit-pto-ir %t/uncovered.pto -o /dev/null 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=UNCOVERED
+//
+// EmitC requires high-level endpoints even though the shared IR accepts raw pipes.
+// RUN: not ptoas --pto-arch=a5 %t/raw-get.pto -o - 2>&1 | FileCheck %s --check-prefix=RAW -DOP=pto.get_buf
+// RUN: not ptoas --pto-arch=a5 %t/raw-rls.pto -o - 2>&1 | FileCheck %s --check-prefix=RAW -DOP=pto.rls_buf
+// RUN: not ptoas --pto-arch=a5 %t/raw-get-dyn.pto -o - 2>&1 | FileCheck %s --check-prefix=RAW -DOP=pto.get_buf_dyn
+// RUN: not ptoas --pto-arch=a5 %t/raw-rls-dyn.pto -o - 2>&1 | FileCheck %s --check-prefix=RAW -DOP=pto.rls_buf_dyn
+// RAW: failed to legalize operation '[[OP]]'
+// RUN: pto-test-opt --split-input-file --verify-diagnostics %t/bounds.pto
+
+//--- static.pto
+func.func @scalar_tokens() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+  pto.get_buf "TSCALAR", 3, 0
+  pto.rls_buf "TSCALAR", 3, 0
+  return
+}
+
+func.func @in_section() {
+  pto.section.vector {
+    pto.get_buf [#pto.pipe_event_type<TSCALAR>, 0, 0]
+    pto.rls_buf [#pto.pipe_event_type<TSCALAR>, 0, 0]
+    pto.get_buf [#pto.sync_op_type<TSCALAR>, 31, 2]
+    pto.rls_buf [#pto.sync_op_type<TSCALAR>, 31, 2]
+  }
+  return
+}
+
+// STATIC-LABEL: void scalar_tokens(
+// STATIC:      #if defined(__DAV_VEC__)
+// STATIC:      get_buf(PIPE_S, 3, 0);
+// STATIC-NEXT: rls_buf(PIPE_S, 3, 0);
+// STATIC-LABEL: void in_section(
+// STATIC:      #if defined(__DAV_VEC__)
+// STATIC:      get_buf(PIPE_S, 0, 0);
+// STATIC-NEXT: rls_buf(PIPE_S, 0, 0);
+// STATIC-NEXT: get_buf(PIPE_S, 31, 2);
+// STATIC-NEXT: rls_buf(PIPE_S, 31, 2);
+
+//--- dynamic.pto
+func.func @dynamic_tokens(%id: index, %cond: i1) {
+  %zero = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %four = arith.constant 4 : index
+  pto.get_buf_dyn "TSCALAR", %id, 0
+  pto.rls_buf_dyn "TSCALAR", %id, 0
+  pto.get_buf_dyn [#pto.pipe_event_type<TSCALAR>, %four, 2]
+  pto.rls_buf_dyn [#pto.pipe_event_type<TSCALAR>, %four, 2]
+  scf.for %iv = %zero to %four step %one {
+    pto.get_buf_dyn [#pto.sync_op_type<TSCALAR>, %iv, 0]
+    pto.rls_buf_dyn [#pto.sync_op_type<TSCALAR>, %iv, 0]
+    %slot = arith.andi %iv, %one : index
+    pto.get_buf_dyn "TSCALAR", %slot, 2
+    pto.rls_buf_dyn "TSCALAR", %slot, 2
+  }
+  %choice = scf.if %cond -> index {
+    scf.yield %id : index
+  } else {
+    scf.yield %four : index
+  }
+  pto.get_buf_dyn "TSCALAR", %choice, 0
+  pto.rls_buf_dyn "TSCALAR", %choice, 0
+  return
+}
+
+// DYN-LABEL: void dynamic_tokens(
+// DYN-SAME: int64_t [[ID:[a-zA-Z0-9_]+]], bool [[COND:[a-zA-Z0-9_]+]]
+// DYN:      const int64_t [[ONE:[a-zA-Z0-9_]+]] = 1;
+// DYN:      const int64_t [[FOUR:[a-zA-Z0-9_]+]] = 4;
+// DYN:      get_buf(PIPE_S, [[ID]], 0);
+// DYN-NEXT: rls_buf(PIPE_S, [[ID]], 0);
+// DYN:      get_buf(PIPE_S, [[FOUR]], 2);
+// DYN-NEXT: rls_buf(PIPE_S, [[FOUR]], 2);
+// DYN:      for (int64_t [[IV:[a-zA-Z0-9_]+]] =
+// DYN:      get_buf(PIPE_S, [[IV]], 0);
+// DYN-NEXT: rls_buf(PIPE_S, [[IV]], 0);
+// DYN:      [[SLOT:[a-zA-Z0-9_]+]] = {{.*}}[[IV]] & {{.*}}[[ONE]]
+// DYN:      get_buf(PIPE_S, [[SLOT]], 2);
+// DYN-NEXT: rls_buf(PIPE_S, [[SLOT]], 2);
+// DYN:      [[CHOICE:[a-zA-Z0-9_]+]] = [[COND]] ? [[ID]] : [[FOUR]];
+// DYN:      get_buf(PIPE_S, [[CHOICE]], 0);
+// DYN-NEXT: rls_buf(PIPE_S, [[CHOICE]], 0);
+
+//--- events.pto
+func.func @events() {
+  pto.record_event [#pto.pipe_event_type<TVEC>, #pto.pipe_event_type<TSCALAR>, #pto.event<EVENT_ID0>]
+  pto.wait_event [#pto.sync_op_type<TVEC>, #pto.sync_op_type<TSCALAR>, #pto.event<EVENT_ID0>]
+  pto.barrier_sync [<TSCALAR>]
+  pto.record_event [#pto.sync_op_type<TSCALAR>, #pto.pipe_event_type<TVEC>, #pto.event<EVENT_ID0>]
+  pto.wait_event [#pto.pipe_event_type<TSCALAR>, #pto.sync_op_type<TVEC>, #pto.event<EVENT_ID0>]
+  return
+}
+
+// EVENT:      pto.set_flag[<PIPE_V>, <PIPE_S>, <EVENT_ID0>]
+// EVENT-NEXT: pto.wait_flag[<PIPE_V>, <PIPE_S>, <EVENT_ID0>]
+// EVENT-NEXT: pto.set_flag[<PIPE_S>, <PIPE_V>, <EVENT_ID0>]
+// EVENT-NEXT: pto.wait_flag[<PIPE_S>, <PIPE_V>, <EVENT_ID0>]
+// EVENT-LABEL: void events(
+// EVENT:      set_flag(PIPE_V, PIPE_S, EVENT_ID0);
+// EVENT-NEXT: wait_flag(PIPE_V, PIPE_S, EVENT_ID0);
+// EVENT-NEXT: set_flag(PIPE_S, PIPE_V, EVENT_ID0);
+// EVENT-NEXT: wait_flag(PIPE_S, PIPE_V, EVENT_ID0);
+
+//--- oracle.pto
+!vec = !pto.tile_buf<vec, 1x64xf32>
+func.func @vector_to_scalar(%a: !vec, %b: !vec) -> f32 {
+  %zero = arith.constant 0 : index
+  %out = pto.alloc_tile : !vec
+  pto.get_buf "TVEC", 3, 0
+  pto.tadd ins(%a, %b : !vec, !vec) outs(%out : !vec)
+  pto.rls_buf "TVEC", 3, 0
+  pto.get_buf "TSCALAR", 3, 0
+  %value = pto.tgetval ins(%out, %zero : !vec, index) outs : f32
+  pto.rls_buf "TSCALAR", 3, 0
+  return %value : f32
+}
+
+// ORACLE-DAG: [sync-extract:ir] func=vector_to_scalar records=4
+// ORACLE-DAG: #0 pto.get_buf src=PIPE_V dst=PIPE_V buf_id=3
+// ORACLE-DAG: #1 pto.rls_buf src=PIPE_V dst=PIPE_V buf_id=3
+// ORACLE-DAG: #2 pto.get_buf src=PIPE_S dst=PIPE_S buf_id=3
+// ORACLE-DAG: #3 pto.rls_buf src=PIPE_S dst=PIPE_S buf_id=3
+// ORACLE-DAG: [sync-gate:g1-self] func=vector_to_scalar compounds=2 deps=1 covered=1 uncovered=0
+// ORACLE-DAG: [sync-gate:g2] func=vector_to_scalar view=ir records=4 errors=0 warnings=0 OK
+// ORACLE-DAG: [sync-gate:g3] func=vector_to_scalar view=ir records=4 violations=0 OK
+// UNCOVERED: [sync-gate:g1-self] func=vector_to_scalar compounds=2 deps=1 covered=0 uncovered=1
+// UNCOVERED: (pto.tadd) -> anchor#1 (pto.tgetval) PIPE_V->PIPE_S
+
+//--- raw-get.pto
+func.func @raw_get() {
+  pto.get_buf "PIPE_S", 3, 0
+  return
+}
+
+//--- raw-rls.pto
+func.func @raw_rls() {
+  pto.rls_buf "PIPE_V", 3, 0
+  return
+}
+
+//--- raw-get-dyn.pto
+func.func @raw_get_dyn(%id: index) {
+  pto.get_buf_dyn "PIPE_V", %id, 0
+  return
+}
+
+//--- raw-rls-dyn.pto
+func.func @raw_rls_dyn(%id: index) {
+  pto.rls_buf_dyn "PIPE_S", %id, 0
+  return
+}
+
+//--- bounds.pto
+func.func @invalid() {
+  // expected-error@+1 {{'pto.get_buf' op expects 'buf_id' in range [0, 31]}}
+  pto.get_buf "TSCALAR", -1, 0
+  return
+}
+
+// -----
+
+func.func @invalid() {
+  // expected-error@+1 {{'pto.get_buf' op expects 'buf_id' in range [0, 31]}}
+  pto.get_buf "TSCALAR", 32, 0
+  return
+}
+
+// -----
+
+func.func @invalid() {
+  // expected-error@+1 {{'pto.rls_buf' op expects 'buf_id' in range [0, 31]}}
+  pto.rls_buf "TSCALAR", -1, 0
+  return
+}
+
+// -----
+
+func.func @invalid() {
+  // expected-error@+1 {{'pto.rls_buf' op expects 'buf_id' in range [0, 31]}}
+  pto.rls_buf "TSCALAR", 32, 0
+  return
+}
+
+// -----
+
+func.func @invalid() {
+  // expected-error@+1 {{'pto.get_buf' op expects 'mode' to be non-negative}}
+  pto.get_buf "TSCALAR", 3, -1
+  return
+}
+
+// -----
+
+func.func @invalid() {
+  // expected-error@+1 {{'pto.rls_buf' op expects 'mode' to be non-negative}}
+  pto.rls_buf "TSCALAR", 3, -1
+  return
+}
+
+// -----
+
+func.func @invalid(%id: index) {
+  // expected-error@+1 {{'pto.get_buf_dyn' op expects 'mode' to be non-negative}}
+  pto.get_buf_dyn "TSCALAR", %id, -1
+  return
+}
+
+// -----
+
+func.func @invalid(%id: index) {
+  // expected-error@+1 {{'pto.rls_buf_dyn' op expects 'mode' to be non-negative}}
+  pto.rls_buf_dyn "TSCALAR", %id, -1
+  return
+}

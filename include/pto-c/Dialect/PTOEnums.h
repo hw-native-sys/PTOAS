@@ -272,6 +272,7 @@ enum class MlirPTOSyncOpType {
   TMATMUL = 8,
   TVEC = 9,
   TVECWAIT_EVENT = 10,
+  TSCALAR = 11,
 };
 
 enum class MlirPTOEVENT {

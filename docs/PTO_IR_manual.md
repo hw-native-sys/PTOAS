@@ -417,25 +417,26 @@ Defines the physical storage location of a buffer in the Ascend NPU memory hiera
 
 ---
 
-### 3.2 PipeEventKind
+### 3.2 SyncOpType
 
-Defines intra-core pipeline synchronization event kinds in PTO IR, used to express dependencies between pipelines (for example, in [`pto.record_event`](#ptorecord_event) and [`pto.wait_event`](#ptowait_event)).
+A `SyncOpType` identifies a high-level synchronization endpoint. Lowering maps each endpoint to a hardware pipe.
 
 | Value | Int | Description |
 |-------|-----|-------------|
-| `EVENT_LOAD_FROM_GM` | 0 | Load from GM |
-| `EVENT_STORE_FROM_ACC` | 1 | Store from accumulator |
-| `EVENT_STORE_FROM_VEC` | 2 | Store from vector/UB |
-| `EVENT_MOVE_MAT_TO_LEFT` | 3 | Move: MAT -> LEFT |
-| `EVENT_MOVE_MAT_TO_SCALAR` | 4 | Move: MAT -> scalar |
-| `EVENT_MOVE_MAT_TO_BIAS` | 5 | Move: MAT -> BIAS |
-| `EVENT_MOVE_MAT_TO_VEC` | 6 | Move: MAT -> VEC |
-| `EVENT_MOVE_VEC_TO_MAT` | 7 | Move: VEC -> MAT |
-| `EVENT_COMPUTE_MATMUL` | 8 | Matrix multiplication |
-| `EVENT_COMPUTE_VEC` | 9 | Vector operation |
-| `EVENT_VEC_WAITPOINT` | 10 | Vector wait event |
+| `TLOAD` | 0 | Load from GM |
+| `TSTORE_ACC` | 1 | Store from accumulator |
+| `TSTORE_VEC` | 2 | Store from vector/UB |
+| `TMOV_M2L` | 3 | Move from MAT to LEFT |
+| `TMOV_M2S` | 4 | Move from MAT to scalar |
+| `TMOV_M2B` | 5 | Move from MAT to BIAS |
+| `TMOV_M2V` | 6 | Move from MAT to VEC |
+| `TMOV_V2M` | 7 | Move from VEC to MAT |
+| `TMATMUL` | 8 | Matrix multiplication |
+| `TVEC` | 9 | Vector operation |
+| `TVECWAIT_EVENT` | 10 | Vector wait event |
+| `TSCALAR` | 11 | Scalar operation (`PIPE_S`) |
 
-**Attribute syntax:** `#pto.pipe_event_type<EVENT_LOAD_FROM_GM>`
+Events and buffer tokens accept both `#pto.pipe_event_type<TSCALAR>` and the legacy spelling `#pto.sync_op_type<TSCALAR>`.
 
 ---
 
@@ -1280,17 +1281,16 @@ get_buf(op_type, buf_id [, mode])
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- Static buffer IDs must be in [0, 31]. The mode must be non-negative.
 
 **Hardware Mapping:**
 
-- Intended for **A5**; lowered to the CCEC builtin intrinsic `get_buf`
+- On A5, `TSCALAR` maps to the scalar pipe. The example below lowers to `get_buf(PIPE_S, 3, 0)`.
 
 **Basic Example:**
 
 ```mlir
-pto.get_buf [#pto.pipe_event_type<TVEC>, 0]
-pto.get_buf [#pto.pipe_event_type<TMATMUL>, 1] { mode = 0 }
+pto.get_buf "TSCALAR", 3, 0
 ```
 
 ---
@@ -1317,20 +1317,25 @@ rls_buf(op_type, buf_id [, mode])
 
 **Constraints & Verification:**
 
-- The operation has a custom verifier
+- Static buffer IDs must be in [0, 31]. The mode must be non-negative.
 
 **Hardware Mapping:**
 
-- Intended for **A5**; lowered to the CCEC builtin intrinsic `rls_buf`
+- On A5, `rls_buf` releases the token. Reusing ID 3 orders the vector write before the scalar read below.
 
 **Basic Example:**
 
 ```mlir
-pto.get_buf [#pto.pipe_event_type<TVEC>, 0]
-// ... operations under buffer-id 0 ...
-pto.rls_buf [#pto.pipe_event_type<TVEC>, 0]
-pto.rls_buf [#pto.pipe_event_type<TMATMUL>, 1] { mode = 0 }
+pto.get_buf [#pto.pipe_event_type<TVEC>, 3]
+// Vector operations write %tile.
+pto.rls_buf [#pto.pipe_event_type<TVEC>, 3]
+
+pto.get_buf "TSCALAR", 3, 0
+%value = pto.tgetval ins(%tile, %offset : !pto.tile_buf<vec, 1x64xf32>, index) outs : f32
+pto.rls_buf "TSCALAR", 3, 0
 ```
+
+For a runtime buffer ID, use `pto.get_buf_dyn` and `pto.rls_buf_dyn` with the same `index` operand.
 
 ---
 
@@ -9395,7 +9400,7 @@ pto.barrier #pto.pipe<PIPE_V>
 
 ##### `pto.barrier_sync`
 
-**Summary:** High-level barrier that specifies a `SyncOpType` instead of a concrete PIPE. The lowering pass maps the op type to the corresponding hardware pipe and emits `pto.barrier`.
+**Summary:** High-level barrier that specifies a `SyncOpType` instead of a concrete PIPE. Lowering maps the endpoint to a hardware pipe and emits a barrier when needed.
 
 **Semantics:**
 
@@ -9417,7 +9422,8 @@ barrier_sync(op_type)
 
 **Hardware Mapping:**
 
-- Pipeline barrier for the specified operation
+- Lowering elides `pto.barrier_sync [<TSCALAR>]` on A3 and A5. Scalar operations are self-ordered, and neither architecture supports `pipe_barrier(PIPE_S)`.
+- On A5, lowering also elides the single-pipe barrier for `TVEC`.
 
 **Basic Example:**
 
@@ -9442,8 +9448,8 @@ record_event(src_op, dst_op, event_id)
 
 | Name | Type | Description |
 |------|------|-------------|
-| `src_op` | `PipeEventKindAttr` | Source operation type |
-| `dst_op` | `PipeEventKindAttr` | Destination operation type |
+| `src_op` | `PipeEventTypeAttr` / `SyncOpTypeAttr` | Source operation type |
+| `dst_op` | `PipeEventTypeAttr` / `SyncOpTypeAttr` | Destination operation type |
 | `event_id` | `EventAttr` | Event ID |
 
 **Results:** None.
@@ -9459,7 +9465,7 @@ record_event(src_op, dst_op, event_id)
 **Basic Example:**
 
 ```mlir
-pto.record_event [#pto.pipe_event_type<EVENT_LOAD_FROM_GM>, #pto.pipe_event_type<EVENT_COMPUTE_VEC>, #pto.event<EVENT_ID0>]
+pto.record_event [#pto.pipe_event_type<TVEC>, #pto.sync_op_type<TSCALAR>, #pto.event<EVENT_ID0>]
 ```
 
 ---
@@ -9478,8 +9484,8 @@ wait_event(src_op, dst_op, event_id)
 
 | Name | Type | Description |
 |------|------|-------------|
-| `src_op` | `PipeEventKindAttr` | Source operation type |
-| `dst_op` | `PipeEventKindAttr` | Destination operation type |
+| `src_op` | `PipeEventTypeAttr` / `SyncOpTypeAttr` | Source operation type |
+| `dst_op` | `PipeEventTypeAttr` / `SyncOpTypeAttr` | Destination operation type |
 | `event_id` | `EventAttr` | Event ID |
 
 **Results:** None.
@@ -9495,7 +9501,7 @@ wait_event(src_op, dst_op, event_id)
 **Basic Example:**
 
 ```mlir
-pto.wait_event [#pto.pipe_event_type<EVENT_LOAD_FROM_GM>, #pto.pipe_event_type<EVENT_COMPUTE_VEC>, #pto.event<EVENT_ID0>]
+pto.wait_event [#pto.pipe_event_type<TVEC>, #pto.sync_op_type<TSCALAR>, #pto.event<EVENT_ID0>]
 ```
 
 ---

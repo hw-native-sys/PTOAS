@@ -103,6 +103,12 @@ struct BarrierSyncLowering : public OpRewritePattern<BarrierSyncOp> {
       return failure();
     }
 
+    // Scalar operations are self-ordered. A3 and A5 do not support a PIPE_S barrier.
+    if (pipe == PIPE::PIPE_S) {
+        rewriter.eraseOp(op);
+        return success();
+    }
+
     // A5: TVEC single-pipe barrier is unnecessary/unsupported.
     if (pipe == PIPE::PIPE_V && isTargetArchA5(op.getOperation())) {
       rewriter.eraseOp(op);
