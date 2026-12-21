@@ -12,8 +12,10 @@ on:
   push:
     tags-ignore:
       - '**'
-  # macOS wheels are intentionally not built on pull requests (expensive
-  # macOS runners); nightly/release/manual runs still build and publish them.
+  # GitHub validation only. Omit this commit when applying the fix to GitCode.
+  pull_request:
+    branches: [master]
+    paths: ['.github/workflows/build_wheel_mac.yml']
   schedule:
     # Nightly build & publish (UTC time, offset from Linux workflow).
     - cron: "40 17 * * *"
@@ -41,8 +43,7 @@ env:
 jobs:
   build_wheel:
     if: github.event_name != 'release' || (startsWith(github.ref_name, 'v') && !contains(github.ref_name, '-')) || startsWith(github.ref_name, 'ptoas-v')
-    # Non-release runs keep a single-Python matrix for faster gates;
-    # release/nightly runs fan out to publish the full wheel set plus binary artifacts.
+    # Exercise the release matrix on the validation PR.
     name: Build ptoas wheel (macOS aarch64, py${{ matrix.python }})
     runs-on: macos-26
     defaults:
@@ -51,7 +52,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ${{ fromJson((github.event_name == 'release' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["3.10","3.11","3.12"]' || '["3.11"]') }}
+        python: ["3.10", "3.11", "3.12"]
 
     steps:
       - name: Checkout repository
@@ -298,7 +299,6 @@ jobs:
             bash $PTO_SOURCE_DIR/docker/test_wheel_imports.sh
 
       - name: Upload wheel artifact
-        if: github.event_name == 'release' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: ptoas-wheel-macos-py${{ matrix.python }}-aarch64
@@ -358,6 +358,41 @@ jobs:
         with:
           name: ptoas-bin-macos-aarch64
           path: ptoas-bin-macos-aarch64.tar.gz
+
+  check_pr_assets:
+    name: Verify Apple Silicon release files without publishing
+    if: github.event_name == 'pull_request'
+    needs: build_wheel
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download aarch64 wheel artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ptoas-wheel-macos-*-aarch64
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Download aarch64 binary artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ptoas-bin-macos-aarch64
+          path: release-artifacts
+
+      - name: Check all three wheels and the binary archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          cd release-artifacts
+          ls -lh
+          files=(*)
+          test "${#files[@]}" -eq 4
+          test -s ptoas-bin-macos-aarch64.tar.gz
+          for abi in cp310 cp311 cp312; do
+            wheels=(ptoas-*-"$abi"-"$abi"-macosx_*_arm64.whl)
+            test "${#wheels[@]}" -eq 1
+            test -s "${wheels[0]}"
+          done
 
   upload_release_assets:
     name: Upload release assets
