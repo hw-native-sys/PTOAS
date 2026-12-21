@@ -12,8 +12,10 @@ on:
   push:
     tags-ignore:
       - '**'
-  # macOS wheels are intentionally not built on pull requests (expensive
-  # macOS runners); nightly/release/manual runs still build and publish them.
+  # GitHub validation only. Omit this commit when applying the fix to GitCode.
+  pull_request:
+    branches: [master]
+    paths: ['.github/workflows/build_wheel_mac.yml']
   schedule:
     # Nightly build & publish (UTC time, offset from Linux workflow).
     - cron: "40 17 * * *"
@@ -41,33 +43,22 @@ env:
 jobs:
   build_wheel:
     if: github.event_name != 'release' || (startsWith(github.ref_name, 'v') && !contains(github.ref_name, '-')) || startsWith(github.ref_name, 'ptoas-v')
-    # Non-release runs keep a single-Python matrix for faster gates;
-    # release/nightly runs fan out to publish the full wheel set plus binary artifacts.
-    name: Build ptoas wheel (macOS ${{ matrix.arch }}, py${{ matrix.python }})
-    runs-on: ${{ matrix.arch == 'x86_64' && 'macos-15-intel' || 'macos-26' }}
+    # Exercise the release matrix on the validation PR.
+    name: Build ptoas wheel (macOS aarch64, py${{ matrix.python }})
+    runs-on: macos-26
     defaults:
       run:
         shell: bash
     strategy:
       fail-fast: false
       matrix:
-        python: ${{ fromJson((github.event_name == 'release' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '["3.10","3.11","3.12"]' || '["3.11"]') }}
-        arch: ["x86_64", "aarch64"]
+        python: ["3.10", "3.11", "3.12"]
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
-      - name: Select runner metadata
-        id: runner-meta
-        run: |
-          if [ "${{ matrix.arch }}" = "x86_64" ]; then
-            echo "label=macos-15-intel" >> "$GITHUB_OUTPUT"
-          else
-            echo "label=macos-26" >> "$GITHUB_OUTPUT"
-          fi
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -149,7 +140,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/llvm-workspace/llvm-install
-          key: llvm-${{ steps.llvm-source.outputs.sha }}-${{ steps.runner-meta.outputs.label }}-${{ matrix.arch }}-${{ env.LLVM_CACHE_FLAVOR }}
+          key: llvm-${{ steps.llvm-source.outputs.sha }}-macos-26-aarch64-${{ env.LLVM_CACHE_FLAVOR }}
 
       - name: Prepare LLVM source
         run: |
@@ -201,7 +192,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/llvm-workspace/llvm-install
-          key: llvm-${{ steps.llvm-source.outputs.sha }}-${{ steps.runner-meta.outputs.label }}-${{ matrix.arch }}-${{ env.LLVM_CACHE_FLAVOR }}
+          key: llvm-${{ steps.llvm-source.outputs.sha }}-macos-26-aarch64-${{ env.LLVM_CACHE_FLAVOR }}
 
       - name: Build PTOAS
         run: |
@@ -209,12 +200,7 @@ jobs:
           # with a different HOME or outside the job container.
           git config --global --add safe.directory "${PTO_SOURCE_DIR}"
           git -C "${PTO_SOURCE_DIR}" rev-parse --verify 'HEAD^{commit}' >/dev/null
-          if [ "${{ matrix.arch }}" = "x86_64" ]; then
-            TARGET_ARCH="x86_64"
-          else
-            TARGET_ARCH="arm64"
-          fi
-          export _PYTHON_HOST_PLATFORM="$(python "$PTO_SOURCE_DIR/docker/get_macos_wheel_plat_name.py" "$TARGET_ARCH")"
+          export _PYTHON_HOST_PLATFORM="$(python "$PTO_SOURCE_DIR/docker/get_macos_wheel_plat_name.py" arm64)"
           rm -rf "${PTO_SOURCE_DIR}/build/wheel-dist"
           mkdir -p "${PTO_SOURCE_DIR}/build/wheel-dist"
           # LLVM_BUILD_DIR may point at an LLVM install prefix; CMakeLists.txt
@@ -239,11 +225,6 @@ jobs:
           export PTO_WHEEL_DIST_DIR=$PTO_SOURCE_DIR/build/wheel-dist
           export PTO_WHEELHOUSE=$GITHUB_WORKSPACE/wheelhouse
           mkdir -p "$PTO_WHEELHOUSE"
-          if [ "${{ matrix.arch }}" = "x86_64" ]; then
-            REQUIRED_ARCH="x86_64"
-          else
-            REQUIRED_ARCH="arm64"
-          fi
           shopt -s nullglob
           wheels=("$PTO_WHEEL_DIST_DIR"/ptoas*.whl)
           if [ "${#wheels[@]}" -ne 1 ]; then
@@ -252,7 +233,6 @@ jobs:
             exit 1
           fi
 
-          echo "Runner label: ${{ steps.runner-meta.outputs.label }}"
           echo "Wheel size:"
           du -sh "${wheels[0]}"
           echo "dist contents:"
@@ -265,7 +245,7 @@ jobs:
           # dependencies.
           export DYLD_LIBRARY_PATH="${LLVM_INSTALL_DIR}/lib${DYLD_LIBRARY_PATH:+:${DYLD_LIBRARY_PATH}}"
           delocate-wheel \
-            --require-archs "${REQUIRED_ARCH}" \
+            --require-archs arm64 \
             --wheel-dir "$PTO_WHEELHOUSE" \
             "${wheels[0]}" &
           delocate_pid=$!
@@ -319,10 +299,9 @@ jobs:
             bash $PTO_SOURCE_DIR/docker/test_wheel_imports.sh
 
       - name: Upload wheel artifact
-        if: github.event_name == 'release' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
-          name: ptoas-wheel-macos-py${{ matrix.python }}-${{ matrix.arch }}
+          name: ptoas-wheel-macos-py${{ matrix.python }}-aarch64
           path: wheelhouse/*.whl
 
       - name: Collect ptoas binary and dependencies
@@ -340,17 +319,17 @@ jobs:
         if: matrix.python == '3.11'
         run: |
           chmod +x "$GITHUB_WORKSPACE/ptoas-dist/bin/ptoas"
-          tar -czf "$GITHUB_WORKSPACE/ptoas-bin-macos-${{ matrix.arch }}.tar.gz" \
+          tar -czf "$GITHUB_WORKSPACE/ptoas-bin-macos-aarch64.tar.gz" \
             -C "$GITHUB_WORKSPACE/ptoas-dist" .
 
       - name: Smoke test archived ptoas binary artifact
         if: matrix.python == '3.11'
         shell: bash
         run: |
-          TEST_DIR="$RUNNER_TEMP/ptoas-dist-smoke-${{ matrix.arch }}"
+          TEST_DIR="$RUNNER_TEMP/ptoas-dist-smoke-aarch64"
           rm -rf "$TEST_DIR"
           mkdir -p "$TEST_DIR/extracted"
-          tar -xzf "$GITHUB_WORKSPACE/ptoas-bin-macos-${{ matrix.arch }}.tar.gz" -C "$TEST_DIR/extracted"
+          tar -xzf "$GITHUB_WORKSPACE/ptoas-bin-macos-aarch64.tar.gz" -C "$TEST_DIR/extracted"
 
           test -x "$TEST_DIR/extracted/bin/ptoas"
           test -f "$TEST_DIR/extracted/ptoas/_cli.py"
@@ -377,8 +356,43 @@ jobs:
         if: matrix.python == '3.11'
         uses: actions/upload-artifact@v4
         with:
-          name: ptoas-bin-macos-${{ matrix.arch }}
-          path: ptoas-bin-macos-${{ matrix.arch }}.tar.gz
+          name: ptoas-bin-macos-aarch64
+          path: ptoas-bin-macos-aarch64.tar.gz
+
+  check_pr_assets:
+    name: Verify Apple Silicon release files without publishing
+    if: github.event_name == 'pull_request'
+    needs: build_wheel
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download aarch64 wheel artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ptoas-wheel-macos-*-aarch64
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Download aarch64 binary artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ptoas-bin-macos-aarch64
+          path: release-artifacts
+
+      - name: Check all three wheels and the binary archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          cd release-artifacts
+          ls -lh
+          files=(*)
+          test "${#files[@]}" -eq 4
+          test -s ptoas-bin-macos-aarch64.tar.gz
+          for abi in cp310 cp311 cp312; do
+            wheels=(ptoas-*-"$abi"-"$abi"-macosx_*_arm64.whl)
+            test "${#wheels[@]}" -eq 1
+            test -s "${wheels[0]}"
+          done
 
   upload_release_assets:
     name: Upload release assets
@@ -417,32 +431,18 @@ jobs:
             } >> "$GITHUB_ENV"
           fi
 
-      - name: Download all wheel artifacts
+      - name: Download aarch64 wheel artifacts
         uses: actions/download-artifact@v4
         with:
-          pattern: ptoas-wheel-macos-*
+          pattern: ptoas-wheel-macos-*-aarch64
           path: release-artifacts
           merge-multiple: true
-
-      - name: Download x86_64 binary artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: ptoas-bin-macos-x86_64
-          path: release-artifacts/ptoas-bin-macos-x86_64
 
       - name: Download aarch64 binary artifact
         uses: actions/download-artifact@v4
         with:
           name: ptoas-bin-macos-aarch64
-          path: release-artifacts/ptoas-bin-macos-aarch64
-
-      - name: Collect packaged ptoas binaries
-        run: |
-          set -euo pipefail
-          mv "release-artifacts/ptoas-bin-macos-x86_64/ptoas-bin-macos-x86_64.tar.gz" \
-            "release-artifacts/ptoas-bin-macos-x86_64.tar.gz"
-          mv "release-artifacts/ptoas-bin-macos-aarch64/ptoas-bin-macos-aarch64.tar.gz" \
-            "release-artifacts/ptoas-bin-macos-aarch64.tar.gz"
+          path: release-artifacts
 
       - name: Create nightly build manifest
         if: github.event_name == 'schedule'
