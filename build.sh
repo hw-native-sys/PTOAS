@@ -199,12 +199,21 @@ resolve_ptoas_toolchain() {
 
 # Initialize both launchers for every build stage while preserving CI's xcache
 # or a user-supplied launcher. ccache remains optional for local build hosts.
+# CANN_ENABLE_CCACHE=off/false/0/no (case-insensitive) disables the automatic
+# ccache injection (a pre-set launcher, e.g. CI xcache, is still preserved).
 resolve_compiler_launchers() {
   local ccache_bin
-  ccache_bin="$(command -v ccache || true)"
-  export CMAKE_C_COMPILER_LAUNCHER="${CMAKE_C_COMPILER_LAUNCHER-${ccache_bin}}"
-  export CMAKE_CXX_COMPILER_LAUNCHER="${CMAKE_CXX_COMPILER_LAUNCHER-${ccache_bin}}"
-  echo "Compiler launchers: C=${CMAKE_C_COMPILER_LAUNCHER:-none}, CXX=${CMAKE_CXX_COMPILER_LAUNCHER:-none}"
+  case "${CANN_ENABLE_CCACHE,,}" in
+    off|false|0|no)
+      # 显式关闭：不做任何注入
+      ;;
+    *)
+      ccache_bin="$(command -v ccache || true)"
+      export CMAKE_C_COMPILER_LAUNCHER="${CMAKE_C_COMPILER_LAUNCHER-${ccache_bin}}"
+      export CMAKE_CXX_COMPILER_LAUNCHER="${CMAKE_CXX_COMPILER_LAUNCHER-${ccache_bin}}"
+      echo "Compiler launchers: C=${CMAKE_C_COMPILER_LAUNCHER:-none}, CXX=${CMAKE_CXX_COMPILER_LAUNCHER:-none}"
+      ;;
+  esac
 }
 
 print_success() {
