@@ -67,6 +67,42 @@ getKnownAddressRemainderBytes(Value pointer, Value elementOffset,
                               Type elementType, int64_t alignmentBytes,
                               bool assumeAlignedBlockArguments = true);
 
+/// Prove that `value mod modulus` is a known constant and return its
+/// canonical value in [0, modulus). Unknown remainders return std::nullopt.
+/// `modulus` must be positive; a non-positive request returns std::nullopt so
+/// an invalid modulus can never look like a proven multiple. This is a
+/// congruence proof, not a range proof: only equality of residues modulo
+/// `modulus` is tracked through constants, integer arithmetic, induction
+/// variables and value-preserving casts. The machine integer rules assume
+/// add/sub/mul and casts wrap or truncate at the value bit width, so they are
+/// answered only when `modulus` is a positive power of two whose low bits fit
+/// in both the source and destination widths of a cast and in the value width
+/// of a wrapping arithmetic operation; the constant path answers any positive
+/// modulus.
+std::optional<int64_t> getKnownIndexRemainder(Value value, int64_t modulus);
+
+/// Prove that two same-width i32/i64/index values are adjacent by `increment`
+/// elements: `high` equals `low + increment` and adding the increment to
+/// `low` cannot wrap. The proof composes two independent facts:
+///  * the difference `high - low` is a proven constant symbolic difference of
+///    affine add/sub/mul-by-constant expressions (PTO and arith spellings);
+///    that difference proof does not model wrapping;
+///  * the increment cannot wrap: explicit constants are checked exactly for
+///    signed and unsigned bit-width wrapping, index offsets produced by
+///    extending a narrower integer are bounded by the signed 64-bit range, and
+///    otherwise `getKnownIndexRemainder(low, 2 * increment) < increment` is
+///    required.
+/// For index-valued offsets produced by matching-signedness scalar index casts
+/// from the same integer type, the comparison is made on the source values so
+/// the wrap proof runs at the source width, matching the equivalent addptr form.
+/// Because i32/i64/index arithmetic wraps modulo 2^bitWidth, `increment` must
+/// be a positive power of two whose doubled value divides 2^bitWidth and, for
+/// both signed and unsigned wrap boundaries to be multiples of it, satisfies
+/// `2 * increment <= 2^(bitWidth - 1)`; the doubled value must also fit in
+/// int64_t. Any other increment, a non-constant difference, an unsupported
+/// value type or an unknown wrap proof returns false.
+bool isKnownAdjacentIndex(Value low, Value high, int64_t increment);
+
 /// Return the proven byte difference `to - from` for pointers with the same
 /// element type and root pointer. Unknown or non-affine differences return
 /// std::nullopt.

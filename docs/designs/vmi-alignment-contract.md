@@ -80,10 +80,13 @@ remainder modulo N is zero.  Facts are combined along these rules:
 
 * constants and the remainder of the `scf.for` induction variable (only when
   its step is a multiple of the modulus);
-* arithmetic (`addi`/`subi`/`muli`), width/index-preserving casts
-  (`index_cast`, `index_castui`, `extsi`, `extui`, `unrealized_conversion_cast`),
-  and `arith.trunci` when the truncated width still covers the low bits the
-  requested power-of-two boundary needs;
+* arithmetic (`addi`/`subi`/`muli`) only for a positive power-of-two modulus
+  that divides the value width's wrap modulus, and casts (`index_cast`,
+  `index_castui`, `extsi`, `extui`, `arith.trunci`, single-input/output
+  `unrealized_conversion_cast`) only when both the source and destination
+  widths cover the low bits the requested power-of-two boundary needs;
+* constants answer any positive modulus; a non-positive modulus is rejected as
+  unknown rather than reported as a proven remainder;
 * an **index** `arith.select` takes the **join** of its arms: a remainder is
   propagated only when both arms are known and equal; an unknown arm or a
   disagreement stays unknown (issue #1750);

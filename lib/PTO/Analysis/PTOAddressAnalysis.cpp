@@ -10,7 +10,6 @@
 
 #include "PTO/Analysis/PTOAddressAnalysis.h"
 #include "PTO/Analysis/PTOScalarOps.h"
-
 #include "PTO/IR/PTO.h"
 #include "PTO/IR/PTOTypeUtils.h"
 #include "PTO/Support/CodeConstants.h"
@@ -21,6 +20,7 @@
 #include "mlir/Pass/AnalysisManager.h"
 #include "llvm/Support/MathExtras.h"
 
+#include <limits>
 #include <numeric>
 
 using namespace mlir;
@@ -83,6 +83,9 @@ static bool isZero(const PTOTypedExprRef &expression) {
 
 static std::optional<int64_t> getConstantIndexValue(Value value) {
     IntegerAttr attr;
+    // Frontend PTO IR spells constants with `pto.constant`, which has no
+    // ConstantLike trait, so `m_Constant` does not see it. Read its integer
+    // attribute directly instead of depending on the transforms-only helper.
     if (auto literal = value.getDefiningOp<pto::ConstantOp>()) {
         attr = dyn_cast<IntegerAttr>(literal.getValue());
         if (!attr) {
@@ -102,59 +105,106 @@ static int64_t normalizeRemainder(int64_t value, int64_t modulus) {
   return remainder < 0 ? remainder + modulus : remainder;
 }
 
-static std::optional<int64_t> getKnownIndexRemainder(Value value,
-                                                     int64_t modulus,
-                                                     unsigned depth);
-
 // Defined with the pointer rules below; the index rules call it too because
 // pto.assume_divisible is value-attached and works on integer address values.
 static std::optional<int64_t> getDeclaredDivisibleRemainder(
     AssumeDivisibleOp assume, int64_t modulus);
 
+// The recursive index-remainder query. The public entry point rejects a
+// non-positive modulus and starts the recursion at depth 0; internal callers
+// pass the shared budget so an external caller cannot bypass it.
+static std::optional<int64_t> getKnownIndexRemainderImpl(Value value, int64_t modulus, unsigned depth);
+
+// Width of a scalar integer/index value for the remainder rules. An index value
+// is modeled with the 64-bit target width used by VMI offsets.
+static unsigned getIndexValueBitWidth(Type type)
+{
+    if (auto integer = dyn_cast<IntegerType>(type)) {
+        return integer.getWidth();
+    }
+    if (isa<IndexType>(type)) {
+        return 64;
+    }
+    return 0;
+}
+
+// A residue modulo `modulus` only depends on the low bits of a value when
+// `modulus` is a power of two; the value must be wide enough to hold those low
+// bits. Wrapping integer arithmetic also requires `modulus` to divide
+// 2^bitWidth, which for a power-of-two modulus is exactly this width check.
+static bool modulusFitsBitWidth(int64_t modulus, unsigned bitWidth)
+{
+    if (modulus <= 0 || bitWidth == 0) {
+        return false;
+    }
+    auto value = static_cast<uint64_t>(modulus);
+    return llvm::isPowerOf2_64(value) && bitWidth >= llvm::Log2_64(value);
+}
+
+// A cast, extension or truncation preserves the low bits needed for a
+// power-of-two modulus only when both source and destination widths cover those
+// bits. The sign/zero choice is then irrelevant because the residue only reads
+// the low bits. Unsupported types and non-power-of-two moduli stay unknown.
+static bool castPreservesRemainder(Type sourceType, Type targetType, int64_t modulus)
+{
+    unsigned sourceWidth = getIndexValueBitWidth(sourceType);
+    unsigned targetWidth = getIndexValueBitWidth(targetType);
+    return modulusFitsBitWidth(modulus, sourceWidth) &&
+           modulusFitsBitWidth(modulus, targetWidth);
+}
+
 // A ForOp induction variable is congruent to its lower bound modulo `modulus`
 // only when the step is a multiple of the modulus (remainder 0).
-static std::optional<int64_t>
-indexRemainderFromInductionVar(BlockArgument blockArgument, Value value,
-                               int64_t modulus, unsigned depth) {
-  auto forOp =
-      dyn_cast_or_null<scf::ForOp>(blockArgument.getOwner()->getParentOp());
-  if (!forOp || forOp.getInductionVar() != value) {
+static std::optional<int64_t> indexRemainderFromInductionVar(
+    BlockArgument blockArgument, Value value, int64_t modulus, unsigned depth)
+{
+    auto forOp = dyn_cast_or_null<scf::ForOp>(blockArgument.getOwner()->getParentOp());
+    if (!forOp || forOp.getInductionVar() != value) {
+        return std::nullopt;
+    }
+    auto lower = getKnownIndexRemainderImpl(forOp.getLowerBound(), modulus, depth + 1);
+    auto step = getKnownIndexRemainderImpl(forOp.getStep(), modulus, depth + 1);
+    if (lower && step && *step == 0) {
+        return lower;
+    }
     return std::nullopt;
-  }
-  auto lower = getKnownIndexRemainder(forOp.getLowerBound(), modulus, depth + 1);
-  auto step = getKnownIndexRemainder(forOp.getStep(), modulus, depth + 1);
-  if (lower && step && *step == 0) {
-    return lower;
-  }
-  return std::nullopt;
 }
 
 // Forward the remainder query through width/index-preserving casts. Returns
 // true when `value` is such a cast; the forwarded result is written to `out`.
+// A cast is only forwarded when both of its types preserve the low bits the
+// modulus needs; otherwise the result is unknown rather than reinterpreted
+// through a narrower source (e.g. an i1 constant read as a sign-extended -1).
 static bool tryIndexRemainderThroughCast(Value value, int64_t modulus, unsigned depth, std::optional<int64_t>& out)
 {
     Operation* op = value.getDefiningOp();
-    if (isScalarIndexCastOp(op) || isScalarExtOp(op)) {
-        out = getKnownIndexRemainder(op->getOperand(0), modulus, depth + 1);
-        return true;
-    }
-    if (isScalarTruncOp(op)) {
-        // Truncation preserves the low bits used for power-of-two alignment.
-        auto type = value.getType();
-        bool preservesLowBits = llvm::isPowerOf2_64(modulus) && type.getIntOrFloatBitWidth() >= llvm::Log2_64(modulus);
-        if (preservesLowBits) {
-            out = getKnownIndexRemainder(op->getOperand(0), modulus, depth + 1);
+    if (isScalarIndexCastOp(op) || isScalarExtOp(op) || isScalarTruncOp(op)) {
+        Value input = op->getOperand(0);
+        out = std::nullopt;
+        if (castPreservesRemainder(input.getType(), value.getType(), modulus)) {
+            out = getKnownIndexRemainderImpl(input, modulus, depth + 1);
         }
         return true;
     }
     if (auto cast = value.getDefiningOp<UnrealizedConversionCastOp>()) {
         bool isSingleCast = cast->getNumOperands() == 1 && cast->getNumResults() == 1;
         if (isSingleCast) {
-            out = getKnownIndexRemainder(cast.getOperand(0), modulus, depth + 1);
+            Value input = cast.getOperand(0);
+            out = std::nullopt;
+            if (castPreservesRemainder(input.getType(), value.getType(), modulus)) {
+                out = getKnownIndexRemainderImpl(input, modulus, depth + 1);
+            }
             return true;
         }
     }
     return false;
+}
+
+// Any scalar spelling of a wrapping integer binary operation.
+static bool isScalarArithmeticOp(Operation* operation)
+{
+    return isScalarAddOp(operation) || isScalarSubOp(operation) ||
+           isScalarMulOp(operation);
 }
 
 // Combine remainders of arithmetic add/sub/mul operands. Returns true when
@@ -162,25 +212,55 @@ static bool tryIndexRemainderThroughCast(Value value, int64_t modulus, unsigned 
 static bool tryIndexRemainderThroughBinaryOp(Value value, int64_t modulus,
                                              unsigned depth,
                                              std::optional<int64_t> &out) {
-    Operation* op = value.getDefiningOp();
-    if (!isScalarAddOp(op) && !isScalarSubOp(op) && !isScalarMulOp(op)) {
+    // Both spellings (`arith` and PTO) wrap modulo 2^bitWidth, so the residue
+    // combination is the same for either; the scalar-op predicates accept both.
+    Operation *operation = value.getDefiningOp();
+    if (!isScalarArithmeticOp(operation)) {
         return false;
     }
-    auto lhs = getKnownIndexRemainder(getScalarLhs(op), modulus, depth + 1);
-    auto rhs = getKnownIndexRemainder(getScalarRhs(op), modulus, depth + 1);
-    if (isScalarAddOp(op)) {
-        out = lhs && rhs ? std::optional<int64_t>(normalizeRemainder(*lhs + *rhs, modulus)) : std::nullopt;
+    // Combining residues through a wrapping integer operation is only sound
+    // when `modulus` is a power of two dividing 2^bitWidth; otherwise the
+    // wrapped result is not congruent to the mathematical sum/difference/product
+    // modulo `modulus` (e.g. (INT_MAX + 1) mod 3).
+    if (!modulusFitsBitWidth(modulus, getIndexValueBitWidth(value.getType()))) {
+        out = std::nullopt;
         return true;
     }
-    if (isScalarSubOp(op)) {
-        out = lhs && rhs ? std::optional<int64_t>(normalizeRemainder(*lhs - *rhs, modulus)) : std::nullopt;
+    if (isScalarAddOp(operation)) {
+        auto lhs = getKnownIndexRemainderImpl(getScalarLhs(operation), modulus, depth + 1);
+        auto rhs = getKnownIndexRemainderImpl(getScalarRhs(operation), modulus, depth + 1);
+        if (lhs && rhs) {
+            out = normalizeRemainder(*lhs + *rhs, modulus);
+        } else {
+            out = std::nullopt;
+        }
         return true;
     }
+    if (isScalarSubOp(operation)) {
+        auto lhs = getKnownIndexRemainderImpl(getScalarLhs(operation), modulus, depth + 1);
+        auto rhs = getKnownIndexRemainderImpl(getScalarRhs(operation), modulus, depth + 1);
+        if (lhs && rhs) {
+            out = normalizeRemainder(*lhs - *rhs, modulus);
+        } else {
+            out = std::nullopt;
+        }
+        return true;
+    }
+    auto lhs = getKnownIndexRemainderImpl(getScalarLhs(operation), modulus, depth + 1);
+    auto rhs = getKnownIndexRemainderImpl(getScalarRhs(operation), modulus, depth + 1);
     if ((lhs && *lhs == 0) || (rhs && *rhs == 0)) {
         out = 0;
         return true;
     }
-    out = lhs && rhs ? std::optional<int64_t>(normalizeRemainder(*lhs * *rhs, modulus)) : std::nullopt;
+    if (lhs && rhs && modulus > 1) {
+        // The residues are below the modulus, so the product can exceed
+        // INT64_MAX for a large i64 modulus; keep the product exact and
+        // only reduce after the multiply.
+        __int128 product = static_cast<__int128>(*lhs) * static_cast<__int128>(*rhs);
+        out = normalizeRemainder(static_cast<int64_t>(product % modulus), modulus);
+    } else {
+        out = std::nullopt;
+    }
     return true;
 }
 
@@ -198,49 +278,14 @@ static bool tryIndexRemainderThroughSelect(Value value, int64_t modulus, unsigne
     if (!select) {
         return false;
     }
-    auto trueRemainder = getKnownIndexRemainder(select.getTrueValue(), modulus, depth + 1);
-    auto falseRemainder = getKnownIndexRemainder(select.getFalseValue(), modulus, depth + 1);
+    auto trueRemainder = getKnownIndexRemainderImpl(select.getTrueValue(), modulus, depth + 1);
+    auto falseRemainder = getKnownIndexRemainderImpl(select.getFalseValue(), modulus, depth + 1);
     out = trueRemainder && falseRemainder && *trueRemainder == *falseRemainder ? trueRemainder : std::nullopt;
     return true;
 }
 
 static std::optional<int64_t> getKnownPointerRemainder(
     Value pointer, int64_t alignmentBytes, unsigned depth);
-
-static std::optional<int64_t> getKnownIndexRemainder(Value value, int64_t modulus, unsigned depth = 0)
-{
-    if (modulus <= 1) {
-        return 0;
-    }
-    if (depth > kPointerTraceMaxDepth) {
-        return std::nullopt;
-    }
-    if (auto constant = getConstantIndexValue(value)) {
-        return normalizeRemainder(*constant, modulus);
-    }
-    if (auto assume = value.getDefiningOp<AssumeDivisibleOp>()) {
-        if (auto declared = getDeclaredDivisibleRemainder(assume, modulus)) {
-            return declared;
-        }
-        // The declared divisor does not divide the request; the assertion proves
-        // nothing stronger, so fall through to what the operand itself proves.
-        return getKnownIndexRemainder(assume.getValue(), modulus, depth + 1);
-    }
-    if (auto blockArgument = dyn_cast<BlockArgument>(value)) {
-        return indexRemainderFromInductionVar(blockArgument, value, modulus, depth);
-    }
-    std::optional<int64_t> result;
-    if (tryIndexRemainderThroughCast(value, modulus, depth, result)) {
-        return result;
-    }
-    if (tryIndexRemainderThroughBinaryOp(value, modulus, depth, result)) {
-        return result;
-    }
-    if (tryIndexRemainderThroughSelect(value, modulus, depth, result)) {
-        return result;
-    }
-    return std::nullopt;
-}
 
 // `pto.assume_divisible` is the single explicit fact channel. It is
 // value-attached, so it states the same thing for a pointer (its byte address is
@@ -464,7 +509,244 @@ normalizePointer(Value pointer, PTOValueEvolutionAnalysis &valueEvolution) {
   return result;
 }
 
+// A finite-width affine combination of SSA atoms and a constant, used only for
+// the congruence-style difference proof below. Two equal atoms cancel; the
+// result is meaningful modulo 2^bitWidth because every add/sub/mul node is
+// congruent to its mathematical expansion under wrapping integer arithmetic.
+struct KnownIndexAffine {
+    int64_t constant = 0;
+    SmallVector<std::pair<Value, int64_t>, 4> terms;
+};
+
+static bool addKnownIndexConstant(KnownIndexAffine& sum, int64_t value)
+{
+    int64_t next;
+    if (llvm::AddOverflow(sum.constant, value, next) != 0) {
+        return false;
+    }
+    sum.constant = next;
+    return true;
+}
+
+static bool addKnownIndexTerm(KnownIndexAffine& sum, Value value, int64_t coefficient)
+{
+    if (coefficient == 0) {
+        return true;
+    }
+    for (auto& term : sum.terms) {
+        if (term.first != value) {
+            continue;
+        }
+        int64_t next;
+        if (llvm::AddOverflow(term.second, coefficient, next) != 0) {
+            return false;
+        }
+        term.second = next;
+        return true;
+    }
+    sum.terms.push_back({value, coefficient});
+    return true;
+}
+
+static bool accumulateKnownIndexAffine(Value value, int64_t scale, KnownIndexAffine& sum, unsigned depth)
+{
+    if (!value) {
+        return false;
+    }
+    if (auto constant = getConstantIndexValue(value)) {
+        int64_t scaled;
+        if (llvm::MulOverflow(*constant, scale, scaled) != 0) {
+            return false;
+        }
+        return addKnownIndexConstant(sum, scaled);
+    }
+    if (depth > kPointerTraceMaxDepth) {
+        return addKnownIndexTerm(sum, value, scale);
+    }
+    Operation* definition = value.getDefiningOp();
+    if (isScalarAddOp(definition)) {
+        return accumulateKnownIndexAffine(getScalarLhs(definition), scale, sum, depth + 1) &&
+               accumulateKnownIndexAffine(getScalarRhs(definition), scale, sum, depth + 1);
+    }
+    if (isScalarSubOp(definition)) {
+        int64_t negated;
+        if (llvm::SubOverflow(int64_t{0}, scale, negated) != 0) {
+            return false;
+        }
+        return accumulateKnownIndexAffine(getScalarLhs(definition), scale, sum, depth + 1) &&
+               accumulateKnownIndexAffine(getScalarRhs(definition), negated, sum, depth + 1);
+    }
+    if (isScalarMulOp(definition)) {
+        Value lhs = getScalarLhs(definition);
+        Value rhs = getScalarRhs(definition);
+        if (auto lhsConstant = getConstantIndexValue(lhs)) {
+            int64_t next;
+            if (llvm::MulOverflow(scale, *lhsConstant, next) == 0) {
+                return accumulateKnownIndexAffine(rhs, next, sum, depth + 1);
+            }
+        }
+        if (auto rhsConstant = getConstantIndexValue(rhs)) {
+            int64_t next;
+            if (llvm::MulOverflow(scale, *rhsConstant, next) == 0) {
+                return accumulateKnownIndexAffine(lhs, next, sum, depth + 1);
+            }
+        }
+    }
+    return addKnownIndexTerm(sum, value, scale);
+}
+
+// Return the proven value of high - low as a constant, normalized for the
+// value's wrapping width. This is a symbolic difference only; the caller must
+// separately prove the increment does not wrap.
+static std::optional<int64_t> getKnownIndexDifference(Value low, Value high, unsigned bitWidth)
+{
+    KnownIndexAffine sum;
+    if (!accumulateKnownIndexAffine(high, 1, sum, 0) || !accumulateKnownIndexAffine(low, -1, sum, 0)) {
+        return std::nullopt;
+    }
+    for (const auto& term : sum.terms) {
+        if (term.second != 0) {
+            return std::nullopt;
+        }
+    }
+    if (bitWidth == 32) {
+        return normalizeRemainder(sum.constant, int64_t{1} << 32);
+    }
+    return sum.constant;
+}
+
+// Exact adjacency check for constant endpoints. The signed difference must be
+// the increment and the addition must stay inside the unsigned range as well:
+// i32/i64/index arithmetic wraps modulo 2^bitWidth, so e.g. -64 -> 0 is a
+// signed-safe step but crosses the unsigned wrap boundary and is not proven.
+static bool constantAdditionDoesNotWrap(int64_t low, int64_t high, int64_t increment, unsigned bitWidth)
+{
+    __int128 wideIncrement = increment;
+    __int128 lowSigned = low;
+    __int128 highSigned = high;
+    if (highSigned - lowSigned != wideIncrement) {
+        return false;
+    }
+    __int128 modulus = static_cast<__int128>(1) << bitWidth;
+    __int128 lowUnsigned = lowSigned < 0 ? lowSigned + modulus : lowSigned;
+    __int128 highUnsigned = highSigned < 0 ? highSigned + modulus : highSigned;
+    __int128 maxUnsigned = modulus - 1;
+    if (lowUnsigned < 0 || lowUnsigned > maxUnsigned || highUnsigned < 0 || highUnsigned > maxUnsigned) {
+        return false;
+    }
+    __int128 sumUnsigned = lowUnsigned + wideIncrement;
+    return sumUnsigned <= maxUnsigned && highUnsigned == sumUnsigned;
+}
+
+// An index value produced by extending a narrower integer stays within
+// [-2^sourceWidth, 2^sourceWidth). Adding a non-negative increment cannot wrap
+// the signed 64-bit index range when that bound plus the increment stays below
+// 2^63, so the width-aware wrap proof is not needed for this offset.
+static bool indexValueFitsNarrowSource(Value value, int64_t increment)
+{
+    Operation* definition = value.getDefiningOp();
+    if (!isScalarIndexCastOp(definition) && !isScalarExtOp(definition)) {
+        return false;
+    }
+    Type sourceType = definition->getOperand(0).getType();
+    unsigned sourceWidth = getIndexValueBitWidth(sourceType);
+    if (sourceWidth == 0 || sourceWidth >= 63) {
+        return false;
+    }
+    __int128 reach = (static_cast<__int128>(1) << sourceWidth) + static_cast<__int128>(increment);
+    return reach < (static_cast<__int128>(1) << 63);
+}
+
+// Core adjacency proof for two same-type i32/i64/index values. The caller has
+// already peeled any matching offset casts and validated the types.
+static bool isKnownAdjacentIntegerCore(Value low, Value high, int64_t increment)
+{
+    if (!low || !high || low.getType() != high.getType()) {
+        return false;
+    }
+    unsigned bitWidth = getIndexValueBitWidth(low.getType());
+    if (bitWidth != 32 && bitWidth != 64) {
+        return false;
+    }
+    // Twice the increment is the modulus of the wrap proof below. It must fit
+    // in int64_t and be a power of two whose signed and unsigned wrap
+    // boundaries (2^(bitWidth-1) and 2^bitWidth) are multiples of it.
+    if (increment <= 0 || !llvm::isPowerOf2_64(static_cast<uint64_t>(increment)) ||
+        increment > std::numeric_limits<int64_t>::max() / 2 ||
+        increment > (int64_t{1} << (bitWidth - 2))) {
+        return false;
+    }
+    if (auto lowConstant = getConstantIndexValue(low)) {
+        if (auto highConstant = getConstantIndexValue(high)) {
+            // Explicit constants in the upper half of a 2*increment block are
+            // safe when the exact addition does not wrap.
+            if (constantAdditionDoesNotWrap(*lowConstant, *highConstant, increment, bitWidth)) {
+                return true;
+            }
+        }
+    }
+    auto difference = getKnownIndexDifference(low, high, bitWidth);
+    if (!difference || *difference != increment) {
+        return false;
+    }
+    if (low.getType().isIndex() && indexValueFitsNarrowSource(low, increment)) {
+        return true;
+    }
+    // Both signed and unsigned wrap boundaries are multiples of 2*increment.
+    // Starting in the lower half of such a block leaves room for the addition.
+    auto remainder = getKnownIndexRemainder(low, 2 * increment);
+    return remainder && *remainder < increment;
+}
+
+static std::optional<int64_t> getKnownIndexRemainderImpl(Value value, int64_t modulus, unsigned depth)
+{
+    if (modulus <= 0) {
+        return std::nullopt;
+    }
+    if (modulus == 1) {
+        return 0;
+    }
+    if (depth > kPointerTraceMaxDepth) {
+        return std::nullopt;
+    }
+    if (auto constant = getConstantIndexValue(value)) {
+        return normalizeRemainder(*constant, modulus);
+    }
+    if (auto assume = value.getDefiningOp<AssumeDivisibleOp>()) {
+        if (auto declared = getDeclaredDivisibleRemainder(assume, modulus)) {
+            return declared;
+        }
+        // The declared divisor does not divide the request; the assertion proves
+        // nothing stronger, so fall through to what the operand itself proves.
+        return getKnownIndexRemainderImpl(assume.getValue(), modulus, depth + 1);
+    }
+    if (auto blockArgument = dyn_cast<BlockArgument>(value)) {
+        return indexRemainderFromInductionVar(blockArgument, value, modulus, depth);
+    }
+    std::optional<int64_t> result;
+    if (tryIndexRemainderThroughCast(value, modulus, depth, result)) {
+        return result;
+    }
+    if (tryIndexRemainderThroughBinaryOp(value, modulus, depth, result)) {
+        return result;
+    }
+    if (tryIndexRemainderThroughSelect(value, modulus, depth, result)) {
+        return result;
+    }
+    return std::nullopt;
+}
+
 } // namespace
+
+std::optional<int64_t> mlir::pto::getKnownIndexRemainder(Value value, int64_t modulus)
+{
+    // A non-positive modulus has no meaningful remainder. Rejecting it at the
+    // entry keeps an invalid request from looking like a proven multiple.
+    if (modulus <= 0) {
+        return std::nullopt;
+    }
+    return getKnownIndexRemainderImpl(value, modulus, 0);
+}
 
 std::optional<int64_t> mlir::pto::getKnownAddressRemainderBytes(
     Value pointer, Value elementOffset, Type elementType, int64_t alignmentBytes, bool assumeAlignedBlockArguments)
@@ -500,6 +782,37 @@ bool mlir::pto::isKnownAddressAligned(
     std::optional<int64_t> remainder =
         getKnownAddressRemainderBytes(pointer, elementOffset, elementType, alignmentBytes, assumeAlignedBlockArguments);
     return remainder && *remainder == 0;
+}
+
+bool mlir::pto::isKnownAdjacentIndex(Value low, Value high, int64_t increment)
+{
+    if (!low || !high || low.getType() != high.getType()) {
+        return false;
+    }
+    if (low.getType().isIndex()) {
+        Operation* lowOp = low.getDefiningOp();
+        Operation* highOp = high.getDefiningOp();
+        bool lowIsCast = isScalarIndexCastOp(lowOp);
+        bool highIsCast = isScalarIndexCastOp(highOp);
+        if (lowIsCast && highIsCast) {
+            // The cast-offset form of the addptr shape: matching signedness
+            // preserves the offset mapping, so compare the integer sources and
+            // run the wrap proof at their width instead of comparing only the
+            // peeled bases.
+            if (isUnsignedScalarIndexCastOp(lowOp) !=
+                isUnsignedScalarIndexCastOp(highOp)) {
+                return false;
+            }
+            Value lowSource = lowOp->getOperand(0);
+            Value highSource = highOp->getOperand(0);
+            if (lowSource.getType() != highSource.getType() ||
+                !lowSource.getType().isInteger()) {
+                return false;
+            }
+            return isKnownAdjacentIntegerCore(lowSource, highSource, increment);
+        }
+    }
+    return isKnownAdjacentIntegerCore(low, high, increment);
 }
 
 std::optional<int64_t>

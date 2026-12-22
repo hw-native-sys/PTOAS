@@ -241,6 +241,412 @@ module {
        -> !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
     return %low, %high : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
   }
+
+  // COMBINE-LABEL: func.func @adjacent_addptr(
+  // COMBINE: %[[P:.*]] = pto.addptr %{{.*}}, %{{.*}} : <bf16, ub>, i32 -> <bf16, ub>
+  // COMBINE: %[[PACK:.*]] = pto.vmi.load %[[P]][%{{.*}}] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
+  // COMBINE: pto.vmi.deinterleave_extf %[[PACK]]
+  // COMBINE-NOT: pto.vmi.vdintlv
+  func.func @adjacent_addptr(%src: !pto.ptr<bf16, ub>, %row: i32)
+      -> (!pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>) {
+    %step = arith.constant 64 : i32
+    %c128 = arith.constant 128 : i32
+    %c64i = arith.constant 64 : index
+    %mask = pto.vmi.create_mask %c64i : index -> !pto.vmi.mask<64xpred>
+    %base32 = arith.muli %row, %c128 : i32
+    %second32 = arith.addi %base32, %step : i32
+    %zero = arith.constant 0 : index
+    %p = pto.addptr %src, %base32 : <bf16, ub>, i32 -> <bf16, ub>
+    %first = pto.vmi.vload %p[%zero]
+        : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %q = pto.addptr %src, %second32 : <bf16, ub>, i32 -> <bf16, ub>
+    %next = pto.vmi.vload %q[%zero]
+        : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %even = pto.vmi.vcvt %first : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %odd = pto.vmi.vcvt %next : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %low, %high = pto.vmi.vdintlv %even, %odd, %mask
+        : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred>
+       -> !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
+    return %low, %high : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
+  }
+
+  // COMBINE-LABEL: func.func @gap_addptr(
+  // COMBINE-COUNT-2: pto.vmi.load {{.*}} -> !pto.vmi.vreg<64xbf16>
+  // COMBINE: pto.vmi.vdintlv
+  func.func @gap_addptr(%src: !pto.ptr<bf16, ub>, %row: i32)
+      -> (!pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>) {
+    %step = arith.constant 65 : i32
+    %c128 = arith.constant 128 : i32
+    %c64i = arith.constant 64 : index
+    %mask = pto.vmi.create_mask %c64i : index -> !pto.vmi.mask<64xpred>
+    %base32 = arith.muli %row, %c128 : i32
+    %second32 = arith.addi %base32, %step : i32
+    %zero = arith.constant 0 : index
+    %p = pto.addptr %src, %base32 : <bf16, ub>, i32 -> <bf16, ub>
+    %first = pto.vmi.vload %p[%zero]
+        : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %q = pto.addptr %src, %second32 : <bf16, ub>, i32 -> <bf16, ub>
+    %next = pto.vmi.vload %q[%zero]
+        : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %even = pto.vmi.vcvt %first : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %odd = pto.vmi.vcvt %next : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %low, %high = pto.vmi.vdintlv %even, %odd, %mask
+        : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred>
+       -> !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
+    return %low, %high : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
+  }
+
+  // COMBINE-LABEL: func.func @wrapping_addptr(
+  // COMBINE-COUNT-2: pto.vmi.load {{.*}} -> !pto.vmi.vreg<64xbf16>
+  // COMBINE: pto.vmi.vdintlv
+  func.func @wrapping_addptr(%src: !pto.ptr<bf16, ub>, %row: i32)
+      -> (!pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>) {
+    %c0 = arith.constant 0 : index
+    %c64 = arith.constant 64 : index
+    %step = arith.constant 64 : i32
+    %mask = pto.vmi.create_mask %c64 : index -> !pto.vmi.mask<64xpred>
+    // An unconstrained row may be INT32_MAX.
+    %p = pto.addptr %src, %row : <bf16, ub>, i32 -> <bf16, ub>
+    %first = pto.vmi.vload %p[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %nextBase = arith.addi %row, %step : i32
+    %q = pto.addptr %src, %nextBase : <bf16, ub>, i32 -> <bf16, ub>
+    %next = pto.vmi.vload %q[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %even = pto.vmi.vcvt %first : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %odd = pto.vmi.vcvt %next : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %low, %high = pto.vmi.vdintlv %even, %odd, %mask
+        : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred>
+       -> !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
+    return %low, %high : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
+  }
+
+  // The difference is 64, but low has remainder 64 modulo 128, so its upper
+  // half might wrap when the increment is added.
+  // COMBINE-LABEL: func.func @remainder_addptr(
+  // COMBINE-COUNT-2: pto.vmi.load {{.*}} -> !pto.vmi.vreg<64xbf16>
+  // COMBINE: pto.vmi.vdintlv
+  func.func @remainder_addptr(%src: !pto.ptr<bf16, ub>, %row: i32)
+      -> (!pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>) {
+    %c64 = arith.constant 64 : i32
+    %c128 = arith.constant 128 : i32
+    %c64i = arith.constant 64 : index
+    %mask = pto.vmi.create_mask %c64i : index -> !pto.vmi.mask<64xpred>
+    %base32 = arith.muli %row, %c128 : i32
+    %low32 = arith.addi %base32, %c64 : i32
+    %high32 = arith.addi %low32, %c64 : i32
+    %zero = arith.constant 0 : index
+    %p = pto.addptr %src, %low32 : <bf16, ub>, i32 -> <bf16, ub>
+    %first = pto.vmi.vload %p[%zero]
+        : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %q = pto.addptr %src, %high32 : <bf16, ub>, i32 -> <bf16, ub>
+    %next = pto.vmi.vload %q[%zero]
+        : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %even = pto.vmi.vcvt %first : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %odd = pto.vmi.vcvt %next : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %low, %high = pto.vmi.vdintlv %even, %odd, %mask
+        : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred>
+       -> !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
+    return %low, %high : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
+  }
+
+  // The same proof accepts i64 offsets.
+  // COMBINE-LABEL: func.func @adjacent_i64_addptr(
+  // COMBINE: %[[P:.*]] = pto.addptr %{{.*}}, %{{.*}} : <bf16, ub>, i64 -> <bf16, ub>
+  // COMBINE: %[[PACK:.*]] = pto.vmi.load %[[P]][%{{.*}}] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
+  // COMBINE: pto.vmi.deinterleave_extf %[[PACK]]
+  // COMBINE-NOT: pto.vmi.vdintlv
+  func.func @adjacent_i64_addptr(%src: !pto.ptr<bf16, ub>, %row: i64)
+      -> (!pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>) {
+    %step = arith.constant 64 : i64
+    %c128 = arith.constant 128 : i64
+    %c64i = arith.constant 64 : index
+    %mask = pto.vmi.create_mask %c64i : index -> !pto.vmi.mask<64xpred>
+    %base64 = arith.muli %row, %c128 : i64
+    %second64 = arith.addi %base64, %step : i64
+    %zero = arith.constant 0 : index
+    %p = pto.addptr %src, %base64 : <bf16, ub>, i64 -> <bf16, ub>
+    %first = pto.vmi.vload %p[%zero]
+        : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %q = pto.addptr %src, %second64 : <bf16, ub>, i64 -> <bf16, ub>
+    %next = pto.vmi.vload %q[%zero]
+        : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %even = pto.vmi.vcvt %first : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %odd = pto.vmi.vcvt %next : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %low, %high = pto.vmi.vdintlv %even, %odd, %mask
+        : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred>
+       -> !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
+    return %low, %high : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
+  }
+
+  // low is a constant and high is an add of the constant low.
+  // COMBINE-LABEL: func.func @constant_low_addptr(
+  // COMBINE: %[[P:.*]] = pto.addptr %{{.*}}, %{{.*}} : <bf16, ub>, i32 -> <bf16, ub>
+  // COMBINE: %[[PACK:.*]] = pto.vmi.load %[[P]][%{{.*}}] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
+  // COMBINE: pto.vmi.deinterleave_extf %[[PACK]]
+  // COMBINE-NOT: pto.vmi.vdintlv
+  func.func @constant_low_addptr(%src: !pto.ptr<bf16, ub>)
+      -> (!pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>) {
+    %c0_32 = arith.constant 0 : i32
+    %step = arith.constant 64 : i32
+    %c64i = arith.constant 64 : index
+    %mask = pto.vmi.create_mask %c64i : index -> !pto.vmi.mask<64xpred>
+    %second32 = arith.addi %c0_32, %step : i32
+    %zero = arith.constant 0 : index
+    %p = pto.addptr %src, %c0_32 : <bf16, ub>, i32 -> <bf16, ub>
+    %first = pto.vmi.vload %p[%zero]
+        : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %q = pto.addptr %src, %second32 : <bf16, ub>, i32 -> <bf16, ub>
+    %next = pto.vmi.vload %q[%zero]
+        : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %even = pto.vmi.vcvt %first : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %odd = pto.vmi.vcvt %next : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %low, %high = pto.vmi.vdintlv %even, %odd, %mask
+        : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred>
+       -> !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
+    return %low, %high : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
+  }
+
+  // PTO spelling: pto.constant, pto.muli and pto.addi must prove the same
+  // adjacency and non-wrap facts as the arith spelling.
+  // COMBINE-LABEL: func.func @pto_spelling_addptr(
+  // COMBINE: %[[P:.*]] = pto.addptr %{{.*}}, %{{.*}} : <bf16, ub>, i32 -> <bf16, ub>
+  // COMBINE: %[[PACK:.*]] = pto.vmi.load %[[P]][%{{.*}}] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
+  // COMBINE: pto.vmi.deinterleave_extf %[[PACK]]
+  // COMBINE-NOT: pto.vmi.vdintlv
+  func.func @pto_spelling_addptr(%src: !pto.ptr<bf16, ub>, %row: i32)
+      -> (!pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>) {
+    %c64 = pto.constant 64 : i32
+    %c128 = pto.constant 128 : i32
+    %c64i = pto.constant 64 : index
+    %c0 = pto.constant 0 : index
+    %mask = pto.vmi.create_mask %c64i : index -> !pto.vmi.mask<64xpred>
+    %low32 = pto.muli %row, %c128 : i32
+    %high32 = pto.addi %low32, %c64 : i32
+    %p = pto.addptr %src, %low32 : <bf16, ub>, i32 -> <bf16, ub>
+    %first = pto.vmi.vload %p[%c0]
+        : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %q = pto.addptr %src, %high32 : <bf16, ub>, i32 -> <bf16, ub>
+    %next = pto.vmi.vload %q[%c0]
+        : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %even = pto.vmi.vcvt %first : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %odd = pto.vmi.vcvt %next : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %low, %high = pto.vmi.vdintlv %even, %odd, %mask
+        : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred>
+       -> !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
+    return %low, %high : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
+  }
+
+  // PTO spelling of the remainder >= increment case: low has remainder 96
+  // modulo 128, so adding another 64 elements may wrap. Keep both loads and the
+  // deinterleave.
+  // COMBINE-LABEL: func.func @pto_spelling_remainder_addptr(
+  // COMBINE-COUNT-2: pto.vmi.load {{.*}} -> !pto.vmi.vreg<64xbf16>
+  // COMBINE: pto.vmi.vdintlv
+  func.func @pto_spelling_remainder_addptr(%src: !pto.ptr<bf16, ub>, %row: i32)
+      -> (!pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>) {
+    %c64 = pto.constant 64 : i32
+    %c96 = pto.constant 96 : i32
+    %c128 = pto.constant 128 : i32
+    %c64i = pto.constant 64 : index
+    %c0 = pto.constant 0 : index
+    %mask = pto.vmi.create_mask %c64i : index -> !pto.vmi.mask<64xpred>
+    %base32 = pto.muli %row, %c128 : i32
+    %low32 = pto.addi %base32, %c96 : i32
+    %high32 = pto.addi %low32, %c64 : i32
+    %p = pto.addptr %src, %low32 : <bf16, ub>, i32 -> <bf16, ub>
+    %first = pto.vmi.vload %p[%c0]
+        : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %q = pto.addptr %src, %high32 : <bf16, ub>, i32 -> <bf16, ub>
+    %next = pto.vmi.vload %q[%c0]
+        : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %even = pto.vmi.vcvt %first : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %odd = pto.vmi.vcvt %next : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %low, %high = pto.vmi.vdintlv %even, %odd, %mask
+        : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred>
+       -> !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
+    return %low, %high : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
+  }
+
+  // Signed-boundary counterexample (review #34): the i1 value is zero-extended
+  // to index but the analysis must not read the i1 constant as a sign-extended
+  // -1 through index_cast/index_castui; the low half of 2^31 is 64, so the
+  // second offset wraps and the two 64xbf16 loads must stay separate.
+  // COMBINE-LABEL: func.func @signed_boundary_cast_addptr(
+  // COMBINE-COUNT-2: pto.vmi.load {{.*}} -> !pto.vmi.vreg<64xbf16>
+  // COMBINE: pto.vmi.vdintlv
+  func.func @signed_boundary_cast_addptr(%src: !pto.ptr<bf16, ub>)
+      -> (!pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>) {
+    %c64i = arith.constant 64 : index
+    %mask = pto.vmi.create_mask %c64i : index -> !pto.vmi.mask<64xpred>
+    %one = arith.constant true
+    %idx = arith.index_castui %one : i1 to index
+    %inc = arith.index_cast %idx : index to i32
+    %bias = arith.constant 2147483583 : i32
+    %step = arith.constant 64 : i32
+    %base32 = arith.addi %inc, %bias : i32
+    %second32 = arith.addi %base32, %step : i32
+    %zero = arith.constant 0 : index
+    %p = pto.addptr %src, %base32 : <bf16, ub>, i32 -> <bf16, ub>
+    %first = pto.vmi.vload %p[%zero]
+        : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %q = pto.addptr %src, %second32 : <bf16, ub>, i32 -> <bf16, ub>
+    %next = pto.vmi.vload %q[%zero]
+        : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %even = pto.vmi.vcvt %first : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %odd = pto.vmi.vcvt %next : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %low, %high = pto.vmi.vdintlv %even, %odd, %mask
+        : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred>
+       -> !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
+    return %low, %high : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
+  }
+
+  // Unsigned-wrap counterexample (review #35): the low offset has bit pattern
+  // 0xffffffc0 (remainder 64 modulo 128), and adding 64 wraps it to zero.
+  // COMBINE-LABEL: func.func @unsigned_wrap_cast_addptr(
+  // COMBINE-COUNT-2: pto.vmi.load {{.*}} -> !pto.vmi.vreg<64xbf16>
+  // COMBINE: pto.vmi.vdintlv
+  func.func @unsigned_wrap_cast_addptr(%src: !pto.ptr<bf16, ub>)
+      -> (!pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>) {
+    %c64i = arith.constant 64 : index
+    %mask = pto.vmi.create_mask %c64i : index -> !pto.vmi.mask<64xpred>
+    %one = arith.constant true
+    %idx = arith.index_castui %one : i1 to index
+    %inc = arith.index_cast %idx : index to i32
+    %bias = arith.constant -65 : i32
+    %step = arith.constant 64 : i32
+    %base32 = arith.addi %inc, %bias : i32
+    %second32 = arith.addi %base32, %step : i32
+    %zero = arith.constant 0 : index
+    %p = pto.addptr %src, %base32 : <bf16, ub>, i32 -> <bf16, ub>
+    %first = pto.vmi.vload %p[%zero]
+        : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %q = pto.addptr %src, %second32 : <bf16, ub>, i32 -> <bf16, ub>
+    %next = pto.vmi.vload %q[%zero]
+        : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %even = pto.vmi.vcvt %first : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %odd = pto.vmi.vcvt %next : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %low, %high = pto.vmi.vdintlv %even, %odd, %mask
+        : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred>
+       -> !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
+    return %low, %high : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
+  }
+
+  // Dynamic truncation-chain counterexample (review #35): row*128+64 keeps
+  // residue 64 through a value-preserving cast chain, but the i1 truncation
+  // discards that residue, so the actual low offset is 2147483584 (residue 64)
+  // and adding 64 wraps.
+  // COMBINE-LABEL: func.func @truncation_chain_addptr(
+  // COMBINE-COUNT-2: pto.vmi.load {{.*}} -> !pto.vmi.vreg<64xbf16>
+  // COMBINE: pto.vmi.vdintlv
+  func.func @truncation_chain_addptr(%src: !pto.ptr<bf16, ub>, %row: i32)
+      -> (!pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>) {
+    %c64i = arith.constant 64 : index
+    %mask = pto.vmi.create_mask %c64i : index -> !pto.vmi.mask<64xpred>
+    %c128 = arith.constant 128 : i32
+    %c64 = arith.constant 64 : i32
+    %bias = arith.constant 2147483584 : i32
+    %base = arith.muli %row, %c128 : i32
+    %base64 = arith.addi %base, %c64 : i32
+    %asIndex = arith.index_cast %base64 : i32 to index
+    %asI1 = arith.index_cast %asIndex : index to i1
+    %backToIndex = arith.index_castui %asI1 : i1 to index
+    %backToI32 = arith.index_cast %backToIndex : index to i32
+    %low32 = arith.addi %backToI32, %bias : i32
+    %high32 = arith.addi %low32, %c64 : i32
+    %zero = arith.constant 0 : index
+    %p = pto.addptr %src, %low32 : <bf16, ub>, i32 -> <bf16, ub>
+    %first = pto.vmi.vload %p[%zero]
+        : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %q = pto.addptr %src, %high32 : <bf16, ub>, i32 -> <bf16, ub>
+    %next = pto.vmi.vload %q[%zero]
+        : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %even = pto.vmi.vcvt %first : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %odd = pto.vmi.vcvt %next : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %low, %high = pto.vmi.vdintlv %even, %odd, %mask
+        : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred>
+       -> !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
+    return %low, %high : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
+  }
+
+  // The index_cast-offset form of @wrapping_addptr: both forms must reject
+  // the same i32 wrap on row+64 instead of only comparing the peeled cast bases.
+  // COMBINE-LABEL: func.func @wrapping_index_cast_offsets(
+  // COMBINE-COUNT-2: pto.vmi.load {{.*}} -> !pto.vmi.vreg<64xbf16>
+  // COMBINE: pto.vmi.vdintlv
+  func.func @wrapping_index_cast_offsets(%src: !pto.ptr<bf16, ub>, %row: i32)
+      -> (!pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>) {
+    %c64i = arith.constant 64 : index
+    %mask = pto.vmi.create_mask %c64i : index -> !pto.vmi.mask<64xpred>
+    %step = arith.constant 64 : i32
+    %second32 = arith.addi %row, %step : i32
+    %base = arith.index_cast %row : i32 to index
+    %next = arith.index_cast %second32 : i32 to index
+    %src_aligned = pto.assume_divisible %src, 256 : !pto.ptr<bf16, ub>
+    %first = pto.vmi.vload %src_aligned[%base]
+        : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %second = pto.vmi.vload %src_aligned[%next]
+        : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %even = pto.vmi.vcvt %first : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %odd = pto.vmi.vcvt %second : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %low, %high = pto.vmi.vdintlv %even, %odd, %mask
+        : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred>
+       -> !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
+    return %low, %high : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
+  }
+
+  // Exact constant adjacency: low=64 already has remainder 64 modulo 128, but
+  // the explicit constants show 64+64=128 does not wrap in either signed or
+  // unsigned i32 semantics, so the widening load is still safe to fuse.
+  // COMBINE-LABEL: func.func @constant_half_block_addptr(
+  // COMBINE: %[[P:.*]] = pto.addptr %{{.*}}, %{{.*}} : <bf16, ub>, i32 -> <bf16, ub>
+  // COMBINE: %[[PACK:.*]] = pto.vmi.load %[[P]][%{{.*}}] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
+  // COMBINE: pto.vmi.deinterleave_extf %[[PACK]]
+  // COMBINE-NOT: pto.vmi.vdintlv
+  func.func @constant_half_block_addptr(%src: !pto.ptr<bf16, ub>)
+      -> (!pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>) {
+    %c64i = arith.constant 64 : index
+    %mask = pto.vmi.create_mask %c64i : index -> !pto.vmi.mask<64xpred>
+    %low32 = arith.constant 64 : i32
+    %high32 = arith.constant 128 : i32
+    %zero = arith.constant 0 : index
+    %p = pto.addptr %src, %low32 : <bf16, ub>, i32 -> <bf16, ub>
+    %first = pto.vmi.vload %p[%zero]
+        : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %q = pto.addptr %src, %high32 : <bf16, ub>, i32 -> <bf16, ub>
+    %next = pto.vmi.vload %q[%zero]
+        : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %even = pto.vmi.vcvt %first : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %odd = pto.vmi.vcvt %next : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %low, %high = pto.vmi.vdintlv %even, %odd, %mask
+        : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred>
+       -> !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
+    return %low, %high : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
+  }
+
+  // Constant adjacency still rejects unsigned wrapping: -64 + 64 = 0 crosses
+  // the i32 unsigned boundary.
+  // COMBINE-LABEL: func.func @constant_wrapping_addptr(
+  // COMBINE-COUNT-2: pto.vmi.load {{.*}} -> !pto.vmi.vreg<64xbf16>
+  // COMBINE: pto.vmi.vdintlv
+  func.func @constant_wrapping_addptr(%src: !pto.ptr<bf16, ub>)
+      -> (!pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>) {
+    %c64i = arith.constant 64 : index
+    %mask = pto.vmi.create_mask %c64i : index -> !pto.vmi.mask<64xpred>
+    %low32 = arith.constant -64 : i32
+    %high32 = arith.constant 0 : i32
+    %zero = arith.constant 0 : index
+    %p = pto.addptr %src, %low32 : <bf16, ub>, i32 -> <bf16, ub>
+    %first = pto.vmi.vload %p[%zero]
+        : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %q = pto.addptr %src, %high32 : <bf16, ub>, i32 -> <bf16, ub>
+    %next = pto.vmi.vload %q[%zero]
+        : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %even = pto.vmi.vcvt %first : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %odd = pto.vmi.vcvt %next : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %low, %high = pto.vmi.vdintlv %even, %odd, %mask
+        : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred>
+       -> !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
+    return %low, %high : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>
+  }
 }
 
 // LOWER-LABEL: func.func @adjacent(
@@ -259,3 +665,52 @@ module {
 // LOWER-NOT: arith.index_cast
 // LOWER: pto.addptr %{{.*}}, %{{.*}} : <bf16, ub>, i32 -> <bf16, ub>
 // LOWER: pto.vldus %{{.*}}, %{{.*}}, %{{.*}} : !pto.ptr<bf16, ub>, !pto.align, index
+
+// LOWER-LABEL: func.func @adjacent_addptr(
+// LOWER: %[[DATA:[^,]+]], {{.*}} = pto.vldus {{.*}} -> !pto.vreg<128xbf16>
+// LOWER-DAG: pto.vcvt %[[DATA]], %{{.*}} {part = "EVEN"}
+// LOWER-DAG: pto.vcvt %[[DATA]], %{{.*}} {part = "ODD"}
+// LOWER-NOT: pto.vdintlv
+// LOWER: return
+// LOWER-LABEL: func.func @gap_addptr(
+// LOWER: pto.vdintlv
+// LOWER-LABEL: func.func @wrapping_addptr(
+// LOWER: pto.vdintlv
+// LOWER-LABEL: func.func @remainder_addptr(
+// LOWER: pto.vdintlv
+// LOWER-LABEL: func.func @adjacent_i64_addptr(
+// LOWER: %[[DATA:[^,]+]], {{.*}} = pto.vldus {{.*}} -> !pto.vreg<128xbf16>
+// LOWER-DAG: pto.vcvt %[[DATA]], %{{.*}} {part = "EVEN"}
+// LOWER-DAG: pto.vcvt %[[DATA]], %{{.*}} {part = "ODD"}
+// LOWER-NOT: pto.vdintlv
+// LOWER: return
+// LOWER-LABEL: func.func @constant_low_addptr(
+// LOWER: %[[DATA:[^,]+]], {{.*}} = pto.vldus {{.*}} -> !pto.vreg<128xbf16>
+// LOWER-DAG: pto.vcvt %[[DATA]], %{{.*}} {part = "EVEN"}
+// LOWER-DAG: pto.vcvt %[[DATA]], %{{.*}} {part = "ODD"}
+// LOWER-NOT: pto.vdintlv
+// LOWER: return
+// LOWER-LABEL: func.func @pto_spelling_addptr(
+// LOWER: %[[DATA:[^,]+]], {{.*}} = pto.vldus {{.*}} -> !pto.vreg<128xbf16>
+// LOWER-DAG: pto.vcvt %[[DATA]], %{{.*}} {part = "EVEN"}
+// LOWER-DAG: pto.vcvt %[[DATA]], %{{.*}} {part = "ODD"}
+// LOWER-NOT: pto.vdintlv
+// LOWER: return
+// LOWER-LABEL: func.func @pto_spelling_remainder_addptr(
+// LOWER: pto.vdintlv
+// LOWER-LABEL: func.func @signed_boundary_cast_addptr(
+// LOWER: pto.vdintlv
+// LOWER-LABEL: func.func @unsigned_wrap_cast_addptr(
+// LOWER: pto.vdintlv
+// LOWER-LABEL: func.func @truncation_chain_addptr(
+// LOWER: pto.vdintlv
+// LOWER-LABEL: func.func @wrapping_index_cast_offsets(
+// LOWER: pto.vdintlv
+// LOWER-LABEL: func.func @constant_half_block_addptr(
+// LOWER: %[[DATA:[^,]+]], {{.*}} = pto.vldus {{.*}} -> !pto.vreg<128xbf16>
+// LOWER-DAG: pto.vcvt %[[DATA]], %{{.*}} {part = "EVEN"}
+// LOWER-DAG: pto.vcvt %[[DATA]], %{{.*}} {part = "ODD"}
+// LOWER-NOT: pto.vdintlv
+// LOWER: return
+// LOWER-LABEL: func.func @constant_wrapping_addptr(
+// LOWER: pto.vdintlv

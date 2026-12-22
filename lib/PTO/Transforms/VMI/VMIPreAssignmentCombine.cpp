@@ -19,6 +19,7 @@
 #include "VMIPackedOutputCombine.h"
 #include "VMIStride2Combine.h"
 #include "VMIVectorPacking.h"
+#include "PTO/Analysis/PTOAddressAnalysis.h"
 #include "PTO/Analysis/PTOScalarOps.h"
 #include "PTO/Transforms/Passes.h"
 #include "PTO/Transforms/VMIFastmathState.h"
@@ -642,6 +643,24 @@ struct DeinterleaveExtfFromIntlvMatch {
     VMIExtFOp odd;
 };
 
+static bool areWideningLoadsAdjacent(VMILoadOp first, VMILoadOp second, int64_t lanes)
+{
+    if (first.getSource() == second.getSource()) {
+        // Same-source offsets and addptr offsets share the same width-aware
+        // difference and no-wrap proof; the old cast-peeling structural compare
+        // could not exclude an i32 wrap before the offsets reached index.
+        return isKnownAdjacentIndex(first.getOffset(), second.getOffset(), lanes);
+    }
+    // Some frontends put the entire element offset on addptr.
+    auto low = first.getSource().getDefiningOp<AddPtrOp>();
+    auto high = second.getSource().getDefiningOp<AddPtrOp>();
+    if (!low || !high || low.getPtr() != high.getPtr() || first.getSource().getType() != second.getSource().getType() ||
+        getConstantIndexValue(first.getOffset()) != 0 || getConstantIndexValue(second.getOffset()) != 0) {
+        return false;
+    }
+    return isKnownAdjacentIndex(low.getOffset(), high.getOffset(), lanes);
+}
+
 static std::optional<DeinterleaveExtfFromIntlvMatch> matchDeinterleaveExtfFromIntlv(VMIVdintlvOp dintlv)
 {
     if (!isAllActiveMask(dintlv.getMask())) {
@@ -656,7 +675,7 @@ static std::optional<DeinterleaveExtfFromIntlvMatch> matchDeinterleaveExtfFromIn
     }
     auto first = even.getSource().getDefiningOp<VMILoadOp>();
     auto second = odd.getSource().getDefiningOp<VMILoadOp>();
-    bool unsupportedLoads = !first || !second || first == second || first.getSource() != second.getSource() ||
+    bool unsupportedLoads = !first || !second || first == second ||
                             !first.getResult().hasOneUse() || !second.getResult().hasOneUse();
     if (unsupportedLoads) {
         return std::nullopt;
@@ -678,7 +697,7 @@ static std::optional<DeinterleaveExtfFromIntlvMatch> matchDeinterleaveExtfFromIn
                               odd.getResult(),   dintlv.getLow(),    dintlv.getHigh()};
     bool unassignedLayouts =
         llvm::all_of(values, [](Value value) { return !cast<VMIVRegType>(value.getType()).getLayoutAttr(); });
-    bool adjacent = areOffsetsAdjacent(first.getOffset(), second.getOffset(), laneCount);
+    bool adjacent = areWideningLoadsAdjacent(first, second, laneCount);
     bool independent = areMemoryEffectsFreeBetween(first, second);
     if (!unassignedLayouts || !adjacent || !independent) {
         return std::nullopt;
