@@ -438,6 +438,13 @@ static bool shouldElideTailStore(
     const TrackedStore &store, const FusionRegionStoreContext &context,
     Operation *scopeOp,
     const llvm::SmallPtrSetImpl<Operation *> &scheduledForErase) {
+  // Outlined VFs return their results through caller-owned UB pointers.
+  // The isolated resultless region cannot see the caller's later reads.
+  // Forward local reloads, but preserve its last materializing store.
+  auto function = store.op->getParentOfType<func::FuncOp>();
+  if (function && function->hasAttr("pto.cv.prepared_vf")) {
+    return false;
+  }
   Value canonicalBase = getCanonicalTrackedValue(store.base);
   if (!canonicalBase) {
     return false;
