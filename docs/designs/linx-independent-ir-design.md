@@ -272,7 +272,7 @@ P4 内部先接入固定后端已有完整实现和 CPU-sim 入口的 API，再�
 
 首批验证清单已新增到 `test/linx/Runtime/config/cpu-sim.json`，复现命令见 `test/linx/Runtime/README.md`。它记录依赖和编译参数，不是 module 的 `pto.linx_profile` 属性，也不负责放宽编译器 capability 限制。
 
-验证文件按以下位置组织（matmul、softmax 仍为后续规划；编译回归用例放在现有 lit 自动发现的 `test/lit/pto/linx/`）：
+GitCode 的 `Build_and_test` 在 lit 通过后运行 `scripts/run_linx_cpu_sim.py`。它用同一轮构建的 PTOAS 生成 C++，从 GitCode 拉取清单固定的 `cann/pto-isa` 提交，编译并运行每个套件。依赖、编译或数值检查失败都会使任务失败。
 
 - `test/linx/Runtime/config/cpu-sim.json`：版本化的后端仓库/commit、CPU-sim 宏、编译与链接参数、相对 include/library 路径、精度判定标准；参数按数组保存，不把任意 shell 命令放进配置。
 - `test/linx/Runtime/README.md`：远端环境准备、运行入口和三条用例的复现命令。
@@ -297,7 +297,7 @@ SSH 主机、端口、本地后端 checkout 和工具链绝对路径属于机器
 
 当前开放 `alloc_tile → tload → tadd/tmatmul → tstore`，静态二维、local、f32、full-valid、直线函数。TADD 支持相同类型的 row-major/CUBE tile；TMATMUL 的 A 为 M×K（m16/m32），B 为 K×N（n8），D 为 M×N，D 与 A 布局相同且不得与输入别名。m16 的 M≤16，m32 的 M≤32。输入输出 GM shape 必须与 tile 匹配；读取前必须初始化。其他属性、dtype、布局、函数调用及 in-place TADD 均拒绝。GM ABI 为每个参数对应 `(float *base, int32_t row_stride_elements)`，内维连续；buffer 有效范围和 GM 输入输出不重叠由调用方保证。
 
-转换先构造独立 EmitC module 并执行 MLIR verifier，再使用通用 EmitC C++ 翻译器。固定后端的基础 API 使用全局 `::TLOAD`、`::TADD`、`::TSTORE`，类型使用 `pto::Tile` 和 `pto::GlobalTensor`。尚未接入 matmul、softmax、Shared、多 PE 或控制流，不能将旧编译链的验证结果计入这些功能。
+转换先构造独立 EmitC module 并执行 MLIR verifier，再使用通用 EmitC C++ 翻译器。基础 API 通过 C++ 实参依赖查找（ADL）调用 `pto` 命名空间中的 `TLOAD`、`TADD`、`TSTORE`，类型使用 `pto::Tile` 和 `pto::GlobalTensor`。
 
 
 ### 12.1 Local TMATMUL 链路
@@ -314,7 +314,7 @@ pto.linx.tmatmul ins(%a, %b : !A, !B) outs(%d : !D)
 
 `LinxPTOAnalysis` 从 TMATMUL 使用点收集 Left/Right 约束，并沿 TADD 的单一 C++ 类型约束传播；未约束的 allocation 默认为 Vec。结果仅用于 C++ 类型选择，不写回 IR、不改变 local/shared，也不插入隐式复制。不同 allocation 即使 IR 类型相同，也可具有不同 C++ 角色。TMATMUL 的 D 没有固定角色要求，允许后续用途推导它的角色。
 
-lowering 生成 `::TMATMUL(dst, lhs, rhs)`，TLOAD/TSTORE 根据 tile 的 CUBE 布局完成 ND 与 CELL 布局转换。状态验证将 A/B 视为读、D 视为写；普通 TMATMUL 不要求 D 已初始化。当前尚不支持 shared/cooperative、group_m、ACC、bias、MX、后处理或非 f32 矩阵。
+lowering 生成 `TMATMUL(dst, lhs, rhs)`，TLOAD/TSTORE 根据 tile 的 CUBE 布局完成 ND 与 CELL 布局转换。状态验证将 A/B 视为读、D 视为写；普通 TMATMUL 不要求 D 已初始化。当前尚不支持 shared/cooperative、group_m、ACC、bias、MX、后处理或非 f32 矩阵。
 
 
 ### 12.2 Softmax 链路
@@ -323,4 +323,4 @@ lowering 生成 `::TMATMUL(dst, lhs, rhs)`，TLOAD/TSTORE 根据 tile 的 CUBE �
 
 五个 op 均要求 local f32 tile，当前使用独立输出 allocation。行归约的输出是 R×1；行广播的第二个输入是 R×1，完整输入与输出类型相同；归约和广播的行数及布局必须一致。TEXP 要求输入输出类型相同，其 C++ 角色约束与 TADD 一样传播。归约及广播各操作数的角色不强行绑定。支持已有 row-major 和 CUBE 布局类型，不增加 scratch 操作数。
 
-lowering 分别调用 `::TROWMAX(dst, src)`、`::TROWEXPANDSUB(dst, src, row)`、`::TEXP(dst, src)`、`::TROWSUM(dst, src)`、`::TROWEXPANDDIV(dst, src, row)`。所有输入按读处理，输出按写处理，读取前必须初始化。非有限输入的 softmax 行为不额外定义；数值验收使用有限输入。
+lowering 分别调用 `TROWMAX(dst, src)`、`TROWEXPANDSUB(dst, src, row)`、`TEXP(dst, src)`、`TROWSUM(dst, src)`、`TROWEXPANDDIV(dst, src, row)`。所有输入按读处理，输出按写处理，读取前必须初始化。非有限输入的 softmax 行为不额外定义；数值验收使用有限输入。

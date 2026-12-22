@@ -18,10 +18,10 @@ module attributes {pto.target_arch = "linx", pto.linx_profile = "cpu-sim"} {
 }
 // CHECK: extern "C" void vadd(float*
 // CHECK: pto::Tile<pto::TileType::Vec, float, 16, 128
-// CHECK: ::TLOAD(
-// CHECK: ::TLOAD(
-// CHECK: ::TADD(
-// CHECK: ::TSTORE(
+// CHECK: TLOAD(
+// CHECK: TLOAD(
+// CHECK: TADD(
+// CHECK: TSTORE(
 
 // IR: !pto.linx.partition_tensor_view<16x128xf32>
 // IR: pto.linx.alloc_tile

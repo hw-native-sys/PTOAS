@@ -68,29 +68,29 @@ module attributes {pto.target_arch = "linx"} {
 // CHECK: pto::Tile<pto::TileType::Left, float, 16, 8, pto::BLayout::CubeM16
 // CHECK: pto::Tile<pto::TileType::Right, float, 8, 8, pto::BLayout::CubeN8
 // CHECK: pto::Tile<pto::TileType::Vec, float, 16, 8, pto::BLayout::CubeM16
-// CHECK: ::TLOAD(
-// CHECK: ::TLOAD(
-// CHECK: ::TMATMUL(
-// CHECK: ::TSTORE(
+// CHECK: TLOAD(
+// CHECK: TLOAD(
+// CHECK: TMATMUL(
+// CHECK: TSTORE(
 // CHECK-LABEL: extern "C" void matmul_m32(
 // CHECK: pto::Tile<pto::TileType::Left, float, 32, 12, pto::BLayout::CubeM32
 // CHECK: pto::Tile<pto::TileType::Right, float, 12, 16, pto::BLayout::CubeN8
 // CHECK: pto::Tile<pto::TileType::Vec, float, 32, 16, pto::BLayout::CubeM32
-// CHECK: ::TLOAD(
-// CHECK: ::TLOAD(
-// CHECK: ::TMATMUL(
-// CHECK: ::TSTORE(
+// CHECK: TLOAD(
+// CHECK: TLOAD(
+// CHECK: TMATMUL(
+// CHECK: TSTORE(
 // CHECK-LABEL: extern "C" void matmul_tail(
 // CHECK: pto::Tile<pto::TileType::Left, float, 7, 5, pto::BLayout::CubeM16
 // CHECK: pto::Tile<pto::TileType::Right, float, 5, 11, pto::BLayout::CubeN8
 // CHECK: pto::Tile<pto::TileType::Vec, float, 7, 11, pto::BLayout::CubeM16
-// CHECK: ::TLOAD(
-// CHECK: ::TLOAD(
-// CHECK: ::TMATMUL(
-// CHECK: ::TSTORE(
+// CHECK: TLOAD(
+// CHECK: TLOAD(
+// CHECK: TMATMUL(
+// CHECK: TSTORE(
 // CHECK-LABEL: extern "C" void role_propagation(
 // CHECK: pto::Tile<pto::TileType::Left, float, 16, 8, pto::BLayout::CubeM16
 // CHECK: pto::Tile<pto::TileType::Right, float, 8, 8, pto::BLayout::CubeN8
 // CHECK: pto::Tile<pto::TileType::Left, float, 16, 8, pto::BLayout::CubeM16
-// CHECK: ::TADD(
-// CHECK: ::TMATMUL(
+// CHECK: TADD(
+// CHECK: TMATMUL(

@@ -1,9 +1,14 @@
 {
   "backend": "pto-isa",
-  "revision": "03de93151775d584cf452ad66d29a935776c1f75",
+  "revision": "071f422b1c3d6f254af181ddf26c38323f5074da",
   "cxx_standard": "c++20",
   "defines": ["__CPU_SIM", "PTO_CPU_SIM_TARGET_LINX"],
   "compile_flags": ["-O2", "-ffp-contract=off", "-pthread"],
   "include_dirs": ["include"],
-  "absolute_tolerance": 0.000001
+  "absolute_tolerance": 0.000001,
+  "cases": {
+    "vadd": {"generated.cpp": "test/linx/Runtime/vadd/kernel.pto"},
+    "matmul": {"generated.cpp": "test/lit/pto/linx/matmul.pto"},
+    "softmax": {"generated.cpp": "test/lit/pto/linx/softmax.pto"}
+  }
 }

@@ -75,4 +75,13 @@ echo "Running lit tests (excluding runop smoke tests)"
   --filter-out 'npu_validation/runop_' \
   "${WORKSPACE}/build/test/lit"
 
+echo "Running Linx CPU-SIM tests"
+# Use the image's C++20 compiler without changing the PTOAS build toolchain.
+LINX_CXX="${LINX_CXX:-$(command -v g++-15 || command -v g++-16 || command -v g++-14 || command -v g++)}"
+CXX="${LINX_CXX}" bash "${WORKSPACE}/test/linx/Runtime/test_run_cpu_sim.sh"
+python3 "${WORKSPACE}/scripts/run_linx_cpu_sim.py" \
+  --ptoas "${WORKSPACE}/build/tools/ptoas/ptoas" \
+  --cxx "${LINX_CXX}" \
+  --output-dir "${BUILD_ROOT}/linx-cpu-sim"
+
 echo "Build-and-test completed successfully."

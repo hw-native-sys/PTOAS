@@ -68,15 +68,15 @@ static Value buildGM(OpBuilder& b, Location loc, GMViewType type, Value ptr, Val
 static StringRef apiName(Operation& op)
 {
     return llvm::TypeSwitch<Operation*, StringRef>(&op)
-        .Case<TLoadOp>([](auto) { return "::TLOAD"; })
-        .Case<TStoreOp>([](auto) { return "::TSTORE"; })
-        .Case<TAddOp>([](auto) { return "::TADD"; })
-        .Case<TMatmulOp>([](auto) { return "::TMATMUL"; })
-        .Case<TExpOp>([](auto) { return "::TEXP"; })
-        .Case<TRowMaxOp>([](auto) { return "::TROWMAX"; })
-        .Case<TRowSumOp>([](auto) { return "::TROWSUM"; })
-        .Case<TRowExpandSubOp>([](auto) { return "::TROWEXPANDSUB"; })
-        .Case<TRowExpandDivOp>([](auto) { return "::TROWEXPANDDIV"; })
+        .Case<TLoadOp>([](auto) { return "TLOAD"; })
+        .Case<TStoreOp>([](auto) { return "TSTORE"; })
+        .Case<TAddOp>([](auto) { return "TADD"; })
+        .Case<TMatmulOp>([](auto) { return "TMATMUL"; })
+        .Case<TExpOp>([](auto) { return "TEXP"; })
+        .Case<TRowMaxOp>([](auto) { return "TROWMAX"; })
+        .Case<TRowSumOp>([](auto) { return "TROWSUM"; })
+        .Case<TRowExpandSubOp>([](auto) { return "TROWEXPANDSUB"; })
+        .Case<TRowExpandDivOp>([](auto) { return "TROWEXPANDDIV"; })
         .Default([](Operation*) -> StringRef { llvm_unreachable("verified Linx operation"); });
 }
 
