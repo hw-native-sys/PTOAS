@@ -11,6 +11,7 @@ Use this skill before adding or relocating PTOAS tests. The goal is to put each 
 
 - Use `test/lit` for compiler regression tests: parser/printing, verifier diagnostics, pass output, IR rewrites, CLI behavior, and `FileCheck`-style checks.
 - Use `test/lit/pto` for generic PTO/EmitC/DSL-lowering lit tests that do not run the VPTO backend.
+- Use `test/samples/Sync` for TileOp + EmitC synchronization samples, end-to-end stress kernels, and board numerical regressions paired with independent CPU `*_golden.py` and `*_compare.py` scripts.
 - Use `test/lit/vpto` for lit tests whose `RUN:` line uses `--pto-backend=vpto`, `--emit-vpto`, VPTO pass dumps, or VPTO-specific diagnostics.
 - Use `test/lit/vpto/cube` for focused cube VPTO lit tests when grouping with existing cube tests is clearer.
 - Use `test/dsl-st` for PTODSL semantic ST cases: express the kernel in PTODSL and check the values it produces on the simulator. This is the default home for a new semantic runtime case, and a case module there is discovered by its `CASES` symbol.
@@ -108,10 +109,44 @@ python3 test/tilelang_st/script/run_all_st.py -r sim -v a5 --smoke -j 64
 
 Use the ST harness rather than ad-hoc scripts, so CI and local validation exercise the same path.
 
+## TileOp + EmitC Sync Guardrail Rules
+
+Apply these rules whenever adding or updating synchronization tests for the TileOp + EmitC backend (`--enable-insert-sync`, `--enable-unified-sync`, `--enable-bufid_sync`):
+
+- **Split compile/protocol checks from numerical checks**:
+  - Put minimal IR, EmitC codegen, contract-rejection (`not ptoas ...`), and path-replay tests in `test/lit/pto/`. Sync lit tests should assert emitted EmitC C++ behavior, not only `--emit-pto-ir`.
+  - Put end-to-end stress kernels and board numerical regressions in `test/samples/Sync/` with independent CPU `*_golden.py` and `*_compare.py` files (see `test/samples/Sync/README.md`).
+- **Cover the target engine matrix**:
+  - A3 sync cases should cover `--enable-insert-sync` and `--enable-unified-sync`.
+  - A5 sync cases should cover `--enable-insert-sync`, `--enable-unified-sync`, and `--enable-bufid_sync` (or explicitly verify the expected rejection diagnostic when mixing manual intra-core sync or unsupported ops such as `pto.tassign`).
+- **Prevent false-green tests**:
+  - Do not rely on `--check-sync-*` (`SyncOracle`) as the sole correctness oracle; verify emitted C++ independently or run end-to-end numerical checks against an independent CPU golden. Never substitute simulator output for a missing CPU golden.
+  - Any `level1`/`level2` test claiming to exercise physical buffer overlap, slot reuse, or event-pool pressure must also assert that the planned memory addresses actually overlap or that the target resource contention actually occurs, so `PlanMemory` changes cannot silently invalidate the test.
+- **Maintain the EmitC sync manifest ratchet**:
+  - Adding or removing direct `.pto` files under `test/samples/Sync/` or `test/samples/{Qwen*,Deepseek*}`, or fixing a baseline `FAIL`, affects `test/samples/sync_emitc_manifest.json`.
+  - Never mask a real compiler failure as `EXPECTED_REJECT`/`UNSUPPORTED` or allow modeled loop coverage to regress in order to turn CI green.
+- **Test code compliance**: Python files under `test/` must not reference `subprocess` (enforced by `check_changed_code.py`), and new `.py`/`.sh`/`.pto` files need the repository OAT.3 license header.
+
+Validation commands:
+
+```bash
+python3 test/python/test_sync_emitc_guardrails.py -v
+python3 scripts/check_sync_emitc_corpus.py \
+  --ptoas-bin build/tools/ptoas/ptoas \
+  --manifest test/samples/sync_emitc_manifest.json \
+  --jobs 8
+# Only when intentionally updating the baseline after corpus changes or verified fixes:
+python3 scripts/check_sync_emitc_corpus.py \
+  --ptoas-bin build/tools/ptoas/ptoas \
+  --manifest test/samples/sync_emitc_manifest.json \
+  --update-manifest --jobs 8
+```
+
 ## Finishing Checklist
 
 - The test is in the framework that matches its assertion: compile/IR, VPTO runtime, PTODSL/DSL ST runtime, or TileLang ST runtime.
 - New lit tests are visible in `lit --show-tests build/test/lit`.
 - VPTO backend lit tests live under `test/lit/vpto`, not `test/lit/pto`.
 - Runtime tests are discoverable by their framework without special-case script logic.
+- TileOp + EmitC sync tests check emitted C++ / independent verification (not `SyncOracle` alone) and keep `test/samples/sync_emitc_manifest.json` consistent with `scripts/check_sync_emitc_corpus.py`.
 - The smallest relevant validation command was run, and failures are reported by framework and category.

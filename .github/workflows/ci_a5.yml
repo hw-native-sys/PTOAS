@@ -104,7 +104,15 @@ jobs:
 
           skip_cases="${INPUT_SKIP_CASES:-${DEFAULT_SKIP_CASES}}"
           skip_cases="${skip_cases:+${skip_cases},}${A3_ONLY_CASES}"
-          ptoas_flags="--pto-arch a5 --enable-insert-sync"
+          ptoas_flags="--pto-arch a5"
+          case " ${PTOAS_EXTRA_FLAGS} " in
+            *" --enable-insert-sync"*|*" --enable-unified-sync"*|\
+            *" --enable-bufid_sync"*|*" --enable-inject-barrier-all-sync"*)
+              ;;
+            *)
+              ptoas_flags+=" --enable-insert-sync"
+              ;;
+          esac
           if [[ -n "${PTOAS_EXTRA_FLAGS}" ]]; then
             ptoas_flags+=" ${PTOAS_EXTRA_FLAGS}"
           fi

@@ -232,16 +232,21 @@ process_one_dir() {
     ptoas_flags=(${PTOAS_FLAGS})
   fi
   if [[ "${PTOAS_ENABLE_INSERT_SYNC}" == "1" ]]; then
-    local has_insync=0
+    local has_sync_engine_flag=0
     if ((${#ptoas_flags[@]})); then
       for f in "${ptoas_flags[@]}"; do
-        if [[ "$f" == "--enable-insert-sync" ]]; then
-          has_insync=1
-          break
-        fi
+        case "$f" in
+          --enable-insert-sync|--enable-insert-sync=*|\
+          --enable-unified-sync|--enable-unified-sync=*|\
+          --enable-bufid_sync|--enable-bufid_sync=*|\
+          --enable-inject-barrier-all-sync|--enable-inject-barrier-all-sync=*)
+            has_sync_engine_flag=1
+            break
+            ;;
+        esac
       done
     fi
-    [[ $has_insync -eq 1 ]] || ptoas_flags+=(--enable-insert-sync)
+    [[ $has_sync_engine_flag -eq 1 ]] || ptoas_flags+=(--enable-insert-sync)
   fi
 
   local target_arch="a3"
