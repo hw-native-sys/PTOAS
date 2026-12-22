@@ -614,6 +614,21 @@ private:
             recordAnchor(op, cast<pto::OpPipeInterface>(op).getPipe(), chain);
             return;
         }
+        // The CV validator has derived the memory effects on the private
+        // helper. Match the same PIPE_V endpoint used by PTOIRTranslator.
+        if (auto call = dyn_cast<func::CallOp>(op)) {
+            auto callee = lookupSyncHelper(call);
+            if (callee && callee->hasAttr("pto.cv.prepared_vf")) {
+                auto effects = callee->getAttrOfType<ArrayAttr>("pto.tileop.effects");
+                if (!effects || llvm::any_of(effects, [](Attribute attr) {
+                        auto effect = dyn_cast<StringAttr>(attr);
+                        return !effect || effect.getValue() != "none";
+                    })) {
+                    recordAnchor(op, pto::PIPE::PIPE_V, chain);
+                    return;
+                }
+            }
+        }
         const bool modeledMxCall = inspectHelperBodies && isa<func::CallOp>(op) &&
             classifyA5MxScaleCall(op, inspectHelperBodies) == A5MxScaleCallKind::Modeled;
         if (modeledMxCall) {
@@ -1562,14 +1577,18 @@ void mlir::pto::oracle::printCoverageViolations(
 
 namespace {
 
-/// Return the pipe for an already mapped dependency endpoint. The only
-/// calls in the coverage coordinates are modeled A5 Cube helpers.
+/// Calls in the coverage coordinates can be prepared vector functions
+/// or modeled A5 Cube helpers.
 std::optional<pto::PIPE> anchorPipe(Operation* op)
 {
     if (auto pipeOp = dyn_cast<pto::OpPipeInterface>(op)) {
         return pipeOp.getPipe();
     }
-    if (isa<func::CallOp>(op)) {
+    if (auto call = dyn_cast<func::CallOp>(op)) {
+        auto callee = lookupSyncHelper(call);
+        if (callee && callee->hasAttr("pto.cv.prepared_vf")) {
+            return pto::PIPE::PIPE_V;
+        }
         return pto::PIPE::PIPE_M;
     }
     return std::nullopt;

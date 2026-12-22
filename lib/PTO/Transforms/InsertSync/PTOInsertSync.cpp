@@ -75,7 +75,9 @@ struct PTOInsertSyncPass : public mlir::pto::impl::PTOInsertSyncBase<PTOInsertSy
         // in the outer child module to model cross-child calls. Those declaration
         // funcs have a function type but no entry block arguments, so the
         // translator's argument walk must not run on them.
-        if (func.isDeclaration()) {
+        // Prepared VF calls are PIPE_V anchors of their callers. Inserting
+        // the outer sync protocol in the helper would count the accesses twice.
+        if (func.isDeclaration() || func->hasAttr("pto.cv.prepared_vf")) {
             return true;
         }
 

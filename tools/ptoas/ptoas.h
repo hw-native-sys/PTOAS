@@ -119,6 +119,8 @@ private:
 struct PTOASCompileResult {
   void reset() {
     textOutput.clear();
+    cvFeedbackText.clear();
+    cvFeedbackPath.clear();
     vptoStubSource.clear();
     vptoBridgeWrappers.clear();
     vptoPrintMode = PrintDTDataMode::None;
@@ -129,6 +131,9 @@ struct PTOASCompileResult {
 
   PTOASCompileResultKind kind = PTOASCompileResultKind::Text;
   std::string textOutput;
+  // Feedback and product must come from the same native invocation.
+  std::string cvFeedbackText;
+  std::string cvFeedbackPath;
   std::string vptoStubSource;
   // Bridge wrapper translation units to compile and link into the device
   // modules; empty whenever no bridge instance was routed.

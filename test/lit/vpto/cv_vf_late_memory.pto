@@ -1,0 +1,69 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas %s --pto-arch=a5 --pto-level=level2 --pto-backend=vpto --enable-op-fusion --cann-output-version=9.2.0 --cv-prepare-vf --emit-pto-ir -o %t.prepared
+// RUN: FileCheck %s --check-prefix=PREPARED < %t.prepared
+// RUN: not ptoas %s --pto-arch=a5 --pto-level=level2 --pto-backend=vpto --enable-op-fusion --cann-output-version=9.2.0 --cv-prepare-vf --emit-pto-ir --apply-single-core-pipeline --enable-insert-sync -o %t.mixed 2>&1 | FileCheck %s --check-prefix=MIXED
+// RUN: not ptoas %t.prepared --pto-arch=a5 --pto-level=level2 --pto-backend=vpto --enable-op-fusion --cann-output-version=9.2.0 --cv-apply-vf --enable-insert-sync --enable-vecscope-mem-bar --apply-single-core-pipeline --emit-vpto -o %t.mixed 2>&1 | FileCheck %s --check-prefix=MIXED
+// RUN: ptoas %t.prepared --pto-arch=a5 --pto-level=level2 --pto-backend=vpto --enable-op-fusion --cann-output-version=9.2.0 --cv-apply-vf --enable-insert-sync --enable-vecscope-mem-bar --cv-feedback=%t.feedback --emit-vpto -o %t.final
+// RUN: FileCheck %s --check-prefix=FINAL < %t.final
+// RUN: FileCheck %s --check-prefix=FEEDBACK < %t.feedback
+// RUN: not ptoas %t.prepared --pto-arch=a5 --pto-level=level2 --pto-backend=vpto --enable-op-fusion --cann-output-version=9.2.0 --cv-apply-vf --enable-insert-sync --enable-vecscope-mem-bar --cv-feedback=%t.collision --emit-vpto -o %t.collision 2>&1 | FileCheck %s --check-prefix=COLLISION
+// RUN: not ptoas %t.prepared --pto-arch=a5 --pto-level=level2 --pto-backend=vpto --enable-op-fusion --cann-output-version=9.2.0 --cv-apply-vf --enable-insert-sync --enable-vecscope-mem-bar --enable-plan-memory=false --emit-vpto -o /dev/null 2>&1 | FileCheck %s --check-prefix=DISABLED
+// RUN: sed 's/late_binding/changed_binding/g' %t.prepared > %t.changed
+// RUN: not ptoas %t.changed --pto-arch=a5 --pto-level=level2 --pto-backend=vpto --enable-op-fusion --cann-output-version=9.2.0 --cv-apply-vf --enable-insert-sync --enable-vecscope-mem-bar --emit-vpto -o /dev/null 2>&1 | FileCheck %s --check-prefix=STALE
+
+// RUN: ptoas %t.prepared --pto-arch=a5 --pto-level=level2 --pto-backend=vpto --enable-op-fusion --cann-output-version=9.2.0 --cv-apply-vf --enable-insert-sync --enable-vecscope-mem-bar --cv-drain-before-free --cv-feedback=%t.drained.feedback --emit-vpto -o %t.drained
+// RUN: FileCheck %s --check-prefix=DRAIN < %t.drained.feedback
+// RUN: not ptoas %t.prepared --pto-arch=a5 --pto-level=level2 --pto-backend=vpto --enable-op-fusion --cann-output-version=9.2.0 --cv-apply-vf --enable-insert-sync --enable-vecscope-mem-bar=false --emit-vpto -o /dev/null 2>&1 | FileCheck %s --check-prefix=REQUIRED
+// RUN: ptoas %t.prepared --pto-arch=a5 --pto-level=level2 --pto-backend=vpto --enable-op-fusion --cann-output-version=9.2.0 --cv-apply-vf --enable-insert-sync --enable-vecscope-mem-bar=false --cv-test-without-vecscope-mem-bar --emit-vpto -o %t.diagnostic
+// RUN: FileCheck %s --check-prefix=FINAL < %t.diagnostic
+// RUN: not ptoas %t.prepared --pto-arch=a5 --pto-level=level2 --pto-backend=vpto --enable-op-fusion --cann-output-version=9.2.0 --cv-apply-vf --enable-insert-sync --enable-vecscope-mem-bar=false --enable-vecscope-mem-bar-all --cv-test-without-vecscope-mem-bar --emit-vpto -o /dev/null 2>&1 | FileCheck %s --check-prefix=EXPERIMENT
+
+// RUN: not ptoas %s --pto-arch=a5 --pto-level=level2 --pto-backend=vpto --apply-single-core-pipeline --enable-insert-sync --emit-pto-ir -o %t.unmarked 2>&1 | FileCheck %s --check-prefix=UNMARKED
+// RUN: sed 's/pto.entry, /pto.entry, pto.cv.prepared_vf, /' %s > %t.fake-helper
+// RUN: not ptoas %t.fake-helper --pto-arch=a5 --pto-level=level2 --pto-backend=vpto --emit-pto-ir -o %t.bypass 2>&1 | FileCheck %s --check-prefix=HELPER
+
+module attributes {pto.target_arch = "a5", pto.backend = "vpto", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @late_binding() attributes {pto.entry, pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %c0 = arith.constant 0 : index
+    %src = pto.alloc_tile : !pto.tile_buf<vec, 1x64xf32>
+    %dst = pto.alloc_tile : !pto.tile_buf<vec, 1x64xf32>
+    %a = pto.tile_buf_addr %src : !pto.tile_buf<vec, 1x64xf32> -> !pto.ptr<f32, ub>
+    %b = pto.tile_buf_addr %dst : !pto.tile_buf<vec, 1x64xf32> -> !pto.ptr<f32, ub>
+    pto.vecscope {
+      %v = pto.vmi.vload %a[%c0] : !pto.ptr<f32, ub>, index -> !pto.vmi.vreg<64xf32>
+      %w = pto.vmi.vmul %v, %v : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32> -> !pto.vmi.vreg<64xf32>
+      pto.vmi.vstore %w, %b[%c0] : !pto.vmi.vreg<64xf32>, !pto.ptr<f32, ub>, index
+    }
+    return
+  }
+}
+// PREPARED-DAG: pto.cv.prepared = "1.0"
+// PREPARED-DAG: pto.cv.prepared_digest
+// PREPARED-DAG: "pto.alloc_tile"() {{.*}}pto.costmodel.buffer_id
+// PREPARED-DAG: callee = @late_binding__cv_vf_0
+// PREPARED-DAG: sym_name = "late_binding__cv_vf_0"
+// PREPARED-DAG: no_inline
+// PREPARED-DAG: "pto.vlds"
+// PREPARED-DAG: "pto.vsts"
+// MIXED: single-core pipeline requires insert-sync and cannot use CV preparation/application
+// FINAL: pto.cv.memory_planner_invoked = true
+// FINAL: func.func private @late_binding__cv_vf_0
+// FEEDBACK: "memory_basis": "compiler_layout"
+// FEEDBACK: "native_plan_memory_invoked": true
+// FEEDBACK: "product_sha256"
+// COLLISION: cv-feedback requires a distinct output file
+// DISABLED: PTOPlanMemory failed to assign an address
+// STALE: prepared VF program, target or CANN identity does not match
+
+// DRAIN: "completion_policy": "drain_before_free_and_return.v1"
+// REQUIRED: apply requires InsertSync and vecscope membar
+// EXPERIMENT: CV membar experiment requires CV apply with both vecscope membar insertion passes disabled
+// UNMARKED: single-core pipeline requires an annotated single-core loop
+// HELPER: prepared VF helper requires --cv-apply-vf with its complete checkpoint

@@ -21,6 +21,7 @@
 
 #include "PTO/IR/PTO.h"
 #include "PTO/IR/PTODialect.h"
+#include "PTO/Transforms/CVVF.h"
 #include "PTO/Transforms/TileLibService.h"
 #include "PTO/Transforms/VPTOBridgeWhitelist.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"

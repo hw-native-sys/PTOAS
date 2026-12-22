@@ -644,6 +644,19 @@ static LogicalResult resolveTileNativeMultiGets(ModuleOp module,
         alloc.getValidRow() ? alloc.getValidRow() : Value(),
         alloc.getValidCol() ? alloc.getValidCol() : Value(),
         pto::ConvTileConfigAttr());
+    // Keep provenance for CV materialization without changing ordinary
+    // alloc_multi_tile users or inferring an identity from addresses.
+    if (auto id = alloc->getAttr("pto.costmodel.buffer_id")) {
+        slotHandle->setAttr("pto.costmodel.buffer_id", id);
+        if (constSlotAttr) {
+            auto slot = rewriter.getI64IntegerAttr(constSlotAttr.getInt());
+            slotHandle->setAttr("pto.cv.slot", slot);
+            slotHandle->setAttr("pto.costmodel.slot", slot);
+        }
+    }
+    for (StringRef key : {"pto.cv.iteration", "pto.cv.version"})
+        if (auto attr = op->getAttr(key))
+            slotHandle->setAttr(key, attr);
     rewriter.replaceOp(op, slotHandle.getResult());
   }
 
