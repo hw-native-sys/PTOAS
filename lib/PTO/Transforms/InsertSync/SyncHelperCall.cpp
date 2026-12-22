@@ -64,13 +64,16 @@ func::FuncOp mlir::pto::lookupSyncHelper(func::CallOp call)
         return {};
     }
     auto callee = module.lookupSymbol<func::FuncOp>(call.getCallee());
-    const bool isHelper = callee && (callee->hasAttr("pto.tileop.helper") ||
-        callee->hasAttr("pto.ptodsl.subkernel_helper"));
+    const bool isHelper = callee && (callee->hasAttr("pto.cv.prepared_vf") || callee->hasAttr("pto.tileop.helper") ||
+                                     callee->hasAttr("pto.ptodsl.subkernel_helper"));
     return isHelper ? callee : func::FuncOp();
 }
 
 std::optional<PipelineType> mlir::pto::getSyncHelperPipe(func::FuncOp callee)
 {
+    if (callee->hasAttr("pto.cv.prepared_vf")) {
+        return PipelineType::PIPE_V;
+    }
     if (auto role = callee->getAttrOfType<StringAttr>("pto.ptodsl.subkernel_helper")) {
         return llvm::StringSwitch<std::optional<PipelineType>>(role.getValue())
             .Case("cube", PipelineType::PIPE_M)

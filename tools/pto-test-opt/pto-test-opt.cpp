@@ -10,7 +10,9 @@
 //===----------------------------------------------------------------------===//
 
 #include "PTO/IR/PTO.h"
+#include "PTO/Transforms/CVVF.h"
 #include "PTO/Transforms/Passes.h"
+#include "mlir/Pass/PassManager.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
@@ -88,6 +90,11 @@ int main(int argc, char **argv) {
   mlir::registerAllPasses();
   mlir::pto::registerPTOPasses();
   mlir::PassRegistration<VerifyAsyncEffectsPass>();
+  mlir::PassPipelineRegistration<>(
+      "pto-test-cv-planned-ub-membar", "Insert barriers in planned CV modules",
+      [](mlir::OpPassManager &pm) {
+        pm.addPass(mlir::pto::createCVInsertVecScopeMemBarPass());
+      });
 
   return failed(mlir::MlirOptMain(argc, argv, "PTO lit pass runner\n",
                                   registry));

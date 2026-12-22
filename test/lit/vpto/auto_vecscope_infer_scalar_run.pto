@@ -1,0 +1,35 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+
+// Large unrolled CV programs contain long chains of scalar address operations.
+// Keep that chain outside any vector scope and still infer the next VF.
+// RUN: %python -c "import sys; src = open(sys.argv[1]).read(); chain = ''.join(f'    %%x{i+1} = arith.addi %%x{i}, %%step : index\n' for i in range(512)); print(src.replace('    return %%x0', chain + '    return %%x512'))" %s > %t.input
+// RUN: pto-test-opt %t.input -pto-infer-vpto-vecscope | FileCheck %s
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @scalar_offsets(%x0: index, %step: index) -> index {
+    return %x0 : index
+  }
+  func.func @vector_after_scalars(%ptr: !pto.ptr<f32, ub>) {
+    %c0 = arith.constant 0 : index
+    %mask = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+    %v = pto.vlds %ptr[%c0] : !pto.ptr<f32, ub>, index -> !pto.vreg<64xf32>
+    pto.vsts %v, %ptr[%c0], %mask : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @scalar_offsets
+// CHECK-NOT: pto.vecscope
+// CHECK-COUNT-512: arith.addi
+// CHECK: return
+// CHECK-LABEL: func.func @vector_after_scalars
+// CHECK: pto.vecscope
+// CHECK: pto.vlds
+// CHECK: pto.vsts

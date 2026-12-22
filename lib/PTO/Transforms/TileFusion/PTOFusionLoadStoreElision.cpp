@@ -138,6 +138,9 @@ static bool isSupportedLeafOp(Operation *op) {
 }
 
 static Value tracePTOTrackedValue(Operation *def) {
+  if (auto add = dyn_cast<pto::AddPtrOp>(def)) {
+    return add.getPtr();
+  }
   if (auto tileBufAddr = dyn_cast<pto::TileBufAddrOp>(def)) {
     return tileBufAddr.getSrc();
   }
@@ -438,6 +441,13 @@ static bool shouldElideTailStore(
     const TrackedStore &store, const FusionRegionStoreContext &context,
     Operation *scopeOp,
     const llvm::SmallPtrSetImpl<Operation *> &scheduledForErase) {
+  // Outlined VFs return their results through caller-owned UB pointers.
+  // The isolated resultless region cannot see the caller's later reads.
+  // Forward local reloads, but preserve its last materializing store.
+  auto function = store.op->getParentOfType<func::FuncOp>();
+  if (function && function->hasAttr("pto.cv.prepared_vf")) {
+    return false;
+  }
   Value canonicalBase = getCanonicalTrackedValue(store.base);
   if (!canonicalBase) {
     return false;
@@ -452,11 +462,25 @@ static bool shouldElideTailStore(
     return false;
   }
 
-  for (OpOperand &use : canonicalBase.getUses()) {
-    Operation *owner = use.getOwner();
-    if (!isTailStoreUseCompatible(owner, localScopeOp, context,
-                                  scheduledForErase)) {
-      return false;
+  // A pointer may be formed before the producer loop and reused by a
+  // later consumer. Check uses of its aliases at their actual positions.
+  SmallVector<Value> worklist{canonicalBase};
+  llvm::SmallDenseSet<Value, mlir::pto::kValue8> visited;
+  while (!worklist.empty()) {
+    Value base = worklist.pop_back_val();
+    if (!visited.insert(base).second) {
+      continue;
+    }
+    for (Operation *owner : base.getUsers()) {
+      if (!isTailStoreUseCompatible(owner, localScopeOp, context,
+                                    scheduledForErase)) {
+        return false;
+      }
+      for (Value result : owner->getResults()) {
+        if (getCanonicalTrackedValueOneStep(result) == base) {
+          worklist.push_back(result);
+        }
+      }
     }
   }
   return true;

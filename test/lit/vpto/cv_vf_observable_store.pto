@@ -1,0 +1,28 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// A resultless outlined VF writes through its UB argument. The caller
+// consumes this row after the helper returns.
+// RUN: ptoas %s --pto-arch=a5 --pto-level=level2 --pto-backend=vpto --enable-op-fusion --vpto-scheduler=off --cann-output-version=9.2.0 --cv-prepare-vf --emit-pto-ir -o %t
+// RUN: FileCheck %s < %t
+
+module attributes {pto.target_arch = "a5", pto.backend = "vpto", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @softmax_exp() attributes {pto.entry, pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %scale = arith.constant 1.250000e-01 : f32
+    %x = pto.alloc_tile : !pto.tile_buf<vec, 16x128xf32>
+    "pto.tmuls"(%x, %scale, %x) {pto.cv.phase = "prefix", pto.cv.token = 0 : i64} : (!pto.tile_buf<vec, 16x128xf32>, f32, !pto.tile_buf<vec, 16x128xf32>) -> ()
+    "pto.texp"(%x, %x) <{precisionType = #pto<exp_precision default>}> {pto.cv.phase = "prefix", pto.cv.token = 0 : i64} : (!pto.tile_buf<vec, 16x128xf32>, !pto.tile_buf<vec, 16x128xf32>) -> ()
+    return
+  }
+}
+
+// CHECK: sym_name = "softmax_exp__cv_vf_0"
+// CHECK: "pto.vmuls"
+// CHECK: "pto.vexp"
+// CHECK: "pto.vsts"
+// CHECK: pto.tileop.effects = ["readwrite"]

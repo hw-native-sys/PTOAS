@@ -374,6 +374,20 @@ static std::optional<int64_t> getKnownPointerRemainder(
     if (isa<MemRefType>(pointer.getType())) {
         return getMemRefFirstElementRemainder(pointer, alignmentBytes, depth);
     }
+    // A CV helper captures the aligned owning address. Follow only a
+    // borrowed tile with the exact typed-pointer / i64 round trip. Other
+    // tile arguments, dynamic views and unplanned addresses remain unknown.
+    if (auto addr = pointer.getDefiningOp<TileBufAddrOp>()) {
+        auto tile = addr.getSrc().getDefiningOp<AllocTileOp>();
+        if (!tile || !tile->hasAttr("pto.cv.borrowed") || !tile.getAddr()) {
+            return std::nullopt;
+        }
+        auto cast = tile.getAddr().getDefiningOp<CastPtrOp>();
+        if (cast && cast.getInput().getType() == pointer.getType()) {
+            return getKnownPointerRemainder(cast.getInput(), alignmentBytes, depth + 1);
+        }
+        return std::nullopt;
+    }
     if (isa<BlockArgument>(pointer)) {
         // There is no implicit alignment bound for a function argument: the
         // runtime guarantees nothing about a kernel buffer, and a nested-region
@@ -392,6 +406,18 @@ static std::optional<int64_t> getKnownPointerRemainder(
             return getKnownPointerRemainder(input, alignmentBytes, depth + 1);
         }
         if (isa<IntegerType>(input.getType())) {
+            // Folding the captured tile address in a prepared helper can
+            // leave ptr -> i64 -> ptr. Preserve an explicit divisibility
+            // fact through that exact round trip, never through a truncation,
+            // address arithmetic or a change of element/address space.
+            if (input.getType().isInteger(64)) {
+                auto source = input.getDefiningOp<CastPtrOp>();
+                auto function = cast->getParentOfType<func::FuncOp>();
+                if (source && function && function->hasAttr("pto.cv.prepared_vf") &&
+                    source.getInput().getType() == pointer.getType()) {
+                    return getKnownPointerRemainder(source.getInput(), alignmentBytes, depth + 1);
+                }
+            }
             // An integer address query starts its own depth budget; it is not part
             // of the pointer chain that reached the cast.
             return getKnownIndexRemainder(input, alignmentBytes);

@@ -832,7 +832,8 @@ Operation* vecscopemembar::findSameIterationAnchor(Operation* producer, Operatio
     return nullptr;
 }
 
-FailureOr<VecScopeMemBarAnalysisResult> vecscopemembar::runVecScopeMemBarAnalysis(Operation* scope)
+FailureOr<VecScopeMemBarAnalysisResult> vecscopemembar::runVecScopeMemBarAnalysis(
+    Operation* scope, const PlannedUBBases& plannedUBBases)
 {
     VecScopeMemBarAnalysisResult result;
     result.scope = scope;
@@ -840,6 +841,22 @@ FailureOr<VecScopeMemBarAnalysisResult> vecscopemembar::runVecScopeMemBarAnalysi
 
     if (!collectAccessOccurrences(scope, result)) {
         return failure();
+    }
+    // Only refine the root. Byte offsets (including row views), widths and
+    // induction variables must still participate in the usual overlap tests.
+    if (!plannedUBBases.empty()) {
+        for (auto& access : result.accesses) {
+            auto& fp = access.footprint;
+            if (fp.rootKind != PTOMemoryRootKind::Symbolic || fp.addressSpace != AddressSpace::VEC ||
+                fp.forcesMayAlias || !fp.byteSize || fp.byteOffset.lossy) {
+                continue;
+            }
+            auto it = plannedUBBases.find(fp.root);
+            if (it != plannedUBBases.end()) {
+                fp.rootKind = PTOMemoryRootKind::Absolute;
+                fp.absoluteBase = it->second;
+            }
+        }
     }
     collectExistingBarriers(scope, result);
 

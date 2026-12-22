@@ -18,6 +18,7 @@
 #include "mlir/IR/Operation.h"
 #include "mlir/IR/Value.h"
 #include "mlir/Support/LLVM.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <optional>
@@ -96,7 +97,10 @@ struct VecScopeMemBarAnalysisResult {
     SmallVector<ExistingBarrier> existingBarriers;
 };
 
-FailureOr<VecScopeMemBarAnalysisResult> runVecScopeMemBarAnalysis(Operation* scope);
+using PlannedUBBases = DenseMap<Value, uint64_t>;
+
+FailureOr<VecScopeMemBarAnalysisResult> runVecScopeMemBarAnalysis(
+    Operation* scope, const PlannedUBBases& plannedUBBases = PlannedUBBases());
 
 Operation* findSameIterationAnchor(Operation* producer, Operation* consumer, const Operation* scope);
 

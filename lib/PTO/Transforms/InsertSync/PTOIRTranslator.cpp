@@ -13,6 +13,7 @@
 
 #include "PTO/Support/CodeConstants.h"
 #include "PTO/Transforms/InsertSync/PTOIRTranslator.h"
+#include "PTO/Transforms/CVVF.h"
 #include "ColumnBroadcastSyncUtils.h"
 #include "MxScaleAccess.h"
 #include "SyncHelperCall.h"
@@ -941,7 +942,9 @@ PTOIRTranslator::dispatchAllocOp(Operation *op) {
 // --- Case B: 别名/视图操作 ---
 std::optional<WalkResult>
 PTOIRTranslator::dispatchAliasViewOp(Operation *op) {
-  if (auto makeViewOp = dyn_cast<pto::MakeTensorViewOp>(op)) {
+  if (auto address = dyn_cast<pto::TileBufAddrOp>(op)) {
+    UpdateAliasBufferInfo(address.getDst(), address.getSrc());
+  } else if (auto makeViewOp = dyn_cast<pto::MakeTensorViewOp>(op)) {
     UpdateMakeTensorViewAliasBufferInfo(makeViewOp);
   } else if (auto subViewOp = dyn_cast<pto::PartitionViewOp>(op)) {
     UpdatePartitionViewAliasBufferInfo(subViewOp);
@@ -1533,6 +1536,16 @@ bool PTOIRTranslator::UpdateHelperCallInfo(func::CallOp callOp)
     } else if (a5Cube) {
         appendOwnedAccess(makeUnknownTileAddress({}, AddressSpace::SCALING), useVec);
     }
+    // Module-owned CV compilation validates the callee before scheduling.
+    // Re-derive its accesses here rather than trusting a serialized effect list.
+    const bool preparedVF = callee->hasAttr("pto.cv.prepared_vf");
+    std::optional<CVVFEffects> verified;
+    if (preparedVF && inspectHelperBodies_) {
+        auto effects = getCVVFEffects(callOp);
+        if (succeeded(effects)) {
+            verified = std::move(*effects);
+        }
+    }
     for (OpOperand& callOperand : callOp->getOpOperands()) {
         Value operand = callOperand.get();
         const unsigned operandIndex = callOperand.getOperandNumber();
@@ -1540,7 +1553,12 @@ bool PTOIRTranslator::UpdateHelperCallInfo(func::CallOp callOp)
         if (!memoryOperand || onlyUsesMxScale(callee, operandIndex, mxUses)) {
             continue;
         }
-        const StringRef effect = getSyncHelperEffect(callee, callOperand);
+        StringRef effect = preparedVF ? StringRef("readwrite") : getSyncHelperEffect(callee, callOperand);
+        if (verified) {
+            const bool read = verified->reads[operandIndex];
+            const bool write = verified->writes[operandIndex];
+            effect = read ? (write ? "readwrite" : "read") : (write ? "write" : "none");
+        }
         appendHelperOperandEffects(operand, callOp, effect, a5Cube, defVec, useVec);
     }
     const bool hasNoAccess = defVec.empty() && useVec.empty();

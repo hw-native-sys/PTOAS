@@ -11,6 +11,10 @@
 // compilePTOASModule entry.
 //===----------------------------------------------------------------------===//
 
+#include "PTO/Transforms/CVVF.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/SHA256.h"
+#include "llvm/Support/JSON.h"
 #include "PTO/Support/CodeConstants.h"
 #include "ptoas_internal.h"
 #include "PTO/IR/TileProvenance.h"
@@ -29,6 +33,59 @@ using namespace mlir;
 using namespace pto;
 
 namespace {
+static Attribute cvCANNIdentity(MLIRContext* ctx, const pto::CANNVersion& version)
+{
+    return Builder(ctx).getI64ArrayAttr({version.major, version.minor, version.patch, version.beta});
+}
+
+static llvm::cl::opt<bool> applySingleCorePipeline(
+    "apply-single-core-pipeline", llvm::cl::desc("Materialize a bounded pure Cube/Vector multibuffer plan"),
+    llvm::cl::init(false));
+
+static llvm::cl::opt<bool> cvPrepareVF(
+    "cv-prepare-vf", llvm::cl::desc("Prepare address-parameterized VF before CV scheduling and memory planning"),
+    llvm::cl::init(false));
+static llvm::cl::opt<bool> cvApplyVF(
+    "cv-apply-vf", llvm::cl::desc("Apply a prepared CV candidate with native memory planning and synchronization"),
+    llvm::cl::init(false));
+static llvm::cl::opt<bool> cvAnalyzeSchedule(
+    "cv-analyze-schedule", llvm::cl::desc("Analyze candidate order and minimum slots without physical binding"),
+    llvm::cl::init(false));
+static llvm::cl::opt<bool> cvTestWithoutVecScopeMemBar(
+    "cv-test-without-vecscope-mem-bar", llvm::cl::Hidden,
+    llvm::cl::desc("Allow a CV apply experiment without automatic intra-VF memory barriers"), llvm::cl::init(false));
+static llvm::cl::opt<std::string> cvFeedbackPath(
+    "cv-feedback", llvm::cl::desc("Write same-compilation CV memory and validation feedback"), llvm::cl::init(""));
+static llvm::cl::opt<bool> cvDrainBeforeFree(
+    "cv-drain-before-free",
+    llvm::cl::desc("Drain outer core pipes before borrowed-entry release and return (bounded CV validation)"),
+    llvm::cl::init(false));
+static llvm::cl::opt<bool> cvDrainVFCalls(
+    "cv-drain-vf-calls",
+    llvm::cl::desc(
+        "Retain conservative PIPE_ALL drains after each prepared VF call; "
+        "false is an opt-in static-CV experiment requiring final access validation"),
+    llvm::cl::init(true));
+
+static std::string cvPreparedContentDigest(ModuleOp module)
+{
+    OwningOpRef<ModuleOp> copy = cast<ModuleOp>(module->clone());
+    (*copy)->removeAttr("pto.cv.prepared_digest");
+    copy->walk([](Operation* op) {
+        // Only optimization controls may change between prepare and apply. Buffer
+        // identities, types, VF bodies, loops and target information stay bound.
+        for (StringRef name :
+             {"pto.cv_preload_count", "pto.pipeline.multi_buffer_count", "pto.costmodel.plan_id",
+              "pto.costmodel.status"})
+            op->removeAttr(name);
+    });
+    std::string text;
+    llvm::raw_string_ostream os(text);
+    copy->print(os);
+    os.flush();
+    return llvm::toHex(llvm::SHA256::hash(llvm::arrayRefFromStringRef(text)), true);
+}
+
 /// Materialize the implicit no-inline semantics of `pto.simt_entry` using the
 /// standard Func dialect attribute understood by MLIR's public inliner
 /// extension and by later LLVM lowering.
@@ -872,7 +929,10 @@ static void prepareVPTOForEmission(PassManager& pm, VPTOSchedulerCLIMode schedul
     kernelModulePM.addNestedPass<func::FuncOp>(pto::createPTOInferVPTOVecScopePass());
     // Insert after vecscope inference and before scheduling.
     if (enableVecScopeMemBar) {
-        kernelModulePM.addNestedPass<func::FuncOp>(pto::createPTOInsertVecScopeMemBarPass());
+        if (cvApplyVF)
+            kernelModulePM.addPass(pto::createCVInsertVecScopeMemBarPass());
+        else
+            kernelModulePM.addNestedPass<func::FuncOp>(pto::createPTOInsertVecScopeMemBarPass());
     }
     if (enableVecScopeMemBarAll) {
         kernelModulePM.addNestedPass<func::FuncOp>(pto::createPTOInsertVecScopeMemBarAllPass());
@@ -1105,6 +1165,55 @@ static int emitVPTOBackendResult(
     return 0;
 }
 
+/// CV keeps paired functions together through scheduling and memory planning.
+/// Partition only at the backend boundary, after cross-core reserved buffers
+/// have been resolved. Prepared helpers travel with their owning core.
+struct PartitionPreparedCVPass final : PassWrapper<PartitionPreparedCVPass, OperationPass<ModuleOp>> {
+    MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(PartitionPreparedCVPass)
+    void runOnOperation() final
+    {
+        ModuleOp module = getOperation();
+        if (module->hasAttr(FunctionKernelKindAttr::name))
+            return;
+        if (!module.getOps<ModuleOp>().empty()) {
+            module.emitError("UNSUPPORTED: prepared CV backend expects one flat paired module");
+            return signalPassFailure();
+        }
+        bool cube = false, vector = false;
+        for (auto function : module.getOps<func::FuncOp>()) {
+            if (function.isPrivate())
+                continue;
+            auto kind = function->getAttrOfType<FunctionKernelKindAttr>(FunctionKernelKindAttr::name);
+            if (!kind) {
+                function.emitError("prepared CV entry requires an explicit kernel kind");
+                return signalPassFailure();
+            }
+            cube |= kind.getKernelKind() == FunctionKernelKind::Cube;
+            vector |= kind.getKernelKind() == FunctionKernelKind::Vector;
+        }
+        if (!cube && !vector) {
+            module.emitError("prepared CV has no kernel entry");
+            return signalPassFailure();
+        }
+        OwningOpRef<ModuleOp> outer = ModuleOp::create(module.getLoc());
+        for (auto kind : {FunctionKernelKind::Vector, FunctionKernelKind::Cube}) {
+            if ((kind == FunctionKernelKind::Cube && !cube) || (kind == FunctionKernelKind::Vector && !vector))
+                continue;
+            auto child = cast<ModuleOp>(module->clone());
+            child->removeAttr(SymbolTable::getSymbolAttrName());
+            child->removeAttr(kBridgeWrapperSourceAttrName);
+            child->setAttr(FunctionKernelKindAttr::name, FunctionKernelKindAttr::get(module.getContext(), kind));
+            for (auto function : llvm::make_early_inc_range(child.getOps<func::FuncOp>())) {
+                auto owner = function->getAttrOfType<FunctionKernelKindAttr>(FunctionKernelKindAttr::name);
+                if (owner && owner.getKernelKind() != kind)
+                    function.erase();
+            }
+            outer->getBody()->push_back(child);
+        }
+        module.getBodyRegion().takeBody(outer->getBodyRegion());
+    }
+};
+
 static LogicalResult runVPTOBackendPipeline(OwningOpRef<ModuleOp>& module, bool hasTileOpsToExpand)
 {
     FailureOr<pto::VMILoadSafetyPolicy> loadSafety = getConfiguredVmiLoadSafetyPolicy();
@@ -1113,6 +1222,9 @@ static LogicalResult runVPTOBackendPipeline(OwningOpRef<ModuleOp>& module, bool 
     }
     PassManager pm(module->getContext());
     pm.enableVerifier();
+    if (cvApplyVF) {
+        pm.addPass(std::make_unique<PartitionPreparedCVPass>());
+    }
     if (!hasTileOpsToExpand) {
         pm.addNestedPass<mlir::func::FuncOp>(pto::createPTOCanonicalizeIRPass());
     }
@@ -1229,6 +1341,260 @@ static LogicalResult validateSCFForConstantSteps(ModuleOp module)
     });
     return result.wasInterrupted() ? failure() : success();
 }
+
+/// Only VF bodies enter the low-level preparation pipeline. Cube TileOps and
+/// outer loops remain available to CV, the allocator and the sync analysis.
+struct PrepareCVVFPass final : PassWrapper<PrepareCVVFPass, OperationPass<ModuleOp>> {
+    MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(PrepareCVVFPass)
+    StringRef getArgument() const final { return "pto-cv-prepare-vf"; }
+    static void populate(OpPassManager& pm)
+    {
+        pm.addPass(pto::createExpandTileOpPass());
+        pm.addPass(pto::createPTOInlineLibCallPass());
+        pm.addNestedPass<func::FuncOp>(pto::createFoldTileBufIntrinsicsPass("shape-only"));
+        pm.addNestedPass<func::FuncOp>(pto::createPTOLowerGenericOpsPass());
+        appendA5VPTOPostLoweringFusionPipeline(pm);
+        appendVMISemanticPipeline(pm, *getConfiguredVmiLoadSafetyPolicy());
+        pm.addNestedPass<func::FuncOp>(pto::createFoldTileBufIntrinsicsPass("shape-only"));
+        pm.addPass(pto::createCVValidateVFPass());
+    }
+    void getDependentDialects(DialectRegistry& registry) const final
+    {
+        OpPassManager pm(ModuleOp::getOperationName());
+        populate(pm);
+        pm.getDependentDialects(registry);
+    }
+    void runOnOperation() final
+    {
+        ModuleOp source = getOperation();
+        SmallVector<func::FuncOp> helpers;
+        source.walk([&](func::FuncOp f) {
+            if (f->hasAttr("pto.cv.prepared_vf"))
+                helpers.push_back(f);
+        });
+        if (helpers.empty()) {
+            source.emitError("no vector region available for CV VF preparation");
+            return signalPassFailure();
+        }
+        for (func::FuncOp helper : helpers) {
+            OwningOpRef<ModuleOp> isolated = ModuleOp::create(helper.getLoc());
+            Builder b(source.getContext());
+            (*isolated)->setAttr("pto.target_arch", b.getStringAttr("a5"));
+            pto::setVMIFastmathState(*isolated, enableVmiFastmath);
+            (*isolated)->setAttr("pto.backend", b.getStringAttr("vpto"));
+            isolated->getBody()->push_back(helper->clone());
+            source.getBody()->push_back(isolated->getOperation());
+            OpPassManager pm(ModuleOp::getOperationName());
+            populate(pm);
+            if (failed(runPipeline(pm, isolated->getOperation())))
+                return signalPassFailure();
+            auto prepared = isolated->lookupSymbol<func::FuncOp>(helper.getSymName());
+            if (!prepared)
+                return signalPassFailure();
+            for (unsigned i = prepared.getNumArguments(); i > 0; --i) {
+                unsigned index = i - 1;
+                if (!prepared.getArgument(index).use_empty())
+                    continue;
+                source.walk([&](func::CallOp call) {
+                    auto callee = SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(call, call.getCalleeAttr());
+                    if (callee == helper)
+                        call->eraseOperand(index);
+                });
+                prepared.eraseArgument(index);
+            }
+            auto effects = pto::getCVVFEffects(prepared);
+            if (failed(effects))
+                return signalPassFailure();
+            SmallVector<Attribute> summary;
+            for (unsigned i = 0; i < effects->reads.size(); ++i)
+                summary.push_back(b.getStringAttr(
+                    effects->reads[i] ? (effects->writes[i] ? "readwrite" : "read") :
+                                        (effects->writes[i] ? "write" : "none")));
+            prepared->setAttr("pto.tileop.effects", b.getArrayAttr(summary));
+            helper.getBody().takeBody(prepared.getBody());
+            helper->setAttrs(prepared->getAttrs());
+        }
+        // The helper pipelines already canonicalize their bodies. Erase only
+        // unused outer address handles; a module canonicalizer could fold N=1
+        // loops and erase the model's optimization interface.
+        bool changed;
+        do {
+            changed = false;
+            source.walk<WalkOrder::PostOrder>([&](Operation* op) {
+                if (op->getNumResults() && op->use_empty() && !isa<pto::AllocTileOp>(op) && isMemoryEffectFree(op)) {
+                    op->erase();
+                    changed = true;
+                }
+            });
+        } while (changed);
+        SmallVector<pto::AllocTileOp> dead;
+        SmallVector<Attribute> eliminated;
+        source.walk([&](pto::AllocTileOp alloc) {
+            if (!alloc->use_empty() || alloc->hasAttr("pto.cv.borrowed"))
+                return;
+            dead.push_back(alloc);
+            if (auto identity = alloc->getAttr("pto.costmodel.buffer_id"))
+                eliminated.push_back(identity);
+        });
+        for (pto::AllocTileOp alloc : dead)
+            alloc.erase();
+        source->setAttr("pto.cv.eliminated_buffers", ArrayAttr::get(source.getContext(), eliminated));
+        source.walk([&](func::FuncOp function) {
+            unsigned ordinal = 0;
+            function.walk<WalkOrder::PreOrder>([&](Operation* op) {
+                op->setAttr(
+                    "pto.costmodel.operation_id",
+                    StringAttr::get(source.getContext(), (function.getSymName() + ":op" + Twine(ordinal++)).str()));
+            });
+        });
+        source->setAttr("pto.cv.prepared", StringAttr::get(source.getContext(), "1.0"));
+    }
+};
+
+struct CaptureCVFeedbackPass final : PassWrapper<CaptureCVFeedbackPass, OperationPass<ModuleOp>> {
+    MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CaptureCVFeedbackPass)
+    std::string* output;
+    explicit CaptureCVFeedbackPass(std::string* output) : output(output) {}
+    static llvm::json::Value jsonAttribute(Attribute attribute)
+    {
+        if (auto integer = dyn_cast<IntegerAttr>(attribute))
+            return integer.getInt();
+        if (auto string = dyn_cast<StringAttr>(attribute))
+            return string.getValue();
+        if (auto array = dyn_cast<ArrayAttr>(attribute)) {
+            llvm::json::Array result;
+            for (Attribute item : array)
+                result.push_back(jsonAttribute(item));
+            return result;
+        }
+        if (auto dictionary = dyn_cast<DictionaryAttr>(attribute)) {
+            llvm::json::Object result;
+            for (NamedAttribute item : dictionary)
+                result[item.getName().strref()] = jsonAttribute(item.getValue());
+            return result;
+        }
+        return nullptr;
+    }
+    void runOnOperation() final
+    {
+        ModuleOp module = getOperation();
+        auto invoked = module->getAttrOfType<BoolAttr>("pto.cv.memory_planner_invoked");
+        if (!invoked || !invoked.getValue()) {
+            module.emitError("CV feedback requires an actual native PlanMemory invocation");
+            return signalPassFailure();
+        }
+        llvm::json::Array functions;
+        llvm::json::Array schedules;
+        module.walk([&](ModuleOp owner) {
+            if (auto array = owner->getAttrOfType<ArrayAttr>("pto.cv.schedules"))
+                for (Attribute schedule : array)
+                    schedules.push_back(jsonAttribute(schedule));
+        });
+        module.walk([&](func::FuncOp function) {
+            if (auto plan = function->getAttrOfType<ArrayAttr>("pto.cv.memory_plan")) {
+                llvm::json::Array allocations;
+                llvm::json::Object highWater, budgets;
+                for (Attribute attr : plan) {
+                    auto entry = cast<DictionaryAttr>(attr);
+                    llvm::json::Array addresses;
+                    auto space = cast<StringAttr>(entry.get("space")).getValue();
+                    int64_t slotBytes = cast<IntegerAttr>(entry.get("slot_bytes")).getInt();
+                    for (int64_t address : cast<DenseI64ArrayAttr>(entry.get("addresses")).asArrayRef()) {
+                        addresses.push_back(address);
+                        int64_t old = highWater.getInteger(space).value_or(0);
+                        highWater[space] = std::max(old, address + slotBytes);
+                    }
+                    budgets[space] = cast<IntegerAttr>(entry.get("compiler_budget_bytes")).getInt();
+                    allocations.push_back(
+                        llvm::json::Object{
+                            {"buffer_id", cast<StringAttr>(entry.get("buffer_id")).getValue()},
+                            {"space", cast<StringAttr>(entry.get("space")).getValue()},
+                            {"ownership", "local"},
+                            {"addresses", std::move(addresses)},
+                            {"slot_bytes", cast<IntegerAttr>(entry.get("slot_bytes")).getInt()},
+                            {"alignment", cast<IntegerAttr>(entry.get("alignment")).getInt()}});
+                }
+                llvm::json::Array reservations;
+                if (auto reserves = function->getAttrOfType<ArrayAttr>("pto.cv.reservations")) {
+                    for (Attribute attr : reserves) {
+                        auto reserve = cast<DictionaryAttr>(attr);
+                        auto space = cast<StringAttr>(reserve.get("space")).getValue();
+                        int64_t address = cast<IntegerAttr>(reserve.get("address")).getInt();
+                        int64_t size = cast<IntegerAttr>(reserve.get("allocated_bytes")).getInt();
+                        highWater[space] = std::max(highWater.getInteger(space).value_or(0), address + size);
+                        budgets[space] = cast<IntegerAttr>(reserve.get("compiler_budget_bytes")).getInt();
+                        reservations.push_back(
+                            llvm::json::Object{
+                                {"name", cast<StringAttr>(reserve.get("name")).getValue()},
+                                {"ownership", "pipe_backing"},
+                                {"space", space},
+                                {"address", address},
+                                {"allocated_bytes", size}});
+                    }
+                }
+                auto kind = function->getAttrOfType<FunctionKernelKindAttr>("pto.kernel_kind");
+                functions.push_back(
+                    llvm::json::Object{
+                        {"function", function.getSymName()},
+                        {"physical_replicas", kind && kind.getKernelKind() == FunctionKernelKind::Vector ? 2 : 1},
+                        {"disjoint_allocation_policy", function->hasAttr("pto.cv.no_address_reuse")},
+                        {"stage_completion_policy",
+                         function->hasAttr("pto.cv.drain_stage_events") ?
+                             (cvDrainVFCalls ? "drain_vf_and_before_crosscore_signal.v1" :
+                                               "drain_before_crosscore_signal_and_return.v1") :
+                             "inferred_sync"},
+                        {"allocations", std::move(allocations)},
+                        {"reservations", std::move(reservations)},
+                        {"address_high_water_bytes", std::move(highWater)},
+                        {"compiler_budget_bytes", std::move(budgets)}});
+            }
+        });
+        std::string ir;
+        llvm::raw_string_ostream stream(ir);
+        module.print(stream);
+        stream.flush();
+        llvm::json::Object feedback{
+            {"schema", "pto.cv.compiler_feedback.v1"},
+            {"native_plan_memory_invoked", true},
+            {"memory_basis", "compiler_layout"},
+            {"schedule_semantics", "pto.cv.prefix_suffix.iteration_distance.v1"},
+            {"schedules", std::move(schedules)},
+            {"liveness_basis", "operation_order; asynchronous completion is checked separately"},
+            {"prediction_reusable_without_final_evaluation", false},
+            {"functions", std::move(functions)},
+            {"planned_ir_sha256", llvm::toHex(llvm::SHA256::hash(llvm::arrayRefFromStringRef(ir)), true)},
+            {"planned_ir", ir},
+            {"completion_policy", cvDrainBeforeFree ? "drain_before_free_and_return.v1" : "inferred_sync"},
+            {"g2_status", "evidence_incomplete"},
+            {"unverified", llvm::json::Array{"final asynchronous completion coverage", "paired C/V FIFO progress"}}};
+        llvm::raw_string_ostream os(*output);
+        os << llvm::formatv("{0:2}", llvm::json::Value(std::move(feedback)));
+    }
+};
+
+// The bounded validation path closes borrowed-entry lifetimes explicitly.
+// This is deliberately outside prepared VFs: it does not serialize the fused
+// vector instructions. Local RAW/WAR/WAW hazards still require the sync oracle.
+struct CVDrainBeforeFreePass final : PassWrapper<CVDrainBeforeFreePass, OperationPass<ModuleOp>> {
+    MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CVDrainBeforeFreePass)
+    void runOnOperation() final
+    {
+        SmallVector<Operation*> points;
+        getOperation().walk([&](func::FuncOp function) {
+            if (function->hasAttr("pto.cv.prepared_vf"))
+                return;
+            function.walk([&](Operation* op) {
+                if (isa<pto::TFreeOp, func::ReturnOp>(op))
+                    points.push_back(op);
+            });
+        });
+        OpBuilder builder(&getContext());
+        for (Operation* op : points) {
+            builder.setInsertionPoint(op);
+            builder.create<pto::BarrierOp>(op->getLoc(), pto::PipeAttr::get(&getContext(), pto::PIPE::PIPE_ALL));
+        }
+    }
+};
 
 struct CompilePipelineState {
     std::string arch;
@@ -1476,7 +1842,18 @@ static LogicalResult validateAllocationConfiguration(ModuleOp module, PTOBuildLe
         });
     } else {
         module.walk([&invalidAddress](pto::AllocTileOp op) {
-            if (op.getAddr()) {
+            auto function = op->getParentOfType<func::FuncOp>();
+            Value root = (cvApplyVF || cvPrepareVF) && op.getAddr() && op->hasAttr("pto.cv.borrowed") ?
+                             pto::getCVStorageRoot(op.getResult()) :
+                             Value();
+            // Borrowed views must point to a real allocation or an outlined
+            // helper argument. A user-provided literal is never a valid root.
+            auto argument = dyn_cast_if_present<BlockArgument>(root);
+            bool borrowedVF =
+                function && root &&
+                (root.getDefiningOp<pto::AllocTileOp>() || (function->hasAttr("pto.cv.prepared_vf") && argument &&
+                                                            argument.getOwner() == &function.getBody().front()));
+            if (op.getAddr() && !borrowedVF) {
                 op.emitError(
                     "unexpected 'addr' operand: only supported when "
                     "--pto-level=level3");
@@ -1713,12 +2090,63 @@ static void appendVPTOBridgePasses(OpPassManager& pm)
     pm.addPass(pto::createVPTOBridgeWrapperGenPass());
 }
 
+static LogicalResult appendLateStorageAndSyncPasses(
+    PassManager& pm, PTOBackend effectiveBackend, const CompilePipelineState& state)
+{
+    if (cvApplyVF) {
+        pm.addPass(pto::createCVBindSharedStoragePass());
+    }
+    if (failed(appendPlanMemoryPasses(pm, state.level, enablePlanMemory))) {
+        return failure();
+    }
+    pm.addPass(pto::createPTOResolveReservedBuffersPass());
+    pm.addNestedPass<mlir::func::FuncOp>(pto::createPTORemoveIdentityTMovPass());
+
+    OpPassManager& syncPM = state.syncInBackendChildren ? pm.nest<ModuleOp>() : pm;
+    if (state.arch == "a5") {
+        syncPM.addNestedPass<func::FuncOp>(pto::createPTOVerifyA5MxScaleContractPass());
+    }
+    appendAutoSyncPasses(syncPM, state.arch);
+
+    // Oracle gates. Read-only apart from diagnostics, and each fails the pipeline on
+    // a violation rather than reporting and continuing.
+    appendSyncOraclePasses(syncPM, state);
+
+    // Materialize each `pto.multi_tile_get` as an addressed `pto.alloc_tile`;
+    // dynamic selections use an `arith.select` chain over planned addresses.
+    pm.addPass(pto::createPTOResolveBufferSelectPass());
+    if (effectiveBackend == PTOBackend::VPTO) {
+        appendVPTOBridgePasses(pm);
+    }
+    if (effectiveBackend == PTOBackend::EmitC) {
+        pm.addPass(createNarrowUnusedMultiResultProvenancePass());
+    }
+    return success();
+}
+
 static LogicalResult populateMainLoweringPasses(
     PassManager& pm, PTOBackend effectiveBackend, const CompilePipelineState& state)
 {
     const bool isA2A3 = state.isA2A3;
     const bool hasTileOpsToExpand = state.hasTileOpsToExpand;
     const PTOBuildLevel effectiveLevel = state.level;
+
+    if (applySingleCorePipeline) {
+        pm.addPass(pto::createCVApplySchedulePass(false, false));
+    }
+
+    // Prepared IR is the model's input. Do not repeat frontend normalization,
+    // fusion or scratch materialization after its semantic digest was checked.
+    if (cvApplyVF) {
+        pm.addPass(pto::createCVValidateVFPass());
+        pm.addPass(pto::createCVApplySchedulePass(cvAnalyzeSchedule, cvDrainVFCalls));
+        if (cvAnalyzeSchedule)
+            return success();
+        if (cvDrainBeforeFree)
+            pm.addPass(std::make_unique<CVDrainBeforeFreePass>());
+        pm.addNestedPass<func::FuncOp>(pto::createPTOVerifyTFreePass());
+        return appendLateStorageAndSyncPasses(pm, effectiveBackend, state);
+    }
 
     // Rank-2 → rank-5 view canonicalization is currently gated on the VPTO
     // backend to limit blast radius.  A3/A5 EmitC codegen already pads strides
@@ -1757,32 +2185,12 @@ static LogicalResult populateMainLoweringPasses(
         effectiveLevel == PTOBuildLevel::Level3, effectiveBackend == PTOBackend::EmitC));
     pm.addNestedPass<mlir::func::FuncOp>(pto::createPTORematerializeFixpipeVectorQuantPass());
 
-    if (failed(appendPlanMemoryPasses(pm, effectiveLevel, enablePlanMemory))) {
-        return failure();
+    if (cvPrepareVF) {
+        pm.addPass(pto::createCVOutlineVFPass());
+        pm.addPass(std::make_unique<PrepareCVVFPass>());
+        return success();
     }
-    pm.addPass(pto::createPTOResolveReservedBuffersPass());
-    pm.addNestedPass<mlir::func::FuncOp>(pto::createPTORemoveIdentityTMovPass());
-
-    OpPassManager& syncPM = state.syncInBackendChildren ? pm.nest<ModuleOp>() : pm;
-    if (state.arch == "a5") {
-        syncPM.addNestedPass<func::FuncOp>(pto::createPTOVerifyA5MxScaleContractPass());
-    }
-    appendAutoSyncPasses(syncPM, state.arch);
-
-    // Oracle gates. Read-only apart from diagnostics, and each fails the pipeline on
-    // a violation rather than reporting and continuing.
-    appendSyncOraclePasses(syncPM, state);
-
-    // Materialize each `pto.multi_tile_get` as an addressed `pto.alloc_tile`;
-    // dynamic selections use an `arith.select` chain over planned addresses.
-    pm.addPass(pto::createPTOResolveBufferSelectPass());
-    if (effectiveBackend == PTOBackend::VPTO) {
-        appendVPTOBridgePasses(pm);
-    }
-    if (effectiveBackend == PTOBackend::EmitC) {
-        pm.addPass(createNarrowUnusedMultiResultProvenancePass());
-    }
-    return success();
+    return appendLateStorageAndSyncPasses(pm, effectiveBackend, state);
 }
 
 // Backend-agnostic cleanup after the shared lowering. --emit-pto-ir stops
@@ -1829,6 +2237,24 @@ static LogicalResult finishVPTOMainPipeline(
     if (failed(runVPTOBackendPipeline(module, hasTileOpsToExpand))) {
         return failure();
     }
+    // Preserve the final physical instruction program from this compilation.
+    // Models must not substitute a second compilation's VF/synchronization.
+    if (!result.cvFeedbackText.empty()) {
+        auto feedback = llvm::json::parse(result.cvFeedbackText);
+        if (!feedback || !feedback->getAsObject())
+            return failure();
+        std::string text;
+        llvm::raw_string_ostream out(text);
+        module->print(out, OpPrintingFlags().printGenericOpForm());
+        out.flush();
+        (*feedback->getAsObject())["final_vpto_ir"] = text;
+        (*feedback->getAsObject())["final_vpto_ir_sha256"] =
+            llvm::toHex(llvm::SHA256::hash(llvm::arrayRefFromStringRef(text)), true);
+        result.cvFeedbackText.clear();
+        llvm::raw_string_ostream encoded(result.cvFeedbackText);
+        encoded << llvm::formatv("{0:2}", *feedback);
+        encoded.flush();
+    }
     handled = true;
     exitCode = emitVPTOBackendResult(
         *module, result, emitVPTOHostStub, resolveEffectiveCANNVersion(context.getCANNVersionOrDefault()));
@@ -1851,6 +2277,10 @@ static LogicalResult runMainLoweringPipeline(
     if (failed(populateMainLoweringPasses(pm, effectiveBackend, state))) {
         return failure();
     }
+    if (cvApplyVF && !cvFeedbackPath.empty()) {
+        result.cvFeedbackPath = cvFeedbackPath;
+        pm.addPass(std::make_unique<CaptureCVFeedbackPass>(&result.cvFeedbackText));
+    }
 
     // --emit-pto-ir dumps the module after the shared lowering segment only;
     // the backend tail (CSE / helper inlining) is intentionally not run.
@@ -1859,9 +2289,23 @@ static LogicalResult runMainLoweringPipeline(
             llvm::errs() << "Error: Pass execution failed.\n";
             return failure();
         }
+        if (cvAnalyzeSchedule)
+            (*module)->setAttr("pto.cv.analysis_only", UnitAttr::get(module->getContext()));
+        if (cvPrepareVF) {
+            (*module)->setAttr(
+                "pto.cv.prepared_cann",
+                cvCANNIdentity(module->getContext(), resolveEffectiveCANNVersion(context.getCANNVersionOrDefault())));
+            (*module)->setAttr(
+                "pto.cv.prepared_digest", StringAttr::get(module->getContext(), cvPreparedContentDigest(*module)));
+        }
         result.kind = PTOASCompileResultKind::Text;
         llvm::raw_string_ostream os(result.textOutput);
-        module->print(os);
+        // Pipe flag bases are assigned later by PlanMemory. Generic assembly is
+        // required for a lossless checkpoint while these optional fields are absent.
+        if (cvPrepareVF || cvAnalyzeSchedule)
+            module->print(os, OpPrintingFlags().printGenericOpForm());
+        else
+            module->print(os);
         os.flush();
         handled = true;
         exitCode = 0;
@@ -2017,6 +2461,96 @@ static int runEmitCTextEmission(
     return 0;
 }
 
+static LogicalResult validateCVOptions(
+    ModuleOp module, PTOASContext& context, PTOBackend effectiveBackend, const CompilePipelineState& state)
+{
+    // These helpers bypass standalone memory planning and synchronization.
+    // Accept them only when the whole paired checkpoint is validated.
+    if (!cvApplyVF && module
+                          .walk([](func::FuncOp function) {
+                              return function->hasAttr("pto.cv.prepared_vf") ? WalkResult::interrupt() :
+                                                                               WalkResult::advance();
+                          })
+                          .wasInterrupted()) {
+        module.emitError("prepared VF helper requires --cv-apply-vf with its complete checkpoint");
+        return failure();
+    }
+    if (applySingleCorePipeline) {
+        if (cvApplyVF || cvPrepareVF || cvAnalyzeSchedule || !enableInsertSync) {
+            module.emitError("single-core pipeline requires insert-sync and cannot use CV preparation/application");
+            return failure();
+        }
+        if (!module
+                 .walk([](scf::ForOp loop) {
+                     return loop->hasAttr("pto.pipeline.single_core") ? WalkResult::interrupt() : WalkResult::advance();
+                 })
+                 .wasInterrupted()) {
+            module.emitError("single-core pipeline requires an annotated single-core loop");
+            return failure();
+        }
+    }
+    if (cvTestWithoutVecScopeMemBar &&
+        (!cvApplyVF || cvAnalyzeSchedule || enableVecScopeMemBar || enableVecScopeMemBarAll)) {
+        module->emitError("CV membar experiment requires CV apply with both vecscope membar insertion passes disabled");
+        return failure();
+    }
+    if (cvPrepareVF || cvApplyVF) {
+        if (cvPrepareVF == cvApplyVF || state.arch != "a5" || effectiveBackend != PTOBackend::VPTO ||
+            state.level != PTOBuildLevel::Level2 || failed(getConfiguredVmiLoadSafetyPolicy()) ||
+            !state.opFusionEnabled || (cvPrepareVF && !emitMlirIR) ||
+            (cvApplyVF && (!enableInsertSync || (!enableVecScopeMemBar && !cvTestWithoutVecScopeMemBar)))) {
+            module->emitError(
+                "CV VF integration requires separate A5 level2 VMI VPTO phases; "
+                "prepare requires emit-pto-ir; apply requires InsertSync and vecscope membar");
+            return failure();
+        }
+        if (cvPrepareVF && module->hasAttr("pto.cv.prepared")) {
+            module->emitError("input VF is already prepared");
+            return failure();
+        }
+        if (cvApplyVF &&
+            module->getAttrOfType<StringAttr>("pto.cv.prepared") != StringAttr::get(module->getContext(), "1.0")) {
+            module->emitError("CV apply requires a prepared VF input");
+            return failure();
+        }
+        if (cvApplyVF) {
+            auto digest = module->getAttrOfType<StringAttr>("pto.cv.prepared_digest");
+            if (!digest || digest.getValue() != cvPreparedContentDigest(module) ||
+                module->getAttr("pto.cv.prepared_cann") !=
+                    cvCANNIdentity(
+                        module->getContext(), resolveEffectiveCANNVersion(context.getCANNVersionOrDefault()))) {
+                module->emitError("prepared VF program, target or CANN identity does not match");
+                return failure();
+            }
+        }
+    } else if (module->hasAttr("pto.cv.prepared")) {
+        module->emitError("prepared CV input requires --cv-apply-vf");
+        return failure();
+    }
+    if (!cvDrainVFCalls && !cvApplyVF) {
+        module->emitError("cv-drain-vf-calls=false requires --cv-apply-vf");
+        return failure();
+    }
+    if (cvAnalyzeSchedule && (!cvApplyVF || !emitMlirIR || !cvFeedbackPath.empty())) {
+        module->emitError("cv-analyze-schedule requires cv-apply-vf and emit-pto-ir without feedback");
+        return failure();
+    }
+    if (!cvFeedbackPath.empty() && !cvApplyVF) {
+        module->emitError("cv-feedback requires cv-apply-vf");
+        return failure();
+    }
+    if (cvDrainBeforeFree && (!cvApplyVF || cvAnalyzeSchedule)) {
+        module->emitError("cv-drain-before-free requires candidate compilation with cv-apply-vf");
+        return failure();
+    }
+
+    if (!cvFeedbackPath.empty() && (cvFeedbackPath == "-" || cvFeedbackPath == context.getOutputPath())) {
+        module->emitError("cv-feedback requires a distinct output file");
+        return failure();
+    }
+    return success();
+}
+
 int mlir::pto::compilePTOASModule(
     OwningOpRef<ModuleOp>& module, PTOASContext& context, PTOBackend effectiveBackend, PTOASCompileResult& result,
     bool emitVPTOHostStub)
@@ -2030,6 +2564,9 @@ int mlir::pto::compilePTOASModule(
         return 1;
     }
     setFusionPipelineFlags(state, effectiveBackend);
+    if (failed(validateCVOptions(*module, context, effectiveBackend, state))) {
+        return 1;
+    }
     if (failed(validateCompileOptions(*module, state.level))) {
         return 1;
     }
@@ -2042,7 +2579,7 @@ int mlir::pto::compilePTOASModule(
         module->emitError("CCU fusion emits a single C++ source. Use pto-test-opt for an IR round trip");
         return 1;
     }
-    if (failed(runPreBackendNormalization(*module, effectiveBackend))) {
+    if (!cvApplyVF && failed(runPreBackendNormalization(*module, effectiveBackend))) {
         return 1;
     }
     state.hasTileOpsToExpand = hasUnexpandedTileOps(*module);
@@ -2052,7 +2589,7 @@ int mlir::pto::compilePTOASModule(
         // on the children that own the symbols, just as object compilation does.
         const bool container = module->getOps<func::FuncOp>().empty();
         const bool syncCalls = (!state.hasTileOpsToExpand || container) && needsVPTOCallSync(*module, state.arch);
-        if (!state.hasTileOpsToExpand && !syncCalls) {
+        if (!state.hasTileOpsToExpand && !syncCalls && !cvPrepareVF && !cvApplyVF && !applySingleCorePipeline) {
             return runVPTOSkipMainlinePipeline(module, context, state, result, emitVPTOHostStub);
         }
         state.syncInBackendChildren = container && syncCalls;

@@ -1,4 +1,3 @@
-# coding=utf-8
 # Copyright (c) 2026 Huawei Technologies Co., Ltd.
 # This program is free software, you can redistribute it and/or modify it under the terms and conditions of
 # CANN Open Software License Agreement Version 2.0 (the "License").
@@ -12,19 +11,24 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 
-_ACTIVE_RUNTIME_STACK = []
-_ACTIVE_SESSION_STACK = []
+# AIC and AIV workers can overlap while TileLib releases the GIL. A token
+# restores the previous value in the same execution context, including when
+# nested tracing raises an exception.
+_ACTIVE_RUNTIME = ContextVar("ptodsl_active_runtime", default=None)
+_ACTIVE_SESSION = ContextVar("ptodsl_active_session", default=None)
 
 
 @contextmanager
 def activate_runtime(runtime):
     """Push *runtime* as the current active tracing runtime."""
-    _ACTIVE_RUNTIME_STACK.append(runtime)
+    token = _ACTIVE_RUNTIME.set(runtime)
     try:
         yield runtime
     finally:
-        popped = _ACTIVE_RUNTIME_STACK.pop()
+        popped = _ACTIVE_RUNTIME.get()
+        _ACTIVE_RUNTIME.reset(token)
         if popped is not runtime:
             raise RuntimeError("PTODSL active tracing runtime stack corruption detected")
 
@@ -32,20 +36,19 @@ def activate_runtime(runtime):
 @contextmanager
 def activate_session(session):
     """Push *session* as the current active trace session."""
-    _ACTIVE_SESSION_STACK.append(session)
+    token = _ACTIVE_SESSION.set(session)
     try:
         yield session
     finally:
-        popped = _ACTIVE_SESSION_STACK.pop()
+        popped = _ACTIVE_SESSION.get()
+        _ACTIVE_SESSION.reset(token)
         if popped is not session:
             raise RuntimeError("PTODSL active trace-session stack corruption detected")
 
 
 def current_runtime(expected_type=None):
     """Return the current active tracing runtime, or ``None`` if inactive."""
-    if not _ACTIVE_RUNTIME_STACK:
-        return None
-    runtime = _ACTIVE_RUNTIME_STACK[-1]
+    runtime = _ACTIVE_RUNTIME.get()
     if expected_type is not None and not isinstance(runtime, expected_type):
         return None
     return runtime
@@ -53,9 +56,7 @@ def current_runtime(expected_type=None):
 
 def current_session():
     """Return the current active trace session, or ``None`` if inactive."""
-    if not _ACTIVE_SESSION_STACK:
-        return None
-    return _ACTIVE_SESSION_STACK[-1]
+    return _ACTIVE_SESSION.get()
 
 
 def require_active_runtime(surface: str, expected_type=None):

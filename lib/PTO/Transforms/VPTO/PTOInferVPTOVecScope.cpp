@@ -382,18 +382,24 @@ cloneVecScopeProducerForUse(
   return clone;
 }
 
+// Expanded CV kernels can have long scalar-only runs of UB address
+// calculations. A scalar-only suffix cannot produce any vector subcluster.
+// Stop before enumerating all of its slices in each greedy traversal.
 static void collectGreedyLogicalScopePlans(
     ArrayRef<Operation *> ops, SmallVectorImpl<LogicalScopePlan> &plans) {
   plans.clear();
 
   for (size_t begin = 0; begin < ops.size();) {
+    if (!hasVectorOperation(ops.drop_front(begin))) {
+      break;
+    }
     size_t bestEnd = begin;
     ResultlessScopePlan bestPlan;
 
     for (size_t end = ops.size(); end > begin; --end) {
       ArrayRef<Operation *> candidate = ops.slice(begin, end - begin);
-      if (!hasVectorOperation(candidate)) {
-        continue;
+      if (end != ops.size() && !hasVectorOperation(candidate)) {
+        break;
       }
 
       ResultlessScopePlan plan;
@@ -738,6 +744,9 @@ static void wrapCluster(const ResultlessScopePlan &plan, MLIRContext *context) {
 static LogicalResult wrapGreedySubclusters(ArrayRef<Operation *> ops,
                                            MLIRContext *context) {
   for (size_t begin = 0; begin < ops.size();) {
+    if (!hasVectorOperation(ops.drop_front(begin))) {
+      break;
+    }
     size_t bestEnd = begin;
     ResultlessScopePlan bestPlan;
     EscapingMovedValue escapingValue;
@@ -745,8 +754,8 @@ static LogicalResult wrapGreedySubclusters(ArrayRef<Operation *> ops,
 
     for (size_t end = ops.size(); end > begin; --end) {
       ArrayRef<Operation *> candidate = ops.slice(begin, end - begin);
-      if (!hasVectorOperation(candidate)) {
-        continue;
+      if (end != ops.size() && !hasVectorOperation(candidate)) {
+        break;
       }
 
       // Prefer the largest suffix-preserving candidate that actually needs a
@@ -810,6 +819,9 @@ static FailureOr<bool> fixOneEscapingSubcluster(ArrayRef<Operation *> ops,
                                                 SegmentRematCache &cache,
                                                 MLIRContext *context) {
   for (size_t begin = 0; begin < ops.size();) {
+    if (!hasVectorOperation(ops.drop_front(begin))) {
+      break;
+    }
     size_t bestEnd = begin;
     EscapingMovedValue escapingValue;
     bool sawEscapingMovedResult = false;
@@ -818,8 +830,8 @@ static FailureOr<bool> fixOneEscapingSubcluster(ArrayRef<Operation *> ops,
 
     for (size_t end = ops.size(); end > begin; --end) {
       ArrayRef<Operation *> candidate = ops.slice(begin, end - begin);
-      if (!hasVectorOperation(candidate)) {
-        continue;
+      if (end != ops.size() && !hasVectorOperation(candidate)) {
+        break;
       }
 
       ResultlessScopePlan ignoredPlan;

@@ -20,6 +20,7 @@
 #include "Utils.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
@@ -449,10 +450,13 @@ struct PlannerAnalysis {
   DenseMap<Value, unsigned> rootIndexByValue;
   ConflictFacts facts;
   bool failed = false;
+  bool cvPreparedMode = false;
 
   explicit PlannerAnalysis(func::FuncOp func) : func(func) {
     facts.targetHazardEnabled =
         getTargetArch(func.getOperation()) == PTOArch::A3;
+    for (Operation* parent = func->getParentOp(); parent; parent = parent->getParentOp())
+        cvPreparedMode |= parent->hasAttr("pto.cv.prepared");
   }
 
   RootList getRoots(Value value) const {
@@ -1047,6 +1051,18 @@ struct PlannerAnalysis {
 
   // Root aliasing: propagate roots through value-forwarding ops.
   void recordRootAliases(Operation *op) {
+      if (cvPreparedMode) {
+          if (auto address = dyn_cast<pto::TileBufAddrOp>(op))
+              setRoots(address.getDst(), getRoots(address.getSrc()));
+          else if (auto cast = dyn_cast<pto::CastPtrOp>(op))
+              setRoots(cast.getResult(), getRoots(cast.getInput()));
+          else if (auto add = dyn_cast<pto::AddPtrOp>(op))
+              setRoots(add.getResult(), getRoots(add.getPtr()));
+          else if (auto tile = dyn_cast<pto::AllocTileOp>(op)) {
+              if (tile->hasAttr("pto.cv.borrowed") && tile.getAddr())
+                  setRoots(tile.getResult(), getRoots(tile.getAddr()));
+          }
+      }
     if (op->getNumResults() == 1 && getTileViewSource(op->getResult(0))) {
       Value result = op->getResult(0);
       Value source = getTileViewSource(result);
@@ -1068,9 +1084,50 @@ struct PlannerAnalysis {
     }
   }
 
+  void recordCVVFCall(func::CallOp call, unsigned index)
+  {
+      auto effects = getCVVFEffects(call);
+      if (mlir::failed(effects)) {
+          call.emitError("cannot derive prepared VF memory effects");
+          failed = true;
+          return;
+      }
+      OpAccess access;
+      access.op = call;
+      access.pipe = PIPE::PIPE_V;
+      access.opIndex = facts.opAccesses.size();
+      access.inLoop = isInsideLoop(call);
+      for (auto [i, operand] : llvm::enumerate(call.getOperands())) {
+          if (effects->reads[i]) {
+              markUse(operand, index);
+              appendAccessRoots(access.reads, operand);
+          }
+          if (effects->writes[i]) {
+              // A VF may update only a row. Preserve earlier outstanding uses.
+              markWrite(operand, index, /*pureOverwrite=*/false);
+              appendAccessRoots(access.writes, operand);
+          }
+      }
+      addForbidAliasBetweenRoots(access.writes, access.reads);
+      addForbidAliasBetweenRoots(access.writes, access.writes);
+      recordRootAccessStats(access.reads, access.pipe, /*isWrite=*/false, access.inLoop);
+      recordRootAccessStats(access.writes, access.pipe, /*isWrite=*/true, access.inLoop);
+      facts.opAccesses.push_back(std::move(access));
+  }
+
   // Reads/writes: mark every non-DPS-init operand as a use; DPS inits are
   // marked read when the op has a read effect and always marked written.
   void recordAccesses(Operation *op, unsigned index, ValueRange dpsInits) {
+      if (cvPreparedMode) {
+          // Forming a pointer is not itself a read of the pointed-to data.
+          if (isa<pto::TileBufAddrOp, pto::CastPtrOp, pto::AddPtrOp>(op))
+              return;
+          if (auto call = dyn_cast<func::CallOp>(op)) {
+              auto callee = SymbolTable::lookupNearestSymbolFrom<func::FuncOp>(call, call.getCalleeAttr());
+              if (callee && callee->hasAttr("pto.cv.prepared_vf"))
+                  return recordCVVFCall(call, index);
+          }
+      }
     for (Value operand : op->getOperands()) {
       if (llvm::is_contained(dpsInits, operand)) {
         continue;
@@ -2124,6 +2181,49 @@ static LogicalResult verifyNoUnplannedAllocTile(func::FuncOp func) {
   return success();
 }
 
+// Capture the actual plan before materialization replaces logical root ops.
+static void recordCVMemoryPlan(func::FuncOp func, const PlannerAnalysis& analysis)
+{
+    Builder b(func.getContext());
+    SmallVector<Attribute> allocations;
+    for (const RootInfo& root : analysis.roots) {
+        auto identity = root.defOp->getAttrOfType<StringAttr>("pto.costmodel.buffer_id");
+        std::string fallback = (func.getSymName() + ":compiler:" + Twine(root.stableOrder)).str();
+        SmallVector<int64_t> offsets(root.offsets.begin(), root.offsets.end());
+        allocations.push_back(b.getDictionaryAttr(
+            {b.getNamedAttr("buffer_id", identity ? identity : b.getStringAttr(fallback)),
+             b.getNamedAttr("ownership", b.getStringAttr("local")),
+             b.getNamedAttr("space", b.getStringAttr(stringifyEnum(root.space))),
+             b.getNamedAttr("slot_bytes", b.getI64IntegerAttr(root.slotBytes)),
+             b.getNamedAttr("alignment", b.getI64IntegerAttr(root.alignmentBytes)),
+             b.getNamedAttr(
+                 "compiler_budget_bytes",
+                 b.getI64IntegerAttr(getMemSpec(getTargetArch(func), root.space).capacityBytes)),
+             b.getNamedAttr("addresses", b.getDenseI64ArrayAttr(offsets)),
+             b.getNamedAttr("first_access", b.getI64IntegerAttr(root.allocIndex)),
+             b.getNamedAttr("last_access", b.getI64IntegerAttr(root.freeIndex))}));
+    }
+    func->setAttr("pto.cv.memory_plan", b.getArrayAttr(allocations));
+    SmallVector<Attribute> reservations;
+    func.walk([&](pto::ReserveBufferOp reserve) {
+        reservations.push_back(b.getDictionaryAttr(
+            {b.getNamedAttr("name", reserve.getNameAttr()),
+             b.getNamedAttr("space", b.getStringAttr(stringifyEnum(reserve.getLocation().getAddressSpace()))),
+             b.getNamedAttr("address", reserve.getBaseAttr()),
+             b.getNamedAttr(
+                 "allocated_bytes",
+                 b.getI64IntegerAttr(alignUp(
+                     reserve.getSize(),
+                     getMemSpec(getTargetArch(func), reserve.getLocation().getAddressSpace()).alignmentBytes))),
+             b.getNamedAttr(
+                 "compiler_budget_bytes",
+                 b.getI64IntegerAttr(
+                     getMemSpec(getTargetArch(func), reserve.getLocation().getAddressSpace()).capacityBytes)),
+             b.getNamedAttr("bytes", b.getI64IntegerAttr(reserve.getSize()))}));
+    });
+    func->setAttr("pto.cv.reservations", b.getArrayAttr(reservations));
+}
+
 static LogicalResult runModernPlanMemory(func::FuncOp func, llvm::StringRef memMode, bool orderBySize)
 {
     if (!memMode.equals_insensitive("local")) {
@@ -2135,6 +2235,15 @@ static LogicalResult runModernPlanMemory(func::FuncOp func, llvm::StringRef memM
     analysis.walkRegion(func.getBody());
     if (analysis.failed) {
         return failure();
+    }
+
+    // Restrict address reuse to configurations covered by the completion
+    // proof. The ordinary allocator still places all objects.
+    if (analysis.cvPreparedMode && func->hasAttr("pto.cv.no_address_reuse")) {
+        for (const RootInfo& a : analysis.roots)
+            for (const RootInfo& b : analysis.roots)
+                if (a.stableOrder < b.stableOrder && a.space == b.space)
+                    analysis.addForbidAlias(a.root, b.root);
     }
 
     DenseMap<Value, SmallVector<uint64_t>> buffer2Offsets;
@@ -2167,7 +2276,13 @@ static LogicalResult runModernPlanMemory(func::FuncOp func, llvm::StringRef memM
     }
     planReserveBuffers(func, analysis.roots, analysis.failed);
 
-    if (analysis.failed || mlir::failed(materializePlannedOffsets(func, buffer2Offsets))) {
+    if (analysis.failed) {
+        return failure();
+    }
+    if (analysis.cvPreparedMode) {
+        recordCVMemoryPlan(func, analysis);
+    }
+    if (mlir::failed(materializePlannedOffsets(func, buffer2Offsets))) {
         return failure();
     }
     if (failed(verifySemanticNoAliasRanges(func))) {
@@ -2202,13 +2317,15 @@ struct PlanMemoryModernPass
 
   void runOnOperation() override {
     ModuleOp moduleOp = getOperation();
+    if (moduleOp->hasAttr("pto.cv.prepared"))
+        moduleOp->setAttr("pto.cv.memory_planner_invoked", BoolAttr::get(&getContext(), enabled));
     SmallVector<func::FuncOp> funcs;
     moduleOp.walk([&funcs](func::FuncOp funcOp) {
       // `pto.tileop.helper` identifies compute-only helpers, not whether a
       // child module needs memory planning.  Skip those helpers themselves,
       // while planning every ordinary function in nested backend modules.
-      if (!funcOp->hasAttr("pto.tileop.helper")) {
-        funcs.push_back(funcOp);
+      if (!funcOp->hasAttr("pto.tileop.helper") && !funcOp->hasAttr("pto.cv.prepared_vf")) {
+          funcs.push_back(funcOp);
       }
     });
 

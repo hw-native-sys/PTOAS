@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -pto-cv-apply-schedule | FileCheck %s
+// RUN: sed 's/ins(%%p1, %%p1/ins(%%p0, %%p0/; s/outs(%%p1/outs(%%p0/' %s > %t.bad
+// RUN: not pto-test-opt %t.bad -pto-cv-apply-schedule 2>&1 | FileCheck %s --check-prefix=BAD
+// RUN: sed '/func.func @vector/s/pto.cv_preload_count = 1/pto.cv_preload_count = 0/' %s > %t.unpaired
+// RUN: not pto-test-opt %t.unpaired -pto-cv-apply-schedule 2>&1 | FileCheck %s --check-prefix=UNPAIRED
+
+// RUN: sed 's/pto.costmodel.loop_id = "[^"]*", //g' %s > %t.no-id
+// RUN: not pto-test-opt %t.no-id -pto-cv-apply-schedule 2>&1 | FileCheck %s --check-prefix=NO-ID
+// RUN: sed 's/pto.cv_preload_count = 1 : i64/pto.cv_preload_count = 18446744073709551617 : i128/g' %s > %t.huge
+// RUN: not pto-test-opt %t.huge -pto-cv-apply-schedule 2>&1 | FileCheck %s --check-prefix=HUGE
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @cube() attributes {pto.kernel_kind = #pto.kernel_kind<cube>, pto.cv.static_stage_graph = 2 : i64, pto.costmodel.loop_id = "cube:graph", pto.cv_preload_count = 1 : i64} {
+    pto.barrier #pto.pipe<PIPE_ALL> {pto.cv.token = 0 : i64, pto.cv.phase = "prefix"}
+    pto.barrier #pto.pipe<PIPE_ALL> {pto.cv.token = 0 : i64, pto.cv.phase = "suffix"}
+    pto.barrier #pto.pipe<PIPE_ALL> {pto.cv.token = 1 : i64, pto.cv.phase = "prefix"}
+    pto.barrier #pto.pipe<PIPE_ALL> {pto.cv.token = 1 : i64, pto.cv.phase = "suffix"}
+    return
+  }
+  func.func @vector() attributes {pto.kernel_kind = #pto.kernel_kind<vector>, pto.cv.static_stage_graph = 2 : i64, pto.costmodel.loop_id = "vector:graph", pto.cv_preload_count = 1 : i64} {
+    %input = pto.alloc_tile : !pto.tile_buf<vec, 32x32xf32>
+    %p0 = pto.alloc_tile : !pto.tile_buf<vec, 32x32xf32>
+    %p1 = pto.alloc_tile : !pto.tile_buf<vec, 32x32xf32>
+    %output = pto.alloc_tile : !pto.tile_buf<vec, 32x32xf32>
+    pto.tneg ins(%input : !pto.tile_buf<vec, 32x32xf32>) outs(%p0 : !pto.tile_buf<vec, 32x32xf32>) {pto.cv.token = 0 : i64, pto.cv.phase = "prefix"}
+    pto.tadd ins(%p0, %p0 : !pto.tile_buf<vec, 32x32xf32>, !pto.tile_buf<vec, 32x32xf32>) outs(%output : !pto.tile_buf<vec, 32x32xf32>) {pto.cv.token = 0 : i64, pto.cv.phase = "suffix"}
+    pto.tneg ins(%input : !pto.tile_buf<vec, 32x32xf32>) outs(%p1 : !pto.tile_buf<vec, 32x32xf32>) {pto.cv.token = 1 : i64, pto.cv.phase = "prefix"}
+    pto.tadd ins(%p1, %p1 : !pto.tile_buf<vec, 32x32xf32>, !pto.tile_buf<vec, 32x32xf32>) outs(%output : !pto.tile_buf<vec, 32x32xf32>) {pto.cv.token = 1 : i64, pto.cv.phase = "suffix"}
+    return
+  }
+}
+// CHECK-LABEL: func.func @vector
+// CHECK: pto.tneg
+// CHECK-SAME: pto.cv.token = 0
+// CHECK: pto.tneg
+// CHECK-SAME: pto.cv.token = 1
+// CHECK: pto.tadd
+// CHECK-SAME: pto.cv.token = 0
+// CHECK: pto.tadd
+// CHECK-SAME: pto.cv.token = 1
+// BAD: INSUFFICIENT_SLOTS
+// UNPAIRED: CV stage graphs require a paired domain and preload
+// NO-ID: static CV graph requires one block and a nonempty pto.costmodel.loop_id
+// HUGE: invalid static CV stage graph or preload

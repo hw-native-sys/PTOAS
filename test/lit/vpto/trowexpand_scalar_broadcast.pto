@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto --enable-tile-op-expand %s -o - | FileCheck %s
+
+// A packed column contains one scalar per row. A normal vector load would
+// read beyond the last scalar and require block alignment on every row.
+module {
+  // CHECK-LABEL: func.func @broadcast_f32
+  // CHECK: pto.vlds {{.*}} {dist = "BRC_B32"}
+  // CHECK-NOT: pto.vdup
+  // CHECK: pto.vsts
+  func.func @broadcast_f32() {
+    %x = pto.alloc_tile : !pto.tile_buf<vec, 8x128xf32>
+    %row = pto.alloc_tile : !pto.tile_buf<vec, 8x1xf32, blayout=col_major>
+    %out = pto.alloc_tile : !pto.tile_buf<vec, 8x128xf32>
+    pto.trowexpandsub ins(%x, %row : !pto.tile_buf<vec, 8x128xf32>, !pto.tile_buf<vec, 8x1xf32, blayout=col_major>)
+                      outs(%out : !pto.tile_buf<vec, 8x128xf32>)
+    return
+  }
+
+  // CHECK-LABEL: func.func @broadcast_f16
+  // CHECK: pto.vlds {{.*}} {dist = "BRC_B16"}
+  // CHECK-NOT: pto.vdup
+  // CHECK: pto.vsts
+  func.func @broadcast_f16() {
+    %x = pto.alloc_tile : !pto.tile_buf<vec, 16x128xf16>
+    %row = pto.alloc_tile : !pto.tile_buf<vec, 16x1xf16, blayout=col_major>
+    %out = pto.alloc_tile : !pto.tile_buf<vec, 16x128xf16>
+    pto.trowexpanddiv ins(%x, %row : !pto.tile_buf<vec, 16x128xf16>, !pto.tile_buf<vec, 16x1xf16, blayout=col_major>)
+                      outs(%out : !pto.tile_buf<vec, 16x128xf16>)
+    return
+  }
+
+  // CHECK-LABEL: func.func @broadcast_i8
+  // CHECK: pto.vlds {{.*}} {dist = "BRC_B8"}
+  // CHECK-NOT: pto.vdup
+  // CHECK: pto.vsts
+  func.func @broadcast_i8() {
+    %x = pto.alloc_tile : !pto.tile_buf<vec, 32x256xi8>
+    %row = pto.alloc_tile : !pto.tile_buf<vec, 32x1xi8, blayout=col_major>
+    %out = pto.alloc_tile : !pto.tile_buf<vec, 32x256xi8>
+    pto.trowexpandmul ins(%x, %row : !pto.tile_buf<vec, 32x256xi8>, !pto.tile_buf<vec, 32x1xi8, blayout=col_major>)
+                      outs(%out : !pto.tile_buf<vec, 32x256xi8>)
+    return
+  }
+}

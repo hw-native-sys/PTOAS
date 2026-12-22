@@ -24,7 +24,7 @@
 //      - (i32, vreg<64xf32>, i32) -> tmuls+trowmax (legal prefix fusion with
 //        the reduction accumulator carried across cols)
 //      - (i32, i32)               -> trowexpandsub+texp (fused epilogue, two masks)
-//  * the low-level ops vmuls/vcmax/vdup/vsub/vexp all live inside the region.
+//  * vmuls, vcmax, the scalar broadcast, vsub and vexp share the region.
 //
 // RUN: ptoas --pto-backend=vpto --pto-arch=a5 --pto-level=level3 --enable-op-fusion --enable-shape-inference --emit-vpto %s --mlir-print-ir-after=pto-low-level-loop-fusion -o /dev/null 2>&1 | FileCheck %s
 
@@ -83,8 +83,10 @@ module attributes { pto.kernel_kind = #pto.kernel_kind<vector>,pto.target_arch =
 // CHECK: }
 // Fused epilogue: trowexpandsub + texp share one col loop (two mask accumulators).
 // CHECK: scf.for {{.*}} iter_args({{.*}}, {{.*}}) -> (index, index) {
-// CHECK: pto.vdup
-// CHECK: pto.vsub
+// The packed row maximum only permits an element-aligned broadcast load.
+// CHECK: %[[MAX:.*]] = pto.vlds {{.*}} {dist = "BRC_B32"}
+// CHECK-NOT: pto.vdup
+// CHECK: pto.vsub {{.*}}, %[[MAX]],
 // CHECK: pto.vexp
 // CHECK: }
 // Region exits, yielding both the row-max and the exp tiles, tagged group 0.

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# coding=utf-8
 # Copyright (c) 2026 Huawei Technologies Co., Ltd.
 # This program is free software, you can redistribute it and/or modify it under the terms and conditions of
 # CANN Open Software License Agreement Version 2.0 (the "License").
@@ -18,6 +17,15 @@ from ptoas import _cli
 
 
 class PTOASCLITests(unittest.TestCase):
+    def test_exchange_commands_forward_only_their_own_arguments(self):
+        for prefix, entry, args in (
+            (("single-core",), "ptoas.single_core.main", ["prepare", "source.pto", "request.json"]),
+            (("costmodel", "vf"), "ptoas.cv_vf.main", ["capabilities"]),
+        ):
+            with self.subTest(prefix=prefix), mock.patch(entry, return_value=7) as command:
+                self.assertEqual(_cli.launch([*prefix, *args]), 7)
+                command.assert_called_once_with(args)
+
     def _make_native_module(self, package_root: Path):
         return SimpleNamespace(
             __file__=str(package_root / "_core.fake.so"),

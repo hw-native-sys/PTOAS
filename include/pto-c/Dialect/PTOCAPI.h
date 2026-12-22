@@ -195,6 +195,11 @@ MLIR_CAPI_EXPORTED MlirType mlirPTOTileBufTypeGetWithConfig(
     MlirContext ctx, intptr_t rank, const int64_t *shape,
     MlirType elementType, MlirAttribute memorySpace, MlirAttribute config);
 
+// ---- MultiTileBufType (read-only) ----
+MLIR_CAPI_EXPORTED bool mlirPTOTypeIsAMultiTileBufType(MlirType type);
+MLIR_CAPI_EXPORTED MlirType mlirPTOMultiTileBufTypeGetSlotType(MlirType type);
+MLIR_CAPI_EXPORTED uint32_t mlirPTOMultiTileBufTypeGetCount(MlirType type);
+
 // ---- ConvTileBufType ----
 MLIR_CAPI_EXPORTED bool mlirPTOTypeIsAConvTileBufType(MlirType type);
 

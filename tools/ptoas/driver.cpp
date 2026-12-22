@@ -32,6 +32,9 @@
 #include "mlir/IR/Verifier.h"
 #include "mlir/Parser/Parser.h"
 #include "mlir/Pass/PassManager.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/Support/SHA256.h"
+#include "llvm/Support/JSON.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
@@ -1087,7 +1090,11 @@ LogicalResult VPTOBackendJob::run(PTOASContext& context)
         return failure();
     }
 
+    auto feedback = std::move(result.cvFeedbackText);
+    auto feedbackPath = std::move(result.cvFeedbackPath);
     result.reset();
+    result.cvFeedbackText = std::move(feedback);
+    result.cvFeedbackPath = std::move(feedbackPath);
     result.kind = mlir::pto::PTOASCompileResultKind::MixedObject;
     return success();
 }
@@ -1838,7 +1845,31 @@ static int runPTOASDriver(const std::vector<std::string>& args, MLIRContext* bor
                         "or a mixed fatobj with -o <file>.o); otherwise pass the "
                         "same options to Bisheng directly.\n";
     }
-    return finishDriverResult(result, context->getOutputPath());
+    if (finishDriverResult(result, context->getOutputPath())) {
+        return 1;
+    }
+    if (result.cvFeedbackText.empty()) {
+        return 0;
+    }
+    auto feedback = llvm::json::parse(result.cvFeedbackText);
+    if (!feedback || !feedback->getAsObject()) {
+        llvm::errs() << "Error: invalid native CV feedback\n";
+        return 1;
+    }
+    llvm::StringRef product = result.textOutput;
+    std::unique_ptr<llvm::MemoryBuffer> object;
+    if (result.kind != mlir::pto::PTOASCompileResultKind::Text) {
+        auto file = llvm::MemoryBuffer::getFile(context->getOutputPath(), false);
+        if (!file) {
+            llvm::errs() << "Error: cannot read completed CV object for feedback\n";
+            return 1;
+        }
+        object = std::move(*file);
+        product = object->getBuffer();
+    }
+    (*feedback->getAsObject())["product_sha256"] =
+        llvm::toHex(llvm::SHA256::hash(llvm::arrayRefFromStringRef(product)), true);
+    return failed(writeTextOutput(llvm::formatv("{0:2}\n", *feedback).str(), result.cvFeedbackPath));
 }
 
 int mlir::pto::runPTOAS(int argc, char** argv) { return runPTOASDriver(std::vector<std::string>(argv, argv + argc)); }
