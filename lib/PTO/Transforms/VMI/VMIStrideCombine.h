@@ -12,7 +12,7 @@
 
 namespace mlir::pto {
 
-void combineStride2Gathers(ModuleOp module);
-void combineStride2Scatters(ModuleOp module);
+void combineStrideGathers(ModuleOp module);
+void combineStrideScatters(ModuleOp module);
 
 } // namespace mlir::pto

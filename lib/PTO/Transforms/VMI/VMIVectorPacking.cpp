@@ -8,7 +8,7 @@
 
 #include "VMIVectorPacking.h"
 #include "VMIIndexUtils.h"
-#include "VMIStride2Access.h"
+#include "VMIStrideAccess.h"
 #include "PTO/Analysis/PTOIntegerRange.h"
 #include "PTO/Analysis/PTOScalarOps.h"
 #include "PTO/IR/PTO.h"
@@ -242,9 +242,9 @@ bool PackingPlan::collectOperations(LoopAccesses& accesses)
     return true;
 }
 
-std::optional<Stride2Access> matchInterleavedGather(VMIGatherOp gather, Value mask, const Stream& write)
+std::optional<StrideAccess> matchInterleavedGather(VMIGatherOp gather, Value mask, const Stream& write)
 {
-    auto access = matchStride2Access(gather.getIndices(), mask, gather.getResult());
+    auto access = matchStrideAccess(gather.getIndices(), mask, gather.getResult());
     if (!access || access->base || !access->outerOffset || access->start < 0 || access->start > 1 ||
         (write.offset && write.offset != access->outerOffset) || gather.getSource() != write.ptr ||
         gather.getMask() != mask) {
@@ -263,7 +263,8 @@ bool PackingPlan::matchInterleaved(LoopAccesses& accesses)
     mask = gathers.front().getMask();
     write.ptr = gathers.front().getSource();
     auto ptr = dyn_cast<PtrType>(write.ptr.getType());
-    if (!ptr || getStride2ActiveLanes(mask) != rowWidth / 2) {
+    bool isHalfRowActive = getStrideActiveLanes(mask) == rowWidth / 2;
+    if (!ptr || !isHalfRowActive) {
         return false;
     }
     Value parts[2];
@@ -286,9 +287,11 @@ bool PackingPlan::matchInterleaved(LoopAccesses& accesses)
         if (!access->start) {
             constexpr int64_t registerBytes = kVMIMaxContiguousLoadBlocks * kVMIVCGBlockBytes;
             int64_t bytes = getPTOStorageElemByteSize(ptr.getElementType());
-            if (!isStride2AddressAligned(write.ptr, write.offset) ||
-                !isUBRangeInBounds(
-                    write.ptr, access->minStart * bytes, access->maxStart * bytes + registerBytes, gather)) {
+            if (!isInterleavedAddressAligned(write.ptr, write.offset)) {
+                return false;
+            }
+            if (!isUBRangeInBounds(write.ptr, access->minStart * bytes, access->maxStart * bytes + registerBytes,
+                                   gather)) {
                 return false;
             }
         }
@@ -432,7 +435,9 @@ bool PackingPlan::analyze()
         return false;
     }
     auto maskType = cast<VMIMaskType>(mask.getType());
-    if (getStride2ActiveLanes(mask) != rowWidth / 2 || maskType.getElementCount() != rowWidth) {
+    bool isHalfRowActive = getStrideActiveLanes(mask) == rowWidth / 2;
+    bool matchesRowWidth = maskType.getElementCount() == rowWidth;
+    if (!isHalfRowActive || !matchesRowWidth) {
         return false;
     }
     return pairLoads(accesses.loads) && validateGraph();
@@ -727,7 +732,7 @@ void mlir::pto::combinePartialVectors(ModuleOp module)
         if (!independent) {
             auto destination = plan.write.ptr.getDefiningOp<AddPtrOp>();
             if (plan.interleaved || plan.reads.size() != 1 || !destination ||
-                !isStride2AddressAligned(destination.getPtr(), destination.getOffset())) {
+                !isInterleavedAddressAligned(destination.getPtr(), destination.getOffset())) {
                 return;
             }
         }

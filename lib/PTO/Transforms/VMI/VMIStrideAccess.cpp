@@ -6,7 +6,7 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-#include "VMIStride2Access.h"
+#include "VMIStrideAccess.h"
 
 #include "PTO/Analysis/PTOAddressAnalysis.h"
 #include "PTO/Analysis/PTOIntegerRange.h"
@@ -21,6 +21,7 @@
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <algorithm>
@@ -30,7 +31,7 @@
 using namespace mlir;
 using namespace mlir::pto;
 
-std::optional<int64_t> mlir::pto::getStride2ScalarConstant(Value value)
+std::optional<int64_t> mlir::pto::getStrideScalarConstant(Value value)
 {
     if (auto bridge = value.getDefiningOp<UnrealizedConversionCastOp>()) {
         if (bridge->getNumOperands() == 1 && bridge->getNumResults() == 1) {
@@ -65,14 +66,14 @@ Value stripIntegerBitcasts(Value value)
 std::optional<int64_t> getBroadcastConstant(Value value)
 {
     if (auto broadcast = stripIntegerBitcasts(value).getDefiningOp<VMIBroadcastOp>()) {
-        return getStride2ScalarConstant(broadcast.getValue());
+        return getStrideScalarConstant(broadcast.getValue());
     }
     return std::nullopt;
 }
 
 } // namespace
 
-std::optional<unsigned> mlir::pto::getStride2ActiveLanes(Value mask)
+std::optional<unsigned> mlir::pto::getStrideActiveLanes(Value mask)
 {
     auto type = dyn_cast<VMIMaskType>(mask.getType());
     if (!type || type.getLayoutAttr() || !type.isPred()) {
@@ -135,7 +136,8 @@ bool mlir::pto::onlyLowLanesUsed(Value value, Value mask, unsigned lanes)
             } else {
                 return false;
             }
-            if (mask ? sinkMask != mask : getStride2ActiveLanes(sinkMask) != lanes) {
+            bool matchesMask = mask ? sinkMask == mask : getStrideActiveLanes(sinkMask) == lanes;
+            if (!matchesMask) {
                 return false;
             }
         }
@@ -167,7 +169,7 @@ using integer_range::AddressRange;
 
 std::optional<AddressRange> getScalarRange(Value value, Operation* context)
 {
-    if (auto cst = getStride2ScalarConstant(value)) {
+    if (auto cst = getStrideScalarConstant(value)) {
         return AddressRange{*cst, *cst};
     }
     if (auto range = integer_range::getSignedRangeAt(value, context)) {
@@ -189,7 +191,7 @@ std::optional<ByteRange> getUBPointerRange(Value ptr, Operation* context, unsign
         if (isa<PtrType>(source.getType())) {
             return getUBPointerRange(source, context, depth + 1);
         }
-        if (auto address = getStride2ScalarConstant(source); address && *address >= 0) {
+        if (auto address = getStrideScalarConstant(source); address && *address >= 0) {
             return ByteRange{*address, *address};
         }
     }
@@ -242,9 +244,12 @@ int64_t getIndexUpperBound(Value indices)
 std::optional<ByteRange> getIndexedVMIByteRange(
     Operation* op, Value ptr, unsigned bytes, Value indices, Value mask, Value data)
 {
-    if (auto access = matchStride2Access(indices, mask, data)) {
-        return getUBByteRange(
-            ptr, access->minStart * bytes, (access->maxStart + 2 * access->activeLanes - 1) * bytes, op);
+    for (Stride stride : {Stride::kStride2, Stride::kStride4}) {
+        if (auto access = matchStrideAccess(indices, mask, data, stride)) {
+            int64_t lastLane = static_cast<int64_t>(access->activeLanes) - 1;
+            int64_t end = access->maxStart + static_cast<int64_t>(access->stride) * lastLane + 1;
+            return getUBByteRange(ptr, access->minStart * bytes, end * bytes, op);
+        }
     }
     return getUBByteRange(ptr, 0, (getIndexUpperBound(indices) + 1) * bytes, op);
 }
@@ -310,7 +315,7 @@ std::optional<ByteRange> getVMIByteRange(Operation* op, Value ptr)
     return getContiguousVMIByteRange(op, ptr, bytes);
 }
 
-std::optional<int64_t> getStride2DataRowLanes(VMIVRegType type)
+std::optional<int64_t> getStrideDataRowLanes(VMIVRegType type)
 {
     Type elem = type.getElementType();
     unsigned bits = getPTOStorageElemBitWidth(elem);
@@ -333,7 +338,7 @@ std::optional<int64_t> getStride2DataRowLanes(VMIVRegType type)
 
 std::optional<Stride2CombinePlan> planSameWidthCombine(VMIVRegType type)
 {
-    auto rowLanes = getStride2DataRowLanes(type);
+    auto rowLanes = getStrideDataRowLanes(type);
     if (!rowLanes) {
         return std::nullopt;
     }
@@ -357,7 +362,7 @@ struct AccessPrefix {
 
 std::optional<AccessPrefix> matchAccessPrefix(Value mask, unsigned lanes)
 {
-    auto active = getStride2ActiveLanes(mask);
+    auto active = getStrideActiveLanes(mask);
     auto maskType = cast<VMIMaskType>(mask.getType());
     if (maskType.getElementCount() != lanes || maskType.getLayoutAttr() || !maskType.isPred()) {
         return std::nullopt;
@@ -379,33 +384,34 @@ std::optional<AccessPrefix> matchAccessPrefix(Value mask, unsigned lanes)
     return AccessPrefix{lanes, activeCount};
 }
 
-struct Stride2Ramp {
+struct StrideRamp {
     Value base;
     Value outerOffset;
     int64_t start;
 };
 
-// A successful match proves that each active lane is 2 * (base + lane)
-// in the index carrier, with bit zero clear. The caller checks the range.
-VMIIotaOp matchProvenEvenRamp(Value value, Value mask)
+// Match stride * (base + lane), whose low bits are clear. The caller checks
+// the range in the index carrier.
+VMIIotaOp matchScaledIota(Value value, Value mask, Stride stride)
 {
     Value producer = stripIntegerBitcasts(value);
     Value ramp;
+    int64_t shiftBits = stride == Stride::kStride4 ? 2 : 1;
     if (auto mul = producer.getDefiningOp<VMIVmulOp>()) {
         if (coversAccessMask(mul.getMask(), mask, mul.getPmode().value_or("zero"))) {
-            ramp = matchConstantOperand(mul, 2);
+            ramp = matchConstantOperand(mul, static_cast<int64_t>(stride));
         }
     } else if (auto shift = producer.getDefiningOp<VMIVshlOp>()) {
         bool coversMask = coversAccessMask(shift.getMask(), mask, shift.getPmode().value_or("zero"));
         auto shiftAmount = getBroadcastConstant(shift.getRhs());
-        if (coversMask && shiftAmount == 1) {
+        if (coversMask && shiftAmount == shiftBits) {
             ramp = shift.getLhs();
         }
     } else if (auto shift = producer.getDefiningOp<VMIShlSOp>()) {
         // vshls has a required mask operand in VMI.
         bool coversMask = shift.getMask() == mask && shift.getPmode().value_or("zero") == "zero";
-        auto shiftAmount = getStride2ScalarConstant(shift.getScalar());
-        if (coversMask && shiftAmount == 1) {
+        auto shiftAmount = getStrideScalarConstant(shift.getScalar());
+        if (coversMask && shiftAmount == shiftBits) {
             ramp = shift.getSrc();
         }
     }
@@ -413,26 +419,32 @@ VMIIotaOp matchProvenEvenRamp(Value value, Value mask)
     return iota && iota.getOrder().value_or("ASC") == "ASC" ? iota : VMIIotaOp();
 }
 
-// Match the doubled ramp and its optional low-bit offset together.
-std::optional<std::pair<VMIIotaOp, int64_t>> matchRampWithLowBit(Value value, Value mask)
+// OR with a constant smaller than the stride adds that displacement to the
+// scaled iota because the corresponding low bits are clear.
+std::optional<std::pair<VMIIotaOp, int64_t>> matchRampWithLowBits(Value value, Value mask, Stride stride)
 {
-    auto bitOr = value.getDefiningOp<VMIOrIOp>();
-    Value evenRamp = value;
-    if (bitOr) {
-        evenRamp = matchConstantOperand(bitOr, 1);
-        bool coversMask = coversAccessMask(bitOr.getMask(), mask, bitOr.getPmode().value_or("zero"));
-        if (!evenRamp || !coversMask) {
-            return std::nullopt;
-        }
+    if (auto iota = matchScaledIota(value, mask, stride)) {
+        return std::pair<VMIIotaOp, int64_t>{iota, 0};
     }
-    auto iota = matchProvenEvenRamp(evenRamp, mask);
-    if (!iota) {
+    auto bitOr = value.getDefiningOp<VMIOrIOp>();
+    if (!bitOr || !coversAccessMask(bitOr.getMask(), mask, bitOr.getPmode().value_or("zero"))) {
         return std::nullopt;
     }
-    return std::pair<VMIIotaOp, int64_t>{iota, bitOr ? 1 : 0};
+    Value lhs = bitOr.getLhs();
+    Value rhs = bitOr.getRhs();
+    for (auto [displacementValue, ramp] : {std::pair{lhs, rhs}, std::pair{rhs, lhs}}) {
+        auto displacement = getBroadcastConstant(displacementValue);
+        if (!displacement || *displacement <= 0 || *displacement >= static_cast<int64_t>(stride)) {
+            continue;
+        }
+        if (auto iota = matchScaledIota(ramp, mask, stride)) {
+            return std::pair{iota, *displacement};
+        }
+    }
+    return std::nullopt;
 }
 
-std::optional<Stride2Ramp> matchStride2Ramp(Value indices, Value mask, int64_t maxIndex)
+std::optional<StrideRamp> matchStrideRamp(Value indices, Value mask, int64_t maxIndex, Stride stride)
 {
     Value rampValue = stripIntegerBitcasts(indices);
     int64_t start = 0;
@@ -448,7 +460,7 @@ std::optional<Stride2Ramp> matchStride2Ramp(Value indices, Value mask, int64_t m
             if (!broadcast) {
                 continue;
             }
-            if (auto displacement = getStride2ScalarConstant(broadcast.getValue())) {
+            if (auto displacement = getStrideScalarConstant(broadcast.getValue())) {
                 if (*displacement < 0 || *displacement > maxIndex - start) {
                     return std::nullopt;
                 }
@@ -465,11 +477,11 @@ std::optional<Stride2Ramp> matchStride2Ramp(Value indices, Value mask, int64_t m
             return std::nullopt;
         }
     }
-    auto ramp = matchRampWithLowBit(rampValue, mask);
+    auto ramp = matchRampWithLowBits(rampValue, mask, stride);
     if (!ramp || ramp->second > maxIndex - start) {
         return std::nullopt;
     }
-    return Stride2Ramp{ramp->first.getBase(), outerOffset, start + ramp->second};
+    return StrideRamp{ramp->first.getBase(), outerOffset, start + ramp->second};
 }
 
 } // namespace
@@ -487,7 +499,7 @@ std::optional<Stride2CombinePlan> mlir::pto::planStride2Gather(VMIVRegType resul
     }
     // Byte gather currently reads a full B8 row, then bitcasts it to the
     // result type. Two bytes per result lane must cover that row exactly.
-    bool validResultShape = getStride2DataRowLanes(resultType).has_value();
+    bool validResultShape = getStrideDataRowLanes(resultType).has_value();
     auto rowLanes = getDataLanesPerPart(memoryElement);
     bool invalidShape = failed(rowLanes) || !validResultShape ||
                         2 * resultType.getElementCount() != *rowLanes;
@@ -514,7 +526,7 @@ std::optional<Stride2CombinePlan> mlir::pto::planStride2Scatter(VMIVRegType valu
     return std::nullopt;
 }
 
-std::optional<Stride2Access> mlir::pto::matchStride2Access(Value indices, Value mask, Value data)
+std::optional<StrideAccess> mlir::pto::matchStrideAccess(Value indices, Value mask, Value data, Stride stride)
 {
     auto dataType = cast<VMIVRegType>(data.getType());
     auto indexType = cast<VMIVRegType>(indices.getType());
@@ -524,7 +536,7 @@ std::optional<Stride2Access> mlir::pto::matchStride2Access(Value indices, Value 
     bool matchingIndexType = integer && !integer.isSigned() && !indexType.hasLayout() &&
                              indexType.getElementCount() == dataType.getElementCount() &&
                              integer.getWidth() == indexBits;
-    if (!matchingIndexType || !getStride2DataRowLanes(dataType)) {
+    if (!matchingIndexType || !getStrideDataRowLanes(dataType)) {
         return std::nullopt;
     }
     auto prefix = matchAccessPrefix(mask, dataType.getElementCount());
@@ -534,7 +546,7 @@ std::optional<Stride2Access> mlir::pto::matchStride2Access(Value indices, Value 
     // VCI uses a signed carrier even for unsigned indices.
     unsigned bits = integer.getWidth();
     int64_t maxIndex = (int64_t{1} << (bits - 1)) - 1;
-    auto ramp = matchStride2Ramp(indices, mask, maxIndex);
+    auto ramp = matchStrideRamp(indices, mask, maxIndex, stride);
     if (!ramp) {
         return std::nullopt;
     }
@@ -544,12 +556,13 @@ std::optional<Stride2Access> mlir::pto::matchStride2Access(Value indices, Value 
     auto range = getScalarRange(ramp->base, context);
     auto outerRange = ramp->outerOffset ? getScalarRange(ramp->outerOffset, context) : AddressRange{0, 0};
     // Bound the entire active ramp in that carrier before removing the casts.
+    const int64_t strideValue = static_cast<int64_t>(stride);
     if (!range || !outerRange || range->lo < 0 || outerRange->lo < 0 || outerRange->hi > maxIndex - start ||
-        range->hi > (maxIndex - start - outerRange->hi) / 2 - (prefix->maxActiveLanes - 1)) {
+        range->hi > (maxIndex - start - outerRange->hi) / strideValue - (prefix->maxActiveLanes - 1)) {
         return std::nullopt;
     }
-    int64_t lo = 2 * range->lo + start;
-    int64_t hi = 2 * range->hi + start;
+    int64_t lo = strideValue * range->lo + start;
+    int64_t hi = strideValue * range->hi + start;
     Value base;
     if (lo == hi) {
         start = lo;
@@ -559,22 +572,17 @@ std::optional<Stride2Access> mlir::pto::matchStride2Access(Value indices, Value 
             return std::nullopt;
         }
     }
-    return Stride2Access{base,
-                         ramp->outerOffset,
-                         start,
-                         lo + outerRange->lo,
-                         hi + outerRange->hi,
-                         prefix->maxActiveLanes,
-                         prefix->activeCount};
+    return StrideAccess{stride, base, ramp->outerOffset, start, lo + outerRange->lo,
+                        hi + outerRange->hi, prefix->maxActiveLanes, prefix->activeCount};
 }
 
-Value mlir::pto::materializeStride2Start(OpBuilder& builder, Location loc, const Stride2Access& access)
+Value mlir::pto::materializeStrideStart(OpBuilder& builder, Location loc, const StrideAccess& access)
 {
     auto constant = [&](int64_t value) { return builder.create<arith::ConstantIndexOp>(loc, value).getResult(); };
     Value start;
     if (access.base) {
         Value base = builder.create<arith::IndexCastOp>(loc, builder.getIndexType(), access.base);
-        start = builder.create<arith::MulIOp>(loc, base, constant(2));
+        start = builder.create<arith::MulIOp>(loc, base, constant(static_cast<int64_t>(access.stride)));
     }
     if (access.outerOffset) {
         Value outer = builder.create<arith::IndexCastOp>(loc, builder.getIndexType(), access.outerOffset);
@@ -584,6 +592,81 @@ Value mlir::pto::materializeStride2Start(OpBuilder& builder, Location loc, const
         return constant(access.start);
     }
     return access.start == 0 ? start : builder.create<arith::AddIOp>(loc, start, constant(access.start)).getResult();
+}
+
+std::optional<Stride4CombinePlan> mlir::pto::matchStride4Combine(
+    Operation* anchor, Value pointer, Value indices, Value mask, Value data)
+{
+    auto ptrType = dyn_cast<PtrType>(pointer.getType());
+    auto type = cast<VMIVRegType>(data.getType());
+    Type element = type.getElementType();
+    bool isWord = getPTOStorageElemBitWidth(element) == kValue32;
+    bool hasMatchingPointer = ptrType && ptrType.getElementType() == element;
+    bool isA5 = isTargetArchA5(anchor);
+    if (!isA5 || !hasMatchingPointer || !isWord) {
+        return std::nullopt;
+    }
+    int64_t lanes = type.getElementCount();
+    auto rowLanes = getDataLanesPerPart(element);
+    bool isFullWidth = succeeded(rowLanes) && lanes == *rowLanes;
+    bool isAllActive = getStrideActiveLanes(mask) == lanes;
+    if (!isFullWidth || !isAllActive) {
+        return std::nullopt;
+    }
+    auto access = matchStrideAccess(indices, mask, data, Stride::kStride4);
+    if (!access) {
+        return std::nullopt;
+    }
+    // Align the index expression to phase zero. The four phases together touch
+    // every element in this envelope for each value of the dynamic offset.
+    int64_t stride = static_cast<int64_t>(access->stride);
+    auto phase = static_cast<unsigned>(access->start % stride);
+    access->start -= phase;
+    access->minStart -= phase;
+    access->maxStart -= phase;
+    int64_t bytes = getPTOStorageElemByteSize(element);
+    UBByteRange span{access->minStart * bytes, (access->maxStart + stride * lanes) * bytes};
+    return Stride4CombinePlan{*access, span, phase};
+}
+
+Stride4CombineKey mlir::pto::getStride4CombineKey(
+    Operation* op, Value pointer, Type dataType, const Stride4CombinePlan& plan)
+{
+    const StrideAccess& access = plan.phaseZeroAccess;
+    return {op->getBlock(), pointer, dataType, access.base, access.outerOffset, access.start};
+}
+
+std::optional<Stride4Offsets> mlir::pto::prepareStride4Offsets(
+    Operation* first, Operation* last, Value pointer, const Stride4CombinePlan& plan,
+    ArrayRef<Operation*> interiorStores)
+{
+    bool delayingStores = !interiorStores.empty();
+    Operation* anchor = delayingStores ? last : first;
+    if (!isUBRangeInBounds(pointer, plan.span.begin, plan.span.end, anchor)) {
+        return std::nullopt;
+    }
+    Operation* otherEnd = delayingStores ? first : last;
+    auto step = [delayingStores](Operation* op) { return delayingStores ? op->getPrevNode() : op->getNextNode(); };
+    for (Operation* op = step(anchor); op != otherEnd; op = step(op)) {
+        if (!llvm::is_contained(interiorStores, op) &&
+            mayAccessUBRange(op, pointer, plan.span.begin, plan.span.end, delayingStores)) {
+            return std::nullopt;
+        }
+    }
+
+    OpBuilder builder(anchor);
+    Operation* prior = anchor->getPrevNode();
+    Location loc = anchor->getLoc();
+    Value front = materializeStrideStart(builder, loc, plan.phaseZeroAccess);
+    Value distance = builder.create<arith::ConstantIndexOp>(loc, 2 * plan.phaseZeroAccess.activeLanes);
+    Value back = builder.create<arith::AddIOp>(loc, front, distance);
+    if (isInterleavedAddressAligned(pointer, front) && isInterleavedAddressAligned(pointer, back)) {
+        return Stride4Offsets{front, back};
+    }
+    for (Operation* op = anchor->getPrevNode(); op != prior; op = anchor->getPrevNode()) {
+        op->erase();
+    }
+    return std::nullopt;
 }
 
 bool mlir::pto::mayAccessUBRange(Operation* op, Value base, int64_t begin, int64_t end, bool includeReads)
@@ -618,7 +701,7 @@ bool mlir::pto::mayAccessUBRange(Operation* op, Value base, int64_t begin, int64
     return false;
 }
 
-bool mlir::pto::isStride2AddressAligned(Value pointer, Value offset)
+bool mlir::pto::isInterleavedAddressAligned(Value pointer, Value offset)
 {
     auto type = cast<PtrType>(pointer.getType());
     if (type.getMemorySpace().getAddressSpace() != AddressSpace::VEC) {

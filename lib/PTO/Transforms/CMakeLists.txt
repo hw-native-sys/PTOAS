@@ -127,9 +127,9 @@ add_mlir_dialect_library(PTOTransforms
   VMI/VMIPromoteByteGatherToVselr.cpp
   VMI/VMIPreAssignmentCombine.cpp
   VMI/VMIVectorPacking.cpp
-  VMI/VMIStride2Access.cpp
-  VMI/VMIStride2LoadCombine.cpp
-  VMI/VMIStride2StoreCombine.cpp
+  VMI/VMIStrideAccess.cpp
+  VMI/VMIStrideLoadCombine.cpp
+  VMI/VMIStrideStoreCombine.cpp
   VMI/VMIFastmathState.cpp
   VMI/VMIPackedOutputCombine.cpp
   VMI/VMIControlFlowSupport.cpp

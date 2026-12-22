@@ -1,0 +1,118 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the software repository.
+
+// RUN: pto-test-opt %s -vmi-pre-assignment-combine -canonicalize -verify-each | FileCheck %s --implicit-check-not=pto.vmi.gather
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto %s -o - | FileCheck %s --check-prefix=VPTO --implicit-check-not=pto.vgather2
+// RUN: sed '/%g3 = pto.vmi.gather/d; /pto.vmi.store %g3/d' %s | pto-test-opt -vmi-pre-assignment-combine -verify-each | FileCheck %s --check-prefix=MISSING --implicit-check-not=pto.vmi.deinterleave_load
+// RUN: sed 's/%active = arith.constant 64/%active = arith.constant 63/' %s | pto-test-opt -vmi-pre-assignment-combine -verify-each | FileCheck %s --check-prefix=KEEP --implicit-check-not=pto.vmi.deinterleave_load
+// RUN: sed 's/constant 8192 : i64/constant 0 : i64/' %s | pto-test-opt -vmi-pre-assignment-combine -verify-each | FileCheck %s --check-prefix=KEEP --implicit-check-not=pto.vmi.deinterleave_load
+// RUN: sed 's/constant 0 : i64/constant 4 : i64/' %s | pto-test-opt -vmi-pre-assignment-combine -verify-each | FileCheck %s --check-prefix=KEEP --implicit-check-not=pto.vmi.deinterleave_load
+// RUN: sed 's/constant 0 : i64/constant 249888 : i64/' %s | pto-test-opt -vmi-pre-assignment-combine -verify-each | FileCheck %s --check-prefix=KEEP --implicit-check-not=pto.vmi.deinterleave_load
+// RUN: sed -e '/^module attributes/a\  module @override attributes {pto.target_arch = "a3"} {' -e '$a\}' %s \
+// RUN:   | pto-test-opt -vmi-pre-assignment-combine -verify-each \
+// RUN:   | FileCheck %s --check-prefix=KEEP --implicit-check-not=pto.vmi.deinterleave_load
+// RUN: sed -e '/^module attributes/s/"a5"/"a3"/' \
+// RUN:   -e '/^module attributes/a\  module @override attributes {pto.target_arch = "a5"} {' -e '$a\}' %s \
+// RUN:   | pto-test-opt -vmi-pre-assignment-combine -canonicalize -verify-each \
+// RUN:   | FileCheck %s --implicit-check-not=pto.vmi.gather
+// RUN: sed 's/^        \/\/ INDEXED: /        /' %s | pto-test-opt -vmi-pre-assignment-combine -verify-each \
+// RUN:   | FileCheck %s --check-prefix=INDEXED-DISJOINT --implicit-check-not=pto.vmi.gather
+// RUN: sed -e 's/^        \/\/ INDEXED: /        /' -e 's/constant 1024 : i32/constant 771 : i32/' %s \
+// RUN:   | pto-test-opt -vmi-pre-assignment-combine -verify-each \
+// RUN:   | FileCheck %s --check-prefix=KEEP --implicit-check-not=pto.vmi.deinterleave_load
+
+!ptr = !pto.ptr<ui32, ub>
+!index_vec = !pto.vmi.vreg<64xi32>
+!word_vec = !pto.vmi.vreg<64xui32>
+!mask = !pto.vmi.mask<64xpred>
+
+module attributes {pto.target_arch = "a5"} {
+  // CHECK-LABEL: @stride4
+  // CHECK-DAG: %[[C128:[^ ]+]] = arith.constant 128 : index
+  // CHECK-DAG: %[[C256:[^ ]+]] = arith.constant 256 : i32
+  // CHECK-DAG: %[[SRC_ADDR:[^ ]+]] = arith.constant 0 : i64
+  // CHECK: %[[SRC:[^ ]+]] = pto.castptr %[[SRC_ADDR]]
+  // CHECK: scf.for %[[IV:[^ ]+]] =
+  // CHECK: %[[IV32:[^ ]+]] = arith.index_cast %[[IV]] : index to i32
+  // CHECK: %[[OFFSET32:[^ ]+]] = arith.muli %[[IV32]], %[[C256]] : i32
+  // CHECK: %[[OFFSET:[^ ]+]] = arith.index_cast %[[OFFSET32]] : i32 to index
+  // CHECK: %[[NEXT:[^ ]+]] = arith.addi %[[OFFSET]], %[[C128]] : index
+  // CHECK: %[[FRONT_EVEN:[^,]+]], %[[FRONT_ODD:[^ ]+]] = pto.vmi.deinterleave_load %[[SRC]][%[[OFFSET]]]
+  // CHECK: %[[BACK_EVEN:[^,]+]], %[[BACK_ODD:[^ ]+]] = pto.vmi.deinterleave_load %[[SRC]][%[[NEXT]]]
+  // CHECK: %[[G0:[^,]+]], %[[G2:[^ ]+]] = pto.vmi.vdintlv %[[FRONT_EVEN]], %[[BACK_EVEN]],
+  // CHECK: %[[G1:[^,]+]], %[[G3:[^ ]+]] = pto.vmi.vdintlv %[[FRONT_ODD]], %[[BACK_ODD]],
+  // CHECK: pto.vmi.store %[[G0]],
+  // CHECK: pto.vmi.store %[[G1]],
+  // CHECK: pto.vmi.store %[[G2]],
+  // CHECK: pto.vmi.store %[[G3]],
+  // VPTO-LABEL: @stride4
+  // VPTO-COUNT-2: pto.vldsx2 {{.*}}"DINTLV_B32"
+  // VPTO-COUNT-2: pto.vdintlv
+  // MISSING-LABEL: @stride4
+  // MISSING-COUNT-3: pto.vmi.gather
+  // KEEP-LABEL: @stride4
+  // KEEP: pto.vmi.gather
+  // KEEP: pto.vmi.store
+  // KEEP-COUNT-3: pto.vmi.gather
+  // INDEXED-DISJOINT-LABEL: @stride4
+  // INDEXED-DISJOINT-COUNT-2: pto.vmi.deinterleave_load
+  // INDEXED-DISJOINT: pto.vmi.scatter
+  func.func @stride4() {
+    %src_addr = arith.constant 0 : i64
+    %dst_addr = arith.constant 8192 : i64
+    %src = pto.castptr %src_addr : i64 -> !ptr
+    %dst = pto.castptr %dst_addr : i64 -> !ptr
+    %start = arith.constant 0 : index
+    %step = arith.constant 1 : index
+    %end = arith.constant 4 : index
+    %active = arith.constant 64 : index
+    %zero = arith.constant 0 : i32
+    %one = arith.constant 1 : i32
+    %two = arith.constant 2 : i32
+    %three = arith.constant 3 : i32
+    %four = arith.constant 4 : i32
+    %chunk = arith.constant 256 : i32
+    %o1 = arith.constant 64 : index
+    %o2 = arith.constant 128 : index
+    %o3 = arith.constant 192 : index
+    pto.vecscope {
+      %mask = pto.vmi.create_mask %active : index -> !mask
+      %lanes = pto.vmi.iota %zero : i32 -> !index_vec
+      %v1 = pto.vmi.broadcast %one : i32 -> !index_vec
+      %v2 = pto.vmi.broadcast %two : i32 -> !index_vec
+      %v3 = pto.vmi.broadcast %three : i32 -> !index_vec
+      %v4 = pto.vmi.broadcast %four : i32 -> !index_vec
+      %stride = pto.vmi.vmul %lanes, %v4, %mask : !index_vec, !index_vec, !mask -> !index_vec
+      %pass = "pto.vmi.constant"() <{value = dense<0> : tensor<64xui32>}> : () -> !word_vec
+      scf.for %i = %start to %end step %step {
+        %iv = arith.index_cast %i : index to i32
+        %offset = arith.muli %iv, %chunk : i32
+        %voffset = pto.vmi.broadcast %offset : i32 -> !index_vec
+        %i0 = pto.vmi.vadd %voffset, %stride, %mask : !index_vec, !index_vec, !mask -> !index_vec
+        %i1 = pto.vmi.vadd %i0, %v1, %mask : !index_vec, !index_vec, !mask -> !index_vec
+        %i2 = pto.vmi.vadd %i0, %v2, %mask : !index_vec, !index_vec, !mask -> !index_vec
+        %i3 = pto.vmi.vadd %i0, %v3, %mask : !index_vec, !index_vec, !mask -> !index_vec
+        %g2 = pto.vmi.gather %src[%i2], %mask, %pass : !ptr, !index_vec, !mask, !word_vec -> !word_vec
+        pto.vmi.store %pass, %dst[%start] : !word_vec, !ptr, index
+        // The scatter starts just past the gather span. Offset 771 makes it overlap phase 3.
+        // INDEXED: %far = arith.constant 1024 : i32
+        // INDEXED: %far_vec = pto.vmi.broadcast %far : i32 -> !index_vec
+        // INDEXED: %far_indices = pto.vmi.vadd %stride, %far_vec, %mask : !index_vec, !index_vec, !mask -> !index_vec
+        // INDEXED: pto.vmi.scatter %pass, %src[%far_indices], %mask : !word_vec, !ptr, !index_vec, !mask
+        %g0 = pto.vmi.gather %src[%i0], %mask, %pass : !ptr, !index_vec, !mask, !word_vec -> !word_vec
+        %g3 = pto.vmi.gather %src[%i3], %mask, %pass : !ptr, !index_vec, !mask, !word_vec -> !word_vec
+        %g1 = pto.vmi.gather %src[%i1], %mask, %pass : !ptr, !index_vec, !mask, !word_vec -> !word_vec
+        pto.vmi.store %g0, %dst[%start] : !word_vec, !ptr, index
+        pto.vmi.store %g1, %dst[%o1] : !word_vec, !ptr, index
+        pto.vmi.store %g2, %dst[%o2] : !word_vec, !ptr, index
+        pto.vmi.store %g3, %dst[%o3] : !word_vec, !ptr, index
+      }
+    }
+    return
+  }
+}

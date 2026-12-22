@@ -1,0 +1,120 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the software repository.
+
+// RUN: pto-test-opt %s -vmi-pre-assignment-combine -canonicalize -verify-each | FileCheck %s --implicit-check-not=pto.vmi.scatter
+// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto %s -o - | FileCheck %s --check-prefix=VPTO --implicit-check-not=pto.vscatter
+// RUN: sed '/%x3, .*\[%i3\]/d' %s | pto-test-opt -vmi-pre-assignment-combine -verify-each | FileCheck %s --check-prefix=MISSING --implicit-check-not=pto.vmi.interleave_store
+// RUN: sed 's/%active = arith.constant 64/%active = arith.constant 63/' %s | pto-test-opt -vmi-pre-assignment-combine -verify-each | FileCheck %s --check-prefix=KEEP --implicit-check-not=pto.vmi.interleave_store
+// RUN: sed 's/constant 8192 : i64/constant 0 : i64/' %s | pto-test-opt -vmi-pre-assignment-combine -verify-each | FileCheck %s --check-prefix=KEEP --implicit-check-not=pto.vmi.interleave_store
+// RUN: sed 's/constant 0 : i64/constant 4 : i64/' %s | pto-test-opt -vmi-pre-assignment-combine -verify-each | FileCheck %s --check-prefix=KEEP --implicit-check-not=pto.vmi.interleave_store
+// RUN: sed 's/constant 0 : i64/constant 249888 : i64/' %s | pto-test-opt -vmi-pre-assignment-combine -verify-each | FileCheck %s --check-prefix=KEEP --implicit-check-not=pto.vmi.interleave_store
+// RUN: sed '/^[[:space:]]*pto.vmi.scatter %x3/s/\[%i3\]/[%i1]/' %s | pto-test-opt -vmi-pre-assignment-combine -verify-each | FileCheck %s --check-prefix=KEEP --implicit-check-not=pto.vmi.interleave_store
+// RUN: sed '/^        pto.vmi.scatter %x0/p' %s | pto-test-opt -vmi-pre-assignment-combine -verify-each \
+// RUN:   | FileCheck %s --check-prefix=DUPLICATE --implicit-check-not=pto.vmi.interleave_store
+// RUN: sed -e '/^        pto.vmi.scatter %x0/p' -e '/^        pto.vmi.scatter %x1/p' \
+// RUN:   -e 's/^        pto.vmi.scatter %x1, %dst\[%i1\]/        pto.vmi.scatter %x2, %dst[%i2]/' %s \
+// RUN:   | pto-test-opt -vmi-pre-assignment-combine -verify-each | FileCheck %s --check-prefix=SUFFIX
+// RUN: sed 's/pto.target_arch = "a5"/pto.target_arch = "a3"/' %s | pto-test-opt -vmi-pre-assignment-combine -verify-each | FileCheck %s --check-prefix=KEEP --implicit-check-not=pto.vmi.interleave_store
+// RUN: sed -e '/^module attributes/a\  module @override attributes {pto.target_arch = "a3"} {' -e '$a\}' %s \
+// RUN:   | pto-test-opt -vmi-pre-assignment-combine -verify-each \
+// RUN:   | FileCheck %s --check-prefix=KEEP --implicit-check-not=pto.vmi.interleave_store
+// RUN: sed -e '/^module attributes/s/"a5"/"a3"/' \
+// RUN:   -e '/^module attributes/a\  module @override attributes {pto.target_arch = "a5"} {' -e '$a\}' %s \
+// RUN:   | pto-test-opt -vmi-pre-assignment-combine -canonicalize -verify-each \
+// RUN:   | FileCheck %s --implicit-check-not=pto.vmi.scatter
+// RUN: sed -e '/^        %x0 = pto.vmi.load/d' -e 's/^        \/\/ INDEXED: /        /' %s \
+// RUN:   | pto-test-opt -vmi-pre-assignment-combine -verify-each \
+// RUN:   | FileCheck %s --check-prefix=INDEXED-DISJOINT --implicit-check-not=pto.vmi.scatter
+// RUN: sed -e '/^        %x0 = pto.vmi.load/d' -e 's/^        \/\/ INDEXED: /        /' \
+// RUN:   -e 's/constant 1024 : i32/constant 770 : i32/' %s | pto-test-opt -vmi-pre-assignment-combine -verify-each \
+// RUN:   | FileCheck %s --check-prefix=KEEP --implicit-check-not=pto.vmi.interleave_store
+
+!ptr = !pto.ptr<i32, ub>
+!vec = !pto.vmi.vreg<64xi32>
+!mask = !pto.vmi.mask<64xpred>
+
+module attributes {pto.target_arch = "a5"} {
+  // CHECK-LABEL: @stride4_scatter
+  // CHECK: %[[C128:[^ ]+]] = arith.constant 128 : index
+  // CHECK: %[[X2:[^ ]+]] = pto.vmi.load
+  // CHECK: %[[X0:[^ ]+]] = pto.vmi.load
+  // CHECK: %[[X3:[^ ]+]] = pto.vmi.load
+  // CHECK: %[[X1:[^ ]+]] = pto.vmi.load
+  // CHECK: %[[NEXT:[^ ]+]] = arith.addi %[[OFFSET:[^,]+]], %[[C128]]
+  // CHECK: %[[EVEN_LOW:[^,]+]], %[[EVEN_HIGH:[^ ]+]] = pto.vmi.vintlv %[[X0]], %[[X2]],
+  // CHECK: %[[ODD_LOW:[^,]+]], %[[ODD_HIGH:[^ ]+]] = pto.vmi.vintlv %[[X1]], %[[X3]],
+  // CHECK: pto.vmi.interleave_store %[[EVEN_LOW]], %[[ODD_LOW]], %[[DST:[^\[]+]][%[[OFFSET]]]
+  // CHECK: pto.vmi.interleave_store %[[EVEN_HIGH]], %[[ODD_HIGH]], %[[DST]][%[[NEXT]]]
+  // VPTO-LABEL: @stride4_scatter
+  // VPTO-COUNT-2: pto.vintlv
+  // VPTO-COUNT-2: pto.vstsx2 {{.*}}"INTLV_B32"
+  // MISSING-LABEL: @stride4_scatter
+  // MISSING-COUNT-3: pto.vmi.scatter
+  // KEEP-LABEL: @stride4_scatter
+  // KEEP-COUNT-4: pto.vmi.scatter
+  // DUPLICATE-LABEL: @stride4_scatter
+  // DUPLICATE-COUNT-5: pto.vmi.scatter
+  // SUFFIX-LABEL: @stride4_scatter
+  // SUFFIX-COUNT-2: pto.vmi.scatter
+  // SUFFIX-COUNT-2: pto.vmi.interleave_store
+  // SUFFIX-NOT: pto.vmi.scatter
+  // INDEXED-DISJOINT-LABEL: @stride4_scatter
+  // INDEXED-DISJOINT: pto.vmi.gather
+  // INDEXED-DISJOINT-COUNT-2: pto.vmi.interleave_store
+  func.func @stride4_scatter() {
+    %dst_addr = arith.constant 0 : i64
+    %src_addr = arith.constant 8192 : i64
+    %src = pto.castptr %src_addr : i64 -> !ptr
+    %dst = pto.castptr %dst_addr : i64 -> !ptr
+    %start = arith.constant 0 : index
+    %step = arith.constant 1 : index
+    %end = arith.constant 4 : index
+    %active = arith.constant 64 : index
+    %zero = arith.constant 0 : i32
+    %one = arith.constant 1 : i32
+    %two = arith.constant 2 : i32
+    %three = arith.constant 3 : i32
+    %four = arith.constant 4 : i32
+    %chunk = arith.constant 256 : i32
+    %o1 = arith.constant 64 : index
+    %o2 = arith.constant 128 : index
+    %o3 = arith.constant 192 : index
+    pto.vecscope {
+      %mask = pto.vmi.create_mask %active : index -> !mask
+      %lanes = pto.vmi.iota %zero : i32 -> !vec
+      %v1 = pto.vmi.broadcast %one : i32 -> !vec
+      %v2 = pto.vmi.broadcast %two : i32 -> !vec
+      %v3 = pto.vmi.broadcast %three : i32 -> !vec
+      %v4 = pto.vmi.broadcast %four : i32 -> !vec
+      %stride = pto.vmi.vmul %lanes, %v4, %mask : !vec, !vec, !mask -> !vec
+      scf.for %i = %start to %end step %step {
+        %iv = arith.index_cast %i : index to i32
+        %offset = arith.muli %iv, %chunk : i32
+        %voffset = pto.vmi.broadcast %offset : i32 -> !vec
+        %i0 = pto.vmi.vadd %voffset, %stride, %mask : !vec, !vec, !mask -> !vec
+        %i1 = pto.vmi.vadd %i0, %v1, %mask : !vec, !vec, !mask -> !vec
+        %i2 = pto.vmi.vadd %i0, %v2, %mask : !vec, !vec, !mask -> !vec
+        %i3 = pto.vmi.vadd %i0, %v3, %mask : !vec, !vec, !mask -> !vec
+        %x2 = pto.vmi.load %src[%o2] : !ptr, index -> !vec
+        pto.vmi.scatter %x2, %dst[%i2], %mask : !vec, !ptr, !vec, !mask
+        // The gather starts just past the scatter span. Offset 770 makes it observe phase 2.
+        // INDEXED: %far = arith.constant 1024 : i32
+        // INDEXED: %far_vec = pto.vmi.broadcast %far : i32 -> !vec
+        // INDEXED: %far_indices = pto.vmi.vadd %stride, %far_vec, %mask : !vec, !vec, !mask -> !vec
+        // INDEXED: %x0 = pto.vmi.gather %dst[%far_indices], %mask, %x2 : !ptr, !vec, !mask, !vec -> !vec
+        %x0 = pto.vmi.load %src[%start] : !ptr, index -> !vec
+        pto.vmi.scatter %x0, %dst[%i0], %mask : !vec, !ptr, !vec, !mask
+        %x3 = pto.vmi.load %src[%o3] : !ptr, index -> !vec
+        pto.vmi.scatter %x3, %dst[%i3], %mask : !vec, !ptr, !vec, !mask
+        %x1 = pto.vmi.load %src[%o1] : !ptr, index -> !vec
+        pto.vmi.scatter %x1, %dst[%i1], %mask : !vec, !ptr, !vec, !mask
+      }
+    }
+    return
+  }
+}

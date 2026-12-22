@@ -17,7 +17,7 @@
 #include "VMIInternal.h"
 #include "VMIIndexUtils.h"
 #include "VMIPackedOutputCombine.h"
-#include "VMIStride2Combine.h"
+#include "VMIStrideCombine.h"
 #include "VMIVectorPacking.h"
 #include "PTO/Analysis/PTOAddressAnalysis.h"
 #include "PTO/Analysis/PTOScalarOps.h"
@@ -853,11 +853,11 @@ struct VMIPreAssignmentCombinePass : pto::impl::VMIPreAssignmentCombineBase<VMIP
         fuseMultiplyAdds(getOperation());
         combinePartialVectors(getOperation());
         fuseDeinterleaveExtfFromIntlv(getOperation());
-        combineStride2Gathers(getOperation());
+        combineStrideGathers(getOperation());
         // Paired BF16 gathers can introduce a bitcast + vunzip feeding two extensions.
         fuseDeinterleaveExtf(getOperation());
         combineBroadcastGatherIndices(getOperation());
-        combineStride2Scatters(getOperation());
+        combineStrideScatters(getOperation());
         combineInterleavedMemoryOps(getOperation());
         fusePackedOutputStores(getOperation());
         AliasAnalysis& aliasAnalysis = getAnalysis<AliasAnalysis>();

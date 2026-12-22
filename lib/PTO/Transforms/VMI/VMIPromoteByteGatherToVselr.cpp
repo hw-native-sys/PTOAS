@@ -19,7 +19,7 @@
 #include "PTO/Transforms/Passes.h"
 #include "PTO/Transforms/VMIPATPatterns.h"
 #include "VMIIndexUtils.h"
-#include "VMIStride2Access.h"
+#include "VMIStrideAccess.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"

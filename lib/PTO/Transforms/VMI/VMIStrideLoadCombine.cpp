@@ -6,21 +6,25 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// Pair stride-2 gathers without expanding reads beyond a proven UB span.
+// Combine interleaved gathers without expanding reads beyond a proven UB span.
 
-#include "VMIStride2Combine.h"
+#include "VMIStrideCombine.h"
 
 #include "PTO/IR/PTO.h"
 #include "PTO/IR/PTOTypeUtils.h"
 #include "PTO/IR/VMIUtils.h"
-#include "VMIStride2Access.h"
+#include "VMIStrideAccess.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/Builders.h"
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
+
+#include <algorithm>
+#include <array>
 
 using namespace mlir;
 using namespace mlir::pto;
@@ -32,7 +36,7 @@ constexpr bool kIncludeReadsInDependenceCheck = false;
 // Reuse a full vector already read from this address, provided no intervening
 // write can change its active lanes. This introduces no additional memory access.
 Value findExistingRowLoad(
-    VMIGatherOp gather, VMIVRegType rowType, const Stride2Access& access, int64_t evenStart, int64_t begin, int64_t end)
+    VMIGatherOp gather, VMIVRegType rowType, const StrideAccess& access, int64_t evenStart, int64_t begin, int64_t end)
 {
     if (access.base) {
         return {};
@@ -44,14 +48,15 @@ Value findExistingRowLoad(
         if (sameType) {
             Value base = load.getSource();
             Value offset = load.getOffset();
-            if (base != source && getStride2ScalarConstant(offset) == 0) {
+            bool hasZeroOffset = getStrideScalarConstant(offset) == 0;
+            if (base != source && hasZeroOffset) {
                 if (auto add = base.getDefiningOp<AddPtrOp>()) {
                     base = add.getPtr();
                     offset = add.getOffset();
                 }
             }
             bool sameOffset = access.outerOffset ? evenStart == 0 && offset == access.outerOffset :
-                                                   getStride2ScalarConstant(offset) == evenStart;
+                                                   getStrideScalarConstant(offset) == evenStart;
             if (base == source && sameOffset) {
                 return load.getResult();
             }
@@ -74,7 +79,7 @@ struct GatherLoadPlan {
 };
 
 std::optional<GatherLoadPlan> planGatherLoad(
-    VMIGatherOp first, const Stride2Access& access, Type memoryElem, const Stride2CombinePlan& combine)
+    VMIGatherOp first, const StrideAccess& access, Type memoryElem, const Stride2CombinePlan& combine)
 {
     int64_t evenStart = access.start & ~int64_t{1};
     int64_t lanes = cast<VMIVRegType>(first.getResult().getType()).getElementCount();
@@ -228,15 +233,15 @@ void replaceGather(VMIGatherOp gather, Value value, llvm::SmallPtrSetImpl<Operat
 }
 
 void replaceGatherPair(
-    VMIGatherOp first, VMIGatherOp second, const Stride2Access& even, bool evenFirst, const GatherLoadPlan& plan,
+    VMIGatherOp first, VMIGatherOp second, const StrideAccess& even, bool evenFirst, const GatherLoadPlan& plan,
     llvm::SmallPtrSetImpl<Operation*>& removed)
 {
     OpBuilder builder(first);
     Value offset;
     if (!plan.existingRow) {
         Operation* beforeOffset = first->getPrevNode();
-        offset = materializeStride2Start(builder, first.getLoc(), even);
-        if (!isStride2AddressAligned(first.getSource(), offset)) {
+        offset = materializeStrideStart(builder, first.getLoc(), even);
+        if (!isInterleavedAddressAligned(first.getSource(), offset)) {
             for (Operation* op = first->getPrevNode(); op != beforeOffset; op = first->getPrevNode()) {
                 op->erase();
             }
@@ -260,7 +265,7 @@ void combineMatchingGathers(VMIGatherOp first, llvm::SmallPtrSetImpl<Operation*>
     if (!combine) {
         return;
     }
-    auto access = matchStride2Access(first.getIndices(), first.getMask(), first.getResult());
+    auto access = matchStrideAccess(first.getIndices(), first.getMask(), first.getResult());
     if (!access) {
         return;
     }
@@ -281,7 +286,7 @@ void combineMatchingGathers(VMIGatherOp first, llvm::SmallPtrSetImpl<Operation*>
         if (!sameSourceResultTypeAndMask) {
             continue;
         }
-        auto other = matchStride2Access(second.getIndices(), second.getMask(), second.getResult());
+        auto other = matchStrideAccess(second.getIndices(), second.getMask(), second.getResult());
         if (!other || other->base != access->base || other->outerOffset != access->outerOffset ||
             other->start != (access->start ^ 1)) {
             continue;
@@ -295,16 +300,107 @@ void combineMatchingGathers(VMIGatherOp first, llvm::SmallPtrSetImpl<Operation*>
     }
 }
 
+using Stride4Gathers = std::array<VMIGatherOp, kStride4Phases>;
+
+struct Stride4GatherPhase {
+    SmallVector<size_t, 1> positions;
+    size_t next = 0;
+};
+
+using Stride4GatherGroup = std::array<Stride4GatherPhase, kStride4Phases>;
+
+struct GatherCandidate {
+    VMIGatherOp gather;
+    std::optional<Stride4CombinePlan> stride4;
+    size_t group = 0;
+};
+
+bool combineStride4Gathers(
+    ArrayRef<GatherCandidate> candidates, size_t firstPosition, Stride4GatherGroup& group,
+    llvm::SmallPtrSetImpl<Operation*>& removed)
+{
+    VMIGatherOp first = candidates[firstPosition].gather;
+    Value source = first.getSource();
+    const Stride4CombinePlan& plan = *candidates[firstPosition].stride4;
+    Stride4Gathers gathers{};
+    gathers[plan.phase] = first;
+    size_t lastPosition = firstPosition;
+    for (auto [phase, entries] : llvm::enumerate(group)) {
+        if (phase == plan.phase) {
+            continue;
+        }
+        // Anchors move forward through the block. Discard earlier gathers and
+        // gathers already consumed by a successful combine.
+        while (entries.next < entries.positions.size()) {
+            size_t position = entries.positions[entries.next];
+            if (position > firstPosition && !removed.contains(candidates[position].gather)) {
+                break;
+            }
+            ++entries.next;
+        }
+        if (entries.next == entries.positions.size()) {
+            return false;
+        }
+        size_t position = entries.positions[entries.next];
+        gathers[phase] = candidates[position].gather;
+        lastPosition = std::max(lastPosition, position);
+    }
+
+    Operation* last = candidates[lastPosition].gather;
+    auto offsets = prepareStride4Offsets(first, last, source, plan);
+    if (!offsets) {
+        return false;
+    }
+
+    OpBuilder builder(first);
+    Location loc = first.getLoc();
+    auto type = cast<VMIVRegType>(first.getResult().getType());
+    auto front = builder.create<VMIDeinterleaveLoadOp>(loc, type, type, source, offsets->front);
+    auto back = builder.create<VMIDeinterleaveLoadOp>(loc, type, type, source, offsets->back);
+    Value mask = first.getMask();
+    auto even =
+        builder.create<VMIVdintlvOp>(loc, type, type, front.getLow(), back.getLow(), mask, StringAttr());
+    auto odd =
+        builder.create<VMIVdintlvOp>(loc, type, type, front.getHigh(), back.getHigh(), mask, StringAttr());
+    replaceGather(gathers[0], even.getLow(), removed);
+    replaceGather(gathers[1], odd.getLow(), removed);
+    replaceGather(gathers[2], even.getHigh(), removed);
+    replaceGather(gathers[3], odd.getHigh(), removed);
+    return true;
+}
+
 } // namespace
 
-void mlir::pto::combineStride2Gathers(ModuleOp module)
+void mlir::pto::combineStrideGathers(ModuleOp module)
 {
-    SmallVector<VMIGatherOp> gathers;
-    module.walk([&](VMIGatherOp gather) { gathers.push_back(gather); });
-    llvm::SmallPtrSet<Operation*, 8> removed;
-    for (VMIGatherOp gather : gathers) {
-        if (!removed.contains(gather)) {
-            combineMatchingGathers(gather, removed);
+    SmallVector<GatherCandidate> candidates;
+    SmallVector<Stride4GatherGroup> groups;
+    llvm::DenseMap<Stride4CombineKey, size_t> groupIndices;
+    module.walk([&](VMIGatherOp gather) {
+        Value source = gather.getSource();
+        Value result = gather.getResult();
+        auto plan = matchStride4Combine(gather, source, gather.getIndices(), gather.getMask(), result);
+        size_t group = 0;
+        if (plan) {
+            auto key = getStride4CombineKey(gather, source, result.getType(), *plan);
+            auto [it, inserted] = groupIndices.try_emplace(key, groups.size());
+            if (inserted) {
+                groups.emplace_back();
+            }
+            group = it->second;
+            groups[group][plan->phase].positions.push_back(candidates.size());
         }
+        candidates.push_back({gather, plan, group});
+    });
+
+    llvm::SmallPtrSet<Operation*, 8> removed;
+    for (auto [position, candidate] : llvm::enumerate(candidates)) {
+        if (removed.contains(candidate.gather)) {
+            continue;
+        }
+        if (candidate.stride4 && combineStride4Gathers(candidates, position, groups[candidate.group], removed)) {
+            continue;
+        }
+        combineMatchingGathers(candidate.gather, removed);
     }
 }

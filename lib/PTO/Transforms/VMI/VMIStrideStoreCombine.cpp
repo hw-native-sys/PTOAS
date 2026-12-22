@@ -6,15 +6,19 @@
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
 // See LICENSE in the root of the software repository for the full text of the License.
 
-// Pair complementary stride-2 scatters without widening the written span.
+// Combine interleaved scatters without widening the written span.
 
-#include "VMIStride2Combine.h"
+#include "VMIStrideCombine.h"
 
 #include "PTO/IR/PTO.h"
 #include "PTO/IR/PTOTypeUtils.h"
-#include "VMIStride2Access.h"
+#include "VMIStrideAccess.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallVector.h"
+
+#include <array>
 
 using namespace mlir;
 using namespace mlir::pto;
@@ -86,7 +90,7 @@ static void emitStaticTailStores(
 
 static void emitHalfWidthStore(
     OpBuilder& builder, Location loc, Value low, Value high, Value destination, Value offset,
-    const Stride2Access& access, int64_t rowLanes)
+    const StrideAccess& access, int64_t rowLanes)
 {
     auto valueType = cast<VMIVRegType>(low.getType());
     int64_t lanes = valueType.getElementCount();
@@ -113,7 +117,7 @@ static void emitHalfWidthStore(
 }
 
 static void replaceScatterPair(
-    VMIScatterOp earlier, VMIScatterOp later, const Stride2Access& lowAccess, bool earlierIsLow,
+    VMIScatterOp earlier, VMIScatterOp later, const StrideAccess& lowAccess, bool earlierIsLow,
     const Stride2CombinePlan& plan)
 {
     OpBuilder builder(later);
@@ -121,8 +125,8 @@ static void replaceScatterPair(
     Value destination = later.getDestination();
     auto valueType = cast<VMIVRegType>(later.getValue().getType());
     Operation* prior = later->getPrevNode();
-    Value offset = materializeStride2Start(builder, loc, lowAccess);
-    if (!isStride2AddressAligned(destination, offset)) {
+    Value offset = materializeStrideStart(builder, loc, lowAccess);
+    if (!isInterleavedAddressAligned(destination, offset)) {
         while (later->getPrevNode() != prior) {
             later->getPrevNode()->erase();
         }
@@ -163,7 +167,7 @@ static void replaceScatterPair(
     later.erase();
 }
 
-static bool canDelayStore(VMIScatterOp earlier, VMIScatterOp later, const Stride2Access& low, int64_t elementBytes)
+static bool canDelayStore(VMIScatterOp earlier, VMIScatterOp later, const StrideAccess& low, int64_t elementBytes)
 {
     constexpr bool includeReads = true;
     int64_t begin = low.minStart * elementBytes;
@@ -186,7 +190,7 @@ static void combineMatchingScatters(VMIScatterOp later)
     if (!hasPointerDestination || !plan) {
         return;
     }
-    auto access = matchStride2Access(later.getIndices(), later.getMask(), later.getValue());
+    auto access = matchStrideAccess(later.getIndices(), later.getMask(), later.getValue());
     if (!access || access->activeLanes == 0) {
         return;
     }
@@ -202,14 +206,14 @@ static void combineMatchingScatters(VMIScatterOp later)
         if (earlier.getMask() != later.getMask() || earlier.getValue().getType() != valueType) {
             return;
         }
-        auto other = matchStride2Access(earlier.getIndices(), earlier.getMask(), earlier.getValue());
+        auto other = matchStrideAccess(earlier.getIndices(), earlier.getMask(), earlier.getValue());
         if (!other || other->base != access->base || other->outerOffset != access->outerOffset ||
             other->activeLanes != access->activeLanes ||
             (other->start != access->start + 1 && access->start != other->start + 1)) {
             return;
         }
         bool earlierIsLow = other->start < access->start;
-        const Stride2Access& low = earlierIsLow ? *other : *access;
+        const StrideAccess& low = earlierIsLow ? *other : *access;
         if (canDelayStore(earlier, later, low, elementBytes)) {
             replaceScatterPair(earlier, later, low, earlierIsLow, *plan);
         }
@@ -217,9 +221,72 @@ static void combineMatchingScatters(VMIScatterOp later)
     }
 }
 
+struct Stride4Scatter {
+    VMIScatterOp op;
+    unsigned phase;
+};
+
+bool combineStride4Scatters(ArrayRef<Stride4Scatter> candidates, const Stride4CombinePlan& plan)
+{
+    std::array<VMIScatterOp, kStride4Phases> scatters{};
+    for (const auto& [scatter, phase] : candidates) {
+        if (scatters[phase]) {
+            return false;
+        }
+        scatters[phase] = scatter;
+    }
+    VMIScatterOp first = candidates.front().op;
+    VMIScatterOp last = candidates.back().op;
+    Value destination = last.getDestination();
+    Operation* interiorStores[] = {candidates[1].op, candidates[2].op};
+    auto offsets = prepareStride4Offsets(first, last, destination, plan, interiorStores);
+    if (!offsets) {
+        return false;
+    }
+
+    OpBuilder builder(last);
+    Location loc = last.getLoc();
+    auto type = cast<VMIVRegType>(last.getValue().getType());
+    Value mask = last.getMask();
+    auto even = builder.create<VMIVintlvOp>(
+        loc, type, type, scatters[0].getValue(), scatters[2].getValue(), mask, StringAttr());
+    auto odd = builder.create<VMIVintlvOp>(
+        loc, type, type, scatters[1].getValue(), scatters[3].getValue(), mask, StringAttr());
+    // Interleaving even and odd phases on store yields lanes 0, 1, 2, 3
+    // of each stride group. Low and high cover the two contiguous halves.
+    builder.create<VMIInterleaveStoreOp>(loc, even.getLow(), odd.getLow(), destination, offsets->front);
+    builder.create<VMIInterleaveStoreOp>(loc, even.getHigh(), odd.getHigh(), destination, offsets->back);
+    for (VMIScatterOp scatter : scatters) {
+        scatter.erase();
+    }
+    return true;
+}
+
 } // namespace
 
-void mlir::pto::combineStride2Scatters(ModuleOp module)
+void mlir::pto::combineStrideScatters(ModuleOp module)
 {
-    module.walk([&](VMIScatterOp op) { combineMatchingScatters(op); });
+    llvm::DenseMap<Stride4CombineKey, SmallVector<Stride4Scatter, kStride4Phases>> groups;
+    module.walk([&](VMIScatterOp scatter) {
+        Value destination = scatter.getDestination();
+        Value data = scatter.getValue();
+        auto plan = matchStride4Combine(scatter, destination, scatter.getIndices(), scatter.getMask(), data);
+        if (!plan) {
+            combineMatchingScatters(scatter);
+            return;
+        }
+        // A matched stride-4 ramp cannot match the stride-2 fallback.
+        auto& candidates = groups[getStride4CombineKey(scatter, destination, data.getType(), *plan)];
+        candidates.push_back({scatter, plan->phase});
+        if (candidates.size() < kStride4Phases) {
+            return;
+        }
+        // A duplicate phase blocks the combine, so only the latest four
+        // matching stores can form a group.
+        if (combineStride4Scatters(candidates, *plan)) {
+            candidates.clear();
+        } else {
+            candidates.erase(candidates.begin());
+        }
+    });
 }
