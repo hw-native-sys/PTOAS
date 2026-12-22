@@ -253,8 +253,9 @@ python tools/install_nightly_wheel.py
 脚本使用当前 Python 自带的 pip packaging 支持选择 wheel，无需预先单独安装
 `packaging`。
 
-daily workflow 的实际 Python 版本、平台和架构以 nightly release 中当前发布的
-wheel 为准。
+macOS 的正式版和 nightly 构建只为 Apple Silicon（arm64）提供新 wheel 和二进制包。
+Intel Mac 上的安装脚本仍可能选中历史版本，可用 `--dry-run` 核对文件名，并查看
+`nightly-manifest-macos.json` 确认最近一次 macOS 构建的产物。
 
 如需先查看将要安装的文件，可以加上 `--dry-run`。脚本使用当前 Python
 环境执行安装，不会自动重装 wheel 的运行时依赖，并会替换该环境中已安装的同名
