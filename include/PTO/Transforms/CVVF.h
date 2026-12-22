@@ -27,5 +27,7 @@ std::unique_ptr<Pass> createCVOutlineVFPass();
 std::unique_ptr<Pass> createCVValidateVFPass();
 std::unique_ptr<Pass> createCVApplySchedulePass(bool inferMinimumSlots = false, bool drainVFCalls = true);
 std::unique_ptr<Pass> createCVBindSharedStoragePass();
+/// Analyze prepared VFs with their final, uniquely bound UB call operands.
+std::unique_ptr<Pass> createCVInsertVecScopeMemBarPass();
 } // namespace mlir::pto
 #endif

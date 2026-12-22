@@ -929,7 +929,10 @@ static void prepareVPTOForEmission(PassManager& pm, VPTOSchedulerCLIMode schedul
     kernelModulePM.addNestedPass<func::FuncOp>(pto::createPTOInferVPTOVecScopePass());
     // Insert after vecscope inference and before scheduling.
     if (enableVecScopeMemBar) {
-        kernelModulePM.addNestedPass<func::FuncOp>(pto::createPTOInsertVecScopeMemBarPass());
+        if (cvApplyVF)
+            kernelModulePM.addPass(pto::createCVInsertVecScopeMemBarPass());
+        else
+            kernelModulePM.addNestedPass<func::FuncOp>(pto::createPTOInsertVecScopeMemBarPass());
     }
     if (enableVecScopeMemBarAll) {
         kernelModulePM.addNestedPass<func::FuncOp>(pto::createPTOInsertVecScopeMemBarAllPass());

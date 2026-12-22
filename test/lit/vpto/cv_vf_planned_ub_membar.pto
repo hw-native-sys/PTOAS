@@ -1,0 +1,149 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s --pto-test-cv-planned-ub-membar | FileCheck %s
+// RUN: pto-test-opt %s --pto-insert-vecscope-membar | FileCheck %s --check-prefix=ORDINARY
+
+!ub = !pto.ptr<f32, ub>
+!vec = !pto.vreg<64xf32>
+!mask = !pto.mask<b32>
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @entry(%dynamic: i64) attributes {pto.entry, pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %zero = arith.constant 0 : i64
+    %base = arith.constant 512 : i64
+    %a = pto.castptr %zero : i64 -> !ub
+    %b = pto.castptr %base : i64 -> !ub
+    %c = pto.castptr %dynamic : i64 -> !ub
+    func.call @planned(%a, %b) : (!ub, !ub) -> ()
+    func.call @reused(%a, %a) : (!ub, !ub) -> ()
+    func.call @unknown(%a, %c) : (!ub, !ub) -> ()
+    func.call @shared(%a, %b) : (!ub, !ub) -> ()
+    func.call @shared(%a, %a) : (!ub, !ub) -> ()
+    func.call @unprepared(%a, %b) : (!ub, !ub) -> ()
+    return
+  }
+
+  // The two iterations access [0,512) and [512,1024) through two UB arguments.
+  // The next scope writes [288,544), which overlaps [512,768) by 32 bytes.
+  // CHECK: call @planned(
+  // CHECK-LABEL: func.func private @planned(
+  // CHECK-SAME: %[[A:[^:]+]]: !pto.ptr<f32, ub>, %[[B:[^:]+]]: !pto.ptr<f32, ub>
+  // CHECK: pto.castptr %[[A]] : !pto.ptr<f32, ub> -> i64
+  // CHECK: pto.castptr %[[B]] : !pto.ptr<f32, ub> -> i64
+  // CHECK: scf.for
+  // CHECK: pto.vsts
+  // CHECK-NEXT: {{.*}}pto.vlds
+  // CHECK-NOT: pto.mem_bar
+  // CHECK: pto.vsts
+  // CHECK-NEXT: pto.mem_bar "VST_VLD"
+  // CHECK-NEXT: {{.*}}pto.vlds
+  // ORDINARY-LABEL: func.func private @planned(
+  // ORDINARY: scf.for
+  // ORDINARY: pto.vsts
+  // ORDINARY-NEXT: pto.mem_bar "VST_VLD"
+  // ORDINARY-NEXT: {{.*}}pto.vlds
+  func.func private @planned(%a: !ub, %b: !ub)
+      attributes {no_inline, pto.cv.prepared_vf = "1.0", pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %c0 = arith.constant 0 : index
+    %c64 = arith.constant 64 : index
+    %c72 = arith.constant 72 : index
+    %c128 = arith.constant 128 : index
+    %z = arith.constant 0.0 : f32
+    %ai = pto.castptr %a : !ub -> i64
+    %bi = pto.castptr %b : !ub -> i64
+    %x = pto.castptr %ai : i64 -> !ub
+    %y = pto.castptr %bi : i64 -> !ub
+    pto.vecscope {
+      %m = pto.pset_b32 "PAT_ALL" : !mask
+      %v = pto.vbr %z : f32 -> !vec
+      scf.for %i = %c0 to %c128 step %c64 {
+        pto.vsts %v, %x[%i], %m : !vec, !ub, index, !mask
+        %l = pto.vlds %y[%i] : !ub, index -> !vec
+      }
+    }
+    pto.vecscope {
+      %m = pto.pset_b32 "PAT_ALL" : !mask
+      %v = pto.vbr %z : f32 -> !vec
+      pto.vsts %v, %x[%c72], %m : !vec, !ub, index, !mask
+      %l = pto.vlds %y[%c0] : !ub, index -> !vec
+    }
+    return
+  }
+
+  // Different formal arguments can share the same planned address.
+  // CHECK-LABEL: func.func private @reused(
+  // CHECK: pto.vsts
+  // CHECK-NEXT: pto.mem_bar "VST_VLD"
+  // CHECK-NEXT: {{.*}}pto.vlds
+  func.func private @reused(%a: !ub, %b: !ub)
+      attributes {no_inline, pto.cv.prepared_vf = "1.0", pto.cv.distinct_buffers, pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %i = arith.constant 0 : index
+    %z = arith.constant 0.0 : f32
+    pto.vecscope {
+      %m = pto.pset_b32 "PAT_ALL" : !mask
+      %v = pto.vbr %z : f32 -> !vec
+      pto.vsts %v, %a[%i], %m : !vec, !ub, index, !mask
+      %l = pto.vlds %b[%i] : !ub, index -> !vec
+    }
+    return
+  }
+
+  // The marker alone does not prove disjointness for a dynamic address.
+  // CHECK-LABEL: func.func private @unknown(
+  // CHECK: pto.vsts
+  // CHECK-NEXT: pto.mem_bar "VST_VLD"
+  // CHECK-NEXT: {{.*}}pto.vlds
+  func.func private @unknown(%a: !ub, %b: !ub)
+      attributes {no_inline, pto.cv.prepared_vf = "1.0", pto.cv.distinct_buffers, pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %i = arith.constant 0 : index
+    %z = arith.constant 0.0 : f32
+    pto.vecscope {
+      %m = pto.pset_b32 "PAT_ALL" : !mask
+      %v = pto.vbr %z : f32 -> !vec
+      pto.vsts %v, %a[%i], %m : !vec, !ub, index, !mask
+      %l = pto.vlds %b[%i] : !ub, index -> !vec
+    }
+    return
+  }
+
+  // The first call uses separate buffers. The second aliases both arguments.
+  // CHECK-LABEL: func.func private @shared(
+  // CHECK: pto.vsts
+  // CHECK-NEXT: pto.mem_bar "VST_VLD"
+  // CHECK-NEXT: {{.*}}pto.vlds
+  func.func private @shared(%a: !ub, %b: !ub)
+      attributes {no_inline, pto.cv.prepared_vf = "1.0", pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %i = arith.constant 0 : index
+    %z = arith.constant 0.0 : f32
+    pto.vecscope {
+      %m = pto.pset_b32 "PAT_ALL" : !mask
+      %v = pto.vbr %z : f32 -> !vec
+      pto.vsts %v, %a[%i], %m : !vec, !ub, index, !mask
+      %l = pto.vlds %b[%i] : !ub, index -> !vec
+    }
+    return
+  }
+
+  // CHECK-LABEL: func.func private @unprepared(
+  // CHECK: pto.vsts
+  // CHECK-NEXT: pto.mem_bar "VST_VLD"
+  // CHECK-NEXT: {{.*}}pto.vlds
+  func.func private @unprepared(%a: !ub, %b: !ub)
+      attributes {no_inline, pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %i = arith.constant 0 : index
+    %z = arith.constant 0.0 : f32
+    pto.vecscope {
+      %m = pto.pset_b32 "PAT_ALL" : !mask
+      %v = pto.vbr %z : f32 -> !vec
+      pto.vsts %v, %a[%i], %m : !vec, !ub, index, !mask
+      %l = pto.vlds %b[%i] : !ub, index -> !vec
+    }
+    return
+  }
+}
