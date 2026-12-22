@@ -704,7 +704,9 @@ def run_corpus_sweep(
         targets = [t for t in targets if path_filter in t.rel_path]
 
     work_items: list[tuple[CorpusTarget, str]] = [
-        (target, engine) for target in targets for engine in target.engines
+        (target, engine)
+        for target in targets
+        for engine in target.engines
     ]
     records: list[dict[str, Any]] = []
     max_workers = max(1, jobs)

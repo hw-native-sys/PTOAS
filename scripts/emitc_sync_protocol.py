@@ -284,14 +284,14 @@ def extract_functions(clean_cpp: str, base_line_offset: int = 0) -> list[tuple[s
             inner_start_line = base_line_offset + clean_cpp.count("\n", 0, idx)
             if _is_container_block(header):
                 functions.extend(
-                    extract_functions(clean_cpp[idx + 1 : close_idx], inner_start_line)
+                    extract_functions(clean_cpp[idx + 1:close_idx], inner_start_line)
                 )
             elif not _header_declares_non_function(header):
                 match = FUNC_HEADER_RE.search(header)
                 if match is not None:
                     name = match.group(1)
                     if name not in NON_FUNC_KEYWORDS and not name.startswith(PREAMBLE_HELPER_PREFIXES):
-                        functions.append((name, inner_start_line + 1, clean_cpp[idx + 1 : close_idx]))
+                        functions.append((name, inner_start_line + 1, clean_cpp[idx + 1:close_idx]))
             stmt_start = close_idx + 1
             idx = close_idx + 1
             continue
@@ -401,13 +401,13 @@ def _parse_single_or_block_stmt(
             line = base_line + text.count("\n", 0, idx)
             return [UnmodeledCFNode(line, "unbalanced_brace")], len(text)
         inner_base = base_line + text.count("\n", 0, idx)
-        nodes = parse_block(text[idx + 1 : close_idx], inner_base, allow_return=allow_return)
+        nodes = parse_block(text[idx + 1:close_idx], inner_base, allow_return=allow_return)
         return nodes, close_idx + 1
     semi = text.find(";", idx)
     if semi == -1:
         return _parse_plain_segment(text[idx:], base_line + text.count("\n", 0, idx), allow_return), len(text)
     seg_base = base_line + text.count("\n", 0, idx)
-    return _parse_plain_segment(text[idx : semi + 1], seg_base, allow_return), semi + 1
+    return _parse_plain_segment(text[idx:semi + 1], seg_base, allow_return), semi + 1
 
 
 CF_HEAD_RE = re.compile(r"\b(if|for|while|do)\b")
@@ -476,7 +476,7 @@ def parse_block(text: str, base_line: int, allow_return: bool = True) -> list[An
             pos = next_pos
             continue
 
-        header_text = text[after_kw + 1 : close_paren].strip()
+        header_text = text[after_kw + 1:close_paren].strip()
         body_nodes, next_pos = _parse_single_or_block_stmt(text, close_paren + 1, base_line, allow_return=False)
         nodes.append(LoopNode(line, kw, body_nodes, header=header_text))
         pos = next_pos
