@@ -83,8 +83,10 @@ module attributes { pto.kernel_kind = #pto.kernel_kind<vector>,pto.target_arch =
 // CHECK: }
 // Fused epilogue: trowexpandsub + texp share one col loop (two mask accumulators).
 // CHECK: scf.for {{.*}} iter_args({{.*}}, {{.*}}) -> (index, index) {
-// CHECK: pto.vdup
-// CHECK: pto.vsub
+// The packed row maximum only permits an element-aligned broadcast load.
+// CHECK: %[[MAX:.*]] = pto.vlds {{.*}} {dist = "BRC_B32"}
+// CHECK-NOT: pto.vdup
+// CHECK: pto.vsub {{.*}}, %[[MAX]],
 // CHECK: pto.vexp
 // CHECK: }
 // Region exits, yielding both the row-max and the exp tiles, tagged group 0.
