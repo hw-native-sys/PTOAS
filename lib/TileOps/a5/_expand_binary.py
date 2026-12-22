@@ -1,4 +1,3 @@
-# coding=utf-8
 # Copyright (c) 2026 Huawei Technologies Co., Ltd.
 # This program is free software, you can redistribute it and/or modify it under the terms and conditions of
 # CANN Open Software License Agreement Version 2.0 (the "License").
@@ -412,13 +411,17 @@ def _emit_row_expand_body(src0, src1, dst, vector_op):
     src0_is_full = _tile_is_full_sized(src0, dst)
     full = src0 if src0_is_full else src1
     expanded = src1 if src0_is_full else src0
-    # Mode 1 is a per-row scalar splat, which is exactly `vdup {position = LOWEST}`.
+    # Mode 1 stores one scalar per row. Only the first row is guaranteed
+    # block alignment. Read just the element to avoid crossing the allocation.
     # Mode 2 carries a whole 32-byte block per row, so that operand is read with a
     # block-replicate load (`BRC_BLK`), mirroring pto-isa's `vlds(..., BLK)`; every
     # column of the block then takes part in the operation.
     # The block width always divides the vreg width (64/128/256 lanes vs 8/16/32
     # elements), so one BRC_BLK per column chunk is correct for every dtype.
-    repeats_block = _row_operand_repeats_block(expanded)
+    if _row_operand_repeats_block(expanded):
+        dist = "BRC_BLK"
+    else:
+        dist = f"BRC_B{8 * pto.bytewidth(expanded.dtype)}"
 
     with pto.for_(0, valid_rows, step=1) as row:
         col_loop = pto.for_(0, valid_cols, step=lanes).carry(remained=valid_cols)
@@ -426,10 +429,7 @@ def _emit_row_expand_body(src0, src1, dst, vector_op):
             col = col_loop.iv
             mask, remained = pto.make_mask(dtype, col_loop.remained)
             full_vec = pto.vlds(full[row, col:])
-            if repeats_block:
-                expanded_vec = pto.vlds(expanded[row, :], dist="BRC_BLK")
-            else:
-                expanded_vec = pto.vdup(pto.vlds(expanded[row, :]), mask)
+            expanded_vec = pto.vlds(expanded[row, :], dist=dist)
             # Keep the authored operand order: dst = src0 OP src1.
             if src0_is_full:
                 result = _binary_result(full_vec, expanded_vec, mask, dtype, vector_op)
