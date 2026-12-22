@@ -302,7 +302,9 @@ llvm::LogicalResult mlir::pto::TCvtOp::verify() {
   };
   auto verifyA5 = [this, &srcElem, &dstElem]() -> LogicalResult {
     if (!isA5SupportedTCvtPair(srcElem, dstElem)) {
-      return emitOpError("expects A5 tcvt low-precision type pairs to match PTO-ISA support");
+      return emitOpError()
+             << "expects A5 tcvt to support " << srcElem << " -> " << dstElem
+             << "; supported pairs are listed in docs/isa/tile-op/09-type-conversion.md";
     }
     if (getTmp() && failed(verifyVecTileCommon(*this, getTmp().getType(), "tmp"))) {
       return failure();

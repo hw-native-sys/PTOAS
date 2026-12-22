@@ -259,9 +259,82 @@ static bool isA5LowPrecisionTCvtPair(Type srcElem, Type dstElem) {
   return false;
 }
 
-static bool isA5SupportedTCvtPair(Type srcElem, Type dstElem) {
-  if (isPTOLowPrecisionType(srcElem) || isPTOLowPrecisionType(dstElem)) {
-    return isA5LowPrecisionTCvtPair(srcElem, dstElem);
-  }
-  return true;
+// A signless or signed PTO integer lowers to the C++ intN_t castData
+// overloads, an unsigned one to the uintN_t overloads.
+static bool isA5SignedIntElemType(Type ty, unsigned bitWidth)
+{
+    auto intTy = dyn_cast<IntegerType>(ty);
+    return intTy && intTy.getWidth() == bitWidth &&
+           (intTy.isSigned() || intTy.isSignless());
+}
+
+static bool isA5UnsignedIntElemType(Type ty, unsigned bitWidth)
+{
+    auto intTy = dyn_cast<IntegerType>(ty);
+    return intTy && intTy.getWidth() == bitWidth && intTy.isUnsigned();
+}
+
+// Mirrors the A5 castData overload table in pto-isa tcvt_common.hpp (45
+// entries; the two bf16<->e8m0 overloads are A6-only), excluding the
+// low-precision ring handled by isA5LowPrecisionTCvtPair and the dedicated
+// FP4->FP8 register-LUT path in isA5DirectFp4ToFp8TCvtPair. Out-of-table
+// pairs have no castData overload, so they only fail later as a CCE
+// "no matching function" error; the supported pairs are also listed in
+// docs/isa/tile-op/09-type-conversion.md.
+static bool isA5NormalPrecisionTCvtPair(Type srcElem, Type dstElem)
+{
+    if (srcElem.isF32()) {
+        return dstElem.isF32() || dstElem.isF16() || dstElem.isBF16() ||
+               isA5SignedIntElemType(dstElem, kI16ElemBitWidth) ||
+               isA5SignedIntElemType(dstElem, kI32ElemBitWidth) ||
+               isA5SignedIntElemType(dstElem, kI64ElemBitWidth);
+    }
+    if (srcElem.isF16()) {
+        return dstElem.isF32() || isA5SignedIntElemType(dstElem, kI32ElemBitWidth) ||
+               isA5SignedIntElemType(dstElem, kI16ElemBitWidth) ||
+               isA5SignedIntElemType(dstElem, kByteElemBitWidth) ||
+               isA5UnsignedIntElemType(dstElem, kByteElemBitWidth);
+    }
+    if (srcElem.isBF16()) {
+        return dstElem.isF32() || isA5SignedIntElemType(dstElem, kI32ElemBitWidth) ||
+               dstElem.isF16();
+    }
+    if (isA5SignedIntElemType(srcElem, kI16ElemBitWidth)) {
+        return dstElem.isF16() || dstElem.isF32() ||
+               isA5SignedIntElemType(dstElem, kI32ElemBitWidth) ||
+               isA5UnsignedIntElemType(dstElem, kByteElemBitWidth) ||
+               isA5UnsignedIntElemType(dstElem, kI32ElemBitWidth);
+    }
+    if (isA5SignedIntElemType(srcElem, kI32ElemBitWidth)) {
+        return dstElem.isF32() || isA5SignedIntElemType(dstElem, kI16ElemBitWidth) ||
+               isA5SignedIntElemType(dstElem, kI64ElemBitWidth) ||
+               isA5UnsignedIntElemType(dstElem, kI16ElemBitWidth) ||
+               isA5UnsignedIntElemType(dstElem, kByteElemBitWidth);
+    }
+    if (isA5SignedIntElemType(srcElem, kI64ElemBitWidth)) {
+        return dstElem.isF32() || isA5SignedIntElemType(dstElem, kI32ElemBitWidth);
+    }
+    if (isA5UnsignedIntElemType(srcElem, kByteElemBitWidth)) {
+        return dstElem.isF16() || isA5UnsignedIntElemType(dstElem, kI16ElemBitWidth);
+    }
+    if (isA5SignedIntElemType(srcElem, kByteElemBitWidth)) {
+        return dstElem.isF16() || isA5SignedIntElemType(dstElem, kI16ElemBitWidth) ||
+               isA5SignedIntElemType(dstElem, kI32ElemBitWidth);
+    }
+    if (isA5UnsignedIntElemType(srcElem, kI32ElemBitWidth)) {
+        return isA5UnsignedIntElemType(dstElem, kByteElemBitWidth) ||
+               isA5UnsignedIntElemType(dstElem, kI16ElemBitWidth) ||
+               isA5SignedIntElemType(dstElem, kI16ElemBitWidth);
+    }
+    return false;
+}
+
+static bool isA5SupportedTCvtPair(Type srcElem, Type dstElem)
+{
+    const bool eitherLowPrecision =
+        isPTOLowPrecisionType(srcElem) || isPTOLowPrecisionType(dstElem);
+    if (eitherLowPrecision) {
+        return isA5LowPrecisionTCvtPair(srcElem, dstElem);
+    }
+    return isA5NormalPrecisionTCvtPair(srcElem, dstElem);
 }

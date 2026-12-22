@@ -17,5 +17,5 @@ func.func @tcvt_low_precision_invalid() attributes {pto.kernel_kind = #pto.kerne
   return
 }
 
-// A5: error: 'pto.tcvt' op expects A5 tcvt low-precision type pairs to match PTO-ISA support
+// A5: error: 'pto.tcvt' op expects A5 tcvt to support 'f16' -> 'f8E4M3FN'; supported pairs are listed in docs/isa/tile-op/09-type-conversion.md
 // A3: error: 'pto.tcvt' op expects A2/A3 tcvt low-precision element types to be unsupported
