@@ -412,8 +412,23 @@ static PTOMemoryRootKind resolveRoot(
     Value ptr, PTOAffineByteExpr& byteOffset, Value& rootOut, std::optional<uint64_t>& absoluteBase,
     ArrayRef<Value> ivs, bool allowIterArgInit = false);
 
-// pto.cast_ptr from an integer/index value: an absolute address when the
-// integer is constant, else an unknown root.
+// The prepared VF ABI passes UB addresses as i64. Only a direct conversion
+// back to the identical pointer type preserves the original storage and offset.
+static Value getUBRoundTripSource(pto::CastPtrOp castOp)
+{
+    Value input = castOp.getInput();
+    auto sourceCast = input.getDefiningOp<pto::CastPtrOp>();
+    if (!sourceCast || !input.getType().isSignlessInteger(kValue64)) {
+        return {};
+    }
+    auto ptrType = dyn_cast<pto::PtrType>(castOp.getResult().getType());
+    if (!ptrType || sourceCast.getInput().getType() != ptrType ||
+        ptrType.getMemorySpace().getAddressSpace() != AddressSpace::VEC || getTargetArch(castOp) != PTOArch::A5) {
+        return {};
+    }
+    return sourceCast.getInput();
+}
+
 static std::optional<PTOMemoryRootKind> tryResolveCastPtr(
     Value ptr, PTOAffineByteExpr& byteOffset, Value& rootOut, std::optional<uint64_t>& absoluteBase,
     ArrayRef<Value> ivs, bool allowIterArgInit)
@@ -425,6 +440,9 @@ static std::optional<PTOMemoryRootKind> tryResolveCastPtr(
     Value input = castOp.getInput();
     bool integerInput = isa<IntegerType>(input.getType()) || input.getType().isIndex();
     if (integerInput) {
+        if (Value source = getUBRoundTripSource(castOp)) {
+            return resolveRoot(source, byteOffset, rootOut, absoluteBase, ivs, allowIterArgInit);
+        }
         APInt v;
         if (matchPattern(input, m_ConstantInt(&v))) {
             bool oversizedAddress = v.getActiveBits() > 64;

@@ -1,0 +1,76 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s --pto-insert-vecscope-membar | FileCheck %s
+
+module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @same_ub_root(%src: !pto.ptr<f32, ub>, %dst: !pto.ptr<f32, ub>,
+                         %addr: i64) {
+    %c0 = arith.constant 0 : index
+    %c0_f32 = arith.constant 0.0 : f32
+    %bits = pto.castptr %src : !pto.ptr<f32, ub> -> i64
+    %roundtrip = pto.castptr %bits : i64 -> !pto.ptr<f32, ub>
+    %unknown = pto.castptr %addr : i64 -> !pto.ptr<f32, ub>
+    pto.vecscope {
+      %mask = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+      %v = pto.vbr %c0_f32 : f32 -> !pto.vreg<64xf32>
+      pto.vsts %v, %src[%c0], %mask : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+      %w = pto.vlds %roundtrip[%c0] : !pto.ptr<f32, ub>, index -> !pto.vreg<64xf32>
+      %u = pto.vlds %unknown[%c0] : !pto.ptr<f32, ub>, index -> !pto.vreg<64xf32>
+      pto.vsts %w, %dst[%c0], %mask : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+      pto.vsts %u, %unknown[%c0], %mask : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+    }
+    return
+  }
+  // The two 64-element windows are adjacent. Dropping the pointer provenance
+  // here forces a conservative barrier even though the ranges are disjoint.
+  func.func @disjoint_roundtrip(%src: !pto.ptr<f32, ub>, %v: !pto.vreg<64xf32>) {
+    %c0 = arith.constant 0 : index
+    %c64 = arith.constant 64 : index
+    %next = pto.addptr %src, %c64 : !pto.ptr<f32, ub>, index -> !pto.ptr<f32, ub>
+    %bits = pto.castptr %next : !pto.ptr<f32, ub> -> i64
+    %roundtrip = pto.castptr %bits : i64 -> !pto.ptr<f32, ub>
+    pto.vecscope {
+      %mask = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+      pto.vsts %v, %src[%c0], %mask : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+      %w = pto.vlds %roundtrip[%c0] : !pto.ptr<f32, ub>, index -> !pto.vreg<64xf32>
+    }
+    return
+  }
+
+  // A runtime change to the integer address could place the second vector
+  // over the first. Preserve the conservative barrier for that unknown root.
+  func.func @adjusted_address(%src: !pto.ptr<f32, ub>, %delta: i64, %v: !pto.vreg<64xf32>) {
+    %c0 = arith.constant 0 : index
+    %c64 = arith.constant 64 : index
+    %bits = pto.castptr %src : !pto.ptr<f32, ub> -> i64
+    %other = arith.addi %bits, %delta : i64
+    %unknown = pto.castptr %other : i64 -> !pto.ptr<f32, ub>
+    pto.vecscope {
+      %mask = pto.pset_b32 "PAT_ALL" : !pto.mask<b32>
+      pto.vsts %v, %src[%c0], %mask : !pto.vreg<64xf32>, !pto.ptr<f32, ub>, index, !pto.mask<b32>
+      %w = pto.vlds %unknown[%c64] : !pto.ptr<f32, ub>, index -> !pto.vreg<64xf32>
+    }
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @same_ub_root
+// CHECK: pto.vsts
+// CHECK-NEXT: pto.mem_bar "VST_VLD"
+// CHECK-NEXT: {{.*}}pto.vlds
+// CHECK-NEXT: {{.*}}pto.vlds
+
+// CHECK-LABEL: func.func @disjoint_roundtrip
+// CHECK: pto.vsts
+// CHECK-NEXT: {{.*}}pto.vlds
+
+// CHECK-LABEL: func.func @adjusted_address
+// CHECK: pto.vsts
+// CHECK-NEXT: pto.mem_bar "VST_VLD"
+// CHECK-NEXT: {{.*}}pto.vlds
