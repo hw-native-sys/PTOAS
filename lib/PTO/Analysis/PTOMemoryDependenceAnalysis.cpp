@@ -14,6 +14,7 @@
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Interfaces/InferIntRangeInterface.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/Support/MathExtras.h"
 #include <algorithm>
 
 using namespace mlir;
@@ -74,8 +75,13 @@ static MemoryQueryContext buildContext(
     const PTOMemoryAccessOccurrence& producer, const PTOMemoryAccessOccurrence& consumer, Operation* scope)
 {
     MemoryQueryContext context{scope, {}, {{producer, {}}, {consumer, {}}}};
+    // A scalar byte access can lower to a halfword transaction. Only use
+    // holes between indexed lanes for vector-to-vector dependencies.
+    bool hasScalar = isUBScalarMemoryOp(producer.op) || isUBScalarMemoryOp(consumer.op);
     for (auto& access : context.accesses) {
-        access.loopNest.clear();
+        if (hasScalar) {
+            access.footprint.lanes = {};
+        }
         for (Value iv : collectIVs(access.op, scope)) {
             auto id = loopIdForIV(context, iv);
             if (!id) {
@@ -151,9 +157,12 @@ static bool convertToIterationCounters(
 {
     __int128 adjusted = constant;
     for (unsigned k = 0; k < coeffs.size(); ++k) {
-        adjusted += static_cast<__int128>(coeffs[k]) * bounds[k].lb;
+        __int128 displacement = static_cast<__int128>(coeffs[k]) * bounds[k].lb;
+        if (__builtin_add_overflow(adjusted, displacement, &adjusted)) {
+            return false;
+        }
         __int128 scaled = static_cast<__int128>(coeffs[k]) * bounds[k].step;
-        if (scaled < INT64_MIN || scaled > INT64_MAX) {
+        if (scaled <= INT64_MIN || scaled > INT64_MAX) {
             return false;
         }
         coeffs[k] = static_cast<int64_t>(scaled);
@@ -528,7 +537,9 @@ static bool modelRootBase(const PTOMemoryFootprint& fp, int64_t& base)
     return true;
 }
 
-struct SequentialAddressModel {
+struct AddressPairModel {
+    PTOIndexedLanePattern lanesP;
+    PTOIndexedLanePattern lanesC;
     int64_t constP = 0;
     int64_t constC = 0;
     int64_t sizeP = 0;
@@ -547,7 +558,7 @@ static void appendLoopCoefficients(
 
 static bool modelSequentialAddresses(
     const PTOMemoryFootprint& P, const PTOMemoryFootprint& C, const SequentialOverlapLayout& layout,
-    SequentialAddressModel& model)
+    AddressPairModel& model)
 {
     bool rootsKnown = modelRootBase(P, model.constP) && modelRootBase(C, model.constC);
     if (!rootsKnown || !P.byteSize || !C.byteSize || *P.byteSize > INT64_MAX || *C.byteSize > INT64_MAX) {
@@ -610,13 +621,13 @@ static void appendSymbolCoordinates(IntegerPolyhedron& poly, ArrayRef<std::pair<
 // Overlap rows eliminate D=symP-symC with relaxed endpoints -D.lo/+D.hi.
 // Only an empty overapproximation proves disjointness.
 static bool addIntervalIntersectionRows(
-    IntegerPolyhedron& poly, unsigned numDims, ArrayRef<int64_t> coeffP, ArrayRef<unsigned> pPositions,
+    IntegerPolyhedron& poly, ArrayRef<int64_t> coeffP, ArrayRef<unsigned> pPositions,
     ArrayRef<int64_t> coeffC, ArrayRef<unsigned> cPositions, int64_t constP, int64_t constC, int64_t sizeP,
     int64_t sizeC, __int128 symDiffLo = 0, __int128 symDiffHi = 0, ArrayRef<std::pair<Value, int64_t>> symbols = {})
 {
     if (!symbols.empty()) {
         bool intervalAdded = addIntervalIntersectionRows(
-            poly, numDims, coeffP, pPositions, coeffC, cPositions, constP, constC, sizeP, sizeC, symDiffLo, symDiffHi);
+            poly, coeffP, pPositions, coeffC, cPositions, constP, constC, sizeP, sizeC, symDiffLo, symDiffHi);
         if (!intervalAdded) {
             return false;
         }
@@ -629,10 +640,16 @@ static bool addIntervalIntersectionRows(
     }
     SmallVector<int64_t> row(poly.getNumVars() + 1, 0);
     for (auto [coefficient, position] : llvm::zip(coeffP, pPositions)) {
-        row[position] -= coefficient;
+        // Each access contributes at most once to a position. Conversion
+        // to iteration counters excludes INT64_MIN before negation.
+        row[position] = -coefficient;
     }
     for (auto [coefficient, position] : llvm::zip(coeffC, cPositions)) {
-        row[position] += coefficient;
+        // Both inequalities need the difference and its negation.
+        bool overflow = llvm::AddOverflow(row[position], coefficient, row[position]);
+        if (overflow || row[position] == INT64_MIN) {
+            return false;
+        }
     }
     for (auto [index, term] : llvm::enumerate(symbols)) {
         row[symbolStart + index] = -term.second;
@@ -644,31 +661,58 @@ static bool addIntervalIntersectionRows(
     row.back() = static_cast<int64_t>(rowConstant);
     poly.addInequality(row);
 
-    SmallVector<int64_t> row2(poly.getNumVars() + 1, 0);
-    for (auto [coefficient, position] : llvm::zip(coeffP, pPositions)) {
-        row2[position] += coefficient;
-    }
-    for (auto [coefficient, position] : llvm::zip(coeffC, cPositions)) {
-        row2[position] -= coefficient;
-    }
-    for (auto [index, term] : llvm::enumerate(symbols)) {
-        row2[symbolStart + index] = term.second;
+    for (int64_t& coefficient : MutableArrayRef<int64_t>(row).drop_back()) {
+        coefficient = -coefficient;
     }
     rowConstant = static_cast<__int128>(constP) - constC + sizeP - 1 + symDiffHi;
     if (rowConstant < INT64_MIN || rowConstant > INT64_MAX) {
         return false;
     }
-    row2.back() = static_cast<int64_t>(rowConstant);
-    poly.addInequality(row2);
+    row.back() = static_cast<int64_t>(rowConstant);
+    poly.addInequality(row);
     return true;
 }
 
+// Each side independently chooses one block from its enclosing interval.
+// Bound the start rather than the end: the final block can be shorter than
+// the widest block. Extending it is conservative, omitting it is not.
+static int64_t appendBlockCoordinate(
+    IntegerPolyhedron& poly, PTOIndexedLanePattern pattern, int64_t span,
+    SmallVectorImpl<int64_t>& coefficients, SmallVectorImpl<unsigned>& positions)
+{
+    int64_t stride = static_cast<int64_t>(pattern.strideElements) * pattern.elementBytes;
+    int64_t width = static_cast<int64_t>(pattern.blockElements) * pattern.elementBytes;
+    if (width <= 0 || stride <= width || span <= width) {
+        return span;
+    }
+    unsigned position = poly.appendVar(presburger::VarKind::Local);
+    SmallVector<int64_t> row(poly.getNumVars() + 1, 0);
+    row[position] = 1;
+    poly.addInequality(row);
+    row[position] = -stride;
+    row.back() = span - 1;
+    poly.addInequality(row);
+    coefficients.push_back(stride);
+    positions.push_back(position);
+    return width;
+}
+
+static bool addAccessIntersection(
+    IntegerPolyhedron& poly, AddressPairModel model, SmallVectorImpl<unsigned>& pPositions,
+    SmallVectorImpl<unsigned>& cPositions, __int128 symDiffLo, __int128 symDiffHi,
+    ArrayRef<std::pair<Value, int64_t>> symbols)
+{
+    int64_t pSize = appendBlockCoordinate(poly, model.lanesP, model.sizeP, model.coeffP, pPositions);
+    int64_t cSize = appendBlockCoordinate(poly, model.lanesC, model.sizeC, model.coeffC, cPositions);
+    return addIntervalIntersectionRows(
+        poly, model.coeffP, pPositions, model.coeffC, cPositions, model.constP, model.constC, pSize, cSize,
+        symDiffLo, symDiffHi, symbols);
+}
+
 // Closed intervals overlap when C-P+sizeC-1 >= 0 and P-C+sizeP-1 >= 0.
-// Eliminate D=symP-symC using -D.lo/+D.hi, never the tightening endpoints.
 static bool addSequentialIntersection(
-    IntegerPolyhedron& poly, const SequentialOverlapLayout& layout, ArrayRef<int64_t> coeffP, ArrayRef<int64_t> coeffC,
-    int64_t constP, int64_t constC, int64_t sizeP, int64_t sizeC, __int128 symDiffLo = 0, __int128 symDiffHi = 0,
-    ArrayRef<std::pair<Value, int64_t>> symbols = {})
+    IntegerPolyhedron& poly, const SequentialOverlapLayout& layout, const AddressPairModel& model,
+    __int128 symDiffLo = 0, __int128 symDiffHi = 0, ArrayRef<std::pair<Value, int64_t>> symbols = {})
 {
     SmallVector<unsigned> pPositions;
     SmallVector<unsigned> cPositions;
@@ -678,9 +722,7 @@ static bool addSequentialIntersection(
     for (unsigned k = 0; k < layout.pj.size(); ++k) {
         cPositions.push_back(consumerDim(layout, k));
     }
-    return addIntervalIntersectionRows(
-        poly, layout.numDims, coeffP, pPositions, coeffC, cPositions, constP, constC, sizeP, sizeC, symDiffLo,
-        symDiffHi, symbols);
+    return addAccessIntersection(poly, model, pPositions, cPositions, symDiffLo, symDiffHi, symbols);
 }
 
 // Analyze interval overlap across two sequential execution regions. A
@@ -714,16 +756,21 @@ static PTOMemoryDependenceStatus analyzeSequentialOverlap(
         return PTOMemoryDependenceStatus::Unknown;
     }
 
-    SequentialAddressModel model;
+    AddressPairModel model;
     if (!modelSequentialAddresses(P, C, layout, model)) {
         return PTOMemoryDependenceStatus::Unknown;
     }
 
-    if (!addSequentialIntersection(
-            *poly, layout, model.coeffP, model.coeffC, model.constP, model.constC, model.sizeP, model.sizeC)) {
+    bool indexed = P.lanes.strideElements != 0 || C.lanes.strideElements != 0;
+    bool safe = indexed && accessArithmeticDoesNotWrap(P, layout.pi, layout.boundsP) &&
+                accessArithmeticDoesNotWrap(C, layout.pj, layout.boundsC);
+    if (safe) {
+        model.lanesP = P.lanes;
+        model.lanesC = C.lanes;
+    }
+    if (!addSequentialIntersection(*poly, layout, model)) {
         return PTOMemoryDependenceStatus::Unknown;
     }
-
     return poly->isIntegerEmpty() ? PTOMemoryDependenceStatus::NoDependence : PTOMemoryDependenceStatus::MayDependence;
 }
 
@@ -731,7 +778,7 @@ static PTOMemoryDependenceStatus analyzeSequentialOverlap(
 // Nonempty or unmodelled intersections retain the conservative hazard.
 static bool prepareBoundedSequentialModel(
     const MemoryQueryContext& result, unsigned i, unsigned j, SequentialOverlapLayout& layout,
-    SequentialAddressModel& model, __int128& symDiffLo, __int128& symDiffHi)
+    AddressPairModel& model, __int128& symDiffLo, __int128& symDiffHi)
 {
     const auto& A = result.accesses;
     const auto& P = A[i].footprint;
@@ -772,12 +819,14 @@ static bool prepareBoundedSequentialModel(
 static bool disproveBoundedSequentialPair(const MemoryQueryContext& result, unsigned i, unsigned j)
 {
     SequentialOverlapLayout layout;
-    SequentialAddressModel model;
+    AddressPairModel model;
     __int128 symDiffLo = 0;
     __int128 symDiffHi = 0;
     if (!prepareBoundedSequentialModel(result, i, j, layout, model, symDiffLo, symDiffHi)) {
         return false;
     }
+    model.lanesP = result.accesses[i].footprint.lanes;
+    model.lanesC = result.accesses[j].footprint.lanes;
     auto poly = buildSequentialPolyhedron(layout);
     if (!poly) {
         return false;
@@ -786,9 +835,7 @@ static bool disproveBoundedSequentialPair(const MemoryQueryContext& result, unsi
     llvm::append_range(ivs, layout.pj);
     auto symbols =
         boundedSymbolDifference(result.accesses[i].footprint.byteOffset, result.accesses[j].footprint.byteOffset, ivs);
-    if (!addSequentialIntersection(
-            *poly, layout, model.coeffP, model.coeffC, model.constP, model.constC, model.sizeP, model.sizeC, symDiffLo,
-            symDiffHi, symbols)) {
+    if (!addSequentialIntersection(*poly, layout, model, symDiffLo, symDiffHi, symbols)) {
         return false;
     }
     return poly->isIntegerEmpty();
@@ -797,19 +844,13 @@ static bool disproveBoundedSequentialPair(const MemoryQueryContext& result, unsi
 // Per-pair model for the loop-carried Presburger relations: the resolved
 // loop depths, iteration domains, and modelled byte coefficients of one
 // producer/consumer pair.
-struct CarriedPairModel {
+struct CarriedPairModel : AddressPairModel {
     SymbolTerms invariantSymbols;
     unsigned depthP = 0;
     unsigned depthC = 0;
     unsigned numDims = 0;
     SmallVector<PTOLoopDomain> boundsP;
     SmallVector<PTOLoopDomain> boundsC;
-    SmallVector<int64_t, mlir::pto::kValue2> coeffP;
-    SmallVector<int64_t, mlir::pto::kValue2> coeffC;
-    int64_t constP = 0;
-    int64_t constC = 0;
-    int64_t sizeP = 0;
-    int64_t sizeC = 0;
     __int128 symDiffLo = 0;
     __int128 symDiffHi = 0;
     __int128 symSpanLoP = 0;
@@ -858,9 +899,7 @@ static bool addCarriedIntersection(IntegerPolyhedron& poly, const CarriedPairMod
     for (unsigned k = 0; k < m.depthC; ++k) {
         cPositions.push_back(carriedDimPos(m, false, k));
     }
-    return addIntervalIntersectionRows(
-        poly, m.numDims, m.coeffP, pPositions, m.coeffC, cPositions, m.constP, m.constC, m.sizeP, m.sizeC, m.symDiffLo,
-        m.symDiffHi, m.invariantSymbols);
+    return addAccessIntersection(poly, m, pPositions, cPositions, m.symDiffLo, m.symDiffHi, m.invariantSymbols);
 }
 
 // Model a footprint's base byte: symbolic/allocation roots use the constant
@@ -1049,6 +1088,13 @@ static bool modelCarriedExpressions(
     if (!expressionsValid) {
         failure = PTOMemoryDependenceReason::DynamicUnmodelledExpression;
         return false;
+    }
+    bool indexed = producer.lanes.strideElements != 0 || consumer.lanes.strideElements != 0;
+    bool safe = indexed && accessArithmeticDoesNotWrap(producer, pi, model.boundsP) &&
+                accessArithmeticDoesNotWrap(consumer, pj, model.boundsC);
+    if (safe) {
+        model.lanesP = producer.lanes;
+        model.lanesC = consumer.lanes;
     }
     return true;
 }

@@ -932,12 +932,8 @@ static Value stripIntegerSignCast(Value value)
     return value;
 }
 
-} // namespace
-
-// A constant arithmetic result is useful only when every requested lane is
-// defined. Keep this certificate to explicit prefix predicates.
-
-bool mlir::pto::integer_range::allIntegerLanes(Value mask, uint64_t lanes, unsigned width)
+// Only explicit PSET patterns certify a prefix. PGE may select other lanes.
+static std::optional<uint64_t> integerPrefixLaneCount(Value mask, uint64_t lanes, unsigned width)
 {
     StringRef pattern;
     if (auto op = mask.getDefiningOp<pto::PsetB16Op>()) {
@@ -945,7 +941,14 @@ bool mlir::pto::integer_range::allIntegerLanes(Value mask, uint64_t lanes, unsig
     } else if (auto op = mask.getDefiningOp<pto::PsetB32Op>()) {
         pattern = width == 0 || width == kValue32 ? op.getPattern() : StringRef();
     }
-    auto count = parseMaskPatternLaneCount(pattern, lanes);
+    return parseMaskPatternLaneCount(pattern, lanes);
+}
+
+} // namespace
+
+bool mlir::pto::integer_range::allIntegerLanes(Value mask, uint64_t lanes, unsigned width)
+{
+    auto count = integerPrefixLaneCount(mask, lanes, width);
     return lanes != 0 && count && *count == lanes;
 }
 
@@ -960,7 +963,7 @@ static std::optional<uint64_t> constantBinaryIndex(Operation* op, uint64_t lhs, 
     if (isa<pto::VandOp>(op)) {
         return lhs & rhs;
     }
-    if (isa<pto::VshrOp>(op)) {
+    if (isa<pto::VshrOp, pto::VshrsOp>(op)) {
         uint64_t signedMax = APInt::getSignedMaxValue(elem.getWidth()).getZExtValue();
         bool unsafeShift = rhs >= elem.getWidth() || (!elem.isUnsigned() && lhs > signedMax);
         if (unsafeShift) {
@@ -1045,14 +1048,17 @@ static std::optional<ConstantIndexLanes> constantArithmeticIndexLanes(
     }
     if (auto shift = dyn_cast<pto::VshrsOp>(op)) {
         APInt amount;
-        bool invalidShift = !elem.isUnsigned() ||
-                            !matchPattern(stripIntegerSignCast(shift.getScalar()), m_ConstantInt(&amount)) ||
+        bool invalidShift = !matchPattern(stripIntegerSignCast(shift.getScalar()), m_ConstantInt(&amount)) ||
                             amount.getBitWidth() != 16 || amount.getZExtValue() >= elem.getWidth();
         if (invalidShift) {
             return std::nullopt;
         }
         for (uint64_t& lane : *lhs) {
-            lane >>= amount.getZExtValue();
+            auto shifted = constantBinaryIndex(op, lane, amount.getZExtValue(), elem);
+            if (!shifted) {
+                return std::nullopt;
+            }
+            lane = *shifted;
         }
         return lhs;
     }
@@ -1233,6 +1239,27 @@ static std::optional<PTOMemoryAccessDescriptor> tableDmaWrite(pto::CopyGmToUbufO
     return desc;
 }
 
+// A bitcast preserves the ramp only if each integer lane keeps its width.
+static pto::VciOp matchAscendingRamp(Value offsets, int64_t lanes, unsigned width)
+{
+    Value current = offsets;
+    while (auto bitcast = current.getDefiningOp<pto::VbitcastOp>()) {
+        current = bitcast.getInput();
+        auto source = dyn_cast<pto::VRegType>(current.getType());
+        auto elem = source ? dyn_cast<IntegerType>(source.getElementType()) : IntegerType();
+        bool sameGeometry = elem && elem.getWidth() == width && source.getElementCount() == lanes;
+        if (!sameGeometry) {
+            return {};
+        }
+    }
+    auto vci = current.getDefiningOp<pto::VciOp>();
+    bool ascending = vci && (!vci.getOrder() || *vci.getOrder() == "ASC");
+    if (!ascending) {
+        return {};
+    }
+    return vci;
+}
+
 // Evaluate scatter lanes separately: its accessOffset is a ramp origin,
 // not the final byte offset after vector scaling.
 static std::optional<PTOMemoryAccessDescriptor> tableScatterWrite(pto::VscatterOp store)
@@ -1247,48 +1274,28 @@ static std::optional<PTOMemoryAccessDescriptor> tableScatterWrite(pto::VscatterO
     }
     uint64_t scale = 1;
     if (auto multiply = offsets.getDefiningOp<pto::VmulsOp>()) {
-        APInt factor;
-        bool validFactor = matchPattern(stripIntegerSignCast(multiply.getScalar()), m_ConstantInt(&factor));
-        bool validScale = validFactor && elem.isUnsigned() && factor.getBitWidth() == elem.getWidth() &&
-                          allIntegerLanes(multiply.getMask(), type.getElementCount(), elem.getWidth());
+        auto factor = constantIndexScalar(multiply.getScalar(), elem);
+        bool validScale =
+            factor && elem.isUnsigned() && allIntegerLanes(multiply.getMask(), type.getElementCount(), elem.getWidth());
         if (!validScale) {
             return std::nullopt;
         }
-        scale = factor.getZExtValue();
+        scale = *factor;
         offsets = multiply.getInput();
     }
-    while (auto cast = offsets.getDefiningOp<pto::VbitcastOp>()) {
-        auto source = mlir::cast<pto::VRegType>(cast.getInput().getType());
-        auto sourceElement = dyn_cast<IntegerType>(source.getElementType());
-        bool sameGeometry = sourceElement && source.getElementCount() == type.getElementCount() &&
-                            sourceElement.getWidth() == elem.getWidth();
-        if (!sameGeometry) {
-            return std::nullopt;
-        }
-        offsets = cast.getInput();
-    }
-    auto vci = offsets.getDefiningOp<pto::VciOp>();
-    bool ascending = vci && (!vci.getOrder() || *vci.getOrder() == "ASC");
-    if (!ascending) {
+    auto vci = matchAscendingRamp(offsets, type.getElementCount(), elem.getWidth());
+    if (!vci) {
         return std::nullopt;
     }
     SmallVector<Value> ivs;
     SmallVector<rangeProof::PTOLoopDomain> bounds;
     tableLoopBounds(store, ivs, bounds);
     auto start = rangeProof::getAddressRange(vci.getIndex(), ivs, bounds);
-    if (!start || start->lo < 0) {
-        return std::nullopt;
-    }
     // Only explicit PSET prefixes at the matching granularity may shrink
     // the final ramp. PGE and dynamic masks retain every possible lane.
-    StringRef pattern;
-    if (auto mask = store.getMask().getDefiningOp<pto::PsetB16Op>()) {
-        pattern = elem.getWidth() == kValue16 ? mask.getPattern() : StringRef();
-    } else if (auto mask = store.getMask().getDefiningOp<pto::PsetB32Op>()) {
-        pattern = elem.getWidth() == kValue32 ? mask.getPattern() : StringRef();
-    }
-    uint64_t active = parseMaskPatternLaneCount(pattern, type.getElementCount()).value_or(type.getElementCount());
-    if (active == 0) {
+    auto prefix = integerPrefixLaneCount(store.getMask(), type.getElementCount(), elem.getWidth());
+    uint64_t active = prefix.value_or(type.getElementCount());
+    if (!start || start->lo < 0 || active == 0) {
         return std::nullopt;
     }
     __int128 lo = static_cast<__int128>(start->lo) * scale;
@@ -1478,61 +1485,67 @@ static std::optional<SmallVector<uint64_t, kValue128>> constantTableLanes(pto::V
     return result;
 }
 
-// A bounded ascending integer VCI and a prefix mask give a closed scatter envelope.
-static std::optional<PTOMemoryAccessDescriptor> describeContiguousScatter(pto::VscatterOp op)
+struct ScatterRamp {
+    Value start;
+    uint64_t scale;
+};
+
+static std::optional<ScatterRamp> matchScatterRamp(Value indices, int64_t lanes, unsigned width)
 {
-    Value offsets = op.getOffsets();
-    auto offsetsType = dyn_cast<pto::VRegType>(offsets.getType());
-    auto offsetElem = offsetsType ? dyn_cast<IntegerType>(offsetsType.getElementType()) : IntegerType();
-    bool unsupportedIndexType = !offsetElem || offsetElem.getWidth() > 32;
-    if (unsupportedIndexType) {
-        return std::nullopt;
-    }
+    Value offsets = indices;
     uint64_t scale = 1;
     if (auto multiply = offsets.getDefiningOp<pto::VmulsOp>()) {
         Value scalar = stripIntegerSignCast(multiply.getScalar());
-        auto factor = mlir::pto::integer_range::getConstantInt(scalar);
-        if (!factor || *factor < 0 || !allIntegerLanes(multiply.getMask(), offsetsType.getElementCount())) {
+        auto factor = rangeProof::getConstantInt(scalar);
+        if (!factor || *factor < 0 || !allIntegerLanes(multiply.getMask(), lanes, width)) {
             return std::nullopt;
         }
         scale = static_cast<uint64_t>(*factor);
         offsets = multiply.getInput();
     }
-    while (auto bitcast = offsets.getDefiningOp<pto::VbitcastOp>()) {
-        auto sourceType = dyn_cast<pto::VRegType>(bitcast.getInput().getType());
-        auto sourceElem = sourceType ? dyn_cast<IntegerType>(sourceType.getElementType()) : IntegerType();
-        bool incompatibleGeometry = !sourceElem || sourceElem.getWidth() != offsetElem.getWidth() ||
-                                    sourceType.getElementCount() != offsetsType.getElementCount();
-        if (incompatibleGeometry) {
-            return std::nullopt;
-        }
-        offsets = bitcast.getInput();
-    }
-    auto vci = offsets.getDefiningOp<pto::VciOp>();
-    bool ascending = vci && (!vci.getOrder() || *vci.getOrder() == "ASC");
-    if (!ascending) {
+    auto vci = matchAscendingRamp(offsets, lanes, width);
+    if (!vci) {
         return std::nullopt;
     }
-    auto base = mlir::pto::integer_range::inferredLeafRange(vci.getIndex());
+    return ScatterRamp{vci.getIndex(), scale};
+}
+
+static PTOIndexedLanePattern makeLanePattern(uint64_t stride, uint64_t width, uint64_t bytes)
+{
+    if (stride <= width || stride > UINT32_MAX || width > UINT16_MAX || bytes > UINT8_MAX) {
+        return {};
+    }
+    return {static_cast<uint32_t>(stride), static_cast<uint16_t>(width), static_cast<uint8_t>(bytes)};
+}
+
+// A bounded ascending integer VCI and a prefix mask give a closed scatter envelope.
+static std::optional<PTOMemoryAccessDescriptor> describeContiguousScatter(pto::VscatterOp op)
+{
+    auto type = dyn_cast<pto::VRegType>(op.getOffsets().getType());
+    auto elem = type ? dyn_cast<IntegerType>(type.getElementType()) : IntegerType();
+    bool supportedIndex = elem && elem.getWidth() <= kValue32;
+    if (!supportedIndex) {
+        return std::nullopt;
+    }
+    auto ramp = matchScatterRamp(op.getOffsets(), type.getElementCount(), elem.getWidth());
+    if (!ramp) {
+        return std::nullopt;
+    }
+    auto base = rangeProof::inferredLeafRange(ramp->start);
     if (!base || base->lo < 0) {
         return std::nullopt;
     }
-    // PGE patterns need not be prefixes. Only accept PSET's explicit prefix
-    // patterns here rather than borrowing the generic store-size helper.
-    StringRef pattern;
-    if (auto mask = op.getMask().getDefiningOp<pto::PsetB16Op>()) {
-        pattern = mask.getPattern();
-    } else if (auto mask = op.getMask().getDefiningOp<pto::PsetB32Op>()) {
-        pattern = mask.getPattern();
-    }
-    uint64_t requests = offsetsType.getElementCount();
-    auto active = parseMaskPatternLaneCount(pattern, requests);
+    uint64_t requests = type.getElementCount();
+    auto active = integerPrefixLaneCount(op.getMask(), requests, elem.getWidth());
     auto elemBytes = elementByteSize(op.getDestination().getType());
     if (!active || *active == 0 || !elemBytes) {
         return std::nullopt;
     }
+    uint64_t scale = ramp->scale;
     __int128 last = (static_cast<__int128>(base->hi) + (scale == 1 ? *active : requests) - 1) * scale;
-    if (last > APInt::getMaxValue(offsetElem.getWidth()).getZExtValue()) {
+    uint64_t limit = elem.isUnsigned() ? APInt::getMaxValue(elem.getWidth()).getZExtValue() :
+                                         APInt::getSignedMaxValue(elem.getWidth()).getZExtValue();
+    if (last > limit) {
         return std::nullopt;
     }
     PTOMemoryAccessDescriptor desc;
@@ -1541,7 +1554,10 @@ static std::optional<PTOMemoryAccessDescriptor> describeContiguousScatter(pto::V
     desc.addressSpace = getTypeAddressSpace(desc.base.getType());
     desc.byteOffset.constant = base->lo * scale * *elemBytes;
     desc.conservativeByteSize = ((static_cast<uint64_t>(base->hi - base->lo) + *active - 1) * scale + 1) * *elemBytes;
-    desc.accessOffset = vci.getIndex();
+    desc.accessOffset = ramp->start;
+    // Even a varying ramp start is multiplied by the same factor. This
+    // prefix path must keep the gaps just like a ramp plus a broadcast.
+    desc.lanes = makeLanePattern(scale, 1, *elemBytes);
     return desc;
 }
 
@@ -1633,6 +1649,14 @@ static std::optional<PTOMemoryAccessDescriptor> describeContiguousAccess(Operati
         desc.unit = PTOMemoryAccessUnit::Scalar;
         fillContiguous(
             desc, load.getPtr(), load.getOffset(), elementByteSize(load.getPtr().getType()), uint64_t(1), ivs);
+        // A5 may extract a byte from an aligned SLDI.b16. Until the base
+        // parity is known either neighbour can share the loaded halfword.
+        if (desc.conservativeByteSize == 1 && desc.addressSpace == AddressSpace::VEC) {
+            PTOAffineByteExpr previous;
+            previous.constant = -1;
+            desc.byteOffset.combine(previous);
+            desc.conservativeByteSize = kValue3;
+        }
         return desc;
     }
     if (auto store = dyn_cast<pto::PTOStoreOp>(op)) {
@@ -1802,102 +1826,111 @@ static std::optional<PTOMemoryAccessDescriptor> describeBoundedIndexedAccess(
     desc.addressSpace = getTypeAddressSpace(base.getType());
     desc.byteOffset.constant = range->first;
     desc.conservativeByteSize = range->second;
-    if (auto symbolic = rangeProof::scalarIndexEnvelope(offsets, mask)) {
+    auto symbolic = rangeProof::scalarIndexEnvelope(offsets, mask);
+    // Keep the predicate's envelope when it is smaller than even one row.
+    if (symbolic && symbolic->laneSpan * *bytes <= range->second) {
         SmallVector<Value> ivs;
         for (Operation* parent = offsets.getDefiningOp(); parent; parent = parent->getParentOp()) {
             if (auto loop = dyn_cast<scf::ForOp>(parent)) {
                 ivs.push_back(loop.getInductionVar());
             }
         }
-        auto expression = extractAffineElement(symbolic->scalar, ivs);
-        bool constantFits = llvm::AddOverflow(expression.constant, symbolic->laneMinimum, expression.constant) == 0;
-        if (constantFits && expression.exact && !expression.lossy && scaleChecked(expression, *bytes)) {
+        PTOAffineByteExpr expression;
+        expression.constant = symbolic->laneMinimum;
+        for (auto [scalar, scale] : symbolic->scalars) {
+            auto term = extractAffineElement(scalar, ivs);
+            if (!scaleChecked(term, scale)) {
+                expression.lossy = true;
+                break;
+            }
+            expression.combine(term);
+        }
+        // Bounded opaque terms (e.g. a buffer slot) must survive until the
+        // pair query checks invariance. A lossy expression cannot be used.
+        if (!expression.lossy && scaleChecked(expression, *bytes)) {
             desc.byteOffset = expression;
             desc.conservativeByteSize = symbolic->laneSpan * *bytes;
+            desc.lanes = makeLanePattern(symbolic->blockStride, symbolic->blockWidth, *bytes);
         }
     }
     desc.offsetDomainCovered = true;
     return desc;
 }
 
-// Describe the accesses whose footprint cannot be modelled exactly and must
-// stay conservatively MayAlias: strided/post-update stores (vsstb), gathers,
-// and scatters. Returns nullopt when `op` is none of them.
-static std::optional<PTOMemoryAccessDescriptor> describeForcedMayAliasAccess(Operation* op)
+static PTOMemoryAccessDescriptor describeUnknownAccess(Value base, PTOMemoryAccessKind kind)
 {
     PTOMemoryAccessDescriptor desc;
-    if (auto vsstb = dyn_cast<pto::VsstbOp>(op)) {
-        desc.kind = PTOMemoryAccessKind::Store;
-        desc.base = vsstb.getDestination();
-        desc.addressSpace = getTypeAddressSpace(desc.base.getType());
-        // Strided/post-update stores can cover a non-contiguous footprint and may
-        // carry their next base through scf.for.  Model them conservatively until
-        // block/repeat stride ranges are represented explicitly.
-        desc.forcesMayAlias = true;
-        return desc;
-    }
+    desc.kind = kind;
+    desc.base = base;
+    desc.addressSpace = getTypeAddressSpace(base.getType());
+    desc.forcesMayAlias = true;
+    return desc;
+}
 
-    // Predicate-certified indices give a closed envelope; otherwise cover the
-    // complete unsigned hardware domain, independent of vector arithmetic.
-    if (isa<pto::Vgather2Op, pto::Vgather2BcOp>(op)) {
-        if (auto bounded = describeBoundedIndexedAccess(
-                op->getOperand(0), op->getOperand(1), op->getOperand(2), PTOMemoryAccessKind::Load)) {
+// Prefer a predicate-certified range. Otherwise the unsigned index domain
+// bounds the read even when individual lanes cannot be evaluated.
+static PTOMemoryAccessDescriptor describeIndexedGather(Value source, Value offsets, Value mask)
+{
+    if (auto bounded = describeBoundedIndexedAccess(source, offsets, mask, PTOMemoryAccessKind::Load)) {
+        return *bounded;
+    }
+    auto type = dyn_cast<pto::VRegType>(offsets.getType());
+    auto elem = type ? dyn_cast<IntegerType>(type.getElementType()) : IntegerType();
+    auto bytes = elementByteSize(source.getType());
+    bool supportedWidth = elem && (elem.getWidth() == kValue16 || elem.getWidth() == kValue32);
+    if (!supportedWidth || !bytes) {
+        return describeUnknownAccess(source, PTOMemoryAccessKind::Load);
+    }
+    PTOMemoryAccessDescriptor desc;
+    desc.kind = PTOMemoryAccessKind::Load;
+    desc.base = source;
+    desc.addressSpace = getTypeAddressSpace(source.getType());
+    desc.conservativeByteSize = (uint64_t(1) << elem.getWidth()) * *bytes;
+    unsigned budget = kValue64;
+    auto indices = constantIndexLanes(offsets, budget, true);
+    if (indices && !indices->empty()) {
+        auto bounds = std::minmax_element(indices->begin(), indices->end());
+        desc.byteOffset.constant = *bounds.first * *bytes;
+        desc.conservativeByteSize = (*bounds.second - *bounds.first + 1) * *bytes;
+    }
+    desc.offsetDomainCovered = true;
+    return desc;
+}
+
+// Use an explicit MayAlias descriptor whenever an indexed or strided
+// access has no sound byte range.
+static std::optional<PTOMemoryAccessDescriptor> describeIndexedOrStridedAccess(Operation* op)
+{
+    if (auto store = dyn_cast<pto::VsstbOp>(op)) {
+        return describeUnknownAccess(store.getDestination(), PTOMemoryAccessKind::Store);
+    }
+    if (auto gather = dyn_cast<pto::Vgather2Op>(op)) {
+        return describeIndexedGather(gather.getSource(), gather.getOffsets(), gather.getMask());
+    }
+    if (auto broadcast = dyn_cast<pto::Vgather2BcOp>(op)) {
+        // The broadcast intrinsic selects its memory width from the result.
+        // A mismatched source cannot certify either the stride or the byte span.
+        auto result = cast<VRegType>(broadcast.getResult().getType());
+        auto bytes = elementByteSize(broadcast.getSource().getType());
+        if (!bytes || *bytes != getPTOStorageElemByteSize(result.getElementType())) {
+            return describeUnknownAccess(broadcast.getSource(), PTOMemoryAccessKind::Load);
+        }
+        return describeIndexedGather(broadcast.getSource(), broadcast.getOffsets(), broadcast.getMask());
+    }
+    if (auto gather = dyn_cast<pto::VgatherbOp>(op)) {
+        return describeUnknownAccess(gather.getSource(), PTOMemoryAccessKind::Load);
+    }
+    if (auto scatter = dyn_cast<pto::VscatterOp>(op)) {
+        // Preserve the tighter prefix/ramp model before trying a general envelope.
+        if (auto contiguous = describeContiguousScatter(scatter)) {
+            return contiguous;
+        }
+        auto bounded = describeBoundedIndexedAccess(
+            scatter.getDestination(), scatter.getOffsets(), scatter.getMask(), PTOMemoryAccessKind::Store);
+        if (bounded) {
             return bounded;
         }
-        Value offsets = op->getOperand(1);
-        Value source = op->getOperand(0);
-        auto offsetsType = dyn_cast<pto::VRegType>(offsets.getType());
-        auto elem = offsetsType ? dyn_cast<IntegerType>(offsetsType.getElementType()) : IntegerType();
-        auto bytes = elementByteSize(source.getType());
-        bool supportedWidth = elem && (elem.getWidth() == 16 || elem.getWidth() == 32);
-        if (supportedWidth && bytes) {
-            desc.kind = PTOMemoryAccessKind::Load;
-            desc.base = source;
-            desc.addressSpace = getTypeAddressSpace(desc.base.getType());
-            desc.conservativeByteSize = (uint64_t(1) << elem.getWidth()) * *bytes;
-            unsigned budget = 64;
-            if (auto indices = constantIndexLanes(offsets, budget, true)) {
-                auto bounds = std::minmax_element(indices->begin(), indices->end());
-                desc.byteOffset.constant = *bounds.first * *bytes;
-                desc.conservativeByteSize = (*bounds.second - *bounds.first + 1) * *bytes;
-            }
-            desc.offsetDomainCovered = true;
-            return desc;
-        }
-    }
-    // Other gather forms retain their original conservative contract.
-    if (isa<pto::Vgather2Op, pto::VgatherbOp, pto::Vgather2BcOp>(op)) {
-        desc.kind = PTOMemoryAccessKind::Load;
-        desc.forcesMayAlias = true;
-        Value src;
-        if (auto g = dyn_cast<pto::Vgather2Op>(op)) {
-            src = g.getSource();
-        } else if (auto g = dyn_cast<pto::VgatherbOp>(op)) {
-            src = g.getSource();
-        } else if (auto g = dyn_cast<pto::Vgather2BcOp>(op)) {
-            src = g.getSource();
-        }
-        if (src) {
-            desc.base = src;
-            desc.addressSpace = getTypeAddressSpace(src.getType());
-        }
-        return desc;
-    }
-    // Preserve the tighter prefix/ramp model before trying a general envelope.
-    if (auto vscatter = dyn_cast<pto::VscatterOp>(op)) {
-        if (auto contiguous = describeContiguousScatter(vscatter)) {
-            return *contiguous;
-        }
-        if (auto bounded = describeBoundedIndexedAccess(
-                vscatter.getDestination(), vscatter.getOffsets(), vscatter.getMask(), PTOMemoryAccessKind::Store)) {
-            return bounded;
-        }
-        desc.kind = PTOMemoryAccessKind::Store;
-        desc.forcesMayAlias = true;
-        Value dst = vscatter.getDestination();
-        desc.base = dst;
-        desc.addressSpace = getTypeAddressSpace(dst.getType());
-        return desc;
+        return describeUnknownAccess(scatter.getDestination(), PTOMemoryAccessKind::Store);
     }
     return std::nullopt;
 }
@@ -1953,8 +1986,8 @@ FailureOr<PTOMemoryAccessDescriptor> pto::buildMemoryAccessDescriptor(Operation*
     if (auto paired = describePairedContiguousAccess(op, ivs)) {
         return *paired;
     }
-    if (auto forced = describeForcedMayAliasAccess(op)) {
-        return *forced;
+    if (auto access = describeIndexedOrStridedAccess(op)) {
+        return *access;
     }
 
     PTOMemoryAccessDescriptor desc;
@@ -1971,6 +2004,7 @@ PTOMemoryFootprint pto::memoryFootprintFromDescriptor(const PTOMemoryAccessDescr
     fp.addressSpace = desc.addressSpace;
     fp.byteOffset = desc.byteOffset;
     fp.byteSize = desc.conservativeByteSize;
+    fp.lanes = desc.lanes;
     fp.forcesMayAlias = desc.forcesMayAlias;
     fp.accessBase = desc.base;
     fp.accessOffset = desc.accessOffset;

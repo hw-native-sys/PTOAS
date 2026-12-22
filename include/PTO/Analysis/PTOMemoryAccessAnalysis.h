@@ -46,6 +46,14 @@ enum class PTOMemoryRootKind {
     Unknown,
 };
 
+// Indexed accesses are contained in equally spaced byte intervals, starting
+// at byteOffset. A zero stride keeps the enclosing byteSize interval.
+struct PTOIndexedLanePattern {
+    uint32_t strideElements = 0;
+    uint16_t blockElements = 0;
+    uint8_t elementBytes = 0;
+};
+
 struct PTOMemoryFootprint {
     PTOMemoryRootKind rootKind = PTOMemoryRootKind::Unknown;
     Value root;
@@ -54,6 +62,7 @@ struct PTOMemoryFootprint {
     PTOAffineByteExpr byteOffset;
     std::optional<uint64_t> byteSize;
     bool forcesMayAlias = false;
+    PTOIndexedLanePattern lanes;
     // The pointer and element-offset operands the access was issued with.
     Value accessBase;
     Value accessOffset;
@@ -74,6 +83,7 @@ struct PTOMemoryAccessDescriptor {
     PTOAffineByteExpr byteOffset;
     std::optional<uint64_t> conservativeByteSize;
     bool forcesMayAlias = false;
+    PTOIndexedLanePattern lanes;
     // Disjoint 32-byte pieces of a block-strided store, relative to byteOffset.
     // Empty means the descriptor represents a single interval.
     SmallVector<int64_t, kValue8> blockByteOffsets;

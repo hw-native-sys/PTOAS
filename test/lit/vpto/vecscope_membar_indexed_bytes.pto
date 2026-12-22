@@ -1,0 +1,275 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// You should not use this file except in compliance with the License.
+// You may refer to the License for details.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt --pto-insert-vecscope-membar %s | FileCheck %s
+// RUN: pto-test-opt --pto-insert-vecscope-membar --pto-insert-vecscope-membar %s | FileCheck %s
+
+!ub = !pto.ptr<ui8, ub>
+!bytes = !pto.vreg<256xui8>
+!idx = !pto.vreg<128xui16>
+!sign = !pto.vreg<128xi16>
+!mask = !pto.mask<b16>
+
+module {
+// Two interleaved writes skip every third byte. A read immediately after
+// the last row is disjoint; moving it back one byte reaches lane 127.
+// CHECK-LABEL: func.func @strided_rows(
+// CHECK: pto.vscatter
+// CHECK-NOT: pto.mem_bar
+// CHECK: pto.vscatter
+// CHECK-NOT: pto.mem_bar
+// CHECK: pto.vlds
+// CHECK: pto.mem_bar "VST_VLD"
+// CHECK: pto.vlds
+// CHECK: return
+func.func @strided_rows(%a: !bytes, %b: !bytes) {
+  %zero = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %rows = arith.constant 4 : index
+  %sink = arith.constant 131072 : index
+  %ub0 = arith.constant 0 : i64
+  %start = arith.constant 0 : i16
+  %step = arith.constant 3 : i16
+  %one16 = arith.constant 1 : i16
+  %pitch = arith.constant 384 : i16
+  %after = arith.constant 1535 : index
+  %last = arith.constant 1534 : index
+  %base = pto.castptr %ub0 : i64 -> !ub
+  scf.for %r = %zero to %rows step %one {
+    %row = arith.index_cast %r : index to i16
+    %off = arith.muli %row, %pitch : i16
+    pto.vecscope {
+      %all = pto.pset_b16 "PAT_ALL" : !mask
+      %m8 = pto.pset_b8 "PAT_ALL" : !pto.mask<b8>
+      %m = pto.punpack %m8, "LOWER" : !pto.mask<b8> -> !mask
+      %v = pto.vci %start : i16 -> !sign
+      %i = pto.vbitcast %v : !sign -> !idx
+      %three = builtin.unrealized_conversion_cast %step : i16 to ui16
+      %stride = pto.vmuls %i, %three, %all : !idx, ui16, !mask -> !idx
+      %rowv = pto.vdup %off, %all : i16, !mask -> !sign
+      %u = pto.vbitcast %rowv : !sign -> !idx
+      %x = pto.vadd %u, %stride, %all : !idx, !idx, !mask -> !idx
+      %shift = builtin.unrealized_conversion_cast %one16 : i16 to ui16
+      %ones = pto.vdup %shift, %all : ui16, !mask -> !idx
+      %y = pto.vadd %x, %ones, %all : !idx, !idx, !mask -> !idx
+      pto.vscatter %a, %base, %x, %m : !bytes, !ub, !idx, !mask
+      pto.vscatter %b, %base, %y, %m : !bytes, !ub, !idx, !mask
+      %first = pto.vlds %base[%after] {dist = "BRC_B8"} : !ub, index -> !bytes
+      %touch = pto.vlds %base[%last] {dist = "BRC_B8"} : !ub, index -> !bytes
+      %sum = pto.vadd %first, %touch, %m8 : !bytes, !bytes, !pto.mask<b8> -> !bytes
+      pto.vsts %sum, %base[%sink], %m8 : !bytes, !ub, index, !pto.mask<b8>
+    }
+  }
+  return
+}
+
+// A difference of one full stride moves the second store onto the next lane.
+// CHECK-LABEL: func.func @same_residue(
+// CHECK: pto.vscatter
+// CHECK: pto.mem_bar "VST_VST"
+// CHECK: pto.vscatter
+// CHECK: return
+func.func @same_residue(%base: !ub, %a: !bytes, %b: !bytes) {
+  %z = arith.constant 0 : i16
+  %three = arith.constant 3 : i16
+  %step = builtin.unrealized_conversion_cast %three : i16 to ui16
+  pto.vecscope {
+    %m = pto.pset_b16 "PAT_ALL" : !mask
+    %r = pto.vci %z : i16 -> !sign
+    %i = pto.vbitcast %r : !sign -> !idx
+    %ramp = pto.vmuls %i, %step, %m : !idx, ui16, !mask -> !idx
+    %zero = builtin.unrealized_conversion_cast %z : i16 to ui16
+    %x = pto.vadds %ramp, %zero, %m : !idx, ui16, !mask -> !idx
+    %y = pto.vadds %ramp, %step, %m : !idx, ui16, !mask -> !idx
+    pto.vscatter %a, %base, %x, %m : !bytes, !ub, !idx, !mask
+    pto.vscatter %b, %base, %y, %m : !bytes, !ub, !idx, !mask
+  }
+  return
+}
+
+// The scalar and vector additions are 16-bit. Lane 1 wraps to byte zero.
+// CHECK-LABEL: func.func @wrapped_index(
+// CHECK: pto.vscatter
+// CHECK: pto.mem_bar "VST_VLD"
+// CHECK: pto.vlds
+// CHECK: return
+func.func @wrapped_index(%a: !bytes) {
+  %sink = arith.constant 131072 : index
+  %at = arith.constant 0 : index
+  %z = arith.constant 0 : i16
+  %end = arith.constant -1 : i16
+  %addr = arith.constant 0 : i64
+  %base = pto.castptr %addr : i64 -> !ub
+  pto.vecscope {
+    %m = pto.pset_b16 "PAT_ALL" : !mask
+    %r = pto.vci %z : i16 -> !sign
+    %i = pto.vbitcast %r : !sign -> !idx
+    %high = builtin.unrealized_conversion_cast %end : i16 to ui16
+    %bcast = pto.vdup %high, %m : ui16, !mask -> !idx
+    %off = pto.vadd %i, %bcast, %m : !idx, !idx, !mask -> !idx
+    pto.vscatter %a, %base, %off, %m : !bytes, !ub, !idx, !mask
+    %read = pto.vlds %base[%at] : !ub, index -> !bytes
+    %m8 = pto.pset_b8 "PAT_ALL" : !pto.mask<b8>
+    pto.vsts %read, %base[%sink], %m8 : !bytes, !ub, index, !pto.mask<b8>
+  }
+  return
+}
+
+// Only lane zero computes the odd index. Other lanes can hit byte zero.
+// CHECK-LABEL: func.func @partial_index_add(
+// CHECK: pto.vscatter
+// CHECK: pto.mem_bar "VST_VST"
+// CHECK: pto.vscatter
+func.func @partial_index_add(%base: !ub, %a: !bytes) {
+  %z = arith.constant 0 : i16
+  %one = arith.constant 1 : i16
+  %two = arith.constant 2 : i16
+  %zero = builtin.unrealized_conversion_cast %z : i16 to ui16
+  %shift = builtin.unrealized_conversion_cast %one : i16 to ui16
+  %step = builtin.unrealized_conversion_cast %two : i16 to ui16
+  pto.vecscope {
+    %all = pto.pset_b16 "PAT_ALL" : !mask
+    %first = pto.pset_b16 "PAT_VL1" : !mask
+    %r = pto.vci %z : i16 -> !sign
+    %i = pto.vbitcast %r : !sign -> !idx
+    %ramp = pto.vmuls %i, %step, %all : !idx, ui16, !mask -> !idx
+    %even = pto.vadds %ramp, %zero, %all : !idx, ui16, !mask -> !idx
+    %onev = pto.vdup %shift, %all : ui16, !mask -> !idx
+    %partial = pto.vadd %even, %onev, %first : !idx, !idx, !mask -> !idx
+    pto.vscatter %a, %base, %even, %all : !bytes, !ub, !idx, !mask
+    pto.vscatter %a, %base, %partial, %all : !bytes, !ub, !idx, !mask
+  }
+  return
+}
+
+// A halfword covers bytes 4*i and 4*i+1. Test the first free byte and
+// then the high byte of that halfword, keeping the write/read hazard.
+// CHECK-LABEL: func.func @halfword_byte_overlap(
+// CHECK: pto.vscatter
+// CHECK-NOT: pto.mem_bar
+// CHECK: pto.vgather2
+// CHECK: pto.mem_bar "VST_VLD"
+// CHECK: pto.vgather2
+func.func @halfword_byte_overlap(%data: !idx) {
+  %addr = arith.constant 0 : i64
+  %src = pto.castptr %addr : i64 -> !pto.ptr<ui16, ub>
+  %base = pto.castptr %addr : i64 -> !ub
+  %z = arith.constant 0 : i16
+  %one = arith.constant 1 : i16
+  %two = arith.constant 2 : i16
+  %four = arith.constant 4 : i16
+  %b1 = builtin.unrealized_conversion_cast %one : i16 to ui16
+  %b2 = builtin.unrealized_conversion_cast %two : i16 to ui16
+  %b4 = builtin.unrealized_conversion_cast %four : i16 to ui16
+  %sink = arith.constant 4096 : index
+  pto.vecscope {
+    %m = pto.pset_b16 "PAT_ALL" : !mask
+    %r = pto.vci %z : i16 -> !sign
+    %i = pto.vbitcast %r : !sign -> !idx
+    %wr = pto.vmuls %i, %b2, %m : !idx, ui16, !mask -> !idx
+    %rd = pto.vmuls %i, %b4, %m : !idx, ui16, !mask -> !idx
+    %gap = pto.vadds %rd, %b2, %m : !idx, ui16, !mask -> !idx
+    %hit = pto.vadds %rd, %b1, %m : !idx, ui16, !mask -> !idx
+    pto.vscatter %data, %src, %wr, %m : !idx, !pto.ptr<ui16, ub>, !idx, !mask
+    %a = pto.vgather2 %base, %gap, %m : !ub, !idx, !mask -> !idx
+    %b = pto.vgather2 %base, %hit, %m : !ub, !idx, !mask -> !idx
+    %sum = pto.vadd %a, %b, %m : !idx, !idx, !mask -> !idx
+    pto.vsts %sum, %src[%sink], %m : !idx, !pto.ptr<ui16, ub>, index, !mask
+  }
+  return
+}
+
+// A signed vector sum can cross INT16_MAX before its unsigned bitcast.
+// The predicate bounds the final address but cannot prove the signed sum.
+// CHECK-LABEL: func.func @signed_add_predicate(
+// CHECK: pto.vscatter
+// CHECK: pto.mem_bar "VST_VLD"
+// CHECK: pto.vlds
+// CHECK: return
+func.func @signed_add_predicate(%a: !bytes) {
+  %zero = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %rows = arith.constant 2 : index
+  %sink = arith.constant 131072 : index
+  %addr = arith.constant 0 : i64
+  %base = pto.castptr %addr : i64 -> !ub
+  %z = arith.constant 0 : i16
+  %start = arith.constant 32700 : i16
+  %end = arith.constant -1 : i16
+  %limit = builtin.unrealized_conversion_cast %end : i16 to ui16
+  scf.for %r = %zero to %rows step %one {
+    %row = arith.index_cast %r : index to i16
+    %off = arith.addi %row, %start : i16
+    pto.vecscope {
+      %m = pto.pset_b16 "PAT_ALL" : !mask
+      %m8 = pto.pset_b8 "PAT_ALL" : !pto.mask<b8>
+      %ramp = pto.vci %z : i16 -> !sign
+      %sum = pto.vadds %ramp, %off, %m : !sign, i16, !mask -> !sign
+      %idx = pto.vbitcast %sum : !sign -> !idx
+      %bound = pto.vdup %limit, %m : ui16, !mask -> !idx
+      %pred = pto.vcmp %idx, %bound, %m, "lt" : !idx, !idx, !mask -> !mask
+      pto.vscatter %a, %base, %idx, %pred : !bytes, !ub, !idx, !mask
+      %read = pto.vlds %base[%zero] : !ub, index -> !bytes
+      pto.vsts %read, %base[%sink], %m8 : !bytes, !ub, index, !pto.mask<b8>
+    }
+  }
+  return
+}
+
+// The last lane of the signed ramp is 32768, outside the signed domain.
+// CHECK-LABEL: func.func @signed_scatter_ramp(
+// CHECK: pto.vscatter
+// CHECK: pto.mem_bar "VST_VLD"
+// CHECK: pto.vlds
+// CHECK: return
+func.func @signed_scatter_ramp(%a: !bytes) {
+  %zero = arith.constant 0 : index
+  %sink = arith.constant 131072 : index
+  %addr = arith.constant 0 : i64
+  %base = pto.castptr %addr : i64 -> !ub
+  %start = arith.constant 32641 : i16
+  pto.vecscope {
+    %m = pto.pset_b16 "PAT_ALL" : !mask
+    %m8 = pto.pset_b8 "PAT_ALL" : !pto.mask<b8>
+    %idx = pto.vci %start : i16 -> !sign
+    pto.vscatter %a, %base, %idx, %m : !bytes, !ub, !sign, !mask
+    %read = pto.vlds %base[%zero] : !ub, index -> !bytes
+    pto.vsts %read, %base[%sink], %m8 : !bytes, !ub, index, !pto.mask<b8>
+  }
+  return
+}
+
+// A scalar write in a gap must not use the vector-only lane proof.
+// A scalar read just past the envelope can lower to a halfword load
+// that also reads byte 254, written by the last scatter lane.
+// CHECK-LABEL: func.func @mixed_scalar_byte(
+// CHECK: pto.store
+// CHECK: pto.mem_bar "ST_VST"
+// CHECK: pto.vscatter
+// CHECK: pto.mem_bar "VST_LD"
+// CHECK: pto.load
+// CHECK: return
+func.func @mixed_scalar_byte(%base: !ub, %a: !bytes, %byte: ui8) {
+  %z = arith.constant 0 : i16
+  %two = arith.constant 2 : i16
+  %step = builtin.unrealized_conversion_cast %two : i16 to ui16
+  %odd = arith.constant 5 : index
+  %other = arith.constant 255 : index
+  pto.vecscope {
+    %m = pto.pset_b16 "PAT_ALL" : !mask
+    %r = pto.vci %z : i16 -> !sign
+    %i = pto.vbitcast %r : !sign -> !idx
+    %even = pto.vmuls %i, %step, %m : !idx, ui16, !mask -> !idx
+    pto.store %byte, %base[%odd] : !ub, index, ui8
+    pto.vscatter %a, %base, %even, %m : !bytes, !ub, !idx, !mask
+    %after = pto.load %base[%other] : !ub, index -> ui8
+  }
+  return
+}
+}

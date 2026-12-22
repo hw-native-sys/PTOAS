@@ -88,6 +88,21 @@ static std::optional<Value> forResultYieldedValue(Value sink)
     return forOp.getBody()->getTerminator()->getOperand(k);
 }
 
+// The same register must feed every update, including the last one.
+// Restrict the induction step to an unconditional, single-result vector
+// operation in this loop. Do not follow iter_args back into the loop body.
+static bool carriesInitialLoad(scf::ForOp loop, unsigned index, Value yielded)
+{
+    Value argument = loop.getRegionIterArgs()[index];
+    if (yielded == argument) {
+        return true;
+    }
+    Operation* update = yielded.getDefiningOp();
+    bool directUpdate = isa_and_nonnull<VaddOp, VmulOp, VsubOp, VmulaOp, VmaddOp, VmaxOp, VminOp>(update) &&
+                        update->getBlock() == loop.getBody();
+    return directUpdate && llvm::is_contained(update->getOperands(), argument);
+}
+
 static bool reverseReaches(Value sink, Value target, DenseSet<Value>& visited, unsigned depth, unsigned maxDepth)
 {
     if (sink == target) {
@@ -112,6 +127,9 @@ static bool reverseReaches(Value sink, Value target, DenseSet<Value>& visited, u
             bool initialDepends = reverseReaches(loop.getInits()[index], target, initialVisited, depth + 1, maxDepth);
             if (count && *count == 0) {
                 return initialDepends;
+            }
+            if (loop.getInits()[index] == target && carriesInitialLoad(loop, index, *yielded)) {
+                return true;
             }
             bool yieldedDepends = reverseReaches(*yielded, target, visited, depth + 1, maxDepth);
             return yieldedDepends && ((count && *count > 0) || initialDepends);
@@ -669,6 +687,12 @@ static void resolvePendingWARHazards(
     const unsigned N = A.size();
     OrderingEdges edges(N);
     addSSADataEdges(result, edges);
+    // A direct load-to-store SSA edge survives removal of any barrier.
+    // Only paths that may use a barrier need a later ordering check.
+    llvm::erase_if(pendingWAR, [&](const auto& pair) { return llvm::is_contained(edges[pair.first], pair.second); });
+    if (pendingWAR.empty()) {
+        return;
+    }
     addHazardCutEdges(result, edges);
     addExistingBarrierEdges(result, edges);
 

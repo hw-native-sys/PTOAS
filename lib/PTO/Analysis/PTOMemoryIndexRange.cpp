@@ -12,6 +12,7 @@
 #include "llvm/ADT/APInt.h"
 
 #include <algorithm>
+#include <numeric>
 
 using namespace mlir;
 using namespace mlir::pto::integer_range;
@@ -97,16 +98,25 @@ static void constrainIndexLane(Value value, Value mask, unsigned lane, IndexLane
 
 static std::optional<IndexLaneRange> indexLaneRange(Value value, Value mask, unsigned lane, unsigned& budget);
 
-// Scalar ranges include enclosing loop domains and value-preserving storage
-// casts. Reinterpretation is admitted only for nonnegative representable values.
-static std::optional<IndexLaneRange> scalarIndexRange(Value value, Operation* context, IntegerType elem)
+// Storage casts may only reinterpret signedness, never truncate the index.
+static Value indexScalar(Value value, unsigned width)
 {
     auto storage = value.getDefiningOp<UnrealizedConversionCastOp>();
-    if (
-        storage && storage.getInputs().size() == 1 &&
-        isa<IntegerType>(storage.getInputs().front().getType()) &&
-        cast<IntegerType>(storage.getInputs().front().getType()).getWidth() == elem.getWidth()) {
-        value = storage.getInputs().front();
+    if (!storage) {
+        return value;
+    }
+    auto inputs = storage.getInputs();
+    bool sameWidth = inputs.size() == 1 && isa<IntegerType>(inputs.front().getType()) &&
+                     ConstantIntRanges::getStorageBitwidth(inputs.front().getType()) == width;
+    return sameWidth ? inputs.front() : Value();
+}
+
+// Include enclosing loop domains and require a nonnegative, representable result.
+static std::optional<IndexLaneRange> scalarIndexRange(Value value, Operation* context, IntegerType elem)
+{
+    Value input = indexScalar(value, elem.getWidth());
+    if (!input) {
+        return std::nullopt;
     }
     SmallVector<Value> ivs;
     SmallVector<PTOLoopDomain> bounds;
@@ -116,20 +126,48 @@ static std::optional<IndexLaneRange> scalarIndexRange(Value value, Operation* co
             bounds.push_back(getLoopEnvelope(loop));
         }
     }
-    auto range = getAddressRange(value, ivs, bounds);
+    auto range = getAddressRange(input, ivs, bounds);
     uint64_t limit = elem.isUnsigned() ? APInt::getMaxValue(elem.getWidth()).getZExtValue() :
                                          APInt::getSignedMaxValue(elem.getWidth()).getZExtValue();
-    if (
-        !range || range->lo < 0 || static_cast<uint64_t>(range->hi) > limit) {
+    bool representable = range && range->lo >= 0 && static_cast<uint64_t>(range->hi) <= limit;
+    if (!representable) {
         return std::nullopt;
     }
     return IndexLaneRange{range->lo, range->hi};
 }
 
+// A uniform, legal shift has one positive multiplier for every lane.
+static std::optional<uint64_t> uniformIndexFactor(Value input, unsigned width, bool shift)
+{
+    Value operand = input;
+    if (auto dup = operand.getDefiningOp<pto::VdupOp>()) {
+        auto type = cast<pto::VRegType>(operand.getType());
+        bool broadcast = !dup.getPosition() && allIntegerLanes(dup.getMask(), type.getElementCount(), width);
+        if (!broadcast) {
+            return std::nullopt;
+        }
+        operand = dup.getInput();
+    }
+    auto scalar = dyn_cast<IntegerType>(operand.getType());
+    bool matches = scalar && scalar.getWidth() == width;
+    if (!matches) {
+        return std::nullopt;
+    }
+    auto constant = indexScalar(operand, width);
+    if (!constant) {
+        return std::nullopt;
+    }
+    auto amount = getConstantInt(constant);
+    if (!amount || *amount < 0 || (shift && *amount >= width)) {
+        return std::nullopt;
+    }
+    return shift ? (uint64_t{1} << static_cast<unsigned>(*amount)) : static_cast<uint64_t>(*amount);
+}
+
 static std::optional<IndexLaneRange> indexArithmeticRange(
     Operation* op, Value mask, unsigned lane, unsigned& budget, IntegerType elem)
 {
-    bool supported = isa<pto::VaddOp, pto::VmulOp, pto::VaddsOp, pto::VmulsOp>(op);
+    bool supported = isa<pto::VaddOp, pto::VmulOp, pto::VaddsOp, pto::VmulsOp, pto::VshlOp>(op);
     bool defined = supported && allIntegerLanes(
                                     op->getOperand(2),
                                     cast<pto::VRegType>(op->getResult(0).getType()).getElementCount(), elem.getWidth());
@@ -138,12 +176,22 @@ static std::optional<IndexLaneRange> indexArithmeticRange(
     }
     auto lhs = indexLaneRange(op->getOperand(0), mask, lane, budget);
     bool scalar = isa<pto::VaddsOp, pto::VmulsOp>(op);
-    auto rhs = scalar ? scalarIndexRange(op->getOperand(1), op, elem) :
-                        indexLaneRange(op->getOperand(1), mask, lane, budget);
+    Value operand = op->getOperand(1);
+    std::optional<IndexLaneRange> rhs;
+    if (isa<pto::VshlOp>(op)) {
+        auto factor = uniformIndexFactor(operand, elem.getWidth(), true);
+        if (!factor) {
+            return std::nullopt;
+        }
+        auto scale = static_cast<int64_t>(*factor);
+        rhs = IndexLaneRange{scale, scale};
+    } else {
+        rhs = scalar ? scalarIndexRange(operand, op, elem) : indexLaneRange(operand, mask, lane, budget);
+    }
     if (!lhs || !rhs || lhs->lo < 0 || rhs->lo < 0) {
         return std::nullopt;
     }
-    bool multiply = isa<pto::VmulOp, pto::VmulsOp>(op);
+    bool multiply = isa<pto::VmulOp, pto::VmulsOp, pto::VshlOp>(op);
     __int128 lo = multiply ? static_cast<__int128>(lhs->lo) * rhs->lo : static_cast<__int128>(lhs->lo) + rhs->lo;
     __int128 hi = multiply ? static_cast<__int128>(lhs->hi) * rhs->hi : static_cast<__int128>(lhs->hi) + rhs->hi;
     uint64_t limit = elem.isUnsigned() ? APInt::getMaxValue(elem.getWidth()).getZExtValue() :
@@ -182,6 +230,13 @@ static std::optional<IndexLaneRange> indexLaneRange(Value value, Value mask, uns
         if (source && source->lo >= 0 && source->hi <= range.hi) {
             range = *source;
         }
+    } else if (auto dup = value.getDefiningOp<pto::VdupOp>()) {
+        auto lanes = cast<pto::VRegType>(value.getType()).getElementCount();
+        bool broadcast =
+            isa<IntegerType>(dup.getInput().getType()) && allIntegerLanes(dup.getMask(), lanes, elem.getWidth());
+        if (broadcast) {
+            range = scalarIndexRange(dup.getInput(), dup, elem).value_or(range);
+        }
     } else if (auto op = value.getDefiningOp()) {
         if (auto arithmetic = indexArithmeticRange(op, mask, lane, budget, elem)) {
             range = *arithmetic;
@@ -192,41 +247,145 @@ static std::optional<IndexLaneRange> indexLaneRange(Value value, Value mask, uns
     return range.lo <= range.hi ? std::optional<IndexLaneRange>(range) : std::nullopt;
 }
 
+// Distribute only positive, uniform scales. With nonnegative terms the
+// final sum bounds every partial sum and product, even across bitcasts.
+struct ShiftedLanes {
+    SmallVector<ScaledIndexTerm, pto::kValue2> scalars;
+    SmallVector<uint64_t, pto::kValue128> offsets;
+    uint64_t limit = UINT32_MAX;
+};
+
+static bool collectIndexLeaf(Value value, ShiftedLanes& terms, unsigned& budget, int64_t scale)
+{
+    auto count = terms.offsets.size();
+    if (auto dup = value.getDefiningOp<pto::VdupOp>()) {
+        bool broadcast = isa<IntegerType>(dup.getInput().getType()) && !dup.getPosition() &&
+                         allIntegerLanes(dup.getMask(), count, indexElementType(value).getWidth());
+        if (!broadcast) {
+            return false;
+        }
+        terms.scalars.push_back({dup.getInput(), scale});
+        return true;
+    }
+    auto constants = constantIndexLanes(value, budget, true);
+    bool matching = constants && constants->size() == count;
+    if (!matching) {
+        return false;
+    }
+    for (auto [offset, increment] : llvm::zip(terms.offsets, *constants)) {
+        __int128 sum = offset + static_cast<__int128>(increment) * scale;
+        if (sum > terms.limit) {
+            return false;
+        }
+        offset = static_cast<uint64_t>(sum);
+    }
+    return true;
+}
+
+static bool collectIndexTerms(Value input, ShiftedLanes& terms, unsigned& budget, int64_t scale = 1)
+{
+    Value value = stripIndexBitcast(input);
+    auto elem = indexElementType(value);
+    if (budget == 0 || !elem) {
+        return false;
+    }
+    --budget;
+    if (!elem.isUnsigned()) {
+        terms.limit = std::min(terms.limit, APInt::getSignedMaxValue(elem.getWidth()).getZExtValue());
+    }
+    Operation* op = value.getDefiningOp();
+    auto count = terms.offsets.size();
+    bool scaled = isa_and_nonnull<pto::VshlOp, pto::VmulOp, pto::VmulsOp>(op);
+    bool addend = isa_and_nonnull<pto::VaddOp, pto::VaddsOp>(op);
+    if (!scaled && !addend) {
+        return collectIndexLeaf(value, terms, budget, scale);
+    }
+    if (!allIntegerLanes(op->getOperand(2), count, elem.getWidth())) {
+        return false;
+    }
+    if (scaled) {
+        Value operand = op->getOperand(0);
+        auto factor = uniformIndexFactor(op->getOperand(1), elem.getWidth(), isa<pto::VshlOp>(op));
+        if (!factor && isa<pto::VmulOp>(op)) {
+            factor = uniformIndexFactor(operand, elem.getWidth(), false);
+            operand = op->getOperand(1);
+        }
+        if (!factor || *factor == 0) {
+            return collectIndexLeaf(value, terms, budget, scale);
+        }
+        __int128 product = static_cast<__int128>(scale) * *factor;
+        if (product > UINT32_MAX) {
+            return false;
+        }
+        return collectIndexTerms(operand, terms, budget, static_cast<int64_t>(product));
+    }
+    if (auto add = dyn_cast<pto::VaddsOp>(op)) {
+        terms.scalars.push_back({add.getScalar(), scale});
+    } else if (!collectIndexTerms(op->getOperand(1), terms, budget, scale)) {
+        return false;
+    }
+    return collectIndexTerms(op->getOperand(0), terms, budget, scale);
+}
+
+static bool boundIndexSum(ShiftedLanes& terms, Operation* context, IntegerType elem, uint64_t maximum)
+{
+    __int128 total = maximum;
+    for (auto& [scalar, scale] : terms.scalars) {
+        auto range = scalarIndexRange(scalar, context, elem);
+        if (!range) {
+            return false;
+        }
+        total += static_cast<__int128>(range->hi) * scale;
+        scalar = indexScalar(scalar, elem.getWidth());
+    }
+    return total <= terms.limit && total <= APInt::getMaxValue(elem.getWidth()).getZExtValue();
+}
+
+// Consecutive offsets form one block. The gcd of the distances between
+// starts and the widest block cover all lanes, including duplicates and
+// irregular gaps. A stride no larger than the width has no useful holes.
+static std::pair<uint64_t, uint64_t> indexBlocks(ArrayRef<uint64_t> sorted)
+{
+    uint64_t start = sorted.front();
+    uint64_t previous = start;
+    uint64_t width = 1;
+    uint64_t stride = 0;
+    for (uint64_t offset : sorted.drop_front()) {
+        if (offset > previous + 1) {
+            stride = std::gcd(stride, offset - start);
+            start = offset;
+        }
+        width = std::max(width, offset - start + 1);
+        previous = offset;
+    }
+    return {stride > width ? stride : 0, width};
+}
+
 } // namespace
 
 std::optional<ScalarIndexEnvelope> mlir::pto::integer_range::scalarIndexEnvelope(Value offsets, Value mask)
 {
-    auto add = offsets.getDefiningOp<pto::VaddsOp>();
     auto elem = indexElementType(offsets);
     auto type = dyn_cast<pto::VRegType>(offsets.getType());
-    if (
-        !add || !elem || !elem.isUnsigned() || !indexMaskMatches(mask, elem) ||
-        !allIntegerLanes(add->getOperand(mlir::pto::kValue2), type.getElementCount(), elem.getWidth())) {
+    bool supported = elem && elem.isUnsigned() && indexMaskMatches(mask, elem) &&
+                     type.getElementCount() != 0 && type.getElementCount() <= pto::kValue256;
+    if (!supported) {
         return std::nullopt;
     }
-    unsigned budget = 64;
-    auto lanes = constantIndexLanes(add->getOperand(0), budget, true);
-    auto scalar = scalarIndexRange(add->getOperand(1), add, elem);
-    if (
-        !lanes || lanes->empty() || !scalar) {
+    unsigned budget = pto::kValue64;
+    ShiftedLanes terms;
+    terms.offsets.resize(type.getElementCount(), 0);
+    if (!collectIndexTerms(offsets, terms, budget)) {
         return std::nullopt;
     }
-    auto extrema = std::minmax_element(lanes->begin(), lanes->end());
-    uint64_t limit = APInt::getMaxValue(elem.getWidth()).getZExtValue();
-    if (
-        static_cast<__int128>(scalar->hi) + *extrema.second > limit) {
+    llvm::sort(terms.offsets);
+    uint64_t last = terms.offsets.back();
+    if (!boundIndexSum(terms, offsets.getDefiningOp(), elem, last)) {
         return std::nullopt;
     }
-    Value value = add->getOperand(1);
-    if (auto cast = value.getDefiningOp<UnrealizedConversionCastOp>()) {
-        if (
-            cast.getInputs().size() != 1 ||
-            ConstantIntRanges::getStorageBitwidth(cast.getInputs().front().getType()) != elem.getWidth()) {
-            return std::nullopt;
-        }
-        value = cast.getInputs().front();
-    }
-    return ScalarIndexEnvelope{value, static_cast<int64_t>(*extrema.first), *extrema.second - *extrema.first + 1};
+    auto [stride, width] = indexBlocks(terms.offsets);
+    uint64_t first = terms.offsets.front();
+    return ScalarIndexEnvelope{std::move(terms.scalars), static_cast<int64_t>(first), last - first + 1, stride, width};
 }
 
 std::optional<std::pair<int64_t, uint64_t>> mlir::pto::integer_range::boundedIndexByteRange(
@@ -235,7 +394,8 @@ std::optional<std::pair<int64_t, uint64_t>> mlir::pto::integer_range::boundedInd
     auto elem = indexElementType(offsets);
     auto type = dyn_cast<pto::VRegType>(offsets.getType());
     bool supported = elem && elem.isUnsigned() && (elem.getWidth() == 16 || elem.getWidth() == 32) &&
-                     (bytes == 2 || bytes == 4) && type.getElementCount() != 0 && type.getElementCount() <= 256;
+                     (bytes == 1 || bytes == 2 || bytes == 4) && type.getElementCount() != 0 &&
+                     type.getElementCount() <= pto::kValue256;
     if (!supported) {
         return std::nullopt;
     }

@@ -103,6 +103,7 @@ std::optional<PTOMemoryFootprint> pto::boundFootprint(PTOMemoryFootprint footpri
     footprint.byteOffset.constant = static_cast<int64_t>(lo);
     footprint.byteOffset.coefficients = std::move(retained);
     footprint.byteSize = static_cast<uint64_t>(hi - lo);
+    footprint.lanes = {}; // The loop union may include a different residue on every iteration.
     // The scalar domain check above certifies the collapsed stream offsets.
     footprint.offsetDomainCovered = true;
     return footprint;
@@ -238,5 +239,6 @@ std::optional<PTOMemoryFootprint> pto::closeEnclosingDomains(PTOMemoryFootprint 
     footprint.byteOffset = {};
     footprint.byteOffset.constant = static_cast<int64_t>(lo);
     footprint.byteSize = static_cast<uint64_t>(hi - lo);
+    footprint.lanes = {};
     return footprint;
 }
