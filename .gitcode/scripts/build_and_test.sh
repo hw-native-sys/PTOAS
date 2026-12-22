@@ -75,4 +75,12 @@ echo "Running lit tests (excluding runop smoke tests)"
   --filter-out 'npu_validation/runop_' \
   "${WORKSPACE}/build/test/lit"
 
+echo "Running EmitC sync corpus guardrails"
+python3 "${WORKSPACE}/test/python/test_sync_emitc_guardrails.py" -v
+python3 "${WORKSPACE}/scripts/check_sync_emitc_corpus.py" \
+  --ptoas-bin "${WORKSPACE}/build/tools/ptoas/ptoas" \
+  --samples-root "${WORKSPACE}/test/samples" \
+  --manifest "${WORKSPACE}/test/samples/sync_emitc_manifest.json" \
+  --jobs "${BUILD_JOBS}"
+
 echo "Build-and-test completed successfully."

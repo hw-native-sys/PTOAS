@@ -20,9 +20,16 @@ matching pypto-lib CI.
 | `deepseek_v4_pro` | `DeepseekV4ProDecodeA5`, `DeepseekV4ProPrefillA5` | A5 | 79 + 38 |
 
 The A5 `deepseek`/`qwen` group therefore discovers 488 checked-in PTO cases.
-Qwen3-14B decode is A3-only in the current upstream CLI, so its 40
-representative cases are correctly selected by the A3 group rather than being
-mislabeled as A5.
+In addition to the 40 `qwen3_14b` A3 cases above, the repository also includes
+two checked-in A3 decode model directories (`DeepseekV4DecodeA3`: 87 cases,
+`Qwen3DecodeA3`: 14 cases), bringing the full checked-in model corpus to
+**629 `.pto` files** (141 A3 + 488 A5).
+
+Multi-engine EmitC synchronization coverage across all 629 model kernels
+(`141 * 2 + 488 * 3 = 1,746` raw `level3` records, plus derived `level2`
+variants and direct sample `.pto` cases) is tracked by
+`test/samples/sync_emitc_manifest.json` and gated via
+`scripts/check_sync_emitc_corpus.py`.
 
 ## Explicitly excluded source families
 

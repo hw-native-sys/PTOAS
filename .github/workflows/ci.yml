@@ -378,6 +378,19 @@ jobs:
           export PATH="${PTOAS_VENV}/bin:${LLVM_DIR}/bin:${PATH}"
           ninja -C "${PTO_BUILD_DIR}" check-pto
 
+      - name: Run EmitC sync corpus guardrails
+        shell: bash
+        env:
+          PTOAS_BIN: ${{ env.PTO_BUILD_DIR }}/tools/ptoas/ptoas
+          PYTHON_BIN: ${{ env.PTOAS_VENV }}/bin/python
+        run: |
+          set -euo pipefail
+          "${PYTHON_BIN}" test/python/test_sync_emitc_guardrails.py -v
+          "${PYTHON_BIN}" scripts/check_sync_emitc_corpus.py \
+            --ptoas-bin "${PTOAS_BIN}" \
+            --manifest test/samples/sync_emitc_manifest.json \
+            --jobs 4
+
       - name: Show ccache statistics
         if: always()
         shell: bash

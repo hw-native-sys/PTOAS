@@ -664,7 +664,23 @@ generate_payload() {
     export PYTHON_BIN
     export PTO_PYTHON_ROOT="${INSTALL_DIR}/"
     export PTOAS_OUT_DIR="${PAYLOAD_DIR}/test/samples"
-    export PTOAS_FLAGS="--pto-arch a5 --enable-insert-sync"
+    if [[ -n "${PTOAS_FLAGS:-}" ]]; then
+      export PTOAS_FLAGS
+    else
+      local ptoas_flags="--pto-arch a5"
+      case " ${PTOAS_EXTRA_FLAGS:-} " in
+        *" --enable-insert-sync"*|*" --enable-unified-sync"*|\
+        *" --enable-bufid_sync"*|*" --enable-inject-barrier-all-sync"*)
+          ;;
+        *)
+          ptoas_flags+=" --enable-insert-sync"
+          ;;
+      esac
+      if [[ -n "${PTOAS_EXTRA_FLAGS:-}" ]]; then
+        ptoas_flags+=" ${PTOAS_EXTRA_FLAGS}"
+      fi
+      export PTOAS_FLAGS="${ptoas_flags}"
+    fi
     # runop.sh keys its A5/A3 decisions on SOC_VERSION: the model-case
     # completeness glob and the A5-only Python samples. Without it the manifest
     # falls back to the A3 model glob and asks the board runner to cover cases
