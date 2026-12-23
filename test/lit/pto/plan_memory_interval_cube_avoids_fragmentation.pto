@@ -1,0 +1,52 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a3 --pto-level=level2 --emit-pto-ir --mlir-print-ir-after=pto-plan-memory %s -o /dev/null 2>&1 | FileCheck %s
+// Program-order placement used to fragment MAT into 128 KiB holes.
+// Largest-first placement groups A/C/E below B/D, allowing F to reuse their
+// contiguous range while the five initial buffers still fit in 512 KiB.
+!small = !pto.tile_buf<mat, 64x512xbf16>
+!medium = !pto.tile_buf<mat, 128x512xbf16>
+!large = !pto.tile_buf<mat, 192x512xbf16>
+module {
+  func.func @fragmented(%s: !pto.partition_tensor_view<64x512xbf16>,
+                        %m: !pto.partition_tensor_view<128x512xbf16>,
+                        %l: !pto.partition_tensor_view<192x512xbf16>) {
+    %a = pto.alloc_tile : !medium
+    pto.tload ins(%m : !pto.partition_tensor_view<128x512xbf16>) outs(%a : !medium)
+    %b = pto.alloc_tile : !small
+    pto.tload ins(%s : !pto.partition_tensor_view<64x512xbf16>) outs(%b : !small)
+    %c = pto.alloc_tile : !medium
+    pto.tload ins(%m : !pto.partition_tensor_view<128x512xbf16>) outs(%c : !medium)
+    %d = pto.alloc_tile : !small
+    pto.tload ins(%s : !pto.partition_tensor_view<64x512xbf16>) outs(%d : !small)
+    %e = pto.alloc_tile : !medium
+    pto.tload ins(%m : !pto.partition_tensor_view<128x512xbf16>) outs(%e : !medium)
+    pto.tstore ins(%a : !medium) outs(%m : !pto.partition_tensor_view<128x512xbf16>)
+    pto.tstore ins(%c : !medium) outs(%m : !pto.partition_tensor_view<128x512xbf16>)
+    pto.tstore ins(%e : !medium) outs(%m : !pto.partition_tensor_view<128x512xbf16>)
+    %f = pto.alloc_tile : !large
+    pto.tload ins(%l : !pto.partition_tensor_view<192x512xbf16>) outs(%f : !large)
+    pto.tstore ins(%b : !small) outs(%s : !pto.partition_tensor_view<64x512xbf16>)
+    pto.tstore ins(%d : !small) outs(%s : !pto.partition_tensor_view<64x512xbf16>)
+    pto.tstore ins(%f : !large) outs(%l : !pto.partition_tensor_view<192x512xbf16>)
+    return
+  }
+}
+// CHECK-LABEL: func.func @fragmented
+// CHECK-DAG: %[[ZERO:.*]] = arith.constant 0 : i64
+// CHECK-DAG: %[[C:.*]] = arith.constant 131072 : i64
+// CHECK-DAG: %[[E:.*]] = arith.constant 262144 : i64
+// CHECK-DAG: %[[B:.*]] = arith.constant 393216 : i64
+// CHECK-DAG: %[[D:.*]] = arith.constant 458752 : i64
+// CHECK: pto.alloc_tile addr = %[[ZERO]] : !pto.tile_buf<mat, 128x512xbf16>
+// CHECK: pto.alloc_tile addr = %[[B]] : !pto.tile_buf<mat, 64x512xbf16>
+// CHECK: pto.alloc_tile addr = %[[C]] : !pto.tile_buf<mat, 128x512xbf16>
+// CHECK: pto.alloc_tile addr = %[[D]] : !pto.tile_buf<mat, 64x512xbf16>
+// CHECK: pto.alloc_tile addr = %[[E]] : !pto.tile_buf<mat, 128x512xbf16>
+// CHECK: pto.alloc_tile addr = %[[ZERO]] : !pto.tile_buf<mat, 192x512xbf16>

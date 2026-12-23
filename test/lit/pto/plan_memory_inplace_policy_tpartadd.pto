@@ -1,0 +1,42 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a3 --pto-level=level2 --emit-pto-ir --mlir-print-ir-after=pto-plan-memory %s -o /dev/null 2>&1 | FileCheck %s
+
+// Negative direction for the interval allocator: `tpartadd` must not have its
+// destination placed over either source. The `load a -> load b -> op(a,b) -> c`
+// shape is the one the allocator is most likely to collapse, because `c` is
+// born exactly where `a` and `b` die and therefore does not conflict with
+// either of them on lifetime alone. Only the in-place policy table keeps the
+// three tiles apart, so this test fails the moment `pto.tpartadd` is dropped
+// from it.
+
+!tile = !pto.tile_buf<vec, 64x256xf32>
+module {
+  func.func @tpartadd_dst_disjoint(%gm: !pto.partition_tensor_view<64x256xf32>) {
+    %a = pto.alloc_tile : !tile
+    %b = pto.alloc_tile : !tile
+    pto.tload ins(%gm : !pto.partition_tensor_view<64x256xf32>) outs(%a : !tile)
+    pto.tload ins(%gm : !pto.partition_tensor_view<64x256xf32>) outs(%b : !tile)
+    %c = pto.alloc_tile : !tile
+    pto.tpartadd ins(%a, %b : !tile, !tile) outs(%c : !tile)
+    pto.tstore ins(%c : !tile) outs(%gm : !pto.partition_tensor_view<64x256xf32>)
+    return
+  }
+}
+
+// Each tile is 64 * 256 * 4 = 65536 bytes, so three disjoint tiles occupy the
+// whole 192 KiB Vec space on a3 and the addresses are fully determined.
+// CHECK-LABEL: func.func @tpartadd_dst_disjoint
+// CHECK-DAG: %[[A:.*]] = arith.constant 0 : i64
+// CHECK-DAG: %[[B:.*]] = arith.constant 65536 : i64
+// CHECK-DAG: %[[C:.*]] = arith.constant 131072 : i64
+// CHECK: pto.alloc_tile addr = %[[A]] : !pto.tile_buf<vec, 64x256xf32>
+// CHECK-NEXT: pto.alloc_tile addr = %[[B]] : !pto.tile_buf<vec, 64x256xf32>
+// CHECK: pto.alloc_tile addr = %[[C]] : !pto.tile_buf<vec, 64x256xf32>
+// CHECK: pto.tpartadd

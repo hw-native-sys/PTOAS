@@ -24,6 +24,7 @@ Value buildTileSubviewAddress(SubViewOp subview, Value base,
                               Location loc);
 TileBufType getTileSubviewPhysicalType(SubViewOp subview, TileBufType parentType);
 std::optional<uint64_t> getStaticTileSubviewByteOffset(SubViewOp subview, TileBufType parentType);
+bool getTilePointerStrides(TileBufType type, int64_t& rowStride, int64_t& colStride);
 } // namespace mlir::pto
 
 #endif

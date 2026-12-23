@@ -48,16 +48,16 @@
 
 // MODERN-LABEL: func.func @dn_x2zz_src_last_use_dst_first_write
 // MODERN-DAG: %[[DN0:.*]] = arith.constant 0 : i64
-// MODERN-DAG: %[[DN768:.*]] = arith.constant 768 : i64
+// MODERN-DAG: %[[DN512:.*]] = arith.constant 512 : i64
 // MODERN: pto.alloc_tile addr = %[[DN0]] : !pto.tile_buf<vec, 16x32xui8>
 // MODERN: pto.alloc_tile addr = %{{.*}} : !pto.tile_buf<vec, 1x32xui8, valid=1x1>
-// MODERN: pto.alloc_tile addr = %[[DN768]] : !pto.tile_buf<vec, 16x32xui8, slayout=row_major>
+// MODERN: pto.alloc_tile addr = %[[DN512]] : !pto.tile_buf<vec, 16x32xui8, slayout=row_major>
 // MODERN-LABEL: func.func @nd_x2zz_src_last_use_dst_first_write
 // MODERN-DAG: %[[ND0:.*]] = arith.constant 0 : i64
-// MODERN-DAG: %[[ND1280:.*]] = arith.constant 1280 : i64
+// MODERN-DAG: %[[ND1024:.*]] = arith.constant 1024 : i64
 // MODERN: pto.alloc_tile addr = %[[ND0]] : !pto.tile_buf<vec, 32x32xui8, valid=20x32>
 // MODERN: pto.alloc_tile addr = %{{.*}} : !pto.tile_buf<vec, 1x128xui8, valid=1x32>
-// MODERN: pto.alloc_tile addr = %[[ND1280]] : !pto.tile_buf<vec, 32x32xui8, valid=20x32, slayout=row_major>
+// MODERN: pto.alloc_tile addr = %[[ND1024]] : !pto.tile_buf<vec, 32x32xui8, valid=20x32, slayout=row_major>
 // MODERN-LABEL: func.func @tquant_src_vs_each_output
 // MODERN-DAG: %[[TQ_SRC:.*]] = arith.constant 0 : i64
 // MODERN-DAG: %[[TQ_DST:.*]] = arith.constant 2048 : i64
@@ -70,8 +70,8 @@
 // MODERN: pto.alloc_tile addr = %[[TQ_MAX]] : !pto.tile_buf<vec, 1x64xf32, valid=1x16>
 // MODERN: pto.alloc_tile addr = %[[TQ_SCALING]] : !pto.tile_buf<vec, 1x64xf32, valid=1x16>
 // MODERN-LABEL: func.func @tquant_axis0_workspace_physical_capacity
-// MODERN-DAG: %[[AXIS0_MAX:[^ ]+]] = arith.constant 12544 : i64
-// MODERN-DAG: %[[AXIS0_SCALING:[^ ]+]] = arith.constant 13056 : i64
+// MODERN-DAG: %[[AXIS0_MAX:[^ ]+]] = arith.constant 12288 : i64
+// MODERN-DAG: %[[AXIS0_SCALING:[^ ]+]] = arith.constant 12800 : i64
 // MODERN: %[[AXIS0_MAX_TILE:[^ ]+]] = pto.alloc_tile addr = %[[AXIS0_MAX]] : !pto.tile_buf<vec, 1x192xbf16, valid=1x32>
 // MODERN: %[[AXIS0_SCALING_TILE:[^ ]+]] = pto.alloc_tile addr = %[[AXIS0_SCALING]] : !pto.tile_buf<vec, 1x192xbf16, valid=1x32>
 // MODERN: pto.tquant.mx {{.*}}outs({{.*}}, %[[AXIS0_MAX_TILE]], %[[AXIS0_SCALING_TILE]]

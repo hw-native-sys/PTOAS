@@ -267,10 +267,12 @@ add_mlir_dialect_library(PTOTransforms
   PTOToEmitC/Memref/MemrefSupport.cpp
   PTOToEmitC/Memref/MemrefPatterns.cpp
   Lowering/CppPostprocess.cpp
+  Support/IntervalMemoryAllocator.cpp
   Support/MxScaleAccess.cpp
   Support/Utils.cpp
   Passes/OptMemPlanForPipeline.cpp
   Passes/InferPTOMemScope.cpp
+  Passes/PTOPlanMemoryPolicy.cpp
   Passes/PTOPlanMemoryModern.cpp
   Passes/PTOPlanMxScale.cpp
   Passes/PTORemoveRedundantBarrier.cpp

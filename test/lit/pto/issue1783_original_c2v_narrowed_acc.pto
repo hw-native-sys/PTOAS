@@ -1,0 +1,134 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Generated from PyPTO ca08d06bd, _MixedEpilogueCase (64x256 @ 128x256,
+// valid rows 16); only source-location paths are removed.
+// RUN: ptoas --pto-arch=a3 --pto-level=level2 --emit-pto-ir %s | FileCheck %s
+// RUN: ptoas --pto-arch=a3 --pto-level=level2 %s -o %t.cpp
+
+module attributes {pto.target_arch = "a2a3"} {
+  func.func @kernel_aic(%arg0: !pto.ptr<i8>, %arg1: !pto.ptr<i8>, %arg2: !pto.ptr<f32>, %arg3: !pto.ptr<f32>, %arg4: !pto.ptr<f32>) attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+  %c64_index = arith.constant 64 : index
+  %c256_index = arith.constant 256 : index
+  %c1_index = arith.constant 1 : index
+  %c128_index = arith.constant 128 : index
+  %c0_i32 = arith.constant 0 : i32
+  %c16_index = arith.constant 16 : index
+  %c0_index = arith.constant 0 : index
+  %x__ssa_v0_view = pto.make_tensor_view %arg0, shape = [%c64_index, %c256_index], strides = [%c256_index, %c1_index] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xi8>
+  %w__ssa_v0_view = pto.make_tensor_view %arg1, shape = [%c128_index, %c256_index], strides = [%c256_index, %c1_index] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xi8>
+  %kernel_c2v_slot_buffer_import = pto.import_reserved_buffer {name = "kernel_c2v_slot_buffer", peer_func = @kernel_aiv} -> i32
+  pto.aic_initialize_pipe {dir_mask = 1, slot_size = 32768, slot_num = 2}
+      (gm_slot_buffer = %arg4 : !pto.ptr<f32>, c2v_consumer_buf = %kernel_c2v_slot_buffer_import : i32, v2c_consumer_buf = %c0_i32 : i32)
+  %xk__tile = pto.alloc_tile valid_row = %c16_index valid_col = %c256_index : !pto.tile_buf<loc=mat, dtype=i8, rows=64, cols=256, v_row=?, v_col=?, blayout=col_major, slayout=row_major, fractal=512, pad=0>
+  %x__ssa_v0_pview = pto.partition_view %x__ssa_v0_view, offsets = [%c0_index, %c0_index], sizes = [%c16_index, %c256_index] : !pto.tensor_view<?x?xi8> -> !pto.partition_tensor_view<16x256xi8>
+  pto.tload ins(%x__ssa_v0_pview : !pto.partition_tensor_view<16x256xi8>) outs(%xk__tile : !pto.tile_buf<loc=mat, dtype=i8, rows=64, cols=256, v_row=?, v_col=?, blayout=col_major, slayout=row_major, fractal=512, pad=0>)
+  %w__ssa_v0_mat = pto.alloc_tile valid_row = %c128_index valid_col = %c256_index : !pto.tile_buf<loc=mat, dtype=i8, rows=128, cols=256, v_row=?, v_col=?, blayout=col_major, slayout=row_major, fractal=512, pad=0>
+  %w__ssa_v0_pview = pto.partition_view %w__ssa_v0_view, offsets = [%c0_index, %c0_index], sizes = [%c128_index, %c256_index] : !pto.tensor_view<?x?xi8> -> !pto.partition_tensor_view<128x256xi8>
+  pto.tload ins(%w__ssa_v0_pview : !pto.partition_tensor_view<128x256xi8>) outs(%w__ssa_v0_mat : !pto.tile_buf<loc=mat, dtype=i8, rows=128, cols=256, v_row=?, v_col=?, blayout=col_major, slayout=row_major, fractal=512, pad=0>)
+  %transpose_view_buf = pto.treshape %w__ssa_v0_mat : !pto.tile_buf<loc=mat, dtype=i8, rows=128, cols=256, v_row=?, v_col=?, blayout=col_major, slayout=row_major, fractal=512, pad=0> -> !pto.tile_buf<loc=mat, dtype=i8, rows=256, cols=128, v_row=256, v_col=128, blayout=row_major, slayout=col_major, fractal=512, pad=0>
+  %xk__tile_Left = pto.alloc_tile valid_row = %c16_index valid_col = %c256_index : !pto.tile_buf<loc=left, dtype=i8, rows=64, cols=256, v_row=?, v_col=?, blayout=col_major, slayout=row_major, fractal=512, pad=0>
+  pto.tmov ins(%xk__tile : !pto.tile_buf<loc=mat, dtype=i8, rows=64, cols=256, v_row=?, v_col=?, blayout=col_major, slayout=row_major, fractal=512, pad=0>) outs(%xk__tile_Left : !pto.tile_buf<loc=left, dtype=i8, rows=64, cols=256, v_row=?, v_col=?, blayout=col_major, slayout=row_major, fractal=512, pad=0>)
+  %w__ssa_v0_mat_t_Right = pto.alloc_tile valid_row = %c256_index valid_col = %c128_index : !pto.tile_buf<loc=right, dtype=i8, rows=256, cols=128, v_row=?, v_col=?, blayout=row_major, slayout=col_major, fractal=512, pad=0>
+  pto.tmov ins(%transpose_view_buf : !pto.tile_buf<loc=mat, dtype=i8, rows=256, cols=128, v_row=256, v_col=128, blayout=row_major, slayout=col_major, fractal=512, pad=0>) outs(%w__ssa_v0_mat_t_Right : !pto.tile_buf<loc=right, dtype=i8, rows=256, cols=128, v_row=?, v_col=?, blayout=row_major, slayout=col_major, fractal=512, pad=0>)
+  %acc__tile = pto.alloc_tile valid_row = %c16_index valid_col = %c128_index : !pto.tile_buf<loc=acc, dtype=i32, rows=64, cols=128, v_row=?, v_col=?, blayout=col_major, slayout=row_major, fractal=1024, pad=0, compact=1>
+  pto.tmatmul ins(%xk__tile_Left, %w__ssa_v0_mat_t_Right : !pto.tile_buf<loc=left, dtype=i8, rows=64, cols=256, v_row=?, v_col=?, blayout=col_major, slayout=row_major, fractal=512, pad=0>, !pto.tile_buf<loc=right, dtype=i8, rows=256, cols=128, v_row=?, v_col=?, blayout=row_major, slayout=col_major, fractal=512, pad=0>) outs(%acc__tile : !pto.tile_buf<loc=acc, dtype=i32, rows=64, cols=128, v_row=?, v_col=?, blayout=col_major, slayout=row_major, fractal=1024, pad=0, compact=1>)
+  pto.tpush_to_aiv(%acc__tile : !pto.tile_buf<loc=acc, dtype=i32, rows=64, cols=128, v_row=?, v_col=?, blayout=col_major, slayout=row_major, fractal=1024, pad=0, compact=1>) {split = 0}
+  return
+  }
+  func.func @kernel_aiv(%arg0: !pto.ptr<i8>, %arg1: !pto.ptr<i8>, %arg2: !pto.ptr<f32>, %arg3: !pto.ptr<f32>, %arg4: !pto.ptr<f32>, %__pypto_spmd_subblock_idx: i32) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+  %c64_index = arith.constant 64 : index
+  %c256_index = arith.constant 256 : index
+  %c1_index = arith.constant 1 : index
+  %c128_index = arith.constant 128 : index
+  %c0_i32 = arith.constant 0 : i32
+  %c0_index = arith.constant 0 : index
+  %c16_index = arith.constant 16 : index
+  %scale__ssa_v0_view = pto.make_tensor_view %arg2, shape = [%c64_index, %c1_index], strides = [%c1_index, %c64_index] {layout = #pto.layout<dn>} : !pto.tensor_view<?x?xf32>
+  %out__ssa_v0_view = pto.make_tensor_view %arg3, shape = [%c64_index, %c128_index], strides = [%c128_index, %c1_index] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf32>
+  %subblock_idx = arith.index_cast %__pypto_spmd_subblock_idx : i32 to index
+  %kernel_c2v_slot_buffer = pto.reserve_buffer {name = "kernel_c2v_slot_buffer", size = 65536, location = #pto.address_space<vec>, auto = true} -> i32
+  pto.aiv_initialize_pipe {dir_mask = 1, slot_size = 32768, slot_num = 2}
+      (gm_slot_buffer = %arg4 : !pto.ptr<f32>, c2v_consumer_buf = %kernel_c2v_slot_buffer : i32, v2c_consumer_buf = %c0_i32 : i32)
+  %5 = arith.cmpi eq, %subblock_idx, %c0_index : index
+  scf.if %5 {
+    %scale__tile = pto.alloc_tile valid_row = %c64_index valid_col = %c1_index : !pto.tile_buf<loc=vec, dtype=f32, rows=64, cols=1, v_row=?, v_col=?, blayout=col_major, slayout=none_box, fractal=512, pad=0>
+    %scale__ssa_v0_pview = pto.partition_view %scale__ssa_v0_view, offsets = [%c0_index, %c0_index], sizes = [%c64_index, %c1_index] : !pto.tensor_view<?x?xf32> -> !pto.partition_tensor_view<64x1xf32>
+    pto.tload ins(%scale__ssa_v0_pview : !pto.partition_tensor_view<64x1xf32>) outs(%scale__tile : !pto.tile_buf<loc=vec, dtype=f32, rows=64, cols=1, v_row=?, v_col=?, blayout=col_major, slayout=none_box, fractal=512, pad=0>)
+    %tpop_transport = pto.tpop_from_aic(%c64_index, %c128_index) {split = 0} -> !pto.tile_buf<loc=vec, dtype=i32, rows=64, cols=128, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+    %tpop_logical = pto.treshape %tpop_transport : !pto.tile_buf<loc=vec, dtype=i32, rows=64, cols=128, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=0> -> !pto.tile_buf<loc=vec, dtype=i32, rows=64, cols=128, v_row=16, v_col=128, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+    %t__tile = pto.alloc_tile valid_row = %c16_index valid_col = %c128_index : !pto.tile_buf<loc=vec, dtype=f32, rows=64, cols=128, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+    pto.tcvt ins(%tpop_logical {rmode = #pto<round_mode NONE>, satmode = #pto<saturation_mode OFF>} : !pto.tile_buf<loc=vec, dtype=i32, rows=64, cols=128, v_row=16, v_col=128, blayout=row_major, slayout=none_box, fractal=512, pad=0>) outs(%t__tile : !pto.tile_buf<loc=vec, dtype=f32, rows=64, cols=128, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+    pto.tfree_from_aic {split = 0}
+    %deq__tile = pto.alloc_tile valid_row = %c16_index valid_col = %c128_index : !pto.tile_buf<loc=vec, dtype=f32, rows=64, cols=128, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+    pto.trowexpandmul ins(%t__tile, %scale__tile : !pto.tile_buf<loc=vec, dtype=f32, rows=64, cols=128, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f32, rows=64, cols=1, v_row=?, v_col=?, blayout=col_major, slayout=none_box, fractal=512, pad=0>) outs(%deq__tile : !pto.tile_buf<loc=vec, dtype=f32, rows=64, cols=128, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+    pto.set_validshape %deq__tile, %c16_index, %c128_index : !pto.tile_buf<loc=vec, dtype=f32, rows=64, cols=128, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+    %0 = pto.alloc_tile valid_row = %c64_index valid_col = %c128_index : !pto.tile_buf<loc=vec, dtype=f32, rows=64, cols=128, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=1>
+    pto.tfillpad ins(%deq__tile : !pto.tile_buf<loc=vec, dtype=f32, rows=64, cols=128, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=0>) outs(%0 : !pto.tile_buf<loc=vec, dtype=f32, rows=64, cols=128, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=1>)
+    %out__ssa_v0_pview = pto.partition_view %out__ssa_v0_view, offsets = [%c0_index, %c0_index], sizes = [%c64_index, %c128_index] : !pto.tensor_view<?x?xf32> -> !pto.partition_tensor_view<64x128xf32>
+    pto.tstore ins(%0 : !pto.tile_buf<loc=vec, dtype=f32, rows=64, cols=128, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=1>) outs(%out__ssa_v0_pview : !pto.partition_tensor_view<64x128xf32>)
+  } else {
+    %1 = pto.alloc_tile valid_row = %c0_index valid_col = %c0_index : !pto.tile_buf<loc=vec, dtype=f32, rows=64, cols=1, v_row=?, v_col=?, blayout=col_major, slayout=none_box, fractal=512, pad=0>
+    %6 = pto.tpop_from_aic(%c0_index, %c0_index) {split = 0} -> !pto.tile_buf<loc=vec, dtype=i32, rows=64, cols=128, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+    %2 = pto.alloc_tile valid_row = %c0_index valid_col = %c0_index : !pto.tile_buf<loc=vec, dtype=f32, rows=64, cols=128, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+    pto.tcvt ins(%6 {rmode = #pto<round_mode NONE>, satmode = #pto<saturation_mode OFF>} : !pto.tile_buf<loc=vec, dtype=i32, rows=64, cols=128, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=0>) outs(%2 : !pto.tile_buf<loc=vec, dtype=f32, rows=64, cols=128, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+    pto.tfree_from_aic {split = 0}
+    %3 = pto.alloc_tile valid_row = %c0_index valid_col = %c0_index : !pto.tile_buf<loc=vec, dtype=f32, rows=64, cols=128, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+    pto.trowexpandmul ins(%2, %1 : !pto.tile_buf<loc=vec, dtype=f32, rows=64, cols=128, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=0>, !pto.tile_buf<loc=vec, dtype=f32, rows=64, cols=1, v_row=?, v_col=?, blayout=col_major, slayout=none_box, fractal=512, pad=0>) outs(%3 : !pto.tile_buf<loc=vec, dtype=f32, rows=64, cols=128, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=0>)
+    pto.set_validshape %3, %c0_index, %c0_index : !pto.tile_buf<loc=vec, dtype=f32, rows=64, cols=128, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+    %4 = pto.alloc_tile valid_row = %c0_index valid_col = %c0_index : !pto.tile_buf<loc=vec, dtype=f32, rows=64, cols=128, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=1>
+    pto.tfillpad ins(%3 : !pto.tile_buf<loc=vec, dtype=f32, rows=64, cols=128, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=0>) outs(%4 : !pto.tile_buf<loc=vec, dtype=f32, rows=64, cols=128, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=1>)
+  }
+  return
+  }
+}
+// CHECK-LABEL: func.func @kernel_aic
+// CHECK: pto.alloc_tile addr = %c32768_i64
+// CHECK: pto.alloc_tile addr = %c0_i64
+// CHECK: pto.tmatmul
+// CHECK: pto.tpush
+// CHECK-LABEL: func.func @kernel_aiv
+// CHECK-DAG: %[[BASE:.*]] = arith.constant 0 : i32
+// CHECK: pto.initialize_l2g2l_pipe{{.*}}slot_size = 32768, slot_num = 2{{.*}}%[[BASE]]
+// Check each branch's scale, conversion, dequantization, generated workspace,
+// and fillpad allocations. NEXT checks prevent matches from crossing branches.
+// CHECK: scf.if
+// CHECK-NEXT: %[[IF_SCALE:.*]] = pto.alloc_tile addr = %c172032_i64
+// CHECK-NEXT: %[[IF_SCALE_VIEW:.*]] = pto.partition_view
+// CHECK-NEXT: pto.tload ins(%[[IF_SCALE_VIEW]] {{.*}} outs(%[[IF_SCALE]] :
+// CHECK-NEXT: %[[IF_POP:.*]] = pto.declare_tile
+// CHECK-NEXT: pto.set_validshape %[[IF_POP]],
+// CHECK-NEXT: pto.tpop(%[[IF_POP]],
+// CHECK-NEXT: %[[IF_LOGICAL:.*]] = pto.treshape %[[IF_POP]] :
+// CHECK-NEXT: %[[IF_CVT:.*]] = pto.alloc_tile addr = %c65536_i64
+// CHECK-NEXT: pto.tcvt ins(%[[IF_LOGICAL]] {{.*}} outs(%[[IF_CVT]] :
+// CHECK-NEXT: pto.tfree
+// CHECK-NEXT: %[[IF_DEQ:.*]] = pto.alloc_tile addr = %c98304_i64
+// CHECK-NEXT: %[[IF_TMP:.*]] = pto.alloc_tile addr = %c163840_i64 : !pto.tile_buf<vec, 1x2048xf32>
+// CHECK-NEXT: pto.trowexpandmul ins(%[[IF_CVT]], %[[IF_SCALE]], %[[IF_TMP]] : {{.*}} outs(%[[IF_DEQ]] :
+// CHECK-NEXT: pto.set_validshape %[[IF_DEQ]],
+// CHECK-NEXT: %[[IF_PAD:.*]] = pto.alloc_tile addr = %c131072_i64 {{.*}}pad=1>
+// CHECK-NEXT: pto.tfillpad ins(%[[IF_DEQ]] : {{.*}} outs(%[[IF_PAD]] :
+// CHECK-NEXT: %[[IF_OUT_VIEW:.*]] = pto.partition_view
+// CHECK-NEXT: pto.tstore ins(%[[IF_PAD]] : {{.*}} outs(%[[IF_OUT_VIEW]] :
+// CHECK-NEXT: } else {
+// CHECK-NEXT: %[[ELSE_SCALE:.*]] = pto.alloc_tile addr = %c139264_i64
+// CHECK-NEXT: %[[ELSE_POP:.*]] = pto.declare_tile
+// CHECK-NEXT: pto.set_validshape %[[ELSE_POP]],
+// CHECK-NEXT: pto.tpop(%[[ELSE_POP]],
+// CHECK-NEXT: %[[ELSE_CVT:.*]] = pto.alloc_tile addr = %c163840_i64
+// CHECK-NEXT: pto.tcvt ins(%[[ELSE_POP]] {{.*}} outs(%[[ELSE_CVT]] :
+// CHECK-NEXT: pto.tfree
+// CHECK-NEXT: %[[ELSE_DEQ:.*]] = pto.alloc_tile addr = %c65536_i64
+// CHECK-NEXT: %[[ELSE_TMP:.*]] = pto.alloc_tile addr = %c131072_i64 : !pto.tile_buf<vec, 1x2048xf32>
+// CHECK-NEXT: pto.trowexpandmul ins(%[[ELSE_CVT]], %[[ELSE_SCALE]], %[[ELSE_TMP]] : {{.*}} outs(%[[ELSE_DEQ]] :
+// CHECK-NEXT: pto.set_validshape %[[ELSE_DEQ]],
+// CHECK-NEXT: %[[ELSE_PAD:.*]] = pto.alloc_tile addr = %c98304_i64 {{.*}}pad=1>
+// CHECK-NEXT: pto.tfillpad ins(%[[ELSE_DEQ]] : {{.*}} outs(%[[ELSE_PAD]] :
+// CHECK-NEXT: }
+// CHECK-NEXT: return

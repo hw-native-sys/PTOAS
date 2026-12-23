@@ -1,0 +1,58 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt --pto-plan-memory %s | FileCheck %s
+
+// Allocate the small tile first in IR, but place the larger tile first in
+// every cube-local space. Returning both tiles keeps their lifetimes overlapping.
+module attributes {pto.target_arch = "a3"} {
+  func.func @descending_mat() -> (!pto.tile_buf<mat, 16x128xf32>, !pto.tile_buf<mat, 32x128xf32>) {
+    %small = pto.alloc_tile : !pto.tile_buf<mat, 16x128xf32>
+    %large = pto.alloc_tile : !pto.tile_buf<mat, 32x128xf32>
+    return %small, %large : !pto.tile_buf<mat, 16x128xf32>, !pto.tile_buf<mat, 32x128xf32>
+  }
+  func.func @descending_left() -> (!pto.tile_buf<left, 16x128xf32>, !pto.tile_buf<left, 32x128xf32>) {
+    %small = pto.alloc_tile : !pto.tile_buf<left, 16x128xf32>
+    %large = pto.alloc_tile : !pto.tile_buf<left, 32x128xf32>
+    return %small, %large : !pto.tile_buf<left, 16x128xf32>, !pto.tile_buf<left, 32x128xf32>
+  }
+  func.func @descending_right() -> (!pto.tile_buf<right, 16x128xf32>, !pto.tile_buf<right, 32x128xf32>) {
+    %small = pto.alloc_tile : !pto.tile_buf<right, 16x128xf32>
+    %large = pto.alloc_tile : !pto.tile_buf<right, 32x128xf32>
+    return %small, %large : !pto.tile_buf<right, 16x128xf32>, !pto.tile_buf<right, 32x128xf32>
+  }
+  func.func @descending_acc() -> (!pto.tile_buf<acc, 16x128xf32>, !pto.tile_buf<acc, 32x128xf32>) {
+    %small = pto.alloc_tile : !pto.tile_buf<acc, 16x128xf32>
+    %large = pto.alloc_tile : !pto.tile_buf<acc, 32x128xf32>
+    return %small, %large : !pto.tile_buf<acc, 16x128xf32>, !pto.tile_buf<acc, 32x128xf32>
+  }
+}
+
+// CHECK-LABEL: func.func @descending_mat
+// CHECK-DAG: %[[ZERO_mat:.*]] = arith.constant 0 : i64
+// CHECK-DAG: %[[NEXT_mat:.*]] = arith.constant 16384 : i64
+// CHECK: pto.alloc_tile addr = %[[NEXT_mat]] : !pto.tile_buf<mat, 16x128xf32>
+// CHECK: pto.alloc_tile addr = %[[ZERO_mat]] : !pto.tile_buf<mat, 32x128xf32>
+
+// CHECK-LABEL: func.func @descending_left
+// CHECK-DAG: %[[ZERO_left:.*]] = arith.constant 0 : i64
+// CHECK-DAG: %[[NEXT_left:.*]] = arith.constant 16384 : i64
+// CHECK: pto.alloc_tile addr = %[[NEXT_left]] : !pto.tile_buf<left, 16x128xf32>
+// CHECK: pto.alloc_tile addr = %[[ZERO_left]] : !pto.tile_buf<left, 32x128xf32>
+
+// CHECK-LABEL: func.func @descending_right
+// CHECK-DAG: %[[ZERO_right:.*]] = arith.constant 0 : i64
+// CHECK-DAG: %[[NEXT_right:.*]] = arith.constant 16384 : i64
+// CHECK: pto.alloc_tile addr = %[[NEXT_right]] : !pto.tile_buf<right, 16x128xf32>
+// CHECK: pto.alloc_tile addr = %[[ZERO_right]] : !pto.tile_buf<right, 32x128xf32>
+
+// CHECK-LABEL: func.func @descending_acc
+// CHECK-DAG: %[[ZERO_acc:.*]] = arith.constant 0 : i64
+// CHECK-DAG: %[[NEXT_acc:.*]] = arith.constant 16384 : i64
+// CHECK: pto.alloc_tile addr = %[[NEXT_acc]] : !pto.tile_buf<acc, 16x128xf32>
+// CHECK: pto.alloc_tile addr = %[[ZERO_acc]] : !pto.tile_buf<acc, 32x128xf32>

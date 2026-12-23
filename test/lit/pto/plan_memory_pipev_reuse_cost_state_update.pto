@@ -25,6 +25,7 @@ module attributes {pto.target_arch = "a3"} {
   }
 }
 
+// Both vector outputs get separate addresses, avoiding adjacent PIPE_V reuse.
 // CHECK-LABEL: func.func @pipev_reuse_cost_state_update
 // CHECK-DAG: %[[TMP0_ADDR:.*]] = arith.constant 8192 : i64
 // CHECK-DAG: %[[TMP1_ADDR:.*]] = arith.constant 12288 : i64

@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: not ptoas --pto-arch=a3 --pto-level=level2 --emit-pto-ir --mlir-print-ir-after=pto-plan-memory %t/two_op.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=TWO-OP
+// RUN: not ptoas --pto-arch=a3 --pto-level=level2 --emit-pto-ir --mlir-print-ir-after=pto-plan-memory %t/single_op.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=SINGLE-OP
+
+//--- two_op.pto
+module {
+  func.func @overflow(%gm: !pto.partition_tensor_view<128x256xf32>) {
+    %fifo = pto.reserve_buffer {name = "fifo", size = 131072, location = #pto.address_space<vec>, auto = true} -> i32
+    %tile = pto.alloc_tile : !pto.tile_buf<vec, 128x256xf32> loc("tile_failure.pto":27:5)
+    pto.tload ins(%gm : !pto.partition_tensor_view<128x256xf32>) outs(%tile : !pto.tile_buf<vec, 128x256xf32>)
+    pto.tstore ins(%tile : !pto.tile_buf<vec, 128x256xf32>) outs(%gm : !pto.partition_tensor_view<128x256xf32>)
+    return
+  }
+}
+
+//--- single_op.pto
+// A single-access tile has allocIndex == freeIndex and still contributes to
+// peak live bytes, so overflow must not misreport a fragmentation note.
+module {
+  func.func @single_op_overflow(%gm: !pto.partition_tensor_view<128x256xf32>) {
+    %fifo = pto.reserve_buffer {name = "fifo", size = 131072, location = #pto.address_space<vec>, auto = true} -> i32
+    %tile = pto.alloc_tile : !pto.tile_buf<vec, 128x256xf32> loc("single_failure.pto":11:5)
+    pto.tload ins(%gm : !pto.partition_tensor_view<128x256xf32>) outs(%tile : !pto.tile_buf<vec, 128x256xf32>)
+    return
+  }
+}
+
+// TWO-OP: tile_failure.pto{{.*}}:27:5{{.*}}: error: vec overflow: cannot place a 131072-byte buffer
+// TWO-OP: capacity: 196608 bytes
+// TWO-OP: already planned: 131072 bytes
+// TWO-OP: largest free hole: 65536 bytes
+// TWO-OP: peak live (linear lifetime estimate): 262144 bytes
+// TWO-OP-NOT: note: allocation may be limited by fragmentation
+
+// SINGLE-OP: single_failure.pto{{.*}}:11:5{{.*}}: error: vec overflow: cannot place a 131072-byte buffer
+// SINGLE-OP: capacity: 196608 bytes
+// SINGLE-OP: already planned: 131072 bytes
+// SINGLE-OP: largest free hole: 65536 bytes
+// SINGLE-OP: peak live (linear lifetime estimate): 262144 bytes
+// SINGLE-OP-NOT: note: allocation may be limited by fragmentation

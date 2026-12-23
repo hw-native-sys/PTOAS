@@ -353,7 +353,7 @@ memplan（`PTOPlanMemoryModern`，唯一实现）覆盖：
 
 ```text
 // RUN: ptoas --pto-level=level2 ...
-// RUN: ptoas --pto-level=level2 --plan-memory-order-by-size ...
+// RUN: ptoas --pto-level=level2 ...
 ```
 
 #### lit：EmitC 走带 tmp overload
@@ -553,7 +553,7 @@ CHECK: pto.alloc_tile addr =
 CHECK: pto.trowexpand{{.*}} ins(%{{.*}}, %{{.*}}, %{{.*}}
 ```
 
-默认路径与 `--plan-memory-order-by-size` 都应覆盖。
+默认区间规划路径应覆盖大小降序与隐式临时缓冲区共同参与分配的情况。
 
 #### lit：level3 负例
 

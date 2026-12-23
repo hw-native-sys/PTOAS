@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt --pto-plan-memory %s | FileCheck %s
+
+// Regression test: cost-driven separation must never make a feasible layout
+// overflow. Here A3 VEC is 192 KiB with a 64 KiB reserved FIFO. %a and %b
+// (64 KiB each) meet at an in-place-safe tadds, while %c (32 KiB) stays live
+// across the whole function. Even if the cost-aware first pass separates %a
+// and %b to avoid reuse cost and runs out of space for %c, the pure-compact
+// fallback must ignore reuse cost and pack FIFO=[0,64K), %a=%b=[64K,128K),
+// %c=[128K,160K).
+
+!tile = !pto.tile_buf<vec, 1x16384xf32>
+!small = !pto.tile_buf<vec, 1x8192xf32>
+!gm = !pto.partition_tensor_view<1x16384xf32>
+!gsm = !pto.partition_tensor_view<1x8192xf32>
+
+module attributes {pto.target_arch = "a3"} {
+  func.func @compact(%in: !gm, %out: !gm, %s: !gsm, %d: !gsm) {
+    %one = arith.constant 1.0 : f32
+    %fifo = pto.reserve_buffer {name = "fifo", size = 65536, location = #pto.address_space<vec>, auto = true} -> i32
+    %a = pto.alloc_tile : !tile
+    %b = pto.alloc_tile : !tile
+    %c = pto.alloc_tile : !small
+
+    pto.tload ins(%s : !gsm) outs(%c : !small)
+    pto.tload ins(%in : !gm) outs(%a : !tile)
+    pto.tadds ins(%a, %one : !tile, f32) outs(%b : !tile)
+    pto.tstore ins(%b : !tile) outs(%out : !gm)
+    pto.tstore ins(%c : !small) outs(%d : !gsm)
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @compact
+// CHECK-DAG: %[[BASE_AB:[^ ]+]] = arith.constant 65536 : i64
+// CHECK-DAG: %[[BASE_C:[^ ]+]] = arith.constant 131072 : i64
+// CHECK: pto.reserve_buffer{name = "fifo", size = 65536, location = <vec>, auto = true, base = 0}
+// CHECK: pto.alloc_tile addr = %[[BASE_AB]] : !pto.tile_buf<vec, 1x16384xf32>
+// CHECK: pto.alloc_tile addr = %[[BASE_AB]] : !pto.tile_buf<vec, 1x16384xf32>
+// CHECK: pto.alloc_tile addr = %[[BASE_C]] : !pto.tile_buf<vec, 1x8192xf32>

@@ -8,13 +8,26 @@
 
 ## 相关参数
 
-自动内存规划由 `--enable-plan-memory` 控制，**默认开启**，当前版本**不支持关闭**：编译流程会为没有显式地址的 `pto.alloc_tile` 规划地址。
+自动内存规划由 `--enable-plan-memory` 控制，**默认开启**，也可以显式关闭。开启时，编译流程会为没有显式地址的 `pto.alloc_tile` 规划地址；关闭时，编译流程不分配地址，但会检查存活的 `pto.alloc_tile` 是否已经提供显式地址，缺少地址时报告错误。
 
 - `--enable-plan-memory`
-  自动内存规划总开关，当前只接受开启。
+  自动内存规划总开关。默认值为 `true`；传入 `--enable-plan-memory=false` 可关闭自动分配。
 
-- `--plan-memory-order-by-size`
-  默认关闭，只影响同一地址空间内的规划顺序：关闭时按 Tile 的**声明顺序**（`pto.alloc_tile` 在源程序中的先后）依次规划；开启后 `ptoas` 会在同一地址空间内优先规划较大的本地 buffer，再应用基础的内存复用策略。
+关闭自动规划时，用户必须为所有需要参与生成的存活 `pto.alloc_tile` 提供地址。例如：
+
+```bash
+ptoas --enable-plan-memory=false input.pto -o output.cpp
+```
+
+`--pto-level=level3` 始终跳过自动内存规划，适用于用户为地址完全负责的输入。
+
+内存规划统一使用区间分配器。自动预留缓冲区与 Tile 一起纳入容量预算，生命周期不冲突的大 Tile 可以复用多个小 Tile 腾出的连续空间。所有本地地址空间（包括 Vec、Mat、Left、Right、Acc）均优先规划较大的缓冲区；相同大小时按程序顺序规划。所有空间均遵守对齐、生命周期和禁止别名约束，多 slot 缓冲区的各 slot 地址连续。
+
+例如：
+
+```bash
+ptoas --pto-arch=a3 --pto-level=level2 input.pto -o output.cpp
+```
 
 ## 默认建议
 

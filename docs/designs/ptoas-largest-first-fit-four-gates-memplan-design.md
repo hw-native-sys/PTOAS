@@ -1,5 +1,8 @@
 # PTOAS Largest-First-Fit 与四道冲突闸门内存规划设计
 
+> 当前实现已改为区间分配器，所有本地空间统一大小降序；`--plan-memory-order-by-size` 已删除。
+> 下文的可选开关、分桶与双 RUN 描述均为历史设计，当前方案见 issue1783 区间分配器设计文档。
+
 ## 总体方案
 
 > **状态更新**：legacy memplan（`PTOPlanMemory.cpp`）与 `--plan-memory-impl` 开关已删除，

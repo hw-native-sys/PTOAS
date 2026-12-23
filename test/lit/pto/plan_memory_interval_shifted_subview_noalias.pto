@@ -1,0 +1,384 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: pto-test-opt --pto-plan-memory %t/ok.pto | FileCheck %s --check-prefix=OK
+// RUN: not pto-test-opt --pto-plan-memory %t/tight_shifted_overflow.pto 2>&1 | FileCheck %s --check-prefix=OVERFLOW
+// RUN: not pto-test-opt --pto-plan-memory %t/nested_subview_stride_overflow.pto 2>&1 | FileCheck %s --check-prefix=NESTED-OVERFLOW
+// RUN: not pto-test-opt --pto-plan-memory %t/zero_offset_stride_mismatch_overflow.pto 2>&1 | FileCheck %s --check-prefix=STRIDE-OVERFLOW
+// RUN: not pto-test-opt --pto-plan-memory %t/tinsert_offset_overflow_a5.pto 2>&1 | FileCheck %s --check-prefix=TINSERT-OVERFLOW
+
+// Regression test: an instruction touching a root at offset 0 (2x64xf32) and
+// a shifted subview of another root (3x64xf32 starting at row 1) must NOT place
+// both roots at the same base address. Doing so would make the destination
+// window [base + 256, base + 768) overwrite row 1 of the source window
+// [base, base + 512) during execution.
+
+//--- ok.pto
+module attributes {pto.target_arch = "a3"} {
+  // Shifted subview output must not share the input root's base.
+  func.func @tadds_shifted_subview_forbids_coplace(%in: !pto.ptr<f32>,
+                                                   %out: !pto.ptr<f32>,
+                                                   %s: f32) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c3 = arith.constant 3 : index
+    %c64 = arith.constant 64 : index
+
+    %tv_in = pto.make_tensor_view %in, shape = [%c2, %c64], strides = [%c64, %c1]
+        : !pto.tensor_view<2x64xf32>
+    %pv_in = pto.partition_view %tv_in, offsets = [%c0, %c0], sizes = [%c2, %c64]
+        : !pto.tensor_view<2x64xf32> -> !pto.partition_tensor_view<2x64xf32>
+    %tv_out = pto.make_tensor_view %out, shape = [%c3, %c64], strides = [%c64, %c1]
+        : !pto.tensor_view<3x64xf32>
+    %pv_out = pto.partition_view %tv_out, offsets = [%c0, %c0], sizes = [%c3, %c64]
+        : !pto.tensor_view<3x64xf32> -> !pto.partition_tensor_view<3x64xf32>
+
+    %src = pto.alloc_tile : !pto.tile_buf<vec, 2x64xf32>
+    %dst_root = pto.alloc_tile : !pto.tile_buf<vec, 3x64xf32>
+    pto.tload ins(%pv_in : !pto.partition_tensor_view<2x64xf32>)
+              outs(%src : !pto.tile_buf<vec, 2x64xf32>)
+    %dst_view = pto.subview %dst_root[%c1, %c0] sizes [2, 64]
+        : !pto.tile_buf<vec, 3x64xf32> -> !pto.tile_buf<vec, 2x64xf32>
+    pto.tadds ins(%src, %s : !pto.tile_buf<vec, 2x64xf32>, f32)
+              outs(%dst_view : !pto.tile_buf<vec, 2x64xf32>)
+    pto.tstore ins(%dst_root : !pto.tile_buf<vec, 3x64xf32>)
+               outs(%pv_out : !pto.partition_tensor_view<3x64xf32>)
+    return
+  }
+
+  // Dynamic-offset subview output cannot be proven aligned with the input root
+  // and must also stay disjoint.
+  func.func @tadds_dynamic_subview_forbids_coplace(%in: !pto.ptr<f32>,
+                                                   %out: !pto.ptr<f32>,
+                                                   %row: index,
+                                                   %s: f32) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c3 = arith.constant 3 : index
+    %c64 = arith.constant 64 : index
+
+    %tv_in = pto.make_tensor_view %in, shape = [%c2, %c64], strides = [%c64, %c1]
+        : !pto.tensor_view<2x64xf32>
+    %pv_in = pto.partition_view %tv_in, offsets = [%c0, %c0], sizes = [%c2, %c64]
+        : !pto.tensor_view<2x64xf32> -> !pto.partition_tensor_view<2x64xf32>
+    %tv_out = pto.make_tensor_view %out, shape = [%c3, %c64], strides = [%c64, %c1]
+        : !pto.tensor_view<3x64xf32>
+    %pv_out = pto.partition_view %tv_out, offsets = [%c0, %c0], sizes = [%c3, %c64]
+        : !pto.tensor_view<3x64xf32> -> !pto.partition_tensor_view<3x64xf32>
+
+    %src = pto.alloc_tile : !pto.tile_buf<vec, 2x64xf32>
+    %dst_root = pto.alloc_tile : !pto.tile_buf<vec, 3x64xf32>
+    pto.tload ins(%pv_in : !pto.partition_tensor_view<2x64xf32>)
+              outs(%src : !pto.tile_buf<vec, 2x64xf32>)
+    %dst_view = pto.subview %dst_root[%row, %c0] sizes [2, 64]
+        : !pto.tile_buf<vec, 3x64xf32> -> !pto.tile_buf<vec, 2x64xf32>
+    pto.tadds ins(%src, %s : !pto.tile_buf<vec, 2x64xf32>, f32)
+              outs(%dst_view : !pto.tile_buf<vec, 2x64xf32>)
+    pto.tstore ins(%dst_root : !pto.tile_buf<vec, 3x64xf32>)
+               outs(%pv_out : !pto.partition_tensor_view<3x64xf32>)
+    return
+  }
+
+  // Zero-offset subview output matches the input offset (0 == 0) and may still
+  // share the base address in place when only 768 bytes remain in A3 VEC.
+  func.func @tadds_zero_offset_subview_allows_coplace(%in: !pto.ptr<f32>,
+                                                      %out: !pto.ptr<f32>,
+                                                      %s: f32) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c3 = arith.constant 3 : index
+    %c64 = arith.constant 64 : index
+    %pin = pto.reserve_buffer {name = "pin", size = 195840, location = #pto.address_space<vec>, auto = true} -> i32
+
+    %tv_in = pto.make_tensor_view %in, shape = [%c2, %c64], strides = [%c64, %c1]
+        : !pto.tensor_view<2x64xf32>
+    %pv_in = pto.partition_view %tv_in, offsets = [%c0, %c0], sizes = [%c2, %c64]
+        : !pto.tensor_view<2x64xf32> -> !pto.partition_tensor_view<2x64xf32>
+    %tv_out = pto.make_tensor_view %out, shape = [%c3, %c64], strides = [%c64, %c1]
+        : !pto.tensor_view<3x64xf32>
+    %pv_out = pto.partition_view %tv_out, offsets = [%c0, %c0], sizes = [%c3, %c64]
+        : !pto.tensor_view<3x64xf32> -> !pto.partition_tensor_view<3x64xf32>
+
+    %src = pto.alloc_tile : !pto.tile_buf<vec, 2x64xf32>
+    %dst_root = pto.alloc_tile : !pto.tile_buf<vec, 3x64xf32>
+    pto.tload ins(%pv_in : !pto.partition_tensor_view<2x64xf32>)
+              outs(%src : !pto.tile_buf<vec, 2x64xf32>)
+    %dst_view = pto.subview %dst_root[%c0, %c0] sizes [2, 64]
+        : !pto.tile_buf<vec, 3x64xf32> -> !pto.tile_buf<vec, 2x64xf32>
+    pto.tadds ins(%src, %s : !pto.tile_buf<vec, 2x64xf32>, f32)
+              outs(%dst_view : !pto.tile_buf<vec, 2x64xf32>)
+    pto.tstore ins(%dst_root : !pto.tile_buf<vec, 3x64xf32>)
+               outs(%pv_out : !pto.partition_tensor_view<3x64xf32>)
+    return
+  }
+
+  // Single-row zero-offset column-sliced view (1x128 from 4x256) only accesses
+  // row 0 ([base, base + 512)), so row stride is immaterial and co-placement
+  // with a 1x128 input remains safe.
+  func.func @tadds_single_row_zero_offset_allows_coplace(%in: !pto.ptr<f32>,
+                                                         %out: !pto.ptr<f32>,
+                                                         %s: f32) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %c128 = arith.constant 128 : index
+    %c256 = arith.constant 256 : index
+    %pin = pto.reserve_buffer {name = "pin", size = 192512, location = #pto.address_space<vec>, auto = true} -> i32
+
+    %tv_in = pto.make_tensor_view %in, shape = [%c1, %c128], strides = [%c128, %c1]
+        : !pto.tensor_view<1x128xf32>
+    %pv_in = pto.partition_view %tv_in, offsets = [%c0, %c0], sizes = [%c1, %c128]
+        : !pto.tensor_view<1x128xf32> -> !pto.partition_tensor_view<1x128xf32>
+    %tv_out = pto.make_tensor_view %out, shape = [%c4, %c256], strides = [%c256, %c1]
+        : !pto.tensor_view<4x256xf32>
+    %pv_out = pto.partition_view %tv_out, offsets = [%c0, %c0], sizes = [%c4, %c256]
+        : !pto.tensor_view<4x256xf32> -> !pto.partition_tensor_view<4x256xf32>
+
+    %src = pto.alloc_tile : !pto.tile_buf<vec, 1x128xf32>
+    %dst_root = pto.alloc_tile : !pto.tile_buf<vec, 4x256xf32>
+    pto.tload ins(%pv_in : !pto.partition_tensor_view<1x128xf32>)
+              outs(%src : !pto.tile_buf<vec, 1x128xf32>)
+    %dst_view = pto.subview %dst_root[%c0, %c0] sizes [1, 128]
+        : !pto.tile_buf<vec, 4x256xf32> -> !pto.tile_buf<vec, 1x128xf32>
+    pto.tadds ins(%src, %s : !pto.tile_buf<vec, 1x128xf32>, f32)
+              outs(%dst_view : !pto.tile_buf<vec, 1x128xf32>)
+    pto.tstore ins(%dst_root : !pto.tile_buf<vec, 4x256xf32>)
+               outs(%pv_out : !pto.partition_tensor_view<4x256xf32>)
+    return
+  }
+
+  // Mutually exclusive scf.if branches each allocating 128 KiB in A3 192 KiB
+  // VEC must share address 0 even when their merged result is read/written by
+  // a downstream op (candidate roots of the same operand never conflict).
+  func.func @if_exclusive_branches_share_storage(
+      %cond: i1,
+      %gm: !pto.partition_tensor_view<1x32768xf32>) {
+    %sel = scf.if %cond -> (!pto.tile_buf<vec, 1x32768xf32>) {
+      %a = pto.alloc_tile : !pto.tile_buf<vec, 1x32768xf32>
+      pto.tload ins(%gm : !pto.partition_tensor_view<1x32768xf32>)
+                outs(%a : !pto.tile_buf<vec, 1x32768xf32>)
+      scf.yield %a : !pto.tile_buf<vec, 1x32768xf32>
+    } else {
+      %b = pto.alloc_tile : !pto.tile_buf<vec, 1x32768xf32>
+      pto.tload ins(%gm : !pto.partition_tensor_view<1x32768xf32>)
+                outs(%b : !pto.tile_buf<vec, 1x32768xf32>)
+      scf.yield %b : !pto.tile_buf<vec, 1x32768xf32>
+    }
+    pto.tstore ins(%sel : !pto.tile_buf<vec, 1x32768xf32>)
+               outs(%gm : !pto.partition_tensor_view<1x32768xf32>)
+    return
+  }
+
+  // `pto.tinsert` shifts its write destination by `(indexRow, indexCol)`, so
+  // `src` and `dst` must stay disjoint even when both roots start at offset 0
+  // with identical 64-col physical row strides.
+  func.func @tinsert_forbids_src_dst_coplace(%in: !pto.partition_tensor_view<3x64xf32>,
+                                             %out: !pto.partition_tensor_view<4x64xf32>) {
+    %c1 = arith.constant 1 : index
+    %src = pto.alloc_tile : !pto.tile_buf<vec, 3x64xf32, valid=3x63>
+    %dst = pto.alloc_tile : !pto.tile_buf<vec, 4x64xf32>
+    pto.tload ins(%in : !pto.partition_tensor_view<3x64xf32>)
+              outs(%src : !pto.tile_buf<vec, 3x64xf32, valid=3x63>)
+    pto.tinsert ins(%src, %c1, %c1 : !pto.tile_buf<vec, 3x64xf32, valid=3x63>, index, index)
+                outs(%dst : !pto.tile_buf<vec, 4x64xf32>)
+    pto.tstore ins(%dst : !pto.tile_buf<vec, 4x64xf32>)
+               outs(%out : !pto.partition_tensor_view<4x64xf32>)
+    return
+  }
+}
+
+//--- nested_subview_stride_overflow.pto
+module attributes {pto.target_arch = "a3"} {
+  // Nested subviews inherit the parent's physical row stride:
+  //   rootA (4x128xf32, rowStride=512B) -> mid (4x64xf32, offset=0, physical rowStride=512B)
+  //                                     -> leafA (1x64xf32 at [1,0], real offset=512B)
+  //   rootB (4x64xf32, rowStride=256B)  -> leafB (1x64xf32 at [1,0], real offset=256B)
+  // If getStaticRootByteOffset used mid's logical 64-col stride it would miscompute
+  // leafA's offset as 256B == leafB's 256B and allow illegal co-placement at 194560.
+  // With physical stride propagation (512B != 256B), the two roots must stay disjoint
+  // and therefore overflow when only 2048B remain.
+  func.func @nested_subview_physical_stride_mismatch(%in: !pto.ptr<f32>,
+                                                     %out: !pto.ptr<f32>,
+                                                     %s: f32) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %c64 = arith.constant 64 : index
+    %c128 = arith.constant 128 : index
+    %pin = pto.reserve_buffer {name = "pin", size = 194560, location = #pto.address_space<vec>, auto = true} -> i32
+
+    %tv_in = pto.make_tensor_view %in, shape = [%c4, %c128], strides = [%c128, %c1]
+        : !pto.tensor_view<4x128xf32>
+    %pv_in = pto.partition_view %tv_in, offsets = [%c0, %c0], sizes = [%c4, %c128]
+        : !pto.tensor_view<4x128xf32> -> !pto.partition_tensor_view<4x128xf32>
+    %tv_out = pto.make_tensor_view %out, shape = [%c4, %c64], strides = [%c64, %c1]
+        : !pto.tensor_view<4x64xf32>
+    %pv_out = pto.partition_view %tv_out, offsets = [%c0, %c0], sizes = [%c4, %c64]
+        : !pto.tensor_view<4x64xf32> -> !pto.partition_tensor_view<4x64xf32>
+
+    %root_a = pto.alloc_tile : !pto.tile_buf<vec, 4x128xf32>
+    %root_b = pto.alloc_tile : !pto.tile_buf<vec, 4x64xf32>
+    pto.tload ins(%pv_in : !pto.partition_tensor_view<4x128xf32>)
+              outs(%root_a : !pto.tile_buf<vec, 4x128xf32>)
+    %mid_a = pto.subview %root_a[%c0, %c0] sizes [4, 64]
+        : !pto.tile_buf<vec, 4x128xf32> -> !pto.tile_buf<vec, 4x64xf32>
+    %leaf_a = pto.subview %mid_a[%c1, %c0] sizes [1, 64]
+        : !pto.tile_buf<vec, 4x64xf32> -> !pto.tile_buf<vec, 1x64xf32>
+    %leaf_b = pto.subview %root_b[%c1, %c0] sizes [1, 64]
+        : !pto.tile_buf<vec, 4x64xf32> -> !pto.tile_buf<vec, 1x64xf32>
+    pto.tadds ins(%leaf_a, %s : !pto.tile_buf<vec, 1x64xf32>, f32)
+              outs(%leaf_b : !pto.tile_buf<vec, 1x64xf32>)
+    pto.tstore ins(%root_b : !pto.tile_buf<vec, 4x64xf32>)
+               outs(%pv_out : !pto.partition_tensor_view<4x64xf32>)
+    return
+  }
+}
+
+//--- tight_shifted_overflow.pto
+module attributes {pto.target_arch = "a3"} {
+  // With only 768 bytes free after the reservation, placing both roots at
+  // 195840 would cause [196096, 196608) to overwrite row 1 of [195840, 196352).
+  // The planner must keep the two roots disjoint and therefore reject with overflow.
+  func.func @tadds_tight_shifted_subview_overflow(%in: !pto.ptr<f32>,
+                                                  %out: !pto.ptr<f32>,
+                                                  %s: f32) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c3 = arith.constant 3 : index
+    %c64 = arith.constant 64 : index
+    %pin = pto.reserve_buffer {name = "pin", size = 195840, location = #pto.address_space<vec>, auto = true} -> i32
+
+    %tv_in = pto.make_tensor_view %in, shape = [%c2, %c64], strides = [%c64, %c1]
+        : !pto.tensor_view<2x64xf32>
+    %pv_in = pto.partition_view %tv_in, offsets = [%c0, %c0], sizes = [%c2, %c64]
+        : !pto.tensor_view<2x64xf32> -> !pto.partition_tensor_view<2x64xf32>
+    %tv_out = pto.make_tensor_view %out, shape = [%c3, %c64], strides = [%c64, %c1]
+        : !pto.tensor_view<3x64xf32>
+    %pv_out = pto.partition_view %tv_out, offsets = [%c0, %c0], sizes = [%c3, %c64]
+        : !pto.tensor_view<3x64xf32> -> !pto.partition_tensor_view<3x64xf32>
+
+    %src = pto.alloc_tile : !pto.tile_buf<vec, 2x64xf32>
+    %dst_root = pto.alloc_tile : !pto.tile_buf<vec, 3x64xf32>
+    pto.tload ins(%pv_in : !pto.partition_tensor_view<2x64xf32>)
+              outs(%src : !pto.tile_buf<vec, 2x64xf32>)
+    %dst_view = pto.subview %dst_root[%c1, %c0] sizes [2, 64]
+        : !pto.tile_buf<vec, 3x64xf32> -> !pto.tile_buf<vec, 2x64xf32>
+    pto.tadds ins(%src, %s : !pto.tile_buf<vec, 2x64xf32>, f32)
+              outs(%dst_view : !pto.tile_buf<vec, 2x64xf32>)
+    pto.tstore ins(%dst_root : !pto.tile_buf<vec, 3x64xf32>)
+               outs(%pv_out : !pto.partition_tensor_view<3x64xf32>)
+    return
+  }
+}
+
+//--- zero_offset_stride_mismatch_overflow.pto
+module attributes {pto.target_arch = "a3"} {
+  // Both operands start at byte offset 0 with logical shape 4x128xf32, but
+  // their physical row strides differ (512B vs 1024B). Placing both roots at
+  // 192512 would let output row 1 [193536, 194048) overwrite unread input
+  // row 2 [193536, 194048). They must stay disjoint and therefore overflow
+  // when only 4096 bytes remain.
+  func.func @tadds_zero_offset_row_stride_mismatch(%in: !pto.ptr<f32>,
+                                                   %out: !pto.ptr<f32>,
+                                                   %s: f32) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %c128 = arith.constant 128 : index
+    %c256 = arith.constant 256 : index
+    %pin = pto.reserve_buffer {name = "pin", size = 192512, location = #pto.address_space<vec>, auto = true} -> i32
+
+    %tv_in = pto.make_tensor_view %in, shape = [%c4, %c128], strides = [%c128, %c1]
+        : !pto.tensor_view<4x128xf32>
+    %pv_in = pto.partition_view %tv_in, offsets = [%c0, %c0], sizes = [%c4, %c128]
+        : !pto.tensor_view<4x128xf32> -> !pto.partition_tensor_view<4x128xf32>
+    %tv_out = pto.make_tensor_view %out, shape = [%c4, %c256], strides = [%c256, %c1]
+        : !pto.tensor_view<4x256xf32>
+    %pv_out = pto.partition_view %tv_out, offsets = [%c0, %c0], sizes = [%c4, %c256]
+        : !pto.tensor_view<4x256xf32> -> !pto.partition_tensor_view<4x256xf32>
+
+    %src = pto.alloc_tile : !pto.tile_buf<vec, 4x128xf32>
+    %dst_root = pto.alloc_tile : !pto.tile_buf<vec, 4x256xf32>
+    pto.tload ins(%pv_in : !pto.partition_tensor_view<4x128xf32>)
+              outs(%src : !pto.tile_buf<vec, 4x128xf32>)
+    %dst_view = pto.subview %dst_root[%c0, %c0] sizes [4, 128]
+        : !pto.tile_buf<vec, 4x256xf32> -> !pto.tile_buf<vec, 4x128xf32>
+    pto.tadds ins(%src, %s : !pto.tile_buf<vec, 4x128xf32>, f32)
+              outs(%dst_view : !pto.tile_buf<vec, 4x128xf32>)
+    pto.tstore ins(%dst_root : !pto.tile_buf<vec, 4x256xf32>)
+               outs(%pv_out : !pto.partition_tensor_view<4x256xf32>)
+    return
+  }
+}
+
+//--- tinsert_offset_overflow_a5.pto
+module attributes {pto.target_arch = "a5"} {
+  // Exact A5 repro: 253952 - 252928 = 1024 bytes free. `src` (768 B) and `dst`
+  // (1024 B) both start at root offset 0 with 64-col strides, but `tinsert`
+  // writes starting at `(1, 1)` (+260 B) using forward row-by-row copies, which
+  // would clobber unread rows 1..2 if co-placed at 252928.
+  func.func @tinsert_tight_a5_overflow(%in: !pto.partition_tensor_view<3x64xf32>,
+                                       %out: !pto.partition_tensor_view<4x64xf32>) {
+    %c1 = arith.constant 1 : index
+    %pin = pto.reserve_buffer {name = "pin", size = 252928, location = #pto.address_space<vec>, auto = true} -> i32
+    %src = pto.alloc_tile : !pto.tile_buf<vec, 3x64xf32, valid=3x63>
+    %dst = pto.alloc_tile : !pto.tile_buf<vec, 4x64xf32>
+    pto.tload ins(%in : !pto.partition_tensor_view<3x64xf32>)
+              outs(%src : !pto.tile_buf<vec, 3x64xf32, valid=3x63>)
+    pto.tinsert ins(%src, %c1, %c1 : !pto.tile_buf<vec, 3x64xf32, valid=3x63>, index, index)
+                outs(%dst : !pto.tile_buf<vec, 4x64xf32>)
+    pto.tstore ins(%dst : !pto.tile_buf<vec, 4x64xf32>)
+               outs(%out : !pto.partition_tensor_view<4x64xf32>)
+    return
+  }
+}
+
+// OK-LABEL: func.func @tadds_shifted_subview_forbids_coplace
+// OK-DAG: %[[S_BASE0:[^ ]+]] = arith.constant 0 : i64
+// OK-DAG: %[[S_BASE768:[^ ]+]] = arith.constant 768 : i64
+// OK: pto.alloc_tile addr = %[[S_BASE768]] : !pto.tile_buf<vec, 2x64xf32>
+// OK: pto.alloc_tile addr = %[[S_BASE0]] : !pto.tile_buf<vec, 3x64xf32>
+
+// OK-LABEL: func.func @tadds_dynamic_subview_forbids_coplace
+// OK-DAG: %[[D_BASE0:[^ ]+]] = arith.constant 0 : i64
+// OK-DAG: %[[D_BASE768:[^ ]+]] = arith.constant 768 : i64
+// OK: pto.alloc_tile addr = %[[D_BASE768]] : !pto.tile_buf<vec, 2x64xf32>
+// OK: pto.alloc_tile addr = %[[D_BASE0]] : !pto.tile_buf<vec, 3x64xf32>
+
+// OK-LABEL: func.func @tadds_zero_offset_subview_allows_coplace
+// OK: %[[Z_BASE:[^ ]+]] = arith.constant 195840 : i64
+// OK: pto.alloc_tile addr = %[[Z_BASE]] : !pto.tile_buf<vec, 2x64xf32>
+// OK: pto.alloc_tile addr = %[[Z_BASE]] : !pto.tile_buf<vec, 3x64xf32>
+
+// OK-LABEL: func.func @tadds_single_row_zero_offset_allows_coplace
+// OK: %[[SR_BASE:[^ ]+]] = arith.constant 192512 : i64
+// OK: pto.alloc_tile addr = %[[SR_BASE]] : !pto.tile_buf<vec, 1x128xf32>
+// OK: pto.alloc_tile addr = %[[SR_BASE]] : !pto.tile_buf<vec, 4x256xf32>
+
+// OK-LABEL: func.func @if_exclusive_branches_share_storage
+// OK: %[[IF_BASE0:[^ ]+]] = arith.constant 0 : i64
+// OK: scf.if
+// OK: pto.alloc_tile addr = %[[IF_BASE0]] : !pto.tile_buf<vec, 1x32768xf32>
+// OK: } else {
+// OK: pto.alloc_tile addr = %[[IF_BASE0]] : !pto.tile_buf<vec, 1x32768xf32>
+
+// OK-LABEL: func.func @tinsert_forbids_src_dst_coplace
+// OK-DAG: %[[TI_BASE0:[^ ]+]] = arith.constant 0 : i64
+// OK-DAG: %[[TI_BASE1024:[^ ]+]] = arith.constant 1024 : i64
+// OK: pto.alloc_tile addr = %[[TI_BASE1024]] : !pto.tile_buf<vec, 3x64xf32, valid=3x63>
+// OK: pto.alloc_tile addr = %[[TI_BASE0]] : !pto.tile_buf<vec, 4x64xf32>
+
+// OVERFLOW: vec overflow: cannot place a 512-byte buffer
+// NESTED-OVERFLOW: vec overflow: cannot place a 1024-byte buffer
+// STRIDE-OVERFLOW: vec overflow: cannot place a 2048-byte buffer
+// TINSERT-OVERFLOW: vec overflow: cannot place a 768-byte buffer

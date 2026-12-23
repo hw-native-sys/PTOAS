@@ -1,0 +1,37 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt --pto-plan-memory %s | FileCheck %s
+// RUN: sed 's/constant 0 : index/constant 1 : index/' %s | not pto-test-opt --pto-plan-memory 2>&1 | FileCheck %s --check-prefix=OVERFLOW
+// RUN: sed 's/%buf\[%c0\]/%buf[%idx]/' %s | not pto-test-opt --pto-plan-memory 2>&1 | FileCheck %s --check-prefix=OVERFLOW
+
+// The FIFO and the ring fill VEC. Only slot zero matches the output's
+// root-relative offset. A dynamic slot could select the second slot.
+!tile = !pto.tile_buf<vec, 1x16384xf32>
+!slots = !pto.multi_tile_buf<!tile, count=2>
+!gm = !pto.partition_tensor_view<1x16384xf32>
+module attributes {pto.target_arch = "a3"} {
+  func.func @slot_zero(%idx: index, %in: !gm, %out: !gm) {
+    %c0 = arith.constant 0 : index
+    %one = arith.constant 1.0 : f32
+    %fifo = pto.reserve_buffer {name = "fifo", size = 65536, location = #pto.address_space<vec>, auto = true} -> i32
+    %buf = pto.alloc_multi_tile : !slots
+    %a = pto.multi_tile_get %buf[%c0] : !slots -> !tile
+    %b = pto.alloc_tile : !tile
+    pto.tload ins(%in : !gm) outs(%a : !tile)
+    pto.tadds ins(%a, %one : !tile, f32) outs(%b : !tile)
+    pto.tstore ins(%b : !tile) outs(%out : !gm)
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @slot_zero
+// CHECK: %[[BASE:.*]] = arith.constant 65536 : i64
+// CHECK: pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 65536, 131072>}
+// CHECK: pto.alloc_tile addr = %[[BASE]]
+// OVERFLOW: vec overflow: cannot place a 65536-byte buffer

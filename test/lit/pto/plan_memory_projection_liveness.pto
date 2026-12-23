@@ -1,0 +1,363 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt --pto-plan-memory %s | FileCheck %s
+
+!tile = !pto.tile_buf<vec, 16x16xf16>
+!slots = !pto.multi_tile_buf<!tile, count=2>
+module attributes {pto.target_arch = "a3"} {
+  // Both a slot selection and a reshape are metadata-only, even before writes.
+  func.func @projection_chain(%gm: !pto.partition_tensor_view<16x16xf16>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    // Leave one pair of slots so projection-only uses cannot hide a liveness regression.
+    %fifo = pto.reserve_buffer {name = "fifo", size = 195584, location = #pto.address_space<vec>, auto = true} -> i32
+    %a = pto.alloc_multi_tile : !slots
+    %b = pto.alloc_multi_tile : !slots
+    scf.for %i = %c0 to %c2 step %c1 {
+      %slot = pto.multi_tile_get %a[%i] : !slots -> !tile
+      %view = pto.treshape %slot : !tile -> !pto.tile_buf<vec, 8x32xf16>
+      pto.tload ins(%gm : !pto.partition_tensor_view<16x16xf16>) outs(%view : !pto.tile_buf<vec, 8x32xf16>)
+    }
+    scf.for %i = %c0 to %c2 step %c1 {
+      %slot = pto.multi_tile_get %b[%i] : !slots -> !tile
+      %view = pto.treshape %slot : !tile -> !pto.tile_buf<vec, 8x32xf16>
+      pto.tload ins(%gm : !pto.partition_tensor_view<16x16xf16>) outs(%view : !pto.tile_buf<vec, 8x32xf16>)
+    }
+    return
+  }
+
+  // B's entry contents are read after A is written. Its first write cannot
+  // move the start past that real read, so the two allocations must differ.
+  func.func @data_read_before_first_write(%gm: !pto.partition_tensor_view<16x16xf16>) {
+    %c0 = arith.constant 0 : index
+    %a = pto.alloc_multi_tile : !slots
+    %b = pto.alloc_multi_tile : !slots
+    %a0 = pto.multi_tile_get %a[%c0] : !slots -> !tile
+    %b0 = pto.multi_tile_get %b[%c0] : !slots -> !tile
+    pto.tload ins(%gm : !pto.partition_tensor_view<16x16xf16>) outs(%a0 : !tile)
+    pto.tstore ins(%a0 : !tile) outs(%gm : !pto.partition_tensor_view<16x16xf16>)
+    pto.tstore ins(%b0 : !tile) outs(%gm : !pto.partition_tensor_view<16x16xf16>)
+    pto.tload ins(%gm : !pto.partition_tensor_view<16x16xf16>) outs(%b0 : !tile)
+    return
+  }
+
+  // A write to slot 1 must preserve slot 0 across the intervening scratch.
+  func.func @preserve_other_slot(%gm: !pto.partition_tensor_view<16x16xf16>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %buf = pto.alloc_multi_tile : !slots
+    %tmp = pto.alloc_tile : !tile
+    %first = pto.multi_tile_get %buf[%c0] : !slots -> !tile
+    %second = pto.multi_tile_get %buf[%c1] : !slots -> !tile
+    pto.tload ins(%gm : !pto.partition_tensor_view<16x16xf16>) outs(%first : !tile)
+    pto.tload ins(%gm : !pto.partition_tensor_view<16x16xf16>) outs(%tmp : !tile)
+    pto.tstore ins(%tmp : !tile) outs(%gm : !pto.partition_tensor_view<16x16xf16>)
+    pto.tload ins(%gm : !pto.partition_tensor_view<16x16xf16>) outs(%second : !tile)
+    pto.tstore ins(%first : !tile) outs(%gm : !pto.partition_tensor_view<16x16xf16>)
+    return
+  }
+
+  // The upper half remains live on both paths through a conditional lower-half write.
+  func.func @conditional_subview(%cond: i1, %full: !pto.partition_tensor_view<32x16xf16>,
+                                 %gm: !pto.partition_tensor_view<16x16xf16>) {
+    %c0 = arith.constant 0 : index
+    %c16 = arith.constant 16 : index
+    %buf = pto.alloc_tile : !pto.tile_buf<vec, 32x16xf16>
+    %tmp = pto.alloc_tile : !tile
+    pto.tload ins(%full : !pto.partition_tensor_view<32x16xf16>) outs(%buf : !pto.tile_buf<vec, 32x16xf16>)
+    pto.tload ins(%gm : !pto.partition_tensor_view<16x16xf16>) outs(%tmp : !tile)
+    pto.tstore ins(%tmp : !tile) outs(%gm : !pto.partition_tensor_view<16x16xf16>)
+    scf.if %cond {
+      %lower = pto.subview %buf[%c16, %c0] sizes [16, 16] : !pto.tile_buf<vec, 32x16xf16> -> !tile
+      pto.tload ins(%gm : !pto.partition_tensor_view<16x16xf16>) outs(%lower : !tile)
+    }
+    %upper = pto.subview %buf[%c0, %c0] sizes [16, 16] : !pto.tile_buf<vec, 32x16xf16> -> !tile
+    pto.tstore ins(%upper : !tile) outs(%gm : !pto.partition_tensor_view<16x16xf16>)
+    return
+  }
+
+  // A loop-carried multi-tile remains live while scratch is accessed, even
+  // when its first explicit data access is a write after the scratch dies.
+  func.func @loop_carried_multi_tile(%gm: !pto.partition_tensor_view<16x16xf16>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %carried = pto.alloc_multi_tile : !slots
+    %scratch = pto.alloc_multi_tile : !slots
+    %result = scf.for %i = %c0 to %c2 step %c1 iter_args(%state = %carried) -> (!slots) {
+      %tmp = pto.multi_tile_get %scratch[%i] : !slots -> !tile
+      pto.tload ins(%gm : !pto.partition_tensor_view<16x16xf16>) outs(%tmp : !tile)
+      pto.tstore ins(%tmp : !tile) outs(%gm : !pto.partition_tensor_view<16x16xf16>)
+      %slot = pto.multi_tile_get %state[%i] : !slots -> !tile
+      pto.tload ins(%gm : !pto.partition_tensor_view<16x16xf16>) outs(%slot : !tile)
+      scf.yield %state : !slots
+    }
+    return
+  }
+
+  // An outer multi-tile written after a loop-local scratch still carries its
+  // written slot across the loop back-edge; its lifetime must cover the whole
+  // loop so the scratch cannot overwrite the previous iteration's slot.
+  func.func @outer_double_buffer_across_loop_scratch(
+      %gm: !pto.partition_tensor_view<16x16xf16>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %buf = pto.alloc_multi_tile : !slots
+    scf.for %i = %c0 to %c4 step %c1 {
+      %tmp = pto.alloc_tile : !tile
+      pto.tload ins(%gm : !pto.partition_tensor_view<16x16xf16>) outs(%tmp : !tile)
+      pto.tstore ins(%tmp : !tile) outs(%gm : !pto.partition_tensor_view<16x16xf16>)
+      %cur = pto.multi_tile_get %buf[%i] : !slots -> !tile
+      pto.tload ins(%gm : !pto.partition_tensor_view<16x16xf16>) outs(%cur : !tile)
+      %prev = pto.multi_tile_get %buf[%c0] : !slots -> !tile
+      pto.tstore ins(%prev : !tile) outs(%gm : !pto.partition_tensor_view<16x16xf16>)
+    }
+    return
+  }
+
+  // Same back-edge protection for scf.while loops.
+  func.func @outer_double_buffer_across_while_scratch(
+      %gm: !pto.partition_tensor_view<16x16xf16>, %cond: i1) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %buf = pto.alloc_multi_tile : !slots
+    scf.while () : () -> () {
+      scf.condition(%cond)
+    } do {
+      %tmp = pto.alloc_tile : !tile
+      pto.tload ins(%gm : !pto.partition_tensor_view<16x16xf16>) outs(%tmp : !tile)
+      pto.tstore ins(%tmp : !tile) outs(%gm : !pto.partition_tensor_view<16x16xf16>)
+      %cur = pto.multi_tile_get %buf[%c1] : !slots -> !tile
+      pto.tload ins(%gm : !pto.partition_tensor_view<16x16xf16>) outs(%cur : !tile)
+      %prev = pto.multi_tile_get %buf[%c0] : !slots -> !tile
+      pto.tstore ins(%prev : !tile) outs(%gm : !pto.partition_tensor_view<16x16xf16>)
+      scf.yield
+    }
+    return
+  }
+
+  // A single-slot outer tile that is unconditionally and fully overwritten
+  // before any read on every iteration carries nothing across the back-edge,
+  // so it can share storage with an earlier loop-local scratch tile.
+  func.func @outer_full_overwrite_reuses_loop_scratch(
+      %src: !pto.partition_tensor_view<1x32768xf32>,
+      %out: !pto.partition_tensor_view<1x32768xf32>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %outer = pto.alloc_tile : !pto.tile_buf<vec, 1x32768xf32>
+    scf.for %i = %c0 to %c4 step %c1 {
+      %scratch = pto.alloc_tile : !pto.tile_buf<vec, 1x32768xf32>
+      pto.tload ins(%src : !pto.partition_tensor_view<1x32768xf32>)
+                outs(%scratch : !pto.tile_buf<vec, 1x32768xf32>)
+      pto.tstore ins(%scratch : !pto.tile_buf<vec, 1x32768xf32>)
+                 outs(%out : !pto.partition_tensor_view<1x32768xf32>)
+      pto.tload ins(%src : !pto.partition_tensor_view<1x32768xf32>)
+                outs(%outer : !pto.tile_buf<vec, 1x32768xf32>)
+      pto.tstore ins(%outer : !pto.tile_buf<vec, 1x32768xf32>)
+                 outs(%out : !pto.partition_tensor_view<1x32768xf32>)
+    }
+    return
+  }
+
+  // A conditional write in the loop does NOT guarantee a full overwrite on
+  // every iteration, so the outer tile stays live across the back-edge and
+  // cannot share storage with the earlier loop-local scratch.
+  func.func @outer_conditional_write_stays_live_across_loop(
+      %gm: !pto.partition_tensor_view<16x16xf16>, %cond: i1) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %outer = pto.alloc_tile : !tile
+    scf.for %i = %c0 to %c4 step %c1 {
+      %scratch = pto.alloc_tile : !tile
+      pto.tload ins(%gm : !pto.partition_tensor_view<16x16xf16>) outs(%scratch : !tile)
+      pto.tstore ins(%scratch : !tile) outs(%gm : !pto.partition_tensor_view<16x16xf16>)
+      scf.if %cond {
+        pto.tload ins(%gm : !pto.partition_tensor_view<16x16xf16>) outs(%outer : !tile)
+      }
+      pto.tstore ins(%outer : !tile) outs(%gm : !pto.partition_tensor_view<16x16xf16>)
+    }
+    return
+  }
+
+  // An outer tile written in scf.while's `after` region and read after loop
+  // exit must stay live across the `before` region: on the final iteration the
+  // loop runs `before` (which uses `%scratch`) and exits without re-entering
+  // `after`, so `%scratch` must not overwrite `%state`.
+  func.func @outer_while_live_out_state_not_clobbered_by_before_scratch(
+      %gm: !pto.partition_tensor_view<16x16xf16>, %cond: i1) {
+    %state = pto.alloc_tile : !tile
+    scf.while () : () -> () {
+      %scratch = pto.alloc_tile : !tile
+      pto.tload ins(%gm : !pto.partition_tensor_view<16x16xf16>) outs(%scratch : !tile)
+      pto.tstore ins(%scratch : !tile) outs(%gm : !pto.partition_tensor_view<16x16xf16>)
+      scf.condition(%cond)
+    } do {
+      pto.tload ins(%gm : !pto.partition_tensor_view<16x16xf16>) outs(%state : !tile)
+      scf.yield
+    }
+    pto.tstore ins(%state : !tile) outs(%gm : !pto.partition_tensor_view<16x16xf16>)
+    return
+  }
+
+  // Unlike scf.while, scf.for exits only at the end of a full body iteration.
+  // An outer 128 KiB state tile that is fully overwritten after a 128 KiB
+  // loop-local scratch dies can safely share address 0 in A3 192 KiB VEC even
+  // when `%state` is read after the loop.
+  func.func @outer_for_live_out_full_overwrite_reuses_scratch(
+      %src: !pto.partition_tensor_view<1x32768xf32>,
+      %out: !pto.partition_tensor_view<1x32768xf32>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %state = pto.alloc_tile : !pto.tile_buf<vec, 1x32768xf32>
+    scf.for %i = %c0 to %c4 step %c1 {
+      %scratch = pto.alloc_tile : !pto.tile_buf<vec, 1x32768xf32>
+      pto.tload ins(%src : !pto.partition_tensor_view<1x32768xf32>)
+                outs(%scratch : !pto.tile_buf<vec, 1x32768xf32>)
+      pto.tstore ins(%scratch : !pto.tile_buf<vec, 1x32768xf32>)
+                 outs(%out : !pto.partition_tensor_view<1x32768xf32>)
+      pto.tload ins(%src : !pto.partition_tensor_view<1x32768xf32>)
+                outs(%state : !pto.tile_buf<vec, 1x32768xf32>)
+    }
+    pto.tstore ins(%state : !pto.tile_buf<vec, 1x32768xf32>)
+               outs(%out : !pto.partition_tensor_view<1x32768xf32>)
+    return
+  }
+
+  // Partial-write ops like pto.tsetval only write a single element and must NOT
+  // qualify for the loop-local full-overwrite exemption: `%outer` stays live
+  // across the back-edge and cannot share storage with `%tmp`.
+  func.func @outer_partial_tsetval_stays_live_across_loop(%v: f32, %s: f32) -> f32 {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %outer = pto.alloc_tile : !pto.tile_buf<vec, 1x64xf32>
+    %ret = scf.for %i = %c0 to %c2 step %c1 iter_args(%x = %v) -> (f32) {
+      pto.tsetval ins(%i, %v : index, f32) outs(%outer : !pto.tile_buf<vec, 1x64xf32>)
+      %a = pto.tgetval ins(%outer, %c0 : !pto.tile_buf<vec, 1x64xf32>, index) outs : f32
+      %tmp = pto.alloc_tile : !pto.tile_buf<vec, 1x64xf32>
+      pto.tsetval ins(%c0, %s : index, f32) outs(%tmp : !pto.tile_buf<vec, 1x64xf32>)
+      %b = pto.tgetval ins(%tmp, %c0 : !pto.tile_buf<vec, 1x64xf32>, index) outs : f32
+      %sum = arith.addf %a, %b : f32
+      %r = arith.addf %sum, %x : f32
+      scf.yield %r : f32
+    }
+    return %ret : f32
+  }
+
+  // Distinct DPS outputs of a multi-output op (here tpartargmax) must never
+  // alias each other even when one output (`%di`) has no downstream consumer
+  // and its lifetime collapses to a single point `[k, k]`.
+  func.func @multi_output_dead_index_forbids_output_alias(
+      %gm_f32: !pto.partition_tensor_view<16x32xf32>,
+      %gm_u32: !pto.partition_tensor_view<16x32xui32>) {
+    %a = pto.alloc_tile : !pto.tile_buf<vec, 16x32xf32>
+    %b = pto.alloc_tile : !pto.tile_buf<vec, 16x32xf32>
+    %ai = pto.alloc_tile : !pto.tile_buf<vec, 16x32xui32>
+    %bi = pto.alloc_tile : !pto.tile_buf<vec, 16x32xui32>
+    %val = pto.alloc_tile : !pto.tile_buf<vec, 16x32xf32>
+    %di = pto.alloc_tile : !pto.tile_buf<vec, 16x32xui32>
+    pto.tload ins(%gm_f32 : !pto.partition_tensor_view<16x32xf32>) outs(%a : !pto.tile_buf<vec, 16x32xf32>)
+    pto.tload ins(%gm_f32 : !pto.partition_tensor_view<16x32xf32>) outs(%b : !pto.tile_buf<vec, 16x32xf32>)
+    pto.tload ins(%gm_u32 : !pto.partition_tensor_view<16x32xui32>) outs(%ai : !pto.tile_buf<vec, 16x32xui32>)
+    pto.tload ins(%gm_u32 : !pto.partition_tensor_view<16x32xui32>) outs(%bi : !pto.tile_buf<vec, 16x32xui32>)
+    %dst = pto.treshape %val : !pto.tile_buf<vec, 16x32xf32> -> !pto.tile_buf<vec, 16x32xf32>
+    pto.tpartargmax ins(%a, %b, %ai, %bi : !pto.tile_buf<vec, 16x32xf32>, !pto.tile_buf<vec, 16x32xf32>, !pto.tile_buf<vec, 16x32xui32>, !pto.tile_buf<vec, 16x32xui32>)
+                    outs(%dst, %di : !pto.tile_buf<vec, 16x32xf32>, !pto.tile_buf<vec, 16x32xui32>)
+    pto.tstore ins(%dst : !pto.tile_buf<vec, 16x32xf32>) outs(%gm_f32 : !pto.partition_tensor_view<16x32xf32>)
+    return
+  }
+
+  // Column reductions only write row 0 (`dst[0, j]`). When the destination tile
+  // has multiple rows (2x32), row 1 is preserved across iterations, so `%outer`
+  // must stay live across the loop and cannot share storage with `%tmp`.
+  func.func @outer_multirow_colsum_stays_live_across_loop(
+      %gm: !pto.partition_tensor_view<16x32xf32>, %v: f32, %s: f32) -> f32 {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile : !pto.tile_buf<vec, 16x32xf32>
+    pto.tload ins(%gm : !pto.partition_tensor_view<16x32xf32>) outs(%src : !pto.tile_buf<vec, 16x32xf32>)
+    %outer = pto.alloc_tile : !pto.tile_buf<vec, 2x32xf32>
+    %ret = scf.for %i = %c0 to %c2 step %c1 iter_args(%x = %v) -> (f32) {
+      pto.tcolsum ins(%src : !pto.tile_buf<vec, 16x32xf32>) outs(%outer : !pto.tile_buf<vec, 2x32xf32>)
+      %index = arith.muli %i, %c32 : index
+      %a = pto.tgetval ins(%outer, %index : !pto.tile_buf<vec, 2x32xf32>, index) outs : f32
+      pto.tsetval ins(%c32, %v : index, f32) outs(%outer : !pto.tile_buf<vec, 2x32xf32>)
+      %tmp = pto.alloc_tile : !pto.tile_buf<vec, 2x32xf32>
+      pto.tsetval ins(%c32, %s : index, f32) outs(%tmp : !pto.tile_buf<vec, 2x32xf32>)
+      %b = pto.tgetval ins(%tmp, %c32 : !pto.tile_buf<vec, 2x32xf32>, index) outs : f32
+      %sum = arith.addf %a, %b : f32
+      %r = arith.addf %sum, %x : f32
+      scf.yield %r : f32
+    }
+    return %ret : f32
+  }
+}
+
+// CHECK-LABEL: func.func @projection_chain
+// CHECK: pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 195584, 196096>}
+// CHECK-NEXT: pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 195584, 196096>}
+// CHECK-LABEL: func.func @data_read_before_first_write
+// CHECK: pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 1024, 1536>}
+// CHECK-NEXT: pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 0, 512>}
+// CHECK-LABEL: func.func @preserve_other_slot
+// CHECK: pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 0, 512>}
+// CHECK: pto.alloc_tile addr = %c1024_i64
+// CHECK-LABEL: func.func @conditional_subview
+// CHECK: pto.alloc_tile addr = %c0_i64
+// CHECK: pto.alloc_tile addr = %c1024_i64
+// CHECK-LABEL: func.func @loop_carried_multi_tile
+// CHECK: pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 0, 512>}
+// CHECK-NEXT: pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 1024, 1536>}
+// CHECK-LABEL: func.func @outer_double_buffer_across_loop_scratch
+// CHECK: pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 0, 512>}
+// CHECK: scf.for
+// CHECK: pto.alloc_tile addr = %c1024_i64
+// CHECK-LABEL: func.func @outer_double_buffer_across_while_scratch
+// CHECK: pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 0, 512>}
+// CHECK: scf.while
+// CHECK: pto.alloc_tile addr = %c1024_i64
+// CHECK-LABEL: func.func @outer_full_overwrite_reuses_loop_scratch
+// CHECK: pto.alloc_tile addr = %c0_i64 : !pto.tile_buf<vec, 1x32768xf32>
+// CHECK: scf.for
+// CHECK: pto.alloc_tile addr = %c0_i64 : !pto.tile_buf<vec, 1x32768xf32>
+// CHECK-LABEL: func.func @outer_conditional_write_stays_live_across_loop
+// CHECK: pto.alloc_tile addr = %c0_i64 : !pto.tile_buf<vec, 16x16xf16>
+// CHECK: scf.for
+// CHECK: pto.alloc_tile addr = %c512_i64 : !pto.tile_buf<vec, 16x16xf16>
+// CHECK-LABEL: func.func @outer_while_live_out_state_not_clobbered_by_before_scratch
+// CHECK: pto.alloc_tile addr = %c0_i64 : !pto.tile_buf<vec, 16x16xf16>
+// CHECK: scf.while
+// CHECK: pto.alloc_tile addr = %c512_i64 : !pto.tile_buf<vec, 16x16xf16>
+// CHECK-LABEL: func.func @outer_for_live_out_full_overwrite_reuses_scratch
+// CHECK: pto.alloc_tile addr = %c0_i64 : !pto.tile_buf<vec, 1x32768xf32>
+// CHECK: scf.for
+// CHECK: pto.alloc_tile addr = %c0_i64 : !pto.tile_buf<vec, 1x32768xf32>
+// CHECK-LABEL: func.func @outer_partial_tsetval_stays_live_across_loop
+// CHECK: pto.alloc_tile addr = %c0_i64 : !pto.tile_buf<vec, 1x64xf32>
+// CHECK: scf.for
+// CHECK: pto.alloc_tile addr = %c256_i64 : !pto.tile_buf<vec, 1x64xf32>
+// CHECK-LABEL: func.func @multi_output_dead_index_forbids_output_alias
+// CHECK: pto.alloc_tile addr = %c0_i64 : !pto.tile_buf<vec, 16x32xf32>
+// CHECK: pto.alloc_tile addr = %c2048_i64 : !pto.tile_buf<vec, 16x32xf32>
+// CHECK: pto.alloc_tile addr = %c4096_i64 : !pto.tile_buf<vec, 16x32xui32>
+// CHECK: pto.alloc_tile addr = %c6144_i64 : !pto.tile_buf<vec, 16x32xui32>
+// CHECK: pto.alloc_tile addr = %c8192_i64 : !pto.tile_buf<vec, 16x32xf32>
+// CHECK: pto.alloc_tile addr = %c10240_i64 : !pto.tile_buf<vec, 16x32xui32>
+// CHECK-LABEL: func.func @outer_multirow_colsum_stays_live_across_loop
+// CHECK: pto.alloc_tile addr = %c0_i64 : !pto.tile_buf<vec, 16x32xf32>
+// CHECK: pto.alloc_tile addr = %c2048_i64 : !pto.tile_buf<vec, 2x32xf32>
+// CHECK: scf.for
+// CHECK: pto.alloc_tile addr = %c2304_i64 : !pto.tile_buf<vec, 2x32xf32>

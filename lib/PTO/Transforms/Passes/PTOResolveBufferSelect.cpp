@@ -153,8 +153,9 @@ static bool getBoxedPointerStrides(
     }
     return true;
 }
+} // namespace
 
-static bool getTilePointerStrides(pto::TileBufType type, int64_t& rowStride, int64_t& colStride)
+bool mlir::pto::getTilePointerStrides(TileBufType type, int64_t& rowStride, int64_t& colStride)
 {
     int64_t outerStride = 0;
     const bool dynamicShape = llvm::is_contained(type.getShape(), ShapedType::kDynamic);
@@ -173,6 +174,7 @@ static bool getTilePointerStrides(pto::TileBufType type, int64_t& rowStride, int
     return getBoxedPointerStrides(type, outerStride, bl, sl, rowStride, colStride);
 }
 
+namespace {
 struct AddressedTile {
     Value address;
     pto::TileBufType physicalType;

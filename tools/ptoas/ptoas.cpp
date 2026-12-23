@@ -295,14 +295,6 @@ llvm::cl::opt<std::string> vmiLoadSafety(
                    "vmi-layout-assignment and vmi-to-vpto."),
     llvm::cl::init("policy"));
 
-llvm::cl::opt<bool> planMemoryOrderBySize(
-    "plan-memory-order-by-size",
-    llvm::cl::desc("Plan larger local buffers first inside one AddressSpace "
-                   "before applying the basic SPEC_LEVEL_0 reuse strategy. "
-                   "Defaults to false to match the previous default pipeline "
-                   "(largest-first ordering is opt-in)"),
-    llvm::cl::init(false));
-
 llvm::cl::opt<bool> enablePlanMemory(
     "enable-plan-memory",
     llvm::cl::desc("Enable automatic local memory planning (pto-plan-memory) "

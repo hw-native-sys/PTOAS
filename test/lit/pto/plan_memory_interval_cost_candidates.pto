@@ -1,0 +1,110 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a3 --pto-level=level2 --emit-pto-ir --mlir-print-ir-after=pto-plan-memory %s -o /dev/null 2>&1 | FileCheck %s --check-prefix=PLAN
+// RUN: ptoas --pto-arch=a3 --pto-level=level2 --enable-insert-sync %s -o - | FileCheck %s --check-prefix=SYNC
+
+!tile = !pto.tile_buf<vec, 1x16384xf32>
+!view = !pto.partition_tensor_view<1x16384xf32>
+module {
+  func.func @roomy(%src: !pto.ptr<f32>, %dst: !pto.ptr<f32>) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %count = arith.constant 16384 : index
+    %srcv = pto.make_tensor_view %src, shape = [%c1, %count], strides = [%count, %c1] : !pto.tensor_view<1x16384xf32>
+    %srcp = pto.partition_view %srcv, offsets = [%c0, %c0], sizes = [%c1, %count] : !pto.tensor_view<1x16384xf32> -> !view
+    %dstv = pto.make_tensor_view %dst, shape = [%c1, %count], strides = [%count, %c1] : !pto.tensor_view<1x16384xf32>
+    %dstp = pto.partition_view %dstv, offsets = [%c0, %c0], sizes = [%c1, %count] : !pto.tensor_view<1x16384xf32> -> !view
+    %a = pto.alloc_tile : !tile
+    %b = pto.alloc_tile : !tile
+    pto.tload ins(%srcp : !view) outs(%a : !tile)
+    pto.tstore ins(%a : !tile) outs(%dstp : !view)
+    pto.tload ins(%srcp : !view) outs(%b : !tile)
+    return
+  }
+  func.func @full(%src: !pto.ptr<f32>, %dst: !pto.ptr<f32>) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %count = arith.constant 16384 : index
+    %srcv = pto.make_tensor_view %src, shape = [%c1, %count], strides = [%count, %c1] : !pto.tensor_view<1x16384xf32>
+    %srcp = pto.partition_view %srcv, offsets = [%c0, %c0], sizes = [%c1, %count] : !pto.tensor_view<1x16384xf32> -> !view
+    %dstv = pto.make_tensor_view %dst, shape = [%c1, %count], strides = [%count, %c1] : !pto.tensor_view<1x16384xf32>
+    %dstp = pto.partition_view %dstv, offsets = [%c0, %c0], sizes = [%c1, %count] : !pto.tensor_view<1x16384xf32> -> !view
+    %fifo = pto.reserve_buffer {name = "fifo", size = 131072, location = #pto.address_space<vec>, auto = true} -> i32
+    %a = pto.alloc_tile : !tile
+    %b = pto.alloc_tile : !tile
+    pto.tload ins(%srcp : !view) outs(%a : !tile)
+    pto.tstore ins(%a : !tile) outs(%dstp : !view)
+    pto.tload ins(%srcp : !view) outs(%b : !tile)
+    return
+  }
+  func.func @zero(%src: !pto.ptr<f32>) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %count = arith.constant 16384 : index
+    %srcv = pto.make_tensor_view %src, shape = [%c1, %count], strides = [%count, %c1] : !pto.tensor_view<1x16384xf32>
+    %srcp = pto.partition_view %srcv, offsets = [%c0, %c0], sizes = [%c1, %count] : !pto.tensor_view<1x16384xf32> -> !view
+    %a = pto.alloc_tile : !tile
+    %b = pto.alloc_tile : !tile
+    pto.tload ins(%srcp : !view) outs(%a : !tile)
+    pto.tload ins(%srcp : !view) outs(%b : !tile)
+    return
+  }
+  func.func @interior(%src: !pto.ptr<f32>, %dst: !pto.ptr<f32>) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %count = arith.constant 16384 : index
+    %srcv = pto.make_tensor_view %src, shape = [%c1, %count], strides = [%count, %c1] : !pto.tensor_view<1x16384xf32>
+    %srcp = pto.partition_view %srcv, offsets = [%c0, %c0], sizes = [%c1, %count] : !pto.tensor_view<1x16384xf32> -> !view
+    %dstv = pto.make_tensor_view %dst, shape = [%c1, %count], strides = [%count, %c1] : !pto.tensor_view<1x16384xf32>
+    %dstp = pto.partition_view %dstv, offsets = [%c0, %c0], sizes = [%c1, %count] : !pto.tensor_view<1x16384xf32> -> !view
+    %a = pto.alloc_tile : !tile
+    %middle = pto.alloc_tile : !tile
+    %high = pto.alloc_tile : !tile
+    %b = pto.alloc_tile : !tile
+    pto.tload ins(%srcp : !view) outs(%a : !tile)
+    pto.tload ins(%srcp : !view) outs(%middle : !tile)
+    pto.tload ins(%srcp : !view) outs(%high : !tile)
+    pto.tstore ins(%middle : !tile) outs(%dstp : !view)
+    pto.tstore ins(%a : !tile) outs(%dstp : !view)
+    pto.tload ins(%srcp : !view) outs(%b : !tile)
+    pto.tstore ins(%high : !tile) outs(%dstp : !view)
+    return
+  }
+}
+
+// PLAN-LABEL: func.func @roomy(
+// PLAN: pto.alloc_tile addr = %c0_i64
+// PLAN: pto.alloc_tile addr = %c65536_i64
+// SYNC-LABEL: AICORE void roomy(
+// SYNC: TSTORE(
+// SYNC-NOT: {{(set_flag|wait_flag)}}(PIPE_MTE3, PIPE_MTE2,
+// SYNC: TLOAD(
+
+// The reservation leaves exactly one tile-sized interval.
+// PLAN-LABEL: func.func @full(
+// PLAN: pto.alloc_tile addr = %c131072_i64
+// PLAN: pto.alloc_tile addr = %c131072_i64
+// SYNC-LABEL: AICORE void full(
+// SYNC: TSTORE(
+// SYNC: set_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID[[EV:[0-9]+]]);
+// SYNC: wait_flag(PIPE_MTE3, PIPE_MTE2, EVENT_ID[[EV]]);
+// SYNC: TLOAD(
+
+// Each tile has a single write. Reuse is free even with spare capacity.
+// PLAN-LABEL: func.func @zero(
+// PLAN: pto.alloc_tile addr = %c0_i64
+// PLAN: pto.alloc_tile addr = %c0_i64
+
+// All three slots were occupied. The last stays live across B; only the
+// first slot has an adjacent store. B can reuse the middle at zero cost.
+// PLAN-LABEL: func.func @interior(
+// PLAN: pto.alloc_tile addr = %c0_i64
+// PLAN: pto.alloc_tile addr = %c65536_i64
+// PLAN: pto.alloc_tile addr = %c131072_i64
+// PLAN: pto.alloc_tile addr = %c65536_i64

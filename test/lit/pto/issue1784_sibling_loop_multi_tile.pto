@@ -1,0 +1,43 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt --pto-plan-memory %s | FileCheck %s
+// RUN: ptoas --pto-arch=a3 --pto-level=level2 %s -o %t.cpp
+
+// Original issue: each sibling loop needs 384 KiB of the 512 KiB MAT.
+// Metadata-only slot selection must allow both roots to share the same base.
+!mat = !pto.tile_buf<mat, 256x384xbf16>
+!slots = !pto.multi_tile_buf<!mat, count=2>
+module {
+  func.func @sibling_loops(%gm: !pto.partition_tensor_view<256x384xbf16>) {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %a = pto.alloc_multi_tile : !slots
+    %b = pto.alloc_multi_tile : !slots
+    scf.for %i = %c0 to %c2 step %c1 {
+      %tile = pto.multi_tile_get %a[%i] : !slots -> !mat
+      pto.tload ins(%gm : !pto.partition_tensor_view<256x384xbf16>) outs(%tile : !mat)
+    }
+    scf.for %i = %c0 to %c2 step %c1 {
+      %tile = pto.multi_tile_get %b[%i] : !slots -> !mat
+      pto.tload ins(%gm : !pto.partition_tensor_view<256x384xbf16>) outs(%tile : !mat)
+    }
+    return
+  }
+}
+
+// CHECK-LABEL: func.func @sibling_loops
+// CHECK: %[[A:.*]] = pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 0, 196608>}
+// CHECK-NEXT: %[[B:.*]] = pto.alloc_multi_tile {pto.multi_buffer_addrs = array<i64: 0, 196608>}
+// CHECK: scf.for
+// CHECK: pto.multi_tile_get %[[A]]
+// CHECK: pto.tload
+// CHECK: scf.for
+// CHECK: pto.multi_tile_get %[[B]]
+// CHECK: pto.tload
