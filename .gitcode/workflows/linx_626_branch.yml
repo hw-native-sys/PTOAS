@@ -1,0 +1,71 @@
+# Temporary upstream branch check for cann/pto-as !626.
+name: Linx_626_Build_and_test
+
+on:
+  push:
+    branches: ['codex/linx-626-cpu-sim-5f94a46b7']
+  workflow_dispatch:
+
+stages:
+  stage1:
+    name: PreBuild
+    jobs:
+      JOB_image:
+        name: Test_image
+        steps:
+          - name: revise_image
+            identifier: revise_image
+            uses: cann/.gitcode/actions/revise-img@master
+            with:
+              repo_name: pto-as
+              target_branch: master
+              repo_url: ${{ vars.CI_PATH }}
+          - name: Show compile image
+            run: |
+              echo "Compile_Ascend_X86: ${{ steps.revise_image.outputs.Compile_Ascend_X86 }}"
+        runs-on: ["self-hosted", "arch=x64", "spec=small"]
+        container:
+          image: swr.cn-north-4.myhuaweicloud.com/ci_cann/ubuntu20.04.05_x86:k8s_v1.1006
+    pre:
+      - type: auto
+    fail-fast: true
+  stage2:
+    name: Compile
+    jobs:
+      JOB_build_and_test:
+        name: Build_and_test
+        needs: []
+        steps:
+          - name: Checkout PR 626 head
+            identifier: process_checkout
+            uses: checkout
+            with:
+              ref: '5f94a46b75fda2141d7b41120fc5dce7b0e63e5e'
+              token: ${{ secrets.GIT_TOKEN }}
+          - name: Verify source revision
+            run: |
+              set -euo pipefail
+              cd "${{ steps.process_checkout.outputs.path }}"
+              git rev-parse HEAD
+              test "$(git rev-parse HEAD)" = '5f94a46b75fda2141d7b41120fc5dce7b0e63e5e'
+          - name: Build and test PTOAS
+            timeout-minutes: 180
+            uses: build-accelerate
+            with:
+              command: |
+                set -euo pipefail
+                export WORKSPACE="${{ steps.process_checkout.outputs.path }}"
+                cd "${WORKSPACE}"
+                export CMAKE_C_COMPILER_LAUNCHER=/tmp/codearts/cloudcache/xcache
+                export CMAKE_CXX_COMPILER_LAUNCHER=/tmp/codearts/cloudcache/xcache
+                BuildAccelerate bash .gitcode/scripts/build_and_test.sh "${WORKSPACE}"
+              AC_SERVER_IP: ${{ vars.AC_SERVER_IP }}
+        runs-on:
+          - self-hosted
+          - arch=x64
+          - spec=xlarge
+        container:
+          image: swr.cn-north-4.myhuaweicloud.com/ci_cann/${{ jobs.JOB_image.outputs.Compile_Ascend_X86 }}
+    pre:
+      - type: auto
+    fail-fast: true
