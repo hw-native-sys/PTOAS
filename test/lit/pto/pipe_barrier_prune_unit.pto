@@ -1,0 +1,23 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+
+// RUN: env PTOAS_SYNC_PRUNE_PIPE_BARRIERS=0 pto-pipe-barrier-prune-test | FileCheck %s --check-prefixes=OFF,COMMON
+// RUN: env PTOAS_SYNC_PRUNE_PIPE_BARRIERS=1 pto-pipe-barrier-prune-test | FileCheck %s --check-prefixes=ON,COMMON
+
+// OFF: round trip kept
+// ON: round trip removed
+// OFF: retained barrier kept
+// ON: retained barrier removed
+// COMMON: one way kept
+// COMMON: intervening producer kept
+// COMMON: back edge kept
+// COMMON: tail kept
+// COMMON: slot-scoped kept
+// COMMON: tail barrier cover kept
+// COMMON: carried edge kept

@@ -31,6 +31,7 @@ set(PTOIR_TEST_DEPENDS
   pto-vpto-scheduler-tracker-test
   pto-bisheng-scheduler-test
   pto-slot-sync-dedup-test
+  pto-pipe-barrier-prune-test
 )
 
 # Installed LLVM packages do not export the build-tree targets for these test

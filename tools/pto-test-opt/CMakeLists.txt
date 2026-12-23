@@ -104,3 +104,20 @@ target_link_libraries(pto-slot-sync-dedup-test PRIVATE
 )
 
 add_dependencies(pto-slot-sync-dedup-test PTOOpsIncGen PTOPassesIncGen)
+
+add_llvm_executable(pto-pipe-barrier-prune-test
+  pto-pipe-barrier-prune-test.cpp
+  PARTIAL_SOURCES_INTENDED
+)
+
+target_link_libraries(pto-pipe-barrier-prune-test PRIVATE
+  PTOIR
+  PTOTransforms
+  MLIRArithDialect
+  MLIRFuncDialect
+  MLIRIR
+  MLIRParser
+  MLIRSupport
+)
+
+add_dependencies(pto-pipe-barrier-prune-test PTOOpsIncGen PTOPassesIncGen)
