@@ -504,6 +504,35 @@ struct PTOResolveReservedBuffersPass
     });
     if (ctrl.wasInterrupted())
       return failure();
+    // Explicit data pipes with raw local addresses have no reserve/import
+    // peer key, so they never enter the component allocator below.
+    if (!usedByFunc.empty()) {
+      auto checkExplicit = [&](auto init) {
+        auto base = init.getFlagBaseAttr();
+        if (!base)
+          return WalkResult::advance();
+        auto func = init->template getParentOfType<func::FuncOp>();
+        auto it = usedByFunc.find(func.getSymName().str());
+        if (it == usedByFunc.end())
+          return WalkResult::advance();
+        int32_t start = base.getInt();
+        int32_t width = init.getDirMask() == kBidirectionalDirMask
+                            ? kBidirectionalFlagWidth
+                            : kSingleDirectionFlagWidth;
+        for (const FlagInterval &used : it->second) {
+          if (overlaps({start, start + width}, used)) {
+            init.emitOpError("data pipe flag_base overlaps SSBUF control events");
+            return WalkResult::interrupt();
+          }
+        }
+        return WalkResult::advance();
+      };
+      if (moduleOp.walk([&](InitializeL2LPipeOp op) { return checkExplicit(op); })
+              .wasInterrupted() ||
+          moduleOp.walk([&](InitializeL2G2LPipeOp op) { return checkExplicit(op); })
+              .wasInterrupted())
+        return failure();
+    }
     for (const PipeComponent &component : *componentsOr) {
       auto chosenBaseOr = chooseFlagBaseForComponent(component, usedByFunc);
       if (failed(chosenBaseOr)) {
