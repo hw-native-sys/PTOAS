@@ -1,0 +1,2378 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync %t/level3.pto -o - | FileCheck %s
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-unified-sync --check-sync-self-coverage \
+// RUN:   %t/level3.pto -o - | FileCheck %s
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-bufid_sync %t/level3.pto -o - | FileCheck %s --check-prefix=BUF
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-bufid_sync --enable-bufid-sync-debug \
+// RUN:   %t/level3.pto -o /dev/null \
+// RUN:   | FileCheck %s --check-prefix=TILES
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync --check-sync-self-coverage \
+// RUN:   %t/level3.pto -o /dev/null 2>%t/g1
+// RUN: FileCheck %s --check-prefix=G1 < %t/g1
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-unified-sync --enable-unified-sync-debug \
+// RUN:   %t/level3.pto -o /dev/null 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=ROUTE
+// RUN: ptoas --pto-arch=a5 --pto-level=level1 --enable-insert-sync --check-sync-self-coverage --emit-pto-ir \
+// RUN:   %t/level1.pto -o - | FileCheck %s --check-prefix=PLAN
+// RUN: ptoas --pto-arch=a5 --pto-level=level1 --enable-unified-sync --check-sync-self-coverage --emit-pto-ir \
+// RUN:   %t/level1.pto -o - | FileCheck %s --check-prefix=PLAN
+// RUN: pto-test-opt --pto-insert-sync %t/guards.pto | FileCheck %s --check-prefix=GUARD
+// RUN: pto-test-opt --pto-unified-sync %t/guards.pto | FileCheck %s --check-prefix=GUARD
+// RUN: not ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync \
+// RUN:   %t/guards.pto 2>&1 | FileCheck %s --check-prefix=CLI
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync --check-sync-self-coverage \
+// RUN:   %t/left.pto -o - 2>&1 | FileCheck %s --check-prefixes=LEFT-G1,LEFT
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-unified-sync --check-sync-self-coverage \
+// RUN:   %t/left.pto -o - 2>&1 | FileCheck %s --check-prefixes=LEFT-G1,LEFT
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-bufid_sync --check-sync-self-coverage \
+// RUN:   %t/left.pto -o - 2>&1 | FileCheck %s --check-prefixes=LEFT-G1,LEFT-BUF
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-unified-sync --enable-unified-sync-debug \
+// RUN:   --check-sync-self-coverage --emit-pto-ir %t/branch.pto -o %t/branch.mlir 2>&1 \
+// RUN:   | FileCheck %s --check-prefix=BOUNDARY
+// RUN: FileCheck %s --check-prefix=BRANCH < %t/branch.mlir
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-bufid_sync --enable-bufid-sync-debug \
+// RUN:   %t/reuse.pto -o %t/reuse.cpp | FileCheck %s --check-prefix=SCAN
+// RUN: FileCheck %s --check-prefix=REUSE --implicit-check-not="pipe_barrier(PIPE_MTE3)" < %t/reuse.cpp
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-bufid_sync --emit-pto-ir %t/fusion.pto -o %t/fused.pto
+// RUN: FileCheck %s --check-prefix=FUSED < %t/fused.pto
+// RUN: pto-test-opt --pto-flatten-fusion-region %t/fused.pto -o %t/flat.pto
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 %t/flat.pto -o /dev/null
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %t/loops.pto -o %t/loops.mlir \
+// RUN:   2>&1 | FileCheck %s --check-prefix=LOOP-GATES
+// RUN: FileCheck %s --check-prefix=PRIME < %t/loops.mlir
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %t/window.pto -o /dev/null \
+// RUN:   2>&1 | FileCheck %s --check-prefix=WINDOW-G1
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %t/window.pto -o /dev/null \
+// RUN:   2>&1 | FileCheck %s --check-prefix=WINDOW-G1
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-bufid_sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %t/window.pto -o %t/window.mlir \
+// RUN:   2>&1 | FileCheck %s --check-prefix=WINDOW-G1
+// RUN: FileCheck %s --check-prefix=WINDOW < %t/window.mlir
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-bufid_sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %t/calls.pto -o - \
+// RUN:   | FileCheck %s --check-prefix=CALL
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-bufid_sync --enable-bufid-sync-debug --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %t/budget.pto -o /dev/null \
+// RUN:   > /dev/null 2>%t/buf.log
+// RUN: FileCheck %s --check-prefix=BUDGET < %t/buf.log
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-unified-sync --enable-unified-sync-debug --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %t/budget.pto -o /dev/null \
+// RUN:   > /dev/null 2>%t/unified.log
+// RUN: FileCheck %s --check-prefix=BUDGET < %t/unified.log
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %t/mx.pto -o %t/mx-insert.mlir \
+// RUN:   2>&1 | FileCheck %s --check-prefix=MX-G1
+// RUN: FileCheck %s --check-prefixes=MX,MX-EVENT < %t/mx-insert.mlir
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %t/mx.pto -o %t/mx-unified.mlir \
+// RUN:   2>&1 | FileCheck %s --check-prefix=MX-G1
+// RUN: FileCheck %s --check-prefixes=MX,MX-EVENT < %t/mx-unified.mlir
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-bufid_sync --enable-bufid-sync-debug --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %t/mx.pto -o %t/mx-buf.mlir \
+// RUN:   >%t/mx-sizes 2>%t/mx-gates
+// RUN: FileCheck %s --check-prefix=MX-G1 < %t/mx-gates
+// RUN: FileCheck %s --check-prefix=MX-SIZE < %t/mx-sizes
+// RUN: FileCheck %s --check-prefixes=MX,MX-BUF < %t/mx-buf.mlir
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %t/waw.pto -o %t/insert-sync.mlir \
+// RUN:   2>&1 | FileCheck %s --check-prefix=MAT-G1
+// RUN: FileCheck %s --check-prefixes=MAT-WAW,MAT-EVENT < %t/insert-sync.mlir
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %t/waw.pto -o %t/unified-sync.mlir \
+// RUN:   2>&1 | FileCheck %s --check-prefix=MAT-G1
+// RUN: FileCheck %s --check-prefixes=MAT-WAW,MAT-EVENT < %t/unified-sync.mlir
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-bufid_sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %t/waw.pto -o %t/bufid_sync.mlir \
+// RUN:   2>&1 | FileCheck %s --check-prefix=MAT-G1
+// RUN: FileCheck %s --check-prefixes=MAT-WAW,MAT-BUF < %t/bufid_sync.mlir
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %t/closed.pto -o %t/insert-sync.mlir \
+// RUN:   2>&1 | FileCheck %s --check-prefix=CLOSED-G1
+// RUN: FileCheck %s --check-prefixes=CLOSED,CLOSED-EVENT < %t/insert-sync.mlir
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-unified-sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %t/closed.pto -o %t/unified-sync.mlir \
+// RUN:   2>&1 | FileCheck %s --check-prefix=CLOSED-G1
+// RUN: FileCheck %s --check-prefixes=CLOSED,CLOSED-EVENT < %t/unified-sync.mlir
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-bufid_sync --emit-pto-ir \
+// RUN:   --check-sync-ids --check-sync-interference --check-sync-self-coverage %t/closed.pto -o %t/bufid_sync.mlir \
+// RUN:   2>&1 | FileCheck %s --check-prefix=CLOSED-G1
+// RUN: FileCheck %s --check-prefixes=CLOSED,CLOSED-BUF < %t/bufid_sync.mlir
+// CLI: pto.tassign requires --enable-insert-sync to be disabled
+
+//--- level3.pto
+!v16x32_f16 = !pto.tile_buf<vec, 16x32xf16, blayout=col_major, slayout=row_major>
+!m16x64_f16 = !pto.tile_buf<mat, 16x64xf16, blayout=col_major, slayout=row_major>
+!l16x64_f16 = !pto.tile_buf<left, 16x64xf16, blayout=row_major, slayout=row_major>
+!v16x32_bf16 = !pto.tile_buf<vec, 16x32xbf16, blayout=col_major, slayout=row_major>
+!m16x64_bf16 = !pto.tile_buf<mat, 16x64xbf16, blayout=col_major, slayout=row_major>
+!v16x32_i8 = !pto.tile_buf<vec, 16x32xi8, blayout=col_major, slayout=row_major>
+!m16x64_i8 = !pto.tile_buf<mat, 16x64xi8, blayout=col_major, slayout=row_major>
+!v16x32_f8E4M3FN = !pto.tile_buf<vec, 16x32xf8E4M3FN, blayout=col_major, slayout=row_major>
+!m16x64_f8E4M3FN = !pto.tile_buf<mat, 16x64xf8E4M3FN, blayout=col_major, slayout=row_major>
+!v16x32_f32 = !pto.tile_buf<vec, 16x32xf32, blayout=col_major, slayout=row_major>
+!m16x64_f32 = !pto.tile_buf<mat, 16x64xf32, blayout=col_major, slayout=row_major>
+!v16x64_f16 = !pto.tile_buf<vec, 16x64xf16, blayout=col_major, slayout=row_major>
+!m16x128_f16 = !pto.tile_buf<mat, 16x128xf16, blayout=col_major, slayout=row_major>
+!m32x64_f16 = !pto.tile_buf<mat, 32x64xf16, blayout=col_major, slayout=row_major>
+!m16x80_f16 = !pto.tile_buf<mat, 16x80xf16, blayout=col_major, slayout=row_major>
+!v16x24_f16 = !pto.tile_buf<vec, 16x24xf16, blayout=col_major, slayout=row_major>
+!v16x32_f16_dyn = !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=32, v_row=16, v_col=?,
+    blayout=col_major, slayout=row_major, fractal=512, pad=0>
+!v16x32_f16_v16 = !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=32, v_row=16, v_col=16,
+    blayout=col_major, slayout=row_major, fractal=512, pad=0>
+!v17x32_f16 = !pto.tile_buf<vec, 17x32xf16, blayout=col_major, slayout=row_major>
+!v16x32_hif8 = !pto.tile_buf<loc=vec, dtype=!pto.hif8, rows=16, cols=32, v_row=16, v_col=32,
+    blayout=col_major, slayout=row_major, fractal=512, pad=0>
+!m16x64_hif8 = !pto.tile_buf<loc=mat, dtype=!pto.hif8, rows=16, cols=64, v_row=16, v_col=64,
+    blayout=col_major, slayout=row_major, fractal=512, pad=0>
+!v16x32_ui8 = !pto.tile_buf<vec, 16x32xui8, blayout=col_major, slayout=row_major>
+!m16x64_ui8 = !pto.tile_buf<mat, 16x64xui8, blayout=col_major, slayout=row_major>
+!square = !pto.tile_buf<mat, 32x32xf16, blayout=col_major, slayout=row_major>
+!acc16x32_f32 = !pto.tile_buf<acc, 16x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+
+!v = !pto.tile_buf<vec, 32x32xi8, blayout=col_major, slayout=row_major>
+!wide = !pto.tile_buf<mat, 32x128xi8, blayout=col_major, slayout=row_major>
+!window = !pto.tile_buf<mat, 16x32xi8, blayout=col_major, slayout=row_major>
+!nd = !pto.tile_buf<vec, 16x32xi8>
+module attributes {pto.target_arch = "a5"} {
+  // CHECK-LABEL: void bands_bf16(
+  // CHECK: TINSERT
+  // CHECK-NOT: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT
+  func.func @bands_bf16() {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v16x32_bf16
+    %dst = pto.alloc_tile addr = %a0 : !m16x64_bf16
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_bf16, index, index) outs(%dst : !m16x64_bf16)
+    pto.tinsert ins(%src, %c0, %c32 : !v16x32_bf16, index, index) outs(%dst : !m16x64_bf16)
+    return
+  }
+
+  // CHECK-LABEL: void bands_i8(
+  // CHECK: TINSERT
+  // CHECK-NOT: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT
+  func.func @bands_i8() {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v16x32_i8
+    %dst = pto.alloc_tile addr = %a0 : !m16x64_i8
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_i8, index, index) outs(%dst : !m16x64_i8)
+    pto.tinsert ins(%src, %c0, %c32 : !v16x32_i8, index, index) outs(%dst : !m16x64_i8)
+    return
+  }
+
+  // CHECK-LABEL: void bands_f8E4M3FN(
+  // CHECK: TINSERT
+  // CHECK-NOT: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT
+  func.func @bands_f8E4M3FN() {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v16x32_f8E4M3FN
+    %dst = pto.alloc_tile addr = %a0 : !m16x64_f8E4M3FN
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f8E4M3FN, index, index) outs(%dst : !m16x64_f8E4M3FN)
+    pto.tinsert ins(%src, %c0, %c32 : !v16x32_f8E4M3FN, index, index) outs(%dst : !m16x64_f8E4M3FN)
+    return
+  }
+
+  // CHECK-LABEL: void bands_f32(
+  // CHECK: TINSERT
+  // CHECK-NOT: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT
+  func.func @bands_f32() {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v16x32_f32
+    %dst = pto.alloc_tile addr = %a0 : !m16x64_f32
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f32, index, index) outs(%dst : !m16x64_f32)
+    pto.tinsert ins(%src, %c0, %c32 : !v16x32_f32, index, index) outs(%dst : !m16x64_f32)
+    return
+  }
+
+  // CHECK-LABEL: void two_bursts(
+  // CHECK: TINSERT<pto::TInsertMode::SPLIT2>(
+  // CHECK-NOT: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT<pto::TInsertMode::SPLIT2>(
+  func.func @two_bursts() {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v16x32_f16
+    %dst = pto.alloc_tile addr = %a0 : !m16x64_f16
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+        {tinsertMode = #pto.tinsert_mode<split2>}
+    pto.tinsert ins(%src, %c0, %c32 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+        {tinsertMode = #pto.tinsert_mode<split2>}
+    return
+  }
+
+  // CHECK-LABEL: void four_bursts(
+  // CHECK: TINSERT<pto::TInsertMode::SPLIT4>(
+  // CHECK-NOT: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT<pto::TInsertMode::SPLIT4>(
+  func.func @four_bursts() {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c64 = arith.constant 64 : index
+    %src = pto.alloc_tile addr = %a0 : !v16x64_f16
+    %dst = pto.alloc_tile addr = %a0 : !m16x128_f16
+    pto.tinsert ins(%src, %c0, %c0 : !v16x64_f16, index, index) outs(%dst : !m16x128_f16)
+        {tinsertMode = #pto.tinsert_mode<split4>}
+    pto.tinsert ins(%src, %c0, %c64 : !v16x64_f16, index, index) outs(%dst : !m16x128_f16)
+        {tinsertMode = #pto.tinsert_mode<split4>}
+    return
+  }
+
+  // CHECK-LABEL: void same_dynamic_root(
+  // CHECK: TINSERT
+  // CHECK-NOT: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT
+  func.func @same_dynamic_root(%addr: i64) {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v16x32_f16
+    %dst = pto.alloc_tile addr = %addr : !m16x64_f16
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c32 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+    return
+  }
+
+  // Let normalization form the vector and cube sections in mixed kernels.
+  // The two 1024-byte bands both feed the 2048-byte L1 read.
+  // G1: func=whole_tile compounds=3 deps=2 covered=2 uncovered=0
+  // CHECK-LABEL: void whole_tile(
+  // CHECK: TINSERT
+  // CHECK-NOT: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT
+  // CHECK: set_flag(PIPE_MTE3, PIPE_MTE1, [[EV:EVENT_ID[0-9]+]])
+  // CHECK: wait_flag(PIPE_MTE3, PIPE_MTE1, [[EV]])
+  // CHECK: TMOV(
+  func.func @whole_tile() {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v16x32_f16
+    %dst = pto.alloc_tile addr = %a0 : !m16x64_f16
+    %left = pto.alloc_tile addr = %a0 : !l16x64_f16
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c32 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+    pto.tmov ins(%dst : !m16x64_f16) outs(%left : !l16x64_f16)
+    return
+  }
+
+  // mat1 starts in the second band. Keep both snapshots of dst.
+  // G1: func=snapshots compounds=4 deps=3 covered=3 uncovered=0
+  // CHECK-LABEL: void snapshots(
+  // CHECK: TINSERT
+  // CHECK-NOT: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT
+  // CHECK: set_flag(PIPE_MTE3, PIPE_MTE1, [[EV:EVENT_ID[0-9]+]])
+  // CHECK: wait_flag(PIPE_MTE3, PIPE_MTE1, [[EV]])
+  // CHECK: TMOV(
+  // CHECK: TMOV(
+  // ROUTE: [unified-sync routing] func=snapshots buffer routing: considered=2
+  // TILES: [bufid_sync] collectDependencies: compounds count=4
+  // TILES-NEXT: [bufid_sync] allTiles count: 4
+  // TILES-DAG: (mat) baseAddr=0 size=1024
+  // TILES-DAG: (mat) baseAddr=1024 size=1024
+  // TILES-DAG: (mat) baseAddr=0 size=2048
+  // TILES-DAG: (mat) baseAddr=1024 size=2048
+  // TILES: [bufid_sync] depPairs count: 3
+  // TILES: maximalCliques=2
+  // BUF-LABEL: void snapshots(
+  // BUF: get_buf(PIPE_MTE3, [[ID:[0-9]+]], 0);
+  // BUF: TINSERT(
+  // BUF-NOT: rls_buf(PIPE_MTE3
+  // BUF-NOT: pipe_barrier(PIPE_MTE3)
+  // BUF: TINSERT(
+  // BUF: rls_buf(PIPE_MTE3, [[ID]], 0);
+  // BUF: get_buf(PIPE_MTE1, [[ID]], 0);
+  // BUF: TMOV(
+  // BUF-NOT: rls_buf(PIPE_MTE1
+  // BUF: TMOV(
+  // BUF: rls_buf(PIPE_MTE1, [[ID]], 0);
+  func.func @snapshots() {
+    %a0 = arith.constant 0 : i64
+    %a1024 = arith.constant 1024 : i64
+    %a2048 = arith.constant 2048 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v16x32_f16
+    %dst = pto.alloc_tile addr = %a0 : !m16x64_f16
+    %mat1 = pto.alloc_tile addr = %a1024 : !m16x64_f16
+    %left = pto.alloc_tile addr = %a0 : !l16x64_f16
+    %left1 = pto.alloc_tile addr = %a2048 : !l16x64_f16
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c32 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+    pto.tmov ins(%dst : !m16x64_f16) outs(%left : !l16x64_f16)
+    pto.tmov ins(%mat1 : !m16x64_f16) outs(%left1 : !l16x64_f16)
+    return
+  }
+
+  // CHECK-LABEL: void overlap(
+  // CHECK: TINSERT
+  // CHECK: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT
+  func.func @overlap() {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c16 = arith.constant 16 : index
+    %src = pto.alloc_tile addr = %a0 : !v16x32_f16
+    %dst = pto.alloc_tile addr = %a0 : !m16x64_f16
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c16 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+    return
+  }
+
+  // CHECK-LABEL: void alias_roots(
+  // CHECK: TINSERT
+  // CHECK: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT
+  func.func @alias_roots() {
+    %a0 = arith.constant 0 : i64
+    %a512 = arith.constant 512 : i64
+    %c0 = arith.constant 0 : index
+    %src = pto.alloc_tile addr = %a0 : !v16x32_f16
+    %dst = pto.alloc_tile addr = %a0 : !m16x64_f16
+    %other = pto.alloc_tile addr = %a512 : !m16x64_f16
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%other : !m16x64_f16)
+    return
+  }
+
+  // CHECK-LABEL: void runtime_col(
+  // CHECK: TINSERT
+  // CHECK: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT
+  func.func @runtime_col(%col: index) {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %src = pto.alloc_tile addr = %a0 : !v16x32_f16
+    %dst = pto.alloc_tile addr = %a0 : !m16x64_f16
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %col : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+    return
+  }
+
+  // CHECK-LABEL: void row_offset(
+  // CHECK: TINSERT
+  // CHECK: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT
+  func.func @row_offset() {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v16x32_f16
+    %dst = pto.alloc_tile addr = %a0 : !m32x64_f16
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%dst : !m32x64_f16)
+    pto.tinsert ins(%src, %c1, %c32 : !v16x32_f16, index, index) outs(%dst : !m32x64_f16)
+    return
+  }
+
+  // CHECK-LABEL: void misaligned_offset(
+  // CHECK: TINSERT
+  // CHECK: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT
+  func.func @misaligned_offset() {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c33 = arith.constant 33 : index
+    %src = pto.alloc_tile addr = %a0 : !v16x32_f16
+    %dst = pto.alloc_tile addr = %a0 : !m16x80_f16
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%dst : !m16x80_f16)
+    pto.tinsert ins(%src, %c0, %c33 : !v16x32_f16, index, index) outs(%dst : !m16x80_f16)
+    return
+  }
+
+  // CHECK-LABEL: void partial_block(
+  // CHECK: TINSERT
+  // CHECK: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT
+  func.func @partial_block(%src: !v16x24_f16) {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %dst = pto.alloc_tile addr = %a0 : !m16x64_f16
+    pto.tinsert ins(%src, %c0, %c0 : !v16x24_f16, index, index) outs(%dst : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c32 : !v16x24_f16, index, index) outs(%dst : !m16x64_f16)
+    return
+  }
+
+  // CHECK-LABEL: void bounded_valid(
+  // CHECK: TINSERT
+  // CHECK-NOT: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT
+  func.func @bounded_valid() {
+    %a0 = arith.constant 0 : i64
+    %a1024 = arith.constant 1024 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 valid_col = %c32 : !v16x32_f16_dyn
+    %fixed = pto.alloc_tile addr = %a1024 : !v16x32_f16
+    %dst = pto.alloc_tile addr = %a0 : !m16x64_f16
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16_dyn, index, index) outs(%dst : !m16x64_f16)
+    pto.tinsert ins(%fixed, %c0, %c32 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+    return
+  }
+
+  // B1. The physical source shape alone does not bound a runtime valid extent.
+  // CHECK-LABEL: void unknown_valid(
+  // CHECK: TINSERT
+  // CHECK: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT
+  func.func @unknown_valid(%valid: index) {
+    %a0 = arith.constant 0 : i64
+    %a1024 = arith.constant 1024 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 valid_col = %valid : !v16x32_f16_dyn
+    %fixed = pto.alloc_tile addr = %a1024 : !v16x32_f16
+    %dst = pto.alloc_tile addr = %a0 : !m16x64_f16
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16_dyn, index, index) outs(%dst : !m16x64_f16)
+    pto.tinsert ins(%fixed, %c0, %c32 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+    return
+  }
+
+  // CHECK-LABEL: void excessive_valid(
+  // CHECK: TINSERT
+  // CHECK: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT
+  func.func @excessive_valid() {
+    %a0 = arith.constant 0 : i64
+    %a1024 = arith.constant 1024 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %c64 = arith.constant 64 : index
+    %src = pto.alloc_tile addr = %a0 valid_col = %c64 : !v16x32_f16_dyn
+    %fixed = pto.alloc_tile addr = %a1024 : !v16x32_f16
+    %dst = pto.alloc_tile addr = %a0 : !m16x64_f16
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16_dyn, index, index) outs(%dst : !m16x64_f16)
+    pto.tinsert ins(%fixed, %c0, %c32 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+    return
+  }
+
+  // CHECK-LABEL: void one_burst_split(
+  // CHECK: TINSERT<pto::TInsertMode::SPLIT2>(
+  // CHECK: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT<pto::TInsertMode::SPLIT2>(
+  func.func @one_burst_split() {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v16x32_f16_v16
+    %dst = pto.alloc_tile addr = %a0 : !m16x64_f16
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16_v16, index, index) outs(%dst : !m16x64_f16)
+        {tinsertMode = #pto.tinsert_mode<split2>}
+    pto.tinsert ins(%src, %c0, %c32 : !v16x32_f16_v16, index, index) outs(%dst : !m16x64_f16)
+        {tinsertMode = #pto.tinsert_mode<split2>}
+    return
+  }
+
+  // CHECK-LABEL: void split_row_padding(
+  // CHECK: TINSERT<pto::TInsertMode::SPLIT2>(
+  // CHECK: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT<pto::TInsertMode::SPLIT2>(
+  func.func @split_row_padding(%src: !v17x32_f16) {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %dst = pto.alloc_tile addr = %a0 : !m32x64_f16
+    pto.tinsert ins(%src, %c0, %c0 : !v17x32_f16, index, index) outs(%dst : !m32x64_f16)
+        {tinsertMode = #pto.tinsert_mode<split2>}
+    pto.tinsert ins(%src, %c0, %c32 : !v17x32_f16, index, index) outs(%dst : !m32x64_f16)
+        {tinsertMode = #pto.tinsert_mode<split2>}
+    return
+  }
+
+  // CHECK-LABEL: void custom_type(
+  // CHECK: TINSERT
+  // CHECK: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT
+  func.func @custom_type() {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v16x32_hif8
+    %dst = pto.alloc_tile addr = %a0 : !m16x64_hif8
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_hif8, index, index) outs(%dst : !m16x64_hif8)
+    pto.tinsert ins(%src, %c0, %c32 : !v16x32_hif8, index, index) outs(%dst : !m16x64_hif8)
+    return
+  }
+
+  // CHECK-LABEL: void different_dynamic_roots(
+  // CHECK: TINSERT
+  // CHECK: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT
+  func.func @different_dynamic_roots(%pa: i64, %pb: i64) {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v16x32_f16
+    %dst = pto.alloc_tile addr = %pa : !m16x64_f16
+    %other = pto.alloc_tile addr = %pb : !m16x64_f16
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c32 : !v16x32_f16, index, index) outs(%other : !m16x64_f16)
+    return
+  }
+
+  // CHECK-LABEL: void loop_local_address(
+  // CHECK: TINSERT
+  // CHECK: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT
+  func.func @loop_local_address() {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %c32 = arith.constant 32 : index
+    %c2048 = arith.constant 2048 : index
+    scf.for %i = %c0 to %c4 step %c1 {
+      %base = arith.muli %i, %c2048 : index
+      %addr = arith.index_cast %base : index to i64
+      %src = pto.alloc_tile addr = %a0 : !v16x32_f16
+      %dst = pto.alloc_tile addr = %addr : !m16x64_f16
+      pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+      pto.tinsert ins(%src, %c0, %c32 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+    }
+    return
+  }
+
+  // CHECK-LABEL: void argument(
+  // CHECK: TINSERT
+  // CHECK: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT
+  func.func @argument(%dst: !m16x64_f16) {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v16x32_f16
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c32 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+    return
+  }
+
+  // The third write overlaps only the second alternative of the select.
+  // CHECK-LABEL: void select_local(
+  // CHECK: TINSERT(
+  // CHECK-NOT: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT(
+  // CHECK: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT(
+  func.func @select_local(%cond: i1) {
+    %zero = arith.constant 0 : i64
+    %addr = arith.constant 2048 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %zero : !v16x32_f16
+    %a = pto.alloc_tile addr = %zero : !m16x64_f16
+    %b = pto.alloc_tile addr = %addr : !m16x64_f16
+    %dst = arith.select %cond, %a, %b : !m16x64_f16
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c32 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c32 : !v16x32_f16, index, index) outs(%b : !m16x64_f16)
+    return
+  }
+
+  // CHECK-LABEL: void select_argument(
+  // CHECK: TINSERT(
+  // CHECK: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT(
+  func.func @select_argument(%cond: i1, %arg: !m16x64_f16) {
+    %zero = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %zero : !v16x32_f16
+    %a = pto.alloc_tile addr = %zero : !m16x64_f16
+    %dst = arith.select %cond, %a, %arg : !m16x64_f16
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c32 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+    return
+  }
+
+  // Both origins are local, but the second allocation has a different NZ row stride.
+  // CHECK-LABEL: void select_reshaped(
+  // CHECK: TINSERT(
+  // CHECK: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT(
+  func.func @select_reshaped(%cond: i1) {
+    %zero = arith.constant 0 : i64
+    %addr = arith.constant 2048 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %zero : !v16x32_f16
+    %a = pto.alloc_tile addr = %zero : !m16x64_f16
+    %other = pto.alloc_tile addr = %addr : !square
+    %b = pto.treshape %other : !square -> !m16x64_f16
+    %dst = arith.select %cond, %a, %b : !m16x64_f16
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c32 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+    return
+  }
+
+  // B2. The first read covers the upper band, later reads need both.
+  // Even the last (lower-band) write must precede the loop-carried reader.
+  // CHECK-LABEL: void rotating_mat(
+  // CHECK: TINSERT
+  // CHECK: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT
+  // CHECK: set_flag(PIPE_MTE3, PIPE_MTE1, [[EV:EVENT_ID[0-9]+]])
+  // CHECK: wait_flag(PIPE_MTE3, PIPE_MTE1, [[EV]])
+  // CHECK: TMOV(
+  func.func @rotating_mat(%limit: index) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a0 = arith.constant 0 : i64
+    %a1024 = arith.constant 1024 : i64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v16x32_f16
+    %dst = pto.alloc_tile addr = %a0 : !m16x64_f16
+    %next = pto.alloc_tile addr = %a1024 : !m16x64_f16
+    %left = pto.alloc_tile addr = %a0 : !l16x64_f16
+    %last = scf.for %i = %c0 to %limit step %c1 iter_args(%cur = %next) -> (!m16x64_f16) {
+      pto.tinsert ins(%src, %c0, %c32 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+      pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+      pto.tmov ins(%cur : !m16x64_f16) outs(%left : !l16x64_f16)
+      scf.yield %dst : !m16x64_f16
+    }
+    pto.tmov ins(%last : !m16x64_f16) outs(%left : !l16x64_f16)
+    return
+  }
+
+  // B3. Only one predecessor of the join writes the upper band.
+  // CHECK-LABEL: void conditional_writer(
+  // CHECK: TINSERT
+  // CHECK: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT
+  func.func @conditional_writer(%cond: i1) {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v16x32_f16
+    %dst = pto.alloc_tile addr = %a0 : !m16x64_f16
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+    cf.cond_br %cond, ^write, ^join
+    ^write:
+    pto.tinsert ins(%src, %c0, %c32 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+    cf.br ^join
+    ^join:
+    return
+  }
+
+  // CHECK-LABEL: void unsigned_integer(
+  // CHECK: TINSERT
+  // CHECK: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT
+  func.func @unsigned_integer() {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v16x32_ui8
+    %dst = pto.alloc_tile addr = %a0 : !m16x64_ui8
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_ui8, index, index) outs(%dst : !m16x64_ui8)
+    pto.tinsert ins(%src, %c0, %c32 : !v16x32_ui8, index, index) outs(%dst : !m16x64_ui8)
+    return
+  }
+
+  // CHECK-LABEL: void acc_to_mat(
+  // CHECK: TINSERT
+  // CHECK: pipe_barrier(PIPE_FIX)
+  // CHECK: TINSERT
+  func.func @acc_to_mat() {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !acc16x32_f32
+    %dst = pto.alloc_tile addr = %a0 : !m16x64_f16
+    pto.tinsert ins(%src, %c0, %c0 : !acc16x32_f32, index, index) outs(%dst : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c32 : !acc16x32_f32, index, index) outs(%dst : !m16x64_f16)
+    return
+  }
+
+  // B4. Nine live MTE3 -> MTE1 edges exceed the eight-event pool.
+  // The bridge overlaps m0 and m1, but only m0 has a reverse edge.
+  // ROUTE: [unified-sync routing] func=overflow buffer routing:
+  // ROUTE-SAME: routed=0 hazards_covered=0 skipped(no_overflow=0
+  // ROUTE-SAME: not_expressible=3 split=0 OK
+  func.func @overflow() {
+    %a0 = arith.constant 0 : i64
+    %a1024 = arith.constant 1024 : i64
+    %a2048 = arith.constant 2048 : i64
+    %a4096 = arith.constant 4096 : i64
+    %a6144 = arith.constant 6144 : i64
+    %a8192 = arith.constant 8192 : i64
+    %a10240 = arith.constant 10240 : i64
+    %a12288 = arith.constant 12288 : i64
+    %a14336 = arith.constant 14336 : i64
+    %a16384 = arith.constant 16384 : i64
+    %a18432 = arith.constant 18432 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v16x32_f16
+    %m0 = pto.alloc_tile addr = %a0 : !m16x64_f16
+    %l0 = pto.alloc_tile addr = %a0 : !l16x64_f16
+    %m1 = pto.alloc_tile addr = %a2048 : !m16x64_f16
+    %l1 = pto.alloc_tile addr = %a2048 : !l16x64_f16
+    %m2 = pto.alloc_tile addr = %a4096 : !m16x64_f16
+    %l2 = pto.alloc_tile addr = %a4096 : !l16x64_f16
+    %m3 = pto.alloc_tile addr = %a6144 : !m16x64_f16
+    %l3 = pto.alloc_tile addr = %a6144 : !l16x64_f16
+    %m4 = pto.alloc_tile addr = %a8192 : !m16x64_f16
+    %l4 = pto.alloc_tile addr = %a8192 : !l16x64_f16
+    %m5 = pto.alloc_tile addr = %a10240 : !m16x64_f16
+    %l5 = pto.alloc_tile addr = %a10240 : !l16x64_f16
+    %m6 = pto.alloc_tile addr = %a12288 : !m16x64_f16
+    %l6 = pto.alloc_tile addr = %a12288 : !l16x64_f16
+    %m7 = pto.alloc_tile addr = %a14336 : !m16x64_f16
+    %l7 = pto.alloc_tile addr = %a14336 : !l16x64_f16
+    %m8 = pto.alloc_tile addr = %a16384 : !m16x64_f16
+    %l8 = pto.alloc_tile addr = %a16384 : !l16x64_f16
+    %bridge = pto.alloc_tile addr = %a1024 : !m16x64_f16
+    %extra = pto.alloc_tile addr = %a18432 : !l16x64_f16
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%m0 : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c32 : !v16x32_f16, index, index) outs(%m0 : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%m1 : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c32 : !v16x32_f16, index, index) outs(%m1 : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%m2 : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c32 : !v16x32_f16, index, index) outs(%m2 : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%m3 : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c32 : !v16x32_f16, index, index) outs(%m3 : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%m4 : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c32 : !v16x32_f16, index, index) outs(%m4 : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%m5 : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c32 : !v16x32_f16, index, index) outs(%m5 : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%m6 : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c32 : !v16x32_f16, index, index) outs(%m6 : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%m7 : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c32 : !v16x32_f16, index, index) outs(%m7 : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%m8 : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c32 : !v16x32_f16, index, index) outs(%m8 : !m16x64_f16)
+    pto.tmov ins(%m0 : !m16x64_f16) outs(%l0 : !l16x64_f16)
+    pto.tmov ins(%m1 : !m16x64_f16) outs(%l1 : !l16x64_f16)
+    pto.tmov ins(%m2 : !m16x64_f16) outs(%l2 : !l16x64_f16)
+    pto.tmov ins(%m3 : !m16x64_f16) outs(%l3 : !l16x64_f16)
+    pto.tmov ins(%m4 : !m16x64_f16) outs(%l4 : !l16x64_f16)
+    pto.tmov ins(%m5 : !m16x64_f16) outs(%l5 : !l16x64_f16)
+    pto.tmov ins(%m6 : !m16x64_f16) outs(%l6 : !l16x64_f16)
+    pto.tmov ins(%m7 : !m16x64_f16) outs(%l7 : !l16x64_f16)
+    pto.tmov ins(%m8 : !m16x64_f16) outs(%l8 : !l16x64_f16)
+    pto.tmov ins(%bridge : !m16x64_f16) outs(%extra : !l16x64_f16)
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%m0 : !m16x64_f16)
+    return
+  }
+
+  // An ND transfer uses the parent's 128-byte row pitch. Rows 8..15
+  // overlap the NZ write even though the boxed window ends at byte 512.
+  // CHECK-LABEL: void pitched_nd(
+  // CHECK: TINSERT
+  // CHECK: pipe_barrier(PIPE_MTE3)
+  // CHECK: TINSERT
+  // G1: func=pitched_nd compounds=2 deps=1 covered=1 uncovered=0
+  func.func @pitched_nd() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a0 = arith.constant 0 : i64
+    %a1024 = arith.constant 1024 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %nd = pto.alloc_tile addr = %a1024 : !nd
+    %parent = pto.alloc_tile addr = %a0 : !wide
+    %view = pto.subview %parent[%c0, %c0] sizes [16, 32] : !wide -> !window
+    pto.tinsert ins(%nd, %c0, %c0 : !nd, index, index) outs(%view : !window)
+    pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%parent : !wide)
+    return
+  }
+}
+
+//--- level1.pto
+!v16x32_f16 = !pto.tile_buf<vec, 16x32xf16, blayout=col_major, slayout=row_major>
+!m16x64_f16 = !pto.tile_buf<mat, 16x64xf16, blayout=col_major, slayout=row_major>
+!l16x64_f16 = !pto.tile_buf<left, 16x64xf16, blayout=row_major, slayout=row_major>
+module attributes {pto.target_arch = "a5"} {
+  // PLAN-LABEL: func.func @planned_bands(
+  // PLAN: %[[DST:[0-9]+]] = pto.alloc_tile addr = {{.*}} : !pto.tile_buf<mat,
+  // PLAN: pto.section.vector {
+  // PLAN: pto.tinsert {{.*}}outs(%[[DST]] :
+  // PLAN-NOT: pto.barrier <PIPE_MTE3>
+  // PLAN: pto.tinsert {{.*}}outs(%[[DST]] :
+  // PLAN: pto.set_flag[<PIPE_MTE3>, <PIPE_MTE1>, <[[ID:EVENT_ID[0-9]+]]>]
+  // PLAN: pto.section.cube {
+  // PLAN: pto.wait_flag[<PIPE_MTE3>, <PIPE_MTE1>, <[[ID]]>]
+  // PLAN: pto.tmov ins(%[[DST]] :
+  func.func @planned_bands() {
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile : !v16x32_f16
+    %dst = pto.alloc_tile : !m16x64_f16
+    %left = pto.alloc_tile : !l16x64_f16
+    pto.tinsert ins(%src, %c0, %c0 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+    pto.tinsert ins(%src, %c0, %c32 : !v16x32_f16, index, index) outs(%dst : !m16x64_f16)
+    pto.tmov ins(%dst : !m16x64_f16) outs(%left : !l16x64_f16)
+    return
+  }
+}
+
+//--- guards.pto
+// Exercise the passes directly. The CLI requires manual sync for tassign,
+// and multi_tile_get lowering requires a direct alloc_multi_tile source.
+!v = !pto.tile_buf<vec, 16x32xf16, blayout=col_major, slayout=row_major>
+!m = !pto.tile_buf<mat, 16x64xf16, blayout=col_major, slayout=row_major>
+!half = !pto.tile_buf<mat, 16x32xf16, blayout=col_major, slayout=row_major>
+!left = !pto.tile_buf<left, 16x32xf16, blayout=row_major, slayout=row_major>
+!conv = !pto.conv_tile_buf<mat, 1x1x3x8x16xf16, buffer_size=384 : i64, layout=#pto.conv_layout<nc1hwc0>>
+!ring = !pto.multi_tile_buf<!half, count=2>
+module attributes {pto.target_arch = "a5"} {
+  // The first slot initially covers only the high band. Later iterations
+  // read the low band, so the set must follow the second write.
+  // GUARD-LABEL: func.func @rotating_ring(
+  // GUARD: pto.tinsert
+  // GUARD-NOT: pto.set_flag[<PIPE_MTE3>, <PIPE_MTE1>
+  // GUARD: pto.barrier <PIPE_MTE3>
+  // GUARD: pto.tinsert
+  // GUARD: pto.set_flag[<PIPE_MTE3>, <PIPE_MTE1>, <[[EV:EVENT_ID[0-9]+]]>]
+  // GUARD: pto.wait_flag[<PIPE_MTE3>, <PIPE_MTE1>, <[[EV]]>]
+  // GUARD: pto.tmov
+  func.func @rotating_ring(%n: index) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %zero = arith.constant 0 : i64
+    %addr = arith.constant 1024 : i64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %zero : !v
+    %dst = pto.alloc_tile addr = %zero : !m
+    %out = pto.alloc_tile addr = %zero : !left
+    %first = pto.alloc_multi_tile addr = %addr : !ring
+    %next = pto.alloc_multi_tile addr = %zero : !ring
+    %last = scf.for %i = %c0 to %n step %c1 iter_args(%cur = %first) -> (!ring) {
+      %reader = pto.multi_tile_get %cur[%c0] : !ring -> !half
+      pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%dst : !m)
+      pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%dst : !m)
+      pto.tmov ins(%reader : !half) outs(%out : !left)
+      scf.yield %next : !ring
+    }
+    return
+  }
+
+  // The consumer moves from [0, 1024) to [1024, 2048). Its binding alone
+  // must disable write refinement even though dst itself never changes.
+  // GUARD-LABEL: func.func @rebound_reader(
+  // GUARD: pto.tassign
+  // GUARD: pto.tinsert
+  // GUARD: pto.barrier <PIPE_MTE3>
+  // GUARD: pto.tinsert
+  // GUARD: pto.tmov
+  func.func @rebound_reader() {
+    %zero = arith.constant 0 : i64
+    %addr = arith.constant 1024 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %zero : !v
+    %dst = pto.alloc_tile addr = %zero : !m
+    %reader = pto.alloc_tile addr = %zero : !half
+    %out = pto.alloc_tile addr = %zero : !left
+    %bound = pto.tassign %reader, %addr : !half -> !half
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%dst : !m)
+    pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%dst : !m)
+    pto.tmov ins(%bound : !half) outs(%out : !left)
+    return
+  }
+
+  // The conv descriptor is carried only in the while block arguments.
+  // GUARD-LABEL: func.func @carried_conv(
+  // GUARD: pto.tinsert
+  // GUARD: pto.barrier <PIPE_MTE3>
+  // GUARD: pto.tinsert
+  func.func @carried_conv(%cond: i1, %a: !conv, %b: !conv) {
+    %zero = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %false = arith.constant false
+    %src = pto.alloc_tile addr = %zero : !v
+    %dst = pto.alloc_tile addr = %zero : !m
+    scf.while (%cur = %a, %again = %cond) : (!conv, i1) -> () {
+      pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%dst : !m)
+      pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%dst : !m)
+      scf.condition(%again)
+    } do {
+      scf.yield %b, %false : !conv, i1
+    }
+    return
+  }
+
+  // An already resolved MAT view carries the strided marker on its allocation.
+  // GUARD-LABEL: func.func @resolved_mat_view(
+  // GUARD: pto.tinsert
+  // GUARD: pto.barrier <PIPE_MTE3>
+  // GUARD: pto.tinsert
+  func.func @resolved_mat_view() {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %d = pto.alloc_tile addr = %a0 {pto.strided_subview} : !m
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%d : !m)
+    return
+  }
+
+  // The first MTE3 write is outside the vector section.
+  // GUARD-LABEL: func.func @section_writes(
+  // GUARD: pto.tinsert
+  // GUARD: pto.section.vector
+  // GUARD: pto.barrier <PIPE_MTE3>
+  // GUARD: pto.tinsert
+  func.func @section_writes() {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %d = pto.alloc_tile addr = %a0 : !m
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%d : !m)
+    pto.section.vector {
+      pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%d : !m)
+    }
+    return
+  }
+
+  // A cube-only MTE3 barrier cannot order vector-side accesses.
+  // GUARD-LABEL: func.func @cube_writes(
+  // GUARD: pto.section.cube
+  // GUARD: pto.tinsert
+  // GUARD: pto.barrier <PIPE_MTE3>
+  // GUARD: pto.tinsert
+  func.func @cube_writes() {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %d = pto.alloc_tile addr = %a0 : !m
+    pto.section.cube {
+      pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%d : !m)
+      pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%d : !m)
+    }
+    return
+  }
+
+  // A no-split FIFO can make the vector section conditional on subblock zero.
+  // GUARD-LABEL: func.func @nosplit_section(
+  // GUARD: pto.section.vector
+  // GUARD: pto.tpop
+  // GUARD: pto.tinsert
+  // GUARD: pto.barrier <PIPE_MTE3>
+  // GUARD: pto.tinsert
+  func.func @nosplit_section(%local: i32) {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %d = pto.alloc_tile addr = %a0 : !m
+    pto.section.vector {
+      %p = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 8, flag_base = 0}
+        (%local : i32) -> !pto.pipe
+      %src = pto.declare_tile -> !v
+      pto.tpop(%src, %p : !v, !pto.pipe) {split = 0}
+      pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%d : !m)
+      pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%d : !m)
+      pto.tfree(%src, %p : !v, !pto.pipe) {split = 0}
+    }
+    return
+  }
+
+  // GUARD-LABEL: func.func @split_section(
+  // GUARD: pto.section.vector
+  // GUARD: pto.tpop
+  // GUARD: pto.tinsert
+  // GUARD-NOT: pto.barrier <PIPE_MTE3>
+  // GUARD: pto.tinsert
+  func.func @split_section(%local: i32) {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %d = pto.alloc_tile addr = %a0 : !m
+    pto.section.vector {
+      %p = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 2048, slot_num = 8, flag_base = 0}
+        (%local : i32) -> !pto.pipe
+      %src = pto.declare_tile -> !v
+      pto.tpop(%src, %p : !v, !pto.pipe) {split = 1}
+      pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%d : !m)
+      pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%d : !m)
+      pto.tfree(%src, %p : !v, !pto.pipe) {split = 1}
+    }
+    return
+  }
+
+  // The barrier in case 0 cannot protect a write on the default path.
+  // GUARD-LABEL: func.func @switch_exit(
+  // GUARD: scf.index_switch
+  // GUARD: default
+  // GUARD: }
+  // GUARD: pto.barrier <PIPE_MTE3>
+  // GUARD: pto.tinsert
+  func.func @switch_exit(%idx: index) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %d = pto.alloc_tile addr = %a0 : !m
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%d : !m)
+    scf.index_switch %idx
+    case 0 {
+      pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%d : !m)
+      pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%d : !m)
+      scf.yield
+    }
+    default {
+      scf.yield
+    }
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%d : !m)
+    return
+  }
+
+  // The last before-region write can exit without executing the after region.
+  // GUARD-LABEL: func.func @while_exit(
+  // GUARD: scf.while
+  // GUARD: } do {
+  // GUARD: scf.yield
+  // GUARD: }
+  // GUARD: pto.barrier <PIPE_MTE3>
+  // GUARD: pto.tinsert
+  func.func @while_exit(%cond: i1) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %d = pto.alloc_tile addr = %a0 : !m
+    %false = arith.constant false
+    scf.while (%again = %cond) : (i1) -> () {
+      pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%d : !m)
+      scf.condition(%again)
+    } do {
+      pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%d : !m)
+      pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%d : !m)
+      scf.yield %false : i1
+    }
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%d : !m)
+    return
+  }
+}
+
+//--- left.pto
+!v = !pto.tile_buf<vec, 32x32xi8, blayout=col_major, slayout=row_major>
+!m = !pto.tile_buf<mat, 32x64xi8, blayout=col_major, slayout=row_major>
+!l = !pto.tile_buf<left, 16x32xi8, blayout=col_major, slayout=row_major>
+!parent = !pto.tile_buf<left, 32x64xi8, blayout=col_major, slayout=row_major>
+!window = !pto.tile_buf<mat, 16x32xi8, blayout=col_major, slayout=row_major>
+!band = !pto.tile_buf<vec, 16x32xi8, blayout=col_major, slayout=row_major>
+!a = !pto.tile_buf<mat, 32x32xi8, blayout=col_major, slayout=row_major>
+!b = !pto.tile_buf<mat, 16x64xi8, blayout=col_major, slayout=row_major>
+!acc = !pto.tile_buf<acc, 32x32xf32, valid=16x32, blayout=col_major, slayout=row_major, fractal=1024>
+module attributes {pto.target_arch = "a5"} {
+  // LEFT inherits 32x64 physical strides. The logical 16x32 slice alone
+  // would miss the write to the second MAT column band.
+  // LEFT-G1: func=strided_left compounds=2 deps=1 covered=1 uncovered=0
+  // LEFT-G1: func=dual_view_extract compounds=2 deps=1 covered=1 uncovered=0
+  // LEFT-G1: func=dual_view_move compounds=2 deps=1 covered=1 uncovered=0
+  // LEFT-G1: func=acc_view_alias compounds=2 deps=1 covered=1 uncovered=0
+  // LEFT-LABEL: void strided_left(
+  // LEFT: TINSERT
+  // LEFT: set_flag(PIPE_MTE3, PIPE_MTE1, [[RAW:EVENT_ID[0-9]+]])
+  // LEFT: wait_flag(PIPE_MTE3, PIPE_MTE1, [[RAW]])
+  // LEFT: TEXTRACT
+  // LEFT-BUF-LABEL: void strided_left(
+  // LEFT-BUF: get_buf(PIPE_MTE3, [[PHYS:[0-9]+]], 0)
+  // LEFT-BUF: TINSERT
+  // LEFT-BUF: rls_buf(PIPE_MTE3, [[PHYS]], 0)
+  // LEFT-BUF: get_buf(PIPE_MTE1, [[PHYS]], 0)
+  // LEFT-BUF: TEXTRACT
+  // LEFT-BUF: rls_buf(PIPE_MTE1, [[PHYS]], 0)
+  func.func @strided_left() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %d = pto.alloc_tile addr = %a0 : !m
+    %parent = pto.alloc_tile addr = %a0 : !parent
+    %left = pto.subview %parent[%c0, %c0] sizes [16, 32] : !parent -> !l
+    pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%d : !m)
+    pto.textract ins(%d, %c0, %c0 : !m, index, index) outs(%left : !l)
+    return
+  }
+
+  // Both descriptors retain the physical 32x64 parent shape.
+  // LEFT-LABEL: void dual_view_extract(
+  // LEFT: TINSERT
+  // LEFT: set_flag(PIPE_MTE3, PIPE_MTE1, [[EV:EVENT_ID[0-9]+]])
+  // LEFT: wait_flag(PIPE_MTE3, PIPE_MTE1, [[EV]])
+  // LEFT: TEXTRACT
+  // LEFT-BUF-LABEL: void dual_view_extract(
+  // LEFT-BUF: get_buf(PIPE_MTE3, [[ID:[0-9]+]], 0)
+  // LEFT-BUF: TINSERT
+  // LEFT-BUF: rls_buf(PIPE_MTE3, [[ID]], 0)
+  // LEFT-BUF: get_buf(PIPE_MTE1, [[ID]], 0)
+  // LEFT-BUF: TEXTRACT
+  // LEFT-BUF: rls_buf(PIPE_MTE1, [[ID]], 0)
+  func.func @dual_view_extract() {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %d = pto.alloc_tile addr = %a0 : !m
+    %parent = pto.alloc_tile addr = %a0 : !parent
+    %view = pto.subview %d[%c0, %c0] sizes [16, 32] : !m -> !window
+    %left = pto.subview %parent[%c0, %c0] sizes [16, 32] : !parent -> !l
+    pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%d : !m)
+    pto.textract ins(%view, %c0, %c0 : !window, index, index) outs(%left : !l)
+    return
+  }
+
+  // TMOV on a MAT subview lowers to TEXTRACT.
+  // LEFT-LABEL: void dual_view_move(
+  // LEFT: TINSERT
+  // LEFT: set_flag(PIPE_MTE3, PIPE_MTE1, [[EV:EVENT_ID[0-9]+]])
+  // LEFT: wait_flag(PIPE_MTE3, PIPE_MTE1, [[EV]])
+  // LEFT: TEXTRACT
+  // LEFT-BUF-LABEL: void dual_view_move(
+  // LEFT-BUF: get_buf(PIPE_MTE3, [[ID:[0-9]+]], 0)
+  // LEFT-BUF: TINSERT
+  // LEFT-BUF: rls_buf(PIPE_MTE3, [[ID]], 0)
+  // LEFT-BUF: get_buf(PIPE_MTE1, [[ID]], 0)
+  // LEFT-BUF: TEXTRACT
+  // LEFT-BUF: rls_buf(PIPE_MTE1, [[ID]], 0)
+  func.func @dual_view_move() {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %d = pto.alloc_tile addr = %a0 : !m
+    %parent = pto.alloc_tile addr = %a0 : !parent
+    %view = pto.subview %d[%c0, %c0] sizes [16, 32] : !m -> !window
+    %left = pto.subview %parent[%c0, %c0] sizes [16, 32] : !parent -> !l
+    pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%d : !m)
+    pto.textract ins(%view, %c0, %c0 : !window, index, index) outs(%left : !l)
+    return
+  }
+
+  // FIX writes through A's view and can reach B's high band at the same address.
+  // LEFT-LABEL: void acc_view_alias(
+  // LEFT: TINSERT
+  // LEFT: set_flag(PIPE_FIX, PIPE_MTE3, [[EV:EVENT_ID[0-9]+]])
+  // LEFT: wait_flag(PIPE_FIX, PIPE_MTE3, [[EV]])
+  // LEFT: TINSERT
+  // LEFT-BUF-LABEL: void acc_view_alias(
+  // LEFT-BUF: get_buf(PIPE_FIX, [[ID:[0-9]+]], 0)
+  // LEFT-BUF: TINSERT
+  // LEFT-BUF: rls_buf(PIPE_FIX, [[ID]], 0)
+  // LEFT-BUF: get_buf(PIPE_MTE3, [[ID]], 0)
+  // LEFT-BUF: TINSERT
+  // LEFT-BUF: rls_buf(PIPE_MTE3, [[ID]], 0)
+  func.func @acc_view_alias() {
+    %a0 = arith.constant 0 : i64
+    %pre = arith.constant 7 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %acc = pto.alloc_tile addr = %a0 : !acc
+    %src = pto.alloc_tile addr = %a0 : !band
+    %a = pto.alloc_tile addr = %a0 : !a
+    %b = pto.alloc_tile addr = %a0 : !b
+    %view = pto.subview %a[%c0, %c0] sizes [16, 32] : !a -> !window
+    pto.tinsert ins(%acc, %c0, %c0 : !acc, index, index pre_quant %pre : i64) outs(%view : !window)
+    pto.tinsert ins(%src, %c0, %c32 : !band, index, index) outs(%b : !b)
+    return
+  }
+}
+
+//--- fusion.pto
+!v = !pto.tile_buf<vec, 16x32xi8, blayout=col_major, slayout=row_major>
+!m = !pto.tile_buf<mat, 16x64xi8, blayout=col_major, slayout=row_major>
+!l = !pto.tile_buf<left, 16x32xi8, blayout=col_major, slayout=row_major>
+module attributes {pto.target_arch = "a5"} {
+  // A read inside the fusion region separates the two low-band writes.
+  // FUSED-LABEL: func.func @fusion_read(
+  // FUSED: pto.tinsert
+  // FUSED: pto.get_buf[#pto.pipe_event_type<TSTORE_VEC>, [[LOW:[0-9]+]], 0]
+  // FUSED-NEXT: pto.tinsert
+  // FUSED-NEXT: pto.rls_buf[#pto.pipe_event_type<TSTORE_VEC>, [[LOW]], 0]
+  // FUSED: pto.fusion_region {
+  // FUSED: pto.get_buf[#pto.pipe_event_type<TMOV_M2L>, [[LOW]], 0]
+  // FUSED-NEXT: pto.textract
+  // FUSED-NEXT: pto.rls_buf[#pto.pipe_event_type<TMOV_M2L>, [[LOW]], 0]
+  // FUSED: pto.yield
+  // FUSED: pto.textract
+  // FUSED: pto.get_buf[#pto.pipe_event_type<TSTORE_VEC>, [[LOW]], 0]
+  // FUSED-NEXT: pto.barrier <PIPE_MTE3>
+  // FUSED-NEXT: pto.tinsert
+  // FUSED-NEXT: pto.rls_buf[#pto.pipe_event_type<TSTORE_VEC>, [[LOW]], 0]
+  func.func @fusion_read() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a0 = arith.constant 0 : i64
+    %a512 = arith.constant 512 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %dst = pto.alloc_tile addr = %a0 : !m
+    %hi = pto.alloc_tile addr = %a512 : !l
+    pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%dst : !m)
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%dst : !m)
+    %out = pto.fusion_region {
+      %lo = pto.alloc_tile addr = %a0 : !l
+      pto.textract ins(%dst, %c0, %c0 : !m, index, index) outs(%lo : !l)
+      pto.yield(%lo) : (!l) -> ()
+    } : !l
+    pto.textract ins(%dst, %c0, %c32 : !m, index, index) outs(%hi : !l)
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%dst : !m)
+    return
+  }
+}
+
+//--- branch.pto
+!v = !pto.tile_buf<vec, 16x32xi8, blayout=col_major, slayout=row_major>
+!x = !pto.tile_buf<mat, 16x32xi8, blayout=col_major, slayout=row_major>
+!l = !pto.tile_buf<left, 16x32xi8, blayout=col_major, slayout=row_major>
+!m = !pto.tile_buf<mat, 16x64xi8, blayout=col_major, slayout=row_major>
+module attributes {pto.target_arch = "a5"} {
+  // Nine live events force overflow. The wait for B must also protect A
+  // when the single-arm consumer is skipped.
+  // BOUNDARY: func=branch_wait buffer routing: considered=10 routed=0
+  // BOUNDARY-SAME: no_overflow=0
+  // BOUNDARY-SAME: not_expressible=1
+  // BOUNDARY: func=branch_wait compounds=23 deps=13 covered=13 uncovered=0
+  // BRANCH-LABEL: func.func @branch_wait(
+  // BRANCH-COUNT-9: pto.textract
+  // BRANCH: pto.tinsert
+  // BRANCH-NEXT: pto.tinsert
+  // BRANCH: pto.set_flag[<PIPE_MTE3>, <PIPE_MTE1>, <[[EV:EVENT_ID[0-9]+]]>]
+  // BRANCH: pto.wait_flag[<PIPE_MTE3>, <PIPE_MTE1>, <[[EV]]>]
+  // BRANCH: scf.if
+  // BRANCH: pto.textract
+  // BRANCH: }
+  // BRANCH: pto.textract
+  // BRANCH: pto.tinsert
+  func.func @branch_wait(%cond: i1) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a0 = arith.constant 0 : i64
+    %a512 = arith.constant 512 : i64
+    %a1024 = arith.constant 1024 : i64
+    %a1536 = arith.constant 1536 : i64
+    %a2048 = arith.constant 2048 : i64
+    %a2560 = arith.constant 2560 : i64
+    %a3072 = arith.constant 3072 : i64
+    %a3584 = arith.constant 3584 : i64
+    %a4096 = arith.constant 4096 : i64
+    %a4608 = arith.constant 4608 : i64
+    %a5120 = arith.constant 5120 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %x0 = pto.alloc_tile addr = %a0 : !x
+    %l0 = pto.alloc_tile addr = %a0 : !l
+    %x1 = pto.alloc_tile addr = %a512 : !x
+    %l1 = pto.alloc_tile addr = %a512 : !l
+    %x2 = pto.alloc_tile addr = %a1024 : !x
+    %l2 = pto.alloc_tile addr = %a1024 : !l
+    %x3 = pto.alloc_tile addr = %a1536 : !x
+    %l3 = pto.alloc_tile addr = %a1536 : !l
+    %x4 = pto.alloc_tile addr = %a2048 : !x
+    %l4 = pto.alloc_tile addr = %a2048 : !l
+    %x5 = pto.alloc_tile addr = %a2560 : !x
+    %l5 = pto.alloc_tile addr = %a2560 : !l
+    %x6 = pto.alloc_tile addr = %a3072 : !x
+    %l6 = pto.alloc_tile addr = %a3072 : !l
+    %x7 = pto.alloc_tile addr = %a3584 : !x
+    %l7 = pto.alloc_tile addr = %a3584 : !l
+    %x8 = pto.alloc_tile addr = %a4096 : !x
+    %l8 = pto.alloc_tile addr = %a4096 : !l
+    %d = pto.alloc_tile addr = %a4608 : !m
+    %b = pto.alloc_tile addr = %a4608 : !l
+    %a = pto.alloc_tile addr = %a5120 : !l
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%x0 : !x)
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%x1 : !x)
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%x2 : !x)
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%x3 : !x)
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%x4 : !x)
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%x5 : !x)
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%x6 : !x)
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%x7 : !x)
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%x8 : !x)
+    pto.textract ins(%x0, %c0, %c0 : !x, index, index) outs(%l0 : !l)
+    pto.textract ins(%x1, %c0, %c0 : !x, index, index) outs(%l1 : !l)
+    pto.textract ins(%x2, %c0, %c0 : !x, index, index) outs(%l2 : !l)
+    pto.textract ins(%x3, %c0, %c0 : !x, index, index) outs(%l3 : !l)
+    pto.textract ins(%x4, %c0, %c0 : !x, index, index) outs(%l4 : !l)
+    pto.textract ins(%x5, %c0, %c0 : !x, index, index) outs(%l5 : !l)
+    pto.textract ins(%x6, %c0, %c0 : !x, index, index) outs(%l6 : !l)
+    pto.textract ins(%x7, %c0, %c0 : !x, index, index) outs(%l7 : !l)
+    pto.textract ins(%x8, %c0, %c0 : !x, index, index) outs(%l8 : !l)
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%d : !m)
+    scf.if %cond {
+      pto.textract ins(%d, %c0, %c32 : !m, index, index) outs(%b : !l)
+    }
+    pto.textract ins(%d, %c0, %c0 : !m, index, index) outs(%a : !l)
+    pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%d : !m)
+    return
+  }
+}
+
+//--- reuse.pto
+!v = !pto.tile_buf<vec, 16x32xi8, blayout=col_major, slayout=row_major>
+!x = !pto.tile_buf<mat, 16x32xi8, blayout=col_major, slayout=row_major>
+!l = !pto.tile_buf<left, 16x32xi8, blayout=col_major, slayout=row_major>
+!m = !pto.tile_buf<mat, 16x1056xi8, blayout=col_major, slayout=row_major>
+module attributes {pto.target_arch = "a5"} {
+  // X dies before D0. Merging 33 live bands extends X across D0, so
+  // reusing its original physical ID for D0 would nest get_buf calls.
+  // SCAN: LinearScan result: maxPhysicalIdUsed=32
+  // SCAN: reuseIds iteration=1
+  // SCAN: LinearScan result: maxPhysicalIdUsed=16
+  // REUSE-LABEL: void reuse_bands(
+  // REUSE: get_buf(PIPE_MTE3, [[X:[0-9]+]], 0)
+  // REUSE: TINSERT
+  // REUSE: rls_buf(PIPE_MTE3, [[X]], 0)
+  // REUSE: get_buf(PIPE_MTE1, [[X]], 0)
+  // REUSE: TEXTRACT
+  // REUSE: rls_buf(PIPE_MTE1, [[X]], 0)
+  // REUSE: get_buf(PIPE_MTE3, [[D:[0-9]+]], 0)
+  // REUSE: TINSERT
+  // REUSE: rls_buf(PIPE_MTE3, [[D]], 0)
+  // REUSE: get_buf(PIPE_MTE1, [[D]], 0)
+  // REUSE: TEXTRACT
+  // REUSE: rls_buf(PIPE_MTE1, [[D]], 0)
+  func.func @reuse_bands() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a0 = arith.constant 0 : i64
+    %a512 = arith.constant 512 : i64
+    %a1024 = arith.constant 1024 : i64
+    %a1536 = arith.constant 1536 : i64
+    %a2048 = arith.constant 2048 : i64
+    %a2560 = arith.constant 2560 : i64
+    %a3072 = arith.constant 3072 : i64
+    %a3584 = arith.constant 3584 : i64
+    %a4096 = arith.constant 4096 : i64
+    %a4608 = arith.constant 4608 : i64
+    %a5120 = arith.constant 5120 : i64
+    %a5632 = arith.constant 5632 : i64
+    %a6144 = arith.constant 6144 : i64
+    %a6656 = arith.constant 6656 : i64
+    %a7168 = arith.constant 7168 : i64
+    %a7680 = arith.constant 7680 : i64
+    %a8192 = arith.constant 8192 : i64
+    %a8704 = arith.constant 8704 : i64
+    %a9216 = arith.constant 9216 : i64
+    %a9728 = arith.constant 9728 : i64
+    %a10240 = arith.constant 10240 : i64
+    %a10752 = arith.constant 10752 : i64
+    %a11264 = arith.constant 11264 : i64
+    %a11776 = arith.constant 11776 : i64
+    %a12288 = arith.constant 12288 : i64
+    %a12800 = arith.constant 12800 : i64
+    %a13312 = arith.constant 13312 : i64
+    %a13824 = arith.constant 13824 : i64
+    %a14336 = arith.constant 14336 : i64
+    %a14848 = arith.constant 14848 : i64
+    %a15360 = arith.constant 15360 : i64
+    %a15872 = arith.constant 15872 : i64
+    %a16384 = arith.constant 16384 : i64
+    %a16896 = arith.constant 16896 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %c64 = arith.constant 64 : index
+    %c96 = arith.constant 96 : index
+    %c128 = arith.constant 128 : index
+    %c160 = arith.constant 160 : index
+    %c192 = arith.constant 192 : index
+    %c224 = arith.constant 224 : index
+    %c256 = arith.constant 256 : index
+    %c288 = arith.constant 288 : index
+    %c320 = arith.constant 320 : index
+    %c352 = arith.constant 352 : index
+    %c384 = arith.constant 384 : index
+    %c416 = arith.constant 416 : index
+    %c448 = arith.constant 448 : index
+    %c480 = arith.constant 480 : index
+    %c512 = arith.constant 512 : index
+    %c544 = arith.constant 544 : index
+    %c576 = arith.constant 576 : index
+    %c608 = arith.constant 608 : index
+    %c640 = arith.constant 640 : index
+    %c672 = arith.constant 672 : index
+    %c704 = arith.constant 704 : index
+    %c736 = arith.constant 736 : index
+    %c768 = arith.constant 768 : index
+    %c800 = arith.constant 800 : index
+    %c832 = arith.constant 832 : index
+    %c864 = arith.constant 864 : index
+    %c896 = arith.constant 896 : index
+    %c928 = arith.constant 928 : index
+    %c960 = arith.constant 960 : index
+    %c992 = arith.constant 992 : index
+    %c1024 = arith.constant 1024 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %x = pto.alloc_tile addr = %a0 : !x
+    %lx = pto.alloc_tile addr = %a0 : !l
+    %d = pto.alloc_tile addr = %a512 : !m
+    %l0 = pto.alloc_tile addr = %a512 : !l
+    %l1 = pto.alloc_tile addr = %a1024 : !l
+    %l2 = pto.alloc_tile addr = %a1536 : !l
+    %l3 = pto.alloc_tile addr = %a2048 : !l
+    %l4 = pto.alloc_tile addr = %a2560 : !l
+    %l5 = pto.alloc_tile addr = %a3072 : !l
+    %l6 = pto.alloc_tile addr = %a3584 : !l
+    %l7 = pto.alloc_tile addr = %a4096 : !l
+    %l8 = pto.alloc_tile addr = %a4608 : !l
+    %l9 = pto.alloc_tile addr = %a5120 : !l
+    %l10 = pto.alloc_tile addr = %a5632 : !l
+    %l11 = pto.alloc_tile addr = %a6144 : !l
+    %l12 = pto.alloc_tile addr = %a6656 : !l
+    %l13 = pto.alloc_tile addr = %a7168 : !l
+    %l14 = pto.alloc_tile addr = %a7680 : !l
+    %l15 = pto.alloc_tile addr = %a8192 : !l
+    %l16 = pto.alloc_tile addr = %a8704 : !l
+    %l17 = pto.alloc_tile addr = %a9216 : !l
+    %l18 = pto.alloc_tile addr = %a9728 : !l
+    %l19 = pto.alloc_tile addr = %a10240 : !l
+    %l20 = pto.alloc_tile addr = %a10752 : !l
+    %l21 = pto.alloc_tile addr = %a11264 : !l
+    %l22 = pto.alloc_tile addr = %a11776 : !l
+    %l23 = pto.alloc_tile addr = %a12288 : !l
+    %l24 = pto.alloc_tile addr = %a12800 : !l
+    %l25 = pto.alloc_tile addr = %a13312 : !l
+    %l26 = pto.alloc_tile addr = %a13824 : !l
+    %l27 = pto.alloc_tile addr = %a14336 : !l
+    %l28 = pto.alloc_tile addr = %a14848 : !l
+    %l29 = pto.alloc_tile addr = %a15360 : !l
+    %l30 = pto.alloc_tile addr = %a15872 : !l
+    %l31 = pto.alloc_tile addr = %a16384 : !l
+    %l32 = pto.alloc_tile addr = %a16896 : !l
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%x : !x)
+    pto.textract ins(%x, %c0, %c0 : !x, index, index) outs(%lx : !l)
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c64 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c96 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c128 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c160 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c192 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c224 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c256 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c288 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c320 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c352 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c384 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c416 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c448 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c480 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c512 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c544 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c576 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c608 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c640 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c672 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c704 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c736 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c768 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c800 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c832 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c864 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c896 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c928 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c960 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c992 : !v, index, index) outs(%d : !m)
+    pto.tinsert ins(%src, %c0, %c1024 : !v, index, index) outs(%d : !m)
+    pto.textract ins(%d, %c0, %c0 : !m, index, index) outs(%l0 : !l)
+    pto.textract ins(%d, %c0, %c32 : !m, index, index) outs(%l1 : !l)
+    pto.textract ins(%d, %c0, %c64 : !m, index, index) outs(%l2 : !l)
+    pto.textract ins(%d, %c0, %c96 : !m, index, index) outs(%l3 : !l)
+    pto.textract ins(%d, %c0, %c128 : !m, index, index) outs(%l4 : !l)
+    pto.textract ins(%d, %c0, %c160 : !m, index, index) outs(%l5 : !l)
+    pto.textract ins(%d, %c0, %c192 : !m, index, index) outs(%l6 : !l)
+    pto.textract ins(%d, %c0, %c224 : !m, index, index) outs(%l7 : !l)
+    pto.textract ins(%d, %c0, %c256 : !m, index, index) outs(%l8 : !l)
+    pto.textract ins(%d, %c0, %c288 : !m, index, index) outs(%l9 : !l)
+    pto.textract ins(%d, %c0, %c320 : !m, index, index) outs(%l10 : !l)
+    pto.textract ins(%d, %c0, %c352 : !m, index, index) outs(%l11 : !l)
+    pto.textract ins(%d, %c0, %c384 : !m, index, index) outs(%l12 : !l)
+    pto.textract ins(%d, %c0, %c416 : !m, index, index) outs(%l13 : !l)
+    pto.textract ins(%d, %c0, %c448 : !m, index, index) outs(%l14 : !l)
+    pto.textract ins(%d, %c0, %c480 : !m, index, index) outs(%l15 : !l)
+    pto.textract ins(%d, %c0, %c512 : !m, index, index) outs(%l16 : !l)
+    pto.textract ins(%d, %c0, %c544 : !m, index, index) outs(%l17 : !l)
+    pto.textract ins(%d, %c0, %c576 : !m, index, index) outs(%l18 : !l)
+    pto.textract ins(%d, %c0, %c608 : !m, index, index) outs(%l19 : !l)
+    pto.textract ins(%d, %c0, %c640 : !m, index, index) outs(%l20 : !l)
+    pto.textract ins(%d, %c0, %c672 : !m, index, index) outs(%l21 : !l)
+    pto.textract ins(%d, %c0, %c704 : !m, index, index) outs(%l22 : !l)
+    pto.textract ins(%d, %c0, %c736 : !m, index, index) outs(%l23 : !l)
+    pto.textract ins(%d, %c0, %c768 : !m, index, index) outs(%l24 : !l)
+    pto.textract ins(%d, %c0, %c800 : !m, index, index) outs(%l25 : !l)
+    pto.textract ins(%d, %c0, %c832 : !m, index, index) outs(%l26 : !l)
+    pto.textract ins(%d, %c0, %c864 : !m, index, index) outs(%l27 : !l)
+    pto.textract ins(%d, %c0, %c896 : !m, index, index) outs(%l28 : !l)
+    pto.textract ins(%d, %c0, %c928 : !m, index, index) outs(%l29 : !l)
+    pto.textract ins(%d, %c0, %c960 : !m, index, index) outs(%l30 : !l)
+    pto.textract ins(%d, %c0, %c992 : !m, index, index) outs(%l31 : !l)
+    pto.textract ins(%d, %c0, %c1024 : !m, index, index) outs(%l32 : !l)
+    return
+  }
+}
+
+//--- loops.pto
+// The initial credit and final drain must run on the same arm even for zero trips.
+// LOOP-GATES: [sync-gate:g2] func=else_compensation {{.*}}errors=0 warnings=0 OK
+// LOOP-GATES: [sync-gate:g1-self] func=else_compensation compounds=3 deps=4 covered=4 uncovered=0
+// PRIME-LABEL: func.func @else_compensation
+// PRIME: scf.if
+// PRIME-NOT: pto.set_flag
+// PRIME: } else {
+// PRIME-NEXT: pto.set_flag[<PIPE_MTE1>, <PIPE_MTE3>, <[[CREDIT:EVENT_ID[0-9]+]]>]
+// PRIME-NEXT: scf.for
+// PRIME-NEXT: pto.wait_flag[<PIPE_MTE1>, <PIPE_MTE3>, <[[CREDIT]]>]
+// PRIME: pto.textract
+// PRIME-NEXT: pto.set_flag[<PIPE_MTE1>, <PIPE_MTE3>, <[[CREDIT]]>]
+// PRIME-NEXT: }
+// PRIME-NEXT: pto.wait_flag[<PIPE_MTE1>, <PIPE_MTE3>, <[[CREDIT]]>]
+
+// A full-tile read aliases the loop's second band even though the ranges differ.
+// PRIME-LABEL: func.func @prime_after_alias
+// PRIME-NOT: pto.set_flag
+// PRIME: pto.textract
+// PRIME: pto.wait_flag[<PIPE_MTE1>, <PIPE_MTE3>
+// PRIME-NEXT: pto.set_flag[<PIPE_MTE1>, <PIPE_MTE3>, <[[HEAD:EVENT_ID[0-9]+]]>]
+// PRIME-NEXT: scf.for
+// PRIME-NEXT: pto.wait_flag[<PIPE_MTE1>, <PIPE_MTE3>, <[[HEAD]]>]
+!v = !pto.tile_buf<vec, 16x32xi8, blayout=col_major, slayout=row_major>
+!m = !pto.tile_buf<mat, 16x64xi8, blayout=col_major, slayout=row_major>
+!l = !pto.tile_buf<left, 16x32xi8, blayout=col_major, slayout=row_major>
+!wide = !pto.tile_buf<left, 16x64xi8, blayout=col_major, slayout=row_major>
+module attributes {pto.target_arch = "a5"} {
+  func.func @else_compensation(%cond: i1, %n: index) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %dst = pto.alloc_tile addr = %a0 : !m
+    %left = pto.alloc_tile addr = %a0 : !l
+    scf.if %cond {
+      pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%dst : !m)
+    } else {
+      scf.for %i = %c0 to %n step %c1 {
+        pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%dst : !m)
+        pto.textract ins(%dst, %c0, %c32 : !m, index, index) outs(%left : !l)
+      }
+    }
+    return
+  }
+
+  func.func @prime_after_alias(%n: index) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %dst = pto.alloc_tile addr = %a0 : !m
+    %left = pto.alloc_tile addr = %a0 : !l
+    %a512 = arith.constant 512 : i64
+    %other = pto.alloc_tile addr = %a512 : !wide
+    pto.textract ins(%dst, %c0, %c0 : !m, index, index) outs(%other : !wide)
+    scf.for %i = %c0 to %n step %c1 {
+      pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%dst : !m)
+      pto.textract ins(%dst, %c0, %c32 : !m, index, index) outs(%left : !l)
+    }
+    return
+  }
+
+  // Both functions allocate the same MTE1-to-MTE3 ID independently.
+  // PRIME-LABEL: func.func private @callee(
+  // PRIME: pto.set_flag[<PIPE_MTE1>, <PIPE_MTE3>, <[[LOCAL:EVENT_ID[0-9]+]]>]
+  // PRIME-NEXT: pto.wait_flag[<PIPE_MTE1>, <PIPE_MTE3>, <[[LOCAL]]>]
+  // PRIME-LABEL: func.func @prime_after_call(
+  // PRIME-NOT: pto.set_flag
+  // PRIME: call @callee()
+  // PRIME-NEXT: pto.set_flag[<PIPE_MTE1>, <PIPE_MTE3>, <[[LOCAL]]>]
+  // PRIME-NEXT: scf.for
+  // PRIME-NEXT: pto.wait_flag[<PIPE_MTE1>, <PIPE_MTE3>, <[[LOCAL]]>]
+  func.func private @callee() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a2048 = arith.constant 2048 : i64
+    %c0 = arith.constant 0 : index
+    %src = pto.alloc_tile addr = %a2048 : !v
+    %dst = pto.alloc_tile addr = %a2048 : !m
+    %left = pto.alloc_tile addr = %a2048 : !l
+    pto.textract ins(%dst, %c0, %c0 : !m, index, index) outs(%left : !l)
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%dst : !m)
+    return
+  }
+
+  func.func @prime_after_call(%n: index) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a0 = arith.constant 0 : i64
+    %a1024 = arith.constant 1024 : i64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %before = pto.alloc_tile addr = %a1024 : !m
+    %dst = pto.alloc_tile addr = %a0 : !m
+    %left = pto.alloc_tile addr = %a0 : !l
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%before : !m)
+    func.call @callee() : () -> ()
+    scf.for %i = %c0 to %n step %c1 {
+      pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%dst : !m)
+      pto.textract ins(%dst, %c0, %c32 : !m, index, index) outs(%left : !l)
+    }
+    return
+  }
+}
+
+//--- window.pto
+// W0 and W32 can share a token. W16 overlaps both and needs a fresh acquire.
+// WINDOW-G1: [sync-gate:g1-self] func=overlap_window compounds=4 deps=5 covered=5 uncovered=0
+// WINDOW-G1: [sync-gate:g1-self] func=earlier_write compounds=4 deps=4 covered=4 uncovered=0
+// WINDOW-LABEL: func.func @overlap_window
+// WINDOW: pto.get_buf[#pto.pipe_event_type<TSTORE_VEC>, [[ID:[0-9]+]], 0]
+// WINDOW-NEXT: pto.tinsert
+// WINDOW-NEXT: pto.tinsert
+// WINDOW-NEXT: pto.rls_buf[#pto.pipe_event_type<TSTORE_VEC>, [[ID]], 0]
+// WINDOW-NEXT: pto.get_buf[#pto.pipe_event_type<TSTORE_VEC>, [[ID]], 0]
+// WINDOW-NEXT: pto.barrier <PIPE_MTE3>
+// WINDOW-NEXT: pto.tinsert
+// WINDOW-NEXT: pto.rls_buf[#pto.pipe_event_type<TSTORE_VEC>, [[ID]], 0]
+
+// The third write here conflicts only with the first write in the held interval.
+// WINDOW-LABEL: func.func @earlier_write
+// WINDOW: pto.tinsert
+// WINDOW-NEXT: pto.tinsert
+// WINDOW-NEXT: pto.rls_buf
+// WINDOW-NEXT: pto.get_buf
+// WINDOW-NEXT: pto.barrier <PIPE_MTE3>
+// WINDOW-NEXT: pto.tinsert
+!v = !pto.tile_buf<vec, 16x32xf16, blayout=col_major, slayout=row_major>
+!m = !pto.tile_buf<mat, 16x64xf16, blayout=col_major, slayout=row_major>
+!l = !pto.tile_buf<left, 16x64xf16, blayout=row_major, slayout=row_major>
+module attributes {pto.target_arch = "a5"} {
+  func.func @overlap_window() {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c16 = arith.constant 16 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %dst = pto.alloc_tile addr = %a0 : !m
+    %left = pto.alloc_tile addr = %a0 : !l
+    pto.section.vector {
+      pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%dst : !m)
+      pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%dst : !m)
+      pto.tinsert ins(%src, %c0, %c16 : !v, index, index) outs(%dst : !m)
+    }
+    pto.section.cube {
+      pto.tmov ins(%dst : !m) outs(%left : !l)
+    }
+    return
+  }
+
+  func.func @earlier_write() {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %dst = pto.alloc_tile addr = %a0 : !m
+    %left = pto.alloc_tile addr = %a0 : !l
+    pto.section.vector {
+      pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%dst : !m)
+      pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%dst : !m)
+      pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%dst : !m)
+    }
+    pto.section.cube {
+      pto.tmov ins(%dst : !m) outs(%left : !l)
+    }
+    return
+  }
+}
+
+//--- calls.pto
+// The caller and helper independently allocate the same physical token.
+// CALL-LABEL: func.func private @helper
+// CALL: pto.get_buf[#pto.pipe_event_type<TVEC>, [[PID:[0-9]+]], 0]
+// CALL-LABEL: func.func @caller
+// CALL: pto.get_buf[#pto.pipe_event_type<TVEC>, [[PID]], 0]
+// CALL-NEXT: pto.tadd
+// CALL-NEXT: pto.rls_buf[#pto.pipe_event_type<TVEC>, [[PID]], 0]
+// CALL-NEXT: func.call @helper
+// CALL-NEXT: pto.get_buf[#pto.pipe_event_type<TVEC>, [[PID]], 0]
+// CALL-NEXT: pto.tadd
+// CALL-NEXT: pto.rls_buf[#pto.pipe_event_type<TVEC>, [[PID]], 0]
+!v = !pto.tile_buf<vec, 16x32xf16>
+!m = !pto.tile_buf<mat, 16x32xf16, blayout=col_major, slayout=row_major>
+!part = !pto.partition_tensor_view<16x32xf16>
+module attributes {pto.target_arch = "a5"} {
+  func.func private @helper() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a0 = arith.constant 0 : i64
+    %a4096 = arith.constant 4096 : i64
+    %a5120 = arith.constant 5120 : i64
+    %c0 = arith.constant 0 : index
+    %x = pto.alloc_tile addr = %a4096 : !v
+    %tmp = pto.alloc_tile addr = %a5120 : !v
+    %dst = pto.alloc_tile addr = %a0 : !m
+    pto.tadd ins(%x, %x : !v, !v) outs(%tmp : !v)
+    pto.tinsert ins(%tmp, %c0, %c0 : !v, index, index) outs(%dst : !m)
+    return
+  }
+
+  func.func @caller(%input: !part) {
+    %a0 = arith.constant 0 : i64
+    %a1024 = arith.constant 1024 : i64
+    %a2048 = arith.constant 2048 : i64
+    %x = pto.alloc_tile addr = %a0 : !v
+    %y = pto.alloc_tile addr = %a1024 : !v
+    %z = pto.alloc_tile addr = %a2048 : !v
+    pto.section.vector {
+      pto.tload ins(%input : !part) outs(%x : !v)
+      pto.tadd ins(%x, %x : !v, !v) outs(%y : !v)
+      func.call @helper() : () -> ()
+      pto.tadd ins(%x, %x : !v, !v) outs(%z : !v)
+    }
+    return
+  }
+}
+
+//--- budget.pto
+// Six mutually aliasing roots with four disjoint bands each exceed the clique budget.
+// BUDGET: using one buffer ID for the group, maximalCliques=1
+// BUDGET: [sync-gate:g1-self] func=clique_budget compounds=30 deps=384 covered=384 uncovered=0
+!v = !pto.tile_buf<vec, 16x32xi8, blayout=col_major, slayout=row_major>
+!m = !pto.tile_buf<mat, 16x128xi8, blayout=col_major, slayout=row_major>
+!l = !pto.tile_buf<left, 16x128xi8, blayout=col_major, slayout=row_major>
+module attributes {pto.target_arch = "a5"} {
+  func.func @clique_budget(%p0: i64, %p1: i64, %p2: i64, %p3: i64, %p4: i64, %p5: i64) {
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %c64 = arith.constant 64 : index
+    %c96 = arith.constant 96 : index
+    %a0 = arith.constant 0 : i64
+    %a1 = arith.constant 2048 : i64
+    %a2 = arith.constant 4096 : i64
+    %a3 = arith.constant 6144 : i64
+    %a4 = arith.constant 8192 : i64
+    %a5 = arith.constant 10240 : i64
+    %src = pto.alloc_tile addr = %a0 : !v
+    %m0 = pto.alloc_tile addr = %p0 : !m
+    %l0 = pto.alloc_tile addr = %a0 : !l
+    %m1 = pto.alloc_tile addr = %p1 : !m
+    %l1 = pto.alloc_tile addr = %a1 : !l
+    %m2 = pto.alloc_tile addr = %p2 : !m
+    %l2 = pto.alloc_tile addr = %a2 : !l
+    %m3 = pto.alloc_tile addr = %p3 : !m
+    %l3 = pto.alloc_tile addr = %a3 : !l
+    %m4 = pto.alloc_tile addr = %p4 : !m
+    %l4 = pto.alloc_tile addr = %a4 : !l
+    %m5 = pto.alloc_tile addr = %p5 : !m
+    %l5 = pto.alloc_tile addr = %a5 : !l
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%m0 : !m)
+    pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%m0 : !m)
+    pto.tinsert ins(%src, %c0, %c64 : !v, index, index) outs(%m0 : !m)
+    pto.tinsert ins(%src, %c0, %c96 : !v, index, index) outs(%m0 : !m)
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%m1 : !m)
+    pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%m1 : !m)
+    pto.tinsert ins(%src, %c0, %c64 : !v, index, index) outs(%m1 : !m)
+    pto.tinsert ins(%src, %c0, %c96 : !v, index, index) outs(%m1 : !m)
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%m2 : !m)
+    pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%m2 : !m)
+    pto.tinsert ins(%src, %c0, %c64 : !v, index, index) outs(%m2 : !m)
+    pto.tinsert ins(%src, %c0, %c96 : !v, index, index) outs(%m2 : !m)
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%m3 : !m)
+    pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%m3 : !m)
+    pto.tinsert ins(%src, %c0, %c64 : !v, index, index) outs(%m3 : !m)
+    pto.tinsert ins(%src, %c0, %c96 : !v, index, index) outs(%m3 : !m)
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%m4 : !m)
+    pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%m4 : !m)
+    pto.tinsert ins(%src, %c0, %c64 : !v, index, index) outs(%m4 : !m)
+    pto.tinsert ins(%src, %c0, %c96 : !v, index, index) outs(%m4 : !m)
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%m5 : !m)
+    pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%m5 : !m)
+    pto.tinsert ins(%src, %c0, %c64 : !v, index, index) outs(%m5 : !m)
+    pto.tinsert ins(%src, %c0, %c96 : !v, index, index) outs(%m5 : !m)
+    pto.textract ins(%m0, %c0, %c0 : !m, index, index) outs(%l0 : !l)
+    pto.textract ins(%m1, %c0, %c0 : !m, index, index) outs(%l1 : !l)
+    pto.textract ins(%m2, %c0, %c0 : !m, index, index) outs(%l2 : !l)
+    pto.textract ins(%m3, %c0, %c0 : !m, index, index) outs(%l3 : !l)
+    pto.textract ins(%m4, %c0, %c0 : !m, index, index) outs(%l4 : !l)
+    pto.textract ins(%m5, %c0, %c0 : !m, index, index) outs(%l5 : !l)
+    return
+  }
+}
+
+//--- mx.pto
+// TMOV lowers to TExtractToAmx/TExtractToBmx. The NZ write covers [512, 1024).
+// Check the actual MAT ranges as the coverage oracle shares the translator.
+// MX-SIZE-DAG: (mat) baseAddr=512 size=512
+// MX-SIZE-DAG: (mat) baseAddr=416 size=128
+// MX-SIZE-DAG: (mat) baseAddr=512 size=512
+// MX-SIZE-DAG: (mat) baseAddr=512 size=32
+// MX-SIZE-DAG: (mat) baseAddr=512 size=512
+// MX-SIZE-DAG: (mat) baseAddr=416 size=128
+// MX-SIZE-DAG: (mat) baseAddr=512 size=512
+// MX-SIZE-DAG: (mat) baseAddr=416 size=128
+!raw = !pto.tile_buf<mat, 17x4xi8, slayout=row_major, fractal=32>
+!v = !pto.tile_buf<vec, 16x32xi8, blayout=col_major, slayout=row_major>
+!m = !pto.tile_buf<mat, 16x64xi8, blayout=col_major, slayout=row_major>
+!left_table = !pto.tile_buf<mat, 17x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!left_scale = !pto.tile_buf<scaling, 17x4x!pto.f8E8M0, slayout=row_major, fractal=32, compact=1>
+!single_table = !pto.tile_buf<mat, 1x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!single_scale = !pto.tile_buf<scaling, 1x4x!pto.f8E8M0, slayout=row_major, fractal=32, compact=1>
+!right_table = !pto.tile_buf<mat, 4x18x!pto.f8E8M0, valid=4x17, blayout=col_major, slayout=col_major, fractal=32>
+!right_scale = !pto.tile_buf<scaling, 4x18x!pto.f8E8M0, valid=4x17, blayout=col_major, slayout=col_major, fractal=32, compact=1>
+module attributes {pto.target_arch = "a5"} {
+  // Rounding 17 rows to 32 extends the table from [416, 484) to [416, 544).
+  // MX-G1-DAG: func=mx_left compounds=2 deps=1 covered=1 uncovered=0
+  // MX-LABEL: func.func @mx_left(
+  // MX: pto.tinsert
+  // MX-EVENT-NEXT: pto.set_flag[<PIPE_MTE3>, <PIPE_MTE1>, <[[MXLEFT:EVENT_ID[0-9]+]]>]
+  // MX-EVENT: pto.wait_flag[<PIPE_MTE3>, <PIPE_MTE1>, <[[MXLEFT]]>]
+  // MX-BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TSTORE_VEC>, [[MXLEFT:[0-9]+]], 0]
+  // MX-BUF: pto.get_buf[#pto.pipe_event_type<TMOV_M2L>, [[MXLEFT]], 0]
+  // MX-NEXT: pto.tmov
+  func.func @mx_left() {
+    %a0 = arith.constant 0 : i64
+    %addr = arith.constant 416 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %dst = pto.alloc_tile addr = %a0 : !m
+    %table = pto.alloc_tile addr = %addr : !left_table
+    %scale = pto.alloc_tile addr = %a0 : !left_scale
+    pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%dst : !m)
+    pto.tmov ins(%table : !left_table) outs(%scale : !left_scale)
+    return
+  }
+
+  // A single row occupies a full 32-byte block even for four valid bytes.
+  // MX-G1-DAG: func=mx_single compounds=2 deps=1 covered=1 uncovered=0
+  // MX-LABEL: func.func @mx_single(
+  // MX: pto.tinsert
+  // MX-EVENT-NEXT: pto.set_flag[<PIPE_MTE3>, <PIPE_MTE1>, <[[MXSINGLE:EVENT_ID[0-9]+]]>]
+  // MX-EVENT: pto.wait_flag[<PIPE_MTE3>, <PIPE_MTE1>, <[[MXSINGLE]]>]
+  // MX-BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TSTORE_VEC>, [[MXSINGLE:[0-9]+]], 0]
+  // MX-BUF: pto.get_buf[#pto.pipe_event_type<TMOV_M2L>, [[MXSINGLE]], 0]
+  // MX-NEXT: pto.tmov
+  func.func @mx_single() {
+    %a0 = arith.constant 0 : i64
+    %addr = arith.constant 512 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %dst = pto.alloc_tile addr = %a0 : !m
+    %table = pto.alloc_tile addr = %addr : !single_table
+    %scale = pto.alloc_tile addr = %a0 : !single_scale
+    pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%dst : !m)
+    pto.tmov ins(%table : !single_table) outs(%scale : !single_scale)
+    return
+  }
+
+  // The boxed table needs even columns. Its 17 valid columns read 32.
+  // MX-G1-DAG: func=mx_right compounds=2 deps=1 covered=1 uncovered=0
+  // MX-LABEL: func.func @mx_right(
+  // MX: pto.tinsert
+  // MX-EVENT-NEXT: pto.set_flag[<PIPE_MTE3>, <PIPE_MTE1>, <[[MXRIGHT:EVENT_ID[0-9]+]]>]
+  // MX-EVENT: pto.wait_flag[<PIPE_MTE3>, <PIPE_MTE1>, <[[MXRIGHT]]>]
+  // MX-BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TSTORE_VEC>, [[MXRIGHT:[0-9]+]], 0]
+  // MX-BUF: pto.get_buf[#pto.pipe_event_type<TMOV_M2L>, [[MXRIGHT]], 0]
+  // MX-NEXT: pto.tmov
+  func.func @mx_right() {
+    %a0 = arith.constant 0 : i64
+    %addr = arith.constant 416 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %dst = pto.alloc_tile addr = %a0 : !m
+    %table = pto.alloc_tile addr = %addr : !right_table
+    %scale = pto.alloc_tile addr = %a0 : !right_scale
+    pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%dst : !m)
+    pto.tmov ins(%table : !right_table) outs(%scale : !right_scale)
+    return
+  }
+
+  // Aligned MAT bases make [480, 512) the closest disjoint single-row read.
+  // MX-G1-DAG: func=mx_adjacent compounds=2 deps=0 covered=0 uncovered=0
+  // MX-LABEL: func.func @mx_adjacent(
+  // MX-NOT: pto.get_buf
+  // MX: pto.tinsert
+  // MX-NOT: pto.set_flag
+  // MX-NOT: pto.get_buf
+  // MX: pto.tmov
+  func.func @mx_adjacent() {
+    %a0 = arith.constant 0 : i64
+    %addr = arith.constant 480 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %dst = pto.alloc_tile addr = %a0 : !m
+    %table = pto.alloc_tile addr = %addr : !single_table
+    %scale = pto.alloc_tile addr = %a0 : !single_scale
+    pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%dst : !m)
+    pto.tmov ins(%table : !single_table) outs(%scale : !single_scale)
+    return
+  }
+
+  // The 68-byte raw allocation is read as a 128-byte MX table after bitcast.
+  // MX-G1-DAG: func=mx_view compounds=2 deps=1 covered=1 uncovered=0
+  // MX-LABEL: func.func @mx_view(
+  // MX: pto.tinsert
+  // MX-EVENT-NEXT: pto.set_flag[<PIPE_MTE3>, <PIPE_MTE1>, <[[MXVIEW:EVENT_ID[0-9]+]]>]
+  // MX-EVENT: pto.wait_flag[<PIPE_MTE3>, <PIPE_MTE1>, <[[MXVIEW]]>]
+  // MX-BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TSTORE_VEC>, [[MXVIEW:[0-9]+]], 0]
+  // MX-BUF: pto.get_buf[#pto.pipe_event_type<TMOV_M2L>, [[MXVIEW]], 0]
+  // MX-NEXT: pto.tmov
+  func.func @mx_view() {
+    %a0 = arith.constant 0 : i64
+    %addr = arith.constant 416 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %dst = pto.alloc_tile addr = %a0 : !m
+    %raw = pto.alloc_tile addr = %addr : !raw
+    %table = pto.bitcast %raw : !raw -> !left_table
+    %scale = pto.alloc_tile addr = %a0 : !left_scale
+    pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%dst : !m)
+    pto.tmov ins(%table : !left_table) outs(%scale : !left_scale)
+    return
+  }
+}
+
+//--- waw.pto
+!v = !pto.tile_buf<vec, 16x32xi8, blayout=col_major, slayout=row_major>
+!m = !pto.tile_buf<mat, 16x64xi8, blayout=col_major, slayout=row_major>
+!l = !pto.tile_buf<left, 16x32xi8, blayout=col_major, slayout=row_major>
+!full = !pto.tile_buf<vec, 16x64xi8, blayout=col_major, slayout=row_major>
+!split = !pto.tile_buf<vec, 16x64xi8, valid=15x64, blayout=col_major, slayout=row_major>
+!acc = !pto.tile_buf<acc, 16x64xf32, valid=15x64, blayout=col_major, slayout=row_major>
+!narrow = !pto.tile_buf<vec, 16x32xi8, valid=16x31, blayout=col_major, slayout=row_major>
+!large = !pto.tile_buf<mat, 16x96xi8, blayout=col_major, slayout=row_major>
+module attributes {pto.target_arch = "a5"} {
+  // The low-band read cannot order the full write against the high-band write.
+  // MAT-G1-DAG: func=whole_low_high compounds=3 deps=2 covered=2 uncovered=0
+  // MAT-WAW-LABEL: func.func @whole_low_high(
+  // MAT-WAW: pto.tinsert
+  // MAT-WAW: pto.textract
+  // MAT-WAW: pto.barrier <PIPE_MTE3>
+  // MAT-WAW-NEXT: pto.tinsert
+  func.func @whole_low_high() {
+    %a0 = arith.constant 0 : i64
+    %a1024 = arith.constant 1024 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %whole = pto.alloc_tile addr = %a0 : !full
+    %src = pto.alloc_tile addr = %a1024 : !v
+    %dst = pto.alloc_tile addr = %a0 : !m
+    %left = pto.alloc_tile addr = %a0 : !l
+    pto.tinsert ins(%whole, %c0, %c0 : !full, index, index) outs(%dst : !m)
+    pto.textract ins(%dst, %c0, %c0 : !m, index, index) outs(%left : !l)
+    pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%dst : !m)
+    return
+  }
+
+  // SPLIT2 rounds 15 rows up to 16. The last burst reaches byte 1055.
+  // MAT-G1-DAG: func=split_row_tail compounds=2 deps=1 covered=1 uncovered=0
+  // MAT-WAW-LABEL: func.func @split_row_tail(
+  // MAT-WAW: pto.tinsert
+  // MAT-WAW: pto.barrier <PIPE_MTE3>
+  // MAT-WAW-NEXT: pto.tinsert
+  func.func @split_row_tail() {
+    %a0 = arith.constant 0 : i64
+    %a1024 = arith.constant 1024 : i64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c64 = arith.constant 64 : index
+    %split = pto.alloc_tile addr = %a0 : !split
+    %src = pto.alloc_tile addr = %a1024 : !v
+    %small = pto.alloc_tile addr = %a0 : !m
+    %large = pto.alloc_tile addr = %a0 : !large
+    pto.tinsert ins(%split, %c1, %c0 : !split, index, index) outs(%small : !m)
+        {tinsertMode = #pto.tinsert_mode<split2>}
+    pto.tinsert ins(%src, %c0, %c64 : !v, index, index) outs(%large : !large)
+    return
+  }
+
+  // Fixpipe writes all 16 physical rows from row 1, reaching [1024, 1056)
+  // in the high band of the larger allocation despite valid=15x64.
+  // MAT-G1-DAG: func=acc_row_tail compounds=2 deps=1 covered=1 uncovered=0
+  // MAT-WAW-LABEL: func.func @acc_row_tail(
+  // MAT-WAW: pto.tinsert
+  // MAT-EVENT-NEXT: pto.set_flag[<PIPE_FIX>, <PIPE_MTE3>, <[[ACCFLAG:EVENT_ID[0-9]+]]>]
+  // MAT-EVENT: pto.wait_flag[<PIPE_FIX>, <PIPE_MTE3>, <[[ACCFLAG]]>]
+  // MAT-BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TSTORE_ACC>, [[ACCBUF:[0-9]+]], 0]
+  // MAT-BUF: pto.get_buf[#pto.pipe_event_type<TSTORE_VEC>, [[ACCBUF]], 0]
+  // MAT-WAW-NEXT: pto.tinsert
+  func.func @acc_row_tail() {
+    %a0 = arith.constant 0 : i64
+    %pre = arith.constant 7 : i64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c64 = arith.constant 64 : index
+    %acc = pto.alloc_tile addr = %a0 : !acc
+    %src = pto.alloc_tile addr = %a0 : !v
+    %small = pto.alloc_tile addr = %a0 : !m
+    %large = pto.alloc_tile addr = %a0 : !large
+    pto.tinsert ins(%acc, %c1, %c0 : !acc, index, index pre_quant %pre : i64) outs(%small : !m)
+    pto.tinsert ins(%src, %c0, %c64 : !v, index, index) outs(%large : !large)
+    return
+  }
+
+  // The unaligned C0 burst writes one byte past the small allocation.
+  // MAT-G1-DAG: func=unaligned_column_tail compounds=2 deps=1 covered=1 uncovered=0
+  // MAT-WAW-LABEL: func.func @unaligned_column_tail(
+  // MAT-WAW: pto.tinsert
+  // MAT-WAW: pto.barrier <PIPE_MTE3>
+  // MAT-WAW-NEXT: pto.tinsert
+  func.func @unaligned_column_tail() {
+    %a0 = arith.constant 0 : i64
+    %a1024 = arith.constant 1024 : i64
+    %c0 = arith.constant 0 : index
+    %c33 = arith.constant 33 : index
+    %c64 = arith.constant 64 : index
+    %narrow = pto.alloc_tile addr = %a0 : !narrow
+    %src = pto.alloc_tile addr = %a1024 : !v
+    %small = pto.alloc_tile addr = %a0 : !m
+    %large = pto.alloc_tile addr = %a0 : !large
+    pto.tinsert ins(%narrow, %c0, %c33 : !narrow, index, index) outs(%small : !m)
+    pto.tinsert ins(%src, %c0, %c64 : !v, index, index) outs(%large : !large)
+    return
+  }
+
+  // No cross-pipe token orders the next iteration.
+  // MAT-G1-DAG: func=loop_self_write compounds=1 deps=1 covered=1 uncovered=0
+  // MAT-WAW-LABEL: func.func @loop_self_write(
+  // MAT-WAW: scf.for
+  // MAT-WAW: pto.barrier <PIPE_MTE3>
+  // MAT-WAW-NEXT: pto.tinsert
+  func.func @loop_self_write(%n: index) {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %dst = pto.alloc_tile addr = %a0 : !m
+    scf.for %i = %c0 to %n step %c1 {
+      pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%dst : !m)
+    }
+    return
+  }
+}
+
+//--- closed.pto
+!wide = !pto.tile_buf<mat, 16x128xi8, blayout=col_major, slayout=row_major>
+!wide_left = !pto.tile_buf<left, 16x128xi8, blayout=col_major, slayout=row_major>
+!left_table = !pto.tile_buf<mat, 17x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!left_scale = !pto.tile_buf<scaling, 17x4x!pto.f8E8M0, slayout=row_major, fractal=32, compact=1>
+!part = !pto.partition_tensor_view<32x32xi8>
+!v = !pto.tile_buf<vec, 16x32xi8, blayout=col_major, slayout=row_major>
+!m = !pto.tile_buf<mat, 16x64xi8, blayout=col_major, slayout=row_major>
+!l = !pto.tile_buf<left, 16x32xi8, blayout=col_major, slayout=row_major>
+!parent = !pto.tile_buf<acc, 32x16xf32, blayout=col_major, slayout=row_major>
+!acc = !pto.tile_buf<acc, 16x16xf32, blayout=col_major, slayout=row_major>
+!wide_acc = !pto.tile_buf<acc, 32x16xf32, valid=16x16, blayout=col_major, slayout=row_major, fractal=1024>
+!small = !pto.tile_buf<mat, 16x16xf16, blayout=col_major, slayout=row_major>
+!large = !pto.tile_buf<mat, 16x32xf16, blayout=col_major, slayout=row_major>
+!band = !pto.tile_buf<vec, 16x16xf16, blayout=col_major, slayout=row_major>
+!full = !pto.tile_buf<mat, 16x64xf16, blayout=col_major, slayout=row_major>
+!half = !pto.tile_buf<vec, 16x32xf16, blayout=col_major, slayout=row_major>
+!left = !pto.tile_buf<left, 16x32xf16, blayout=col_major, slayout=row_major>
+!row = !pto.tile_buf<mat, 1x16xf16, blayout=col_major, slayout=row_major>
+!compact = !pto.tile_buf<left, 1x16xf16, blayout=col_major, slayout=row_major, compact=1>
+!low = !pto.tile_buf<mat, 16x32xi8, blayout=col_major, slayout=row_major>
+!buffer = !pto.tile_buf<right, 32x16xi8, blayout=row_major, slayout=col_major>
+!right = !pto.tile_buf<right, 16x32xi8, blayout=row_major, slayout=col_major>
+module attributes {pto.target_arch = "a5"} {
+  func.func private @callee() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a2048 = arith.constant 2048 : i64
+    %c0 = arith.constant 0 : index
+    %src = pto.alloc_tile addr = %a2048 : !v
+    %dst = pto.alloc_tile addr = %a2048 : !m
+    %left = pto.alloc_tile addr = %a2048 : !l
+    pto.textract ins(%dst, %c0, %c0 : !m, index, index) outs(%left : !l)
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%dst : !m)
+    return
+  }
+
+  // The callee uses the same event ID. Order the write after both reads.
+  // CLOSED-G1-DAG: func=call_event_order compounds=3 deps=2 covered=2 uncovered=0
+  // CLOSED-LABEL: func.func @call_event_order(
+  // CLOSED: pto.textract
+  // CLOSED-EVENT-NOT: pto.set_flag
+  // CLOSED-BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TMOV_M2L>
+  // CLOSED: call @callee()
+  // CLOSED-BUF-NEXT: pto.get_buf[#pto.pipe_event_type<TMOV_M2L>
+  // CLOSED: pto.textract
+  // CLOSED-EVENT-NEXT: pto.set_flag[<PIPE_MTE1>, <PIPE_MTE3>, <[[FLAG:EVENT_ID[0-9]+]]>]
+  // CLOSED-EVENT: pto.wait_flag[<PIPE_MTE1>, <PIPE_MTE3>, <[[FLAG]]>]
+  // CLOSED-BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TMOV_M2L>, [[ID:[0-9]+]], 0]
+  // CLOSED-BUF: pto.get_buf[#pto.pipe_event_type<TSTORE_VEC>, [[ID]], 0]
+  // CLOSED-NEXT: pto.tinsert
+  func.func @call_event_order() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a0 = arith.constant 0 : i64
+    %a512 = arith.constant 512 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %dst = pto.alloc_tile addr = %a0 : !m
+    %low = pto.alloc_tile addr = %a0 : !l
+    %high = pto.alloc_tile addr = %a512 : !l
+    pto.textract ins(%dst, %c0, %c0 : !m, index, index) outs(%low : !l)
+    func.call @callee() : () -> ()
+    pto.textract ins(%dst, %c0, %c32 : !m, index, index) outs(%high : !l)
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%dst : !m)
+    return
+  }
+
+  // Fixpipe uses the 32 physical rows of the parent ACC.
+  // CLOSED-G1-DAG: func=acc_subview_insert compounds=2 deps=1 covered=1 uncovered=0
+  // CLOSED-LABEL: func.func @acc_subview_insert(
+  // CLOSED: pto.tinsert
+  // CLOSED-EVENT-NEXT: pto.set_flag[<PIPE_FIX>, <PIPE_MTE3>, <[[FLAG:EVENT_ID[0-9]+]]>]
+  // CLOSED-EVENT: pto.wait_flag[<PIPE_FIX>, <PIPE_MTE3>, <[[FLAG]]>]
+  // CLOSED-BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TSTORE_ACC>, [[ID:[0-9]+]], 0]
+  // CLOSED-BUF: pto.get_buf[#pto.pipe_event_type<TSTORE_VEC>, [[ID]], 0]
+  // CLOSED-NEXT: pto.tinsert
+  func.func @acc_subview_insert() {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c16 = arith.constant 16 : index
+    %src = pto.alloc_tile addr = %a0 : !band
+    %small = pto.alloc_tile addr = %a0 : !small
+    %large = pto.alloc_tile addr = %a0 : !large
+    %parent = pto.alloc_tile addr = %a0 : !parent
+    %view = pto.subview %parent[%c0, %c0] sizes [16, 16] : !parent -> !acc
+    pto.tinsert ins(%view, %c0, %c0 : !acc, index, index) outs(%small : !small)
+    pto.tinsert ins(%src, %c0, %c16 : !band, index, index) outs(%large : !large)
+    return
+  }
+
+  // The 1024-byte ACC fractal exceeds the small MAT allocation.
+  // CLOSED-G1-DAG: func=acc_tmov_mat compounds=2 deps=1 covered=1 uncovered=0
+  // CLOSED-LABEL: func.func @acc_tmov_mat(
+  // CLOSED: pto.tmov
+  // CLOSED-EVENT-NEXT: pto.set_flag[<PIPE_FIX>, <PIPE_MTE3>, <[[FLAG:EVENT_ID[0-9]+]]>]
+  // CLOSED-EVENT: pto.wait_flag[<PIPE_FIX>, <PIPE_MTE3>, <[[FLAG]]>]
+  // CLOSED-BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TSTORE_ACC>, [[ID:[0-9]+]], 0]
+  // CLOSED-BUF: pto.get_buf[#pto.pipe_event_type<TSTORE_VEC>, [[ID]], 0]
+  // CLOSED-NEXT: pto.tinsert
+  func.func @acc_tmov_mat() {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c16 = arith.constant 16 : index
+    %src = pto.alloc_tile addr = %a0 : !band
+    %small = pto.alloc_tile addr = %a0 : !small
+    %large = pto.alloc_tile addr = %a0 : !large
+    %acc = pto.alloc_tile addr = %a0 : !wide_acc
+    pto.tmov ins(%acc : !wide_acc) outs(%small : !small)
+    pto.tinsert ins(%src, %c0, %c16 : !band, index, index) outs(%large : !large)
+    return
+  }
+
+  // Only the local alternative has a known base address.
+  // CLOSED-G1-DAG: func=arg_select_read compounds=2 deps=1 covered=1 uncovered=0
+  // CLOSED-LABEL: func.func @arg_select_read(
+  // CLOSED: pto.tinsert
+  // CLOSED-EVENT-NEXT: pto.set_flag[<PIPE_MTE3>, <PIPE_MTE1>, <[[FLAG:EVENT_ID[0-9]+]]>]
+  // CLOSED-EVENT: pto.wait_flag[<PIPE_MTE3>, <PIPE_MTE1>, <[[FLAG]]>]
+  // CLOSED-BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TSTORE_VEC>, [[ID:[0-9]+]], 0]
+  // CLOSED-BUF: pto.get_buf[#pto.pipe_event_type<TMOV_M2L>, [[ID]], 0]
+  // CLOSED-NEXT: pto.tmov
+  func.func @arg_select_read(%cond: i1, %arg: !large) {
+    %a0 = arith.constant 0 : i64
+    %a1024 = arith.constant 1024 : i64
+    %c0 = arith.constant 0 : index
+    %src = pto.alloc_tile addr = %a0 : !half
+    %dst = pto.alloc_tile addr = %a0 : !full
+    %high = pto.alloc_tile addr = %a1024 : !large
+    %left = pto.alloc_tile addr = %a0 : !left
+    pto.tinsert ins(%src, %c0, %c0 : !half, index, index) outs(%dst : !full)
+    %read = arith.select %cond, %arg, %high : !large
+    pto.tmov ins(%read : !large) outs(%left : !left)
+    return
+  }
+
+  // The compact LEFT read extends beyond the logical end at byte 512.
+  // CLOSED-G1-DAG: func=single_row_nz_read compounds=2 deps=1 covered=1 uncovered=0
+  // CLOSED-LABEL: func.func @single_row_nz_read(
+  // CLOSED: pto.tinsert
+  // CLOSED-EVENT-NEXT: pto.set_flag[<PIPE_MTE3>, <PIPE_MTE1>, <[[FLAG:EVENT_ID[0-9]+]]>]
+  // CLOSED-EVENT: pto.wait_flag[<PIPE_MTE3>, <PIPE_MTE1>, <[[FLAG]]>]
+  // CLOSED-BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TSTORE_VEC>, [[ID:[0-9]+]], 0]
+  // CLOSED-BUF: pto.get_buf[#pto.pipe_event_type<TMOV_M2L>, [[ID]], 0]
+  // CLOSED-NEXT: pto.tmov
+  func.func @single_row_nz_read() {
+    %a0 = arith.constant 0 : i64
+    %a480 = arith.constant 480 : i64
+    %c0 = arith.constant 0 : index
+    %c16 = arith.constant 16 : index
+    %src = pto.alloc_tile addr = %a0 : !band
+    %dst = pto.alloc_tile addr = %a0 : !large
+    %row = pto.alloc_tile addr = %a480 : !row
+    %left = pto.alloc_tile addr = %a0 : !compact
+    pto.tinsert ins(%src, %c0, %c16 : !band, index, index) outs(%dst : !large)
+    pto.tmov ins(%row : !row) outs(%left : !compact)
+    return
+  }
+
+  // Reshape a full RIGHT block. The transpose rounds the 16 source rows to 32.
+  // CLOSED-G1-DAG: func=transpose_i8_right compounds=2 deps=1 covered=1 uncovered=0
+  // CLOSED-LABEL: func.func @transpose_i8_right(
+  // CLOSED: pto.tinsert
+  // CLOSED-EVENT-NEXT: pto.set_flag[<PIPE_MTE3>, <PIPE_MTE1>, <[[FLAG:EVENT_ID[0-9]+]]>]
+  // CLOSED-EVENT: pto.wait_flag[<PIPE_MTE3>, <PIPE_MTE1>, <[[FLAG]]>]
+  // CLOSED-BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TSTORE_VEC>, [[ID:[0-9]+]], 0]
+  // CLOSED-BUF: pto.get_buf[#pto.pipe_event_type<TMOV_M2L>, [[ID]], 0]
+  // CLOSED-NEXT: pto.tmov
+  func.func @transpose_i8_right() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %dst = pto.alloc_tile addr = %a0 : !m
+    %low = pto.alloc_tile addr = %a0 : !low
+    %buffer = pto.alloc_tile addr = %a0 : !buffer
+    %right = pto.treshape %buffer : !buffer -> !right
+    pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%dst : !m)
+    pto.tmov ins(%low : !low) outs(%right : !right)
+    return
+  }
+
+  // TLOAD uses 32 source rows, reaching the high band beyond the 16-row MAT.
+  // CLOSED-G1-DAG: func=tload_row_tail compounds=2 deps=1 covered=1 uncovered=0
+  // CLOSED-LABEL: func.func @tload_row_tail(
+  // CLOSED: pto.tload
+  // CLOSED-EVENT-NEXT: pto.set_flag[<PIPE_MTE2>, <PIPE_MTE3>, <[[FLAG:EVENT_ID[0-9]+]]>]
+  // CLOSED-EVENT: pto.wait_flag[<PIPE_MTE2>, <PIPE_MTE3>, <[[FLAG]]>]
+  // CLOSED-BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TLOAD>, [[ID:[0-9]+]], 0]
+  // CLOSED-BUF: pto.get_buf[#pto.pipe_event_type<TSTORE_VEC>, [[ID]], 0]
+  // CLOSED-NEXT: pto.tinsert
+  func.func @tload_row_tail(%input: !part) {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %small = pto.alloc_tile addr = %a0 : !low
+    %large = pto.alloc_tile addr = %a0 : !m
+    pto.tload ins(%input : !part) outs(%small : !low)
+    pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%large : !m)
+    return
+  }
+
+  // Coalescing the four token intervals must not create loop-carried self barriers.
+  // CLOSED-G1-DAG: func=loop_disjoint_bands compounds=5 deps=13 covered=13 uncovered=0
+  // CLOSED-LABEL: func.func @loop_disjoint_bands(
+  // CLOSED: scf.for
+  // CLOSED-BUF-NEXT: pto.get_buf[#pto.pipe_event_type<TSTORE_VEC>, [[ID:[0-9]+]], 0]
+  // CLOSED-BUF-NEXT: pto.tinsert
+  // CLOSED-BUF-NEXT: pto.tinsert
+  // CLOSED-BUF-NEXT: pto.tinsert
+  // CLOSED-BUF-NEXT: pto.tinsert
+  // CLOSED-BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TSTORE_VEC>, [[ID]], 0]
+  // CLOSED-BUF-NEXT: pto.get_buf[#pto.pipe_event_type<TMOV_M2L>, [[ID]], 0]
+  // CLOSED-EVENT: pto.set_flag[<PIPE_MTE3>, <PIPE_MTE1>, <[[FLAG:EVENT_ID[0-9]+]]>]
+  // CLOSED-EVENT: pto.wait_flag[<PIPE_MTE3>, <PIPE_MTE1>, <[[FLAG]]>]
+  // CLOSED-NEXT: pto.textract
+  func.func @loop_disjoint_bands(%n: index) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c32 = arith.constant 32 : index
+    %c64 = arith.constant 64 : index
+    %c96 = arith.constant 96 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %dst = pto.alloc_tile addr = %a0 : !wide
+    %left = pto.alloc_tile addr = %a0 : !wide_left
+    scf.for %i = %c0 to %n step %c1 {
+      pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%dst : !wide)
+      pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%dst : !wide)
+      pto.tinsert ins(%src, %c0, %c64 : !v, index, index) outs(%dst : !wide)
+      pto.tinsert ins(%src, %c0, %c96 : !v, index, index) outs(%dst : !wide)
+      pto.textract ins(%dst, %c0, %c0 : !wide, index, index) outs(%left : !wide_left)
+    }
+    return
+  }
+
+  // The false edge bypasses the writer. Keep the baseline MX range in a multi-block CFG.
+  // CLOSED-G1-DAG: func=cfg_mx_tmov compounds=2 deps=0 covered=0 uncovered=0
+  // CLOSED-LABEL: func.func @cfg_mx_tmov(
+  // CLOSED: cf.cond_br
+  // CLOSED: pto.tinsert
+  // CLOSED-NEXT: cf.br
+  // CLOSED-NOT: pto.wait_flag
+  // CLOSED-NOT: pto.get_buf
+  // CLOSED: pto.tmov
+  func.func @cfg_mx_tmov(%cond: i1) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a0 = arith.constant 0 : i64
+    %a416 = arith.constant 416 : i64
+    %a512 = arith.constant 512 : i64
+    %c0 = arith.constant 0 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %dst = pto.alloc_tile addr = %a512 : !low
+    %table = pto.alloc_tile addr = %a416 : !left_table
+    %scale = pto.alloc_tile addr = %a0 : !left_scale
+    cf.cond_br %cond, ^write, ^join
+  ^write:
+    pto.tinsert ins(%src, %c0, %c0 : !v, index, index) outs(%dst : !low)
+    cf.br ^join
+  ^join:
+    pto.tmov ins(%table : !left_table) outs(%scale : !left_scale)
+    return
+  }
+
+  // The model assigns VEC-to-MAT tmov to V. Keep the MTE3 wait for the low-band read.
+  // CLOSED-G1-DAG: func=vec_to_mat_tmov compounds=3 deps=3 covered=3 uncovered=0
+  // CLOSED-LABEL: func.func @vec_to_mat_tmov(
+  // CLOSED: pto.tmov
+  // CLOSED: pto.tinsert
+  // CLOSED-EVENT-NEXT: pto.set_flag[<PIPE_MTE3>, <PIPE_MTE1>, <[[FLAG:EVENT_ID[0-9]+]]>]
+  // CLOSED-EVENT: pto.wait_flag[<PIPE_MTE3>, <PIPE_MTE1>, <[[FLAG]]>]
+  // CLOSED-BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TSTORE_VEC>, [[ID:[0-9]+]], 0]
+  // CLOSED-BUF: pto.get_buf[#pto.pipe_event_type<TMOV_M2L>, [[ID]], 0]
+  // CLOSED-NEXT: pto.tmov
+  func.func @vec_to_mat_tmov() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %low = pto.alloc_tile addr = %a0 : !low
+    %dst = pto.alloc_tile addr = %a0 : !m
+    %left = pto.alloc_tile addr = %a0 : !l
+    pto.tmov ins(%src : !v) outs(%low : !low)
+    pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%dst : !m)
+    pto.tmov ins(%low : !low) outs(%left : !l)
+    return
+  }
+
+  // The model assigns VEC-to-MAT textract to FIX. Keep the MTE3 wait for the low-band read.
+  // CLOSED-G1-DAG: func=vec_to_mat_textract compounds=3 deps=3 covered=3 uncovered=0
+  // CLOSED-LABEL: func.func @vec_to_mat_textract(
+  // CLOSED: pto.textract
+  // CLOSED: pto.tinsert
+  // CLOSED-EVENT-NEXT: pto.set_flag[<PIPE_MTE3>, <PIPE_MTE1>, <[[FLAG:EVENT_ID[0-9]+]]>]
+  // CLOSED-EVENT: pto.wait_flag[<PIPE_MTE3>, <PIPE_MTE1>, <[[FLAG]]>]
+  // CLOSED-BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TSTORE_VEC>, [[ID:[0-9]+]], 0]
+  // CLOSED-BUF: pto.get_buf[#pto.pipe_event_type<TMOV_M2L>, [[ID]], 0]
+  // CLOSED-NEXT: pto.tmov
+  func.func @vec_to_mat_textract() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a0 = arith.constant 0 : i64
+    %c0 = arith.constant 0 : index
+    %c32 = arith.constant 32 : index
+    %src = pto.alloc_tile addr = %a0 : !v
+    %low = pto.alloc_tile addr = %a0 : !low
+    %dst = pto.alloc_tile addr = %a0 : !m
+    %left = pto.alloc_tile addr = %a0 : !l
+    pto.textract ins(%src, %c0, %c0 : !v, index, index) outs(%low : !low)
+    pto.tinsert ins(%src, %c0, %c32 : !v, index, index) outs(%dst : !m)
+    pto.tmov ins(%low : !low) outs(%left : !l)
+    return
+  }
+}

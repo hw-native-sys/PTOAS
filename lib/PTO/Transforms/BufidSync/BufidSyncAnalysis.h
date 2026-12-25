@@ -345,11 +345,6 @@ private:
   bool isSamePipe(const CompoundInstanceElement *a,
                   const CompoundInstanceElement *b) const;
   void collectTilesFromDepPairs();
-  // collectDependencies() helper: run the three-way DepBetween probe between two
-  // compounds, returning true (with `out` populated) on the first hit.
-  bool detectDependency(CompoundInstanceElement *src,
-                        CompoundInstanceElement *dst,
-                        DepBaseMemInfoPairVec &out) const;
   // collectDependencies() helper: probe one ordered compound pair and build the
   // resulting DepPair, or std::nullopt when there is no local dependency.
   std::optional<DepPair> tryBuildDepPair(CompoundInstanceElement *src,
@@ -380,10 +375,9 @@ private:
   bool virtualBufIdContainsTile(const VirtualBufId &vbid,
                                 const BaseMemInfo *tile) const;
 
-  void bronKerbosch(const SmallVector<unsigned> &R, SmallVector<unsigned> P,
-                    SmallVector<unsigned> X,
-                    const SmallVector<SmallVector<bool>> &adjMatrix,
-                    SmallVector<SmallVector<unsigned>> &maximalCliques);
+    void bronKerbosch(const SmallVector<unsigned>& R, SmallVector<unsigned> P, SmallVector<unsigned> X,
+                      const SmallVector<SmallVector<bool>>& adjMatrix,
+                      SmallVector<SmallVector<unsigned>>& maximalCliques, unsigned& stepsLeft, bool& aborted);
 
   SyncIRs &syncIR_;
   MemoryDependentAnalyzer &memAnalyzer_;

@@ -378,7 +378,7 @@ private:
         // loop-carried hazard -- reading it afterwards silently redefines the number.
         nHazards = syncOpsStorage.size();
 
-        synthPairs = unified::synthesizeLoopCompensation(model, syncOpsStorage, syncIR);
+        synthPairs = unified::synthesizeLoopCompensation(model, syncOpsStorage, syncIR, memAnalyzer);
 
         for (const unified::Hazard& h : model.hazards) {
             if (h.hasCompensation()) {

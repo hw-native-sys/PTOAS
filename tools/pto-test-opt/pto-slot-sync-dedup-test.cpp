@@ -8,6 +8,7 @@
 
 #include "PTO/IR/PTO.h"
 #include "PTO/Transforms/InsertSync/DeduplicateSlotSync.h"
+#include "PTO/Transforms/InsertSync/MemoryDependentAnalyzer.h"
 #include "PTO/Transforms/InsertSync/SyncCodegen.h"
 #include "PTO/Transforms/InsertSync/SyncEventIdAllocation.h"
 #include "PTO/Transforms/InsertSync/SyncOracleGates.h"
@@ -890,7 +891,7 @@ void checkUnifiedColorSkipsPreSpilledBarrier()
     addDegradedStaticBackward(fx, PipelineType::PIPE_MTE3, PipelineType::PIPE_MTE2, 4, 1);
     unified::MemInfoToClusters clusters;
     unified::SyncModel model = unified::buildSyncModel(fx.operations, 0, clusters, fx.ir);
-    unified::synthesizeLoopCompensation(model, fx.operations, fx.ir);
+    unified::synthesizeLoopCompensation(model, fx.operations, fx.ir, MemoryDependentAnalyzer{});
     check(model.hazards.size() == 1 && model.hazards[0].headOp() && model.hazards[0].tailOp(),
           "unified pre-spilled barrier", "expected one compensated hazard");
     model.hazards[0].SpillToBarrier();

@@ -54,7 +54,6 @@ public:
           mode_(syncAnalysisMode)
     {
         (void)memAnalyzer_;
-        (void)mode_;
     };
 
     // 核心入口：执行 IR 分析和转换
@@ -95,10 +94,12 @@ private:
     SyncAnalysisMode mode_;
     FusionRegionModel fusionRegionModel_ = FusionRegionModel::PerOperation;
     size_t foldedFusionNodeCount_ = 0;
+    bool refineTInsertWrites_ = false;
     bool tracksMxScale_ = false;
     bool inspectHelperBodies_ = false;
 
     void appendOwnedAccess(std::unique_ptr<BaseMemInfo> info, SmallVectorImpl<const BaseMemInfo*>& accesses);
+    bool tryAppendA5NzTInsertWriteRegion(Operation* op, Value dest, SmallVectorImpl<const BaseMemInfo*>& writes);
     void appendScaleAccess(Value value, Operation* access, SmallVectorImpl<const BaseMemInfo*>& accesses);
     bool appendMxScaleRead(Operation* op, OpOperand* operand, SmallVectorImpl<const BaseMemInfo*>& reads);
 

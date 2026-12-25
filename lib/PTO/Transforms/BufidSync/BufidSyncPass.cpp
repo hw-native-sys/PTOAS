@@ -18,7 +18,10 @@
 #include "PTO/Transforms/InsertSync/SyncCommon.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Interfaces/CallInterfaces.h"
+#include "mlir/Interfaces/LoopLikeInterface.h"
 #include "mlir/Pass/Pass.h"
+#include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/raw_ostream.h"
 
 namespace mlir {
@@ -57,8 +60,99 @@ static bool hasPendingAsyncWork(const SyncIRs& syncIR)
     return false;
 }
 
-static void appendBufidExitBarriers(func::FuncOp func)
+struct MatMte3Write {
+    Operation* op;
+    Operation* outerLoop;
+    SmallVector<const BaseMemInfo*> defs;
+};
+
+static SmallVector<MatMte3Write> collectMatMte3Writes(const SyncIRs& syncIR)
 {
+    SmallVector<MatMte3Write> writes;
+    for (const auto& node : syncIR) {
+        const auto* cp = dyn_cast<CompoundInstanceElement>(node.get());
+        if (!cp || cp->kPipeValue != PipelineType::PIPE_MTE3) {
+            continue;
+        }
+        MatMte3Write write{cp->elementOp, nullptr, {}};
+        for (const auto* info : cp->defVec) {
+            if (info && info->scope == AddressSpace::MAT) {
+                write.defs.push_back(info);
+            }
+        }
+        if (write.defs.empty()) {
+            continue;
+        }
+        for (auto* op = write.op; op; op = op->getParentOp()) {
+            if (isa<LoopLikeOpInterface>(op)) {
+                write.outerLoop = op;
+            }
+        }
+        writes.push_back(std::move(write));
+    }
+    return writes;
+}
+
+// A later write can also precede dst on the next iteration of a shared loop.
+static bool hasMatWritePredecessor(ArrayRef<MatMte3Write> writes, size_t dst,
+                                   const MemoryDependentAnalyzer& memAnalyzer)
+{
+    for (size_t src = 0; src < writes.size(); ++src) {
+        if (src == dst) {
+            continue;
+        }
+        const bool carried = writes[dst].outerLoop && writes[dst].outerLoop == writes[src].outerLoop;
+        if (src > dst && !carried) {
+            continue;
+        }
+        DepBaseMemInfoPairVec deps;
+        if (memAnalyzer.DepBetween(writes[src].defs, writes[dst].defs, deps)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// mergeGetRls erases intermediate entries while the token remains held.
+static DenseSet<Operation*> collectTokenCoveredOps(const DenseMap<Operation*, BufSyncPipeBuild>& op2BufSync)
+{
+    DenseSet<Operation*> covered;
+    for (const auto& entry : op2BufSync) {
+        covered.insert(entry.first);
+    }
+    return covered;
+}
+
+// Cross-pipe tokens need not cover a WAW between two MTE3 writes. A loop
+// without a token also needs to order a write against its own next iteration.
+static void insertMatMte3WawBarriers(const SyncIRs& syncIR, const MemoryDependentAnalyzer& memAnalyzer,
+                                     const DenseSet<Operation*>& tokenCovered)
+{
+    auto writes = collectMatMte3Writes(syncIR);
+    for (auto [index, dst] : llvm::enumerate(writes)) {
+        if (!dst.op) {
+            continue;
+        }
+        const bool selfWaw = dst.outerLoop && !tokenCovered.contains(dst.op);
+        if (!selfWaw && !hasMatWritePredecessor(writes, index, memAnalyzer)) {
+            continue;
+        }
+        auto previous = dyn_cast_or_null<BarrierOp>(dst.op->getPrevNode());
+        const bool ordered = previous && previous.getPipe().getPipe() == PIPE::PIPE_MTE3;
+        if (ordered) {
+            continue;
+        }
+        OpBuilder builder(dst.op);
+        builder.create<BarrierOp>(dst.op->getLoc(), PipeAttr::get(builder.getContext(), PIPE::PIPE_MTE3));
+    }
+}
+
+static void appendBufidExitBarriers(func::FuncOp func, const SyncIRs& syncIR)
+{
+    const bool needsExitBarrier = ownsExitBarrier(func) && hasPendingAsyncWork(syncIR);
+    if (!needsExitBarrier) {
+        return;
+    }
     SmallVector<func::ReturnOp> returns;
     func.walk([&returns](func::ReturnOp ret) { returns.push_back(ret); });
     if (returns.empty()) {
@@ -150,15 +244,13 @@ void PTOBufidSyncPass::runOnOperation()
     analysis.allocateVirtualBufIds();
     analysis.insertSyncOperations();
     analysis.optimizeSamePipeMerge();
-    const bool needsBufIds = !analysis.getOp2BufSync().empty();
+    const auto tokenCovered = collectTokenCoveredOps(analysis.getOp2BufSync());
+    const bool needsBufIds = !tokenCovered.empty();
     if (needsBufIds && failed(allocateAndEmit(func, analysis, syncIR))) {
-        signalPassFailure();
-        return;
+        return signalPassFailure();
     }
-    const bool needsExitBarrier = ownsExitBarrier(func) && hasPendingAsyncWork(syncIR);
-    if (needsExitBarrier) {
-        appendBufidExitBarriers(func);
-    }
+    insertMatMte3WawBarriers(syncIR, memAnalyzer, tokenCovered);
+    appendBufidExitBarriers(func, syncIR);
 }
 
 LogicalResult PTOBufidSyncPass::allocateAndEmit(func::FuncOp func,

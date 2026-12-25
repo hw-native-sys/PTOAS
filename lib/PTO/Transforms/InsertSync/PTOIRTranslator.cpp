@@ -16,6 +16,7 @@
 #include "ColumnBroadcastSyncUtils.h"
 #include "MxScaleAccess.h"
 #include "SyncHelperCall.h"
+#include "TInsertWriteRegion.h"
 #include "PTO/IR/PTOMultiBuffer.h"
 #include "PTO/IR/TileProvenance.h"
 #include "PTO/IR/PTOTypeUtils.h"
@@ -82,10 +83,13 @@ static uint64_t getConvTileFootprintBytes(pto::ConvTileBufType type) {
   return static_cast<uint64_t>(bufferSize) * elemBytes;
 }
 
-static uint64_t getTileBufferFootprintBytes(pto::TileBufType type)
+static uint64_t getTileBufferFootprintBytes(pto::TileBufType type, bool refineMatFootprint)
 {
     auto bytes = pto::getPTOTileStorageBytes(type);
-    return succeeded(bytes) ? *bytes : 0;
+    if (failed(bytes)) {
+        return 0;
+    }
+    return refineMatFootprint ? getMatTileFootprintBytes(type, *bytes) : *bytes;
 }
 
 static pto::AddressSpace getTileAddressSpace(pto::TileBufType type) {
@@ -240,7 +244,7 @@ static llvm::APInt applyIntegerCast(Operation *castOp, const llvm::APInt &in) {
 
 // 只穿透整数 cast，并按每一步的语义精确计算结果；直接剥掉 cast 会把
 // 例如 256 -> trunci i8 的 0 误认成 256，进而错判地址或窗口不重叠。
-static bool getConstIndexValue(Value value, int64_t& out)
+bool mlir::pto::getConstIndexValue(Value value, int64_t& out)
 {
     if (!value) {
         return false;
@@ -837,6 +841,7 @@ static SmallVector<uint64_t> getHelperScaleAddresses(
 // ============================================================================
 void PTOIRTranslator::Build(FusionRegionModel fusionRegionModel, bool inspectHelperBodies)
 {
+    refineTInsertWrites_ = mode_ == SyncAnalysisMode::NORMALSYNC && canRefineTInsertWrites(func_);
     fusionRegionModel_ = fusionRegionModel;
     inspectHelperBodies_ = inspectHelperBodies;
     func_.walk([this](Operation* op) {
@@ -865,7 +870,7 @@ void PTOIRTranslator::UpdateKernelArgMemInfo()
             space = ptrType.getMemorySpace().getAddressSpace();
         } else if (auto tileType = dyn_cast<pto::TileBufType>(argType)) {
             space = getTileAddressSpace(tileType);
-            sizeInBytes = getTileBufferFootprintBytes(tileType);
+            sizeInBytes = getTileBufferFootprintBytes(tileType, refineTInsertWrites_);
         } else if (auto convType = dyn_cast<pto::ConvTileBufType>(argType)) {
             // A conv tile argument can carry TLOAD-to-TIMG2COL dependencies.
             space = pto::AddressSpace::MAT;
@@ -876,7 +881,7 @@ void PTOIRTranslator::UpdateKernelArgMemInfo()
         } else if (auto multiType = dyn_cast<pto::MultiTileBufType>(argType)) {
             const pto::TileBufType slotType = multiType.getSlotType();
             space = getTileAddressSpace(slotType);
-            sizeInBytes = getTileBufferFootprintBytes(slotType);
+            sizeInBytes = getTileBufferFootprintBytes(slotType, refineTInsertWrites_);
             // The slot starts are relative to the argument's unknown physical base.
             auto offsets = getExplicitMultiTileSlotOffsets(multiType, getTargetArch(func_));
             aliasesUnknownRange = failed(offsets);
@@ -1136,7 +1141,7 @@ LogicalResult PTOIRTranslator::UpdateAllocTileOpMemInfo(pto::AllocTileOp op) {
 
   // 1. 计算大小
   if (tileType) {
-    sizeInBytes = getTileBufferFootprintBytes(tileType);
+    sizeInBytes = getTileBufferFootprintBytes(tileType, refineTInsertWrites_);
     if (sizeInBytes == 0) {
       return failure();
     }
@@ -1181,7 +1186,7 @@ LogicalResult PTOIRTranslator::UpdateAllocMultiTileOpMemInfo(AllocMultiTileOp op
     Value result = op.getResult();
     const auto multiType = op.getResult().getType();
     const auto slotType = multiType.getSlotType();
-    const uint64_t slotBytes = getTileBufferFootprintBytes(slotType);
+    const uint64_t slotBytes = getTileBufferFootprintBytes(slotType, refineTInsertWrites_);
     if (slotBytes == 0) {
         return failure();
     }
@@ -1224,29 +1229,23 @@ LogicalResult PTOIRTranslator::UpdateAllocMultiTileOpMemInfo(AllocMultiTileOp op
     return success();
 }
 
-LogicalResult
-PTOIRTranslator::UpdateDeclareTileOpMemInfo(pto::DeclareTileOp op) {
-  Value result = op.getTile();
-  auto tileType = dyn_cast<pto::TileBufType>(result.getType());
-  if (!tileType) {
-    return op.emitError("requires a tile_buf result for sync analysis");
-  }
+LogicalResult PTOIRTranslator::UpdateDeclareTileOpMemInfo(pto::DeclareTileOp op)
+{
+    Value result = op.getTile();
+    auto tileType = dyn_cast<pto::TileBufType>(result.getType());
+    if (!tileType) {
+        return op.emitError("requires a tile_buf result for sync analysis");
+    }
 
-  uint64_t sizeInBytes = getTileBufferFootprintBytes(tileType);
-  if (sizeInBytes == 0) {
-    return failure();
-  }
+    const uint64_t sizeInBytes = getTileBufferFootprintBytes(tileType, refineTInsertWrites_);
+    if (sizeInBytes == 0) {
+        return failure();
+    }
 
-  pto::AddressSpace space = pto::AddressSpace::MAT;
-  if (auto attr = dyn_cast_or_null<pto::AddressSpaceAttr>(
-          tileType.getMemorySpace())) {
-    space = attr.getAddressSpace();
-  }
-
-  auto info = std::make_unique<BaseMemInfo>(
-      result, result, space, SmallVector<uint64_t>{0}, sizeInBytes);
-  buffer2MemInfoMap_[result].emplace_back(info->clone());
-  return success();
+    auto space = getTileAddressSpace(tileType);
+    auto info = std::make_unique<BaseMemInfo>(result, result, space, SmallVector<uint64_t>{0}, sizeInBytes);
+    buffer2MemInfoMap_[result].emplace_back(info->clone());
+    return success();
 }
 
 LogicalResult
@@ -1351,6 +1350,9 @@ void PTOIRTranslator::UpdatePTOOpInfoWithPipeline(Operation* op, pto::PipelineTy
                     UpdateDefUseVec({val}, useVec, op);
                 }
             } else if (isa<MemoryEffects::Write>(effect.getEffect())) {
+                if (refineTInsertWrites_ && tryAppendA5NzTInsertWriteRegion(op, val, defVec)) {
+                    continue;
+                }
                 UpdateDefUseVec({val}, defVec, op);
             }
         }
@@ -1734,30 +1736,30 @@ void PTOIRTranslator::UpdateYieldOpInfo(scf::YieldOp yieldOp)
 // ============================================================================
 // 8. 辅助函数
 // ============================================================================
-void PTOIRTranslator::UpdateAliasBufferInfo(Value result, Value source) {
-  if (!result || !source) {
-    return;
-  }
-  if (!buffer2MemInfoMap_.contains(source)) {
-    auto tileType = dyn_cast<pto::TileBufType>(source.getType());
-    if (tileType) {
-      auto space = dyn_cast_or_null<pto::AddressSpaceAttr>(tileType.getMemorySpace());
-      if (space) {
-        // Missing provenance is an unknown range, never an empty access set.
-        auto info = std::make_unique<BaseMemInfo>(
-            result, source, space.getAddressSpace(), SmallVector<uint64_t>{0},
-            /*allocateSize=*/0, /*hasKnownPhysicalAddresses=*/false,
-            /*aliasesUnknownRange=*/true);
-        appendUniqueMemInfo(buffer2MemInfoMap_[result], std::move(info));
-      }
+void PTOIRTranslator::UpdateAliasBufferInfo(Value result, Value source)
+{
+    if (!result || !source) {
+        return;
     }
-    return;
-  }
-
-  auto &resultMemInfoVec = buffer2MemInfoMap_[result];
-  for (auto &parentInfo : buffer2MemInfoMap_[source]) {
-    appendUniqueMemInfo(resultMemInfoVec, parentInfo->clone(result));
-  }
+    if (!buffer2MemInfoMap_.contains(source)) {
+        auto tile = dyn_cast<TileBufType>(source.getType());
+        auto space = tile ? dyn_cast_if_present<AddressSpaceAttr>(tile.getMemorySpace()) : AddressSpaceAttr{};
+        if (space) {
+            // Missing provenance is an unknown range, never an empty access set.
+            auto info = std::make_unique<BaseMemInfo>(
+                result, source, space.getAddressSpace(), SmallVector<uint64_t>{0}, 0, false, true);
+            appendUniqueMemInfo(buffer2MemInfoMap_[result], std::move(info));
+        }
+        return;
+    }
+    auto& resultMemInfoVec = buffer2MemInfoMap_[result];
+    for (const auto& parentInfo : buffer2MemInfoMap_[source]) {
+        auto info = parentInfo->clone(result);
+        if (refineTInsertWrites_) {
+            widenMatViewAccessFootprint(result, *info);
+        }
+        appendUniqueMemInfo(resultMemInfoVec, std::move(info));
+    }
 }
 
 void PTOIRTranslator::UpdateConservativeAliasBufferInfo(Value result,
@@ -2168,49 +2170,55 @@ static bool isRefinableTExtract(pto::TileBufType sourceType,
 
 // 用目标物理 shape 覆盖最大读取范围，而不是可能动态变化的 valid shape。
 static std::optional<BoxedTileRegion>
-getTExtractReadRegion(pto::TExtractOp extract) {
-  auto sourceType = dyn_cast<pto::TileBufType>(extract.getSrc().getType());
-  auto destType = dyn_cast<pto::TileBufType>(extract.getDst().getType());
-  if (!isRefinableTExtract(sourceType, destType)) {
-    return std::nullopt;
-  }
-  int64_t rowOffset = 0;
-  int64_t colOffset = 0;
-  if (!getConstIndexValue(extract.getIndexRow(), rowOffset) ||
-      !getConstIndexValue(extract.getIndexCol(), colOffset)) {
-    return std::nullopt;
-  }
-  return getBoxedTileRegion(sourceType, rowOffset, colOffset,
-                            destType.getShape()[0], destType.getShape()[1]);
+getTExtractReadRegion(pto::TExtractOp extract, bool checkPhysicalShape)
+{
+    auto sourceType = dyn_cast<pto::TileBufType>(extract.getSrc().getType());
+    auto destType = dyn_cast<pto::TileBufType>(extract.getDst().getType());
+    const bool refinable = isRefinableTExtract(sourceType, destType);
+    if (!refinable || (checkPhysicalShape && !hasMatchingTilePhysicalShape(extract.getDst()))) {
+        return std::nullopt;
+    }
+    int64_t rowOffset = 0;
+    int64_t colOffset = 0;
+    const bool known = getConstIndexValue(extract.getIndexRow(), rowOffset) &&
+                       getConstIndexValue(extract.getIndexCol(), colOffset);
+    if (!known) {
+        return std::nullopt;
+    }
+    return getBoxedTileRegion(sourceType, rowOffset, colOffset,
+                              destType.getShape()[0], destType.getShape()[1]);
 }
 
 bool PTOIRTranslator::UpdateTExtractReadRegion(
-    Operation *op, Value source, SmallVector<const BaseMemInfo *> &vec) {
-  auto extract = dyn_cast<pto::TExtractOp>(op);
-  if (!extract || source != extract.getSrc() ||
-      !source.getDefiningOp<pto::AllocTileOp>()) {
-    return false;
-  }
-  auto region = getTExtractReadRegion(extract);
-  auto found = buffer2MemInfoMap_.find(source);
-  if (!region || region->offsets.empty() || found == buffer2MemInfoMap_.end() ||
-      found->second.empty() ||
-      !fitsKnownParentRange(found->second,
-                            region->offsets.back() + region->segmentBytes)) {
-    return false;
-  }
-  // 读窗口只属于这条指令，不能写回源 Tile 的全局别名表。
-  for (auto &parentInfo : found->second) {
-    auto info = parentInfo->clone(source);
-    info->baseAddresses.clear();
-    for (uint64_t offset : region->offsets) {
-      info->baseAddresses.push_back(parentInfo->baseAddresses[0] + offset);
+    Operation* op, Value source, SmallVector<const BaseMemInfo*>& vec)
+{
+    auto extract = dyn_cast<pto::TExtractOp>(op);
+    const bool direct = extract && source == extract.getSrc() && source.getDefiningOp<pto::AllocTileOp>();
+    if (!direct) {
+        return false;
     }
-    info->allocateSize = region->segmentBytes;
-    vec.push_back(info.get());
-    opAccessMemInfos_.push_back(std::move(info));
-  }
-  return true;
+    auto region = getTExtractReadRegion(extract, refineTInsertWrites_);
+    auto found = buffer2MemInfoMap_.find(source);
+    const bool mapped = found != buffer2MemInfoMap_.end() && !found->second.empty();
+    if (!mapped || !region || region->offsets.empty()) {
+        return false;
+    }
+    const uint64_t end = region->offsets.back() + region->segmentBytes;
+    if (!fitsKnownParentRange(found->second, end)) {
+        return false;
+    }
+    // 读窗口只属于这条指令，不能写回源 Tile 的全局别名表。
+    for (auto& parentInfo : found->second) {
+        auto info = parentInfo->clone(source);
+        info->baseAddresses.clear();
+        for (uint64_t offset : region->offsets) {
+            info->baseAddresses.push_back(parentInfo->baseAddresses[0] + offset);
+        }
+        info->allocateSize = region->segmentBytes;
+        vec.push_back(info.get());
+        opAccessMemInfos_.push_back(std::move(info));
+    }
+    return true;
 }
 
 // ============================================================================

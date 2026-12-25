@@ -17,10 +17,12 @@
 #include "PTO/Support/CodeConstants.h"
 #include "PTO/Transforms/InsertSync/UnifiedSyncModel.h"
 #include "PTO/IR/PTO.h"
+#include "PTO/Transforms/InsertSync/MemoryDependentAnalyzer.h"
 #include "PTO/Transforms/InsertSync/SyncEventIdAllocation.h"
 #include "PTO/Transforms/InsertSync/SyncMacroModel.h"
 #include "PTO/Transforms/InsertSync/SyncOracleExtract.h"
 #include "mlir/IR/Matchers.h"
+#include "mlir/Interfaces/CallInterfaces.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/Support/Casting.h"
 #include <limits>
@@ -199,47 +201,59 @@ static bool encodablePipe(PipelineType p) {
   }
 }
 
-static void markTokenExpressible(SyncModel &model) {
-  // --- 4b. Is a token able to express this hazard at all? ------------------
-  //
-  // Mirrors the shapes `BufidSyncCodegen` and `BufidSyncAnalysis` exclude. Kept as a
-  // hazard fact rather than checked at the routing site so the reason a buffer was
-  // refused is visible in the model report.
-  //
-  // The encodable-pipe set is the one `BufidSyncCodegen::mapPipelineToSyncOpType`
-  // names; a pipe outside it fails the compilation rather than degrading, so it must
-  // be refused here instead.
-  for (Hazard &h : model.hazards) {
-    if (h.isBarrier() || h.bufferClusters.empty()) {
-      continue;
+static bool hasCompoundAnchor(const SyncOperation* op, const SyncIRs& syncIR)
+{
+    if (!op) {
+        return false;
     }
-    if (h.srcPipe() == h.dstPipe()) {
-      continue;
+    unsigned index = op->GetSyncIRIndex();
+    return index < syncIR.size() && isa<CompoundInstanceElement>(syncIR[index].get());
+}
+
+static void markTokenExpressible(SyncModel& model, const SyncIRs& syncIR)
+{
+    // --- 4b. Is a token able to express this hazard at all? ------------------
+    //
+    // Mirrors the shapes `BufidSyncCodegen` and `BufidSyncAnalysis` exclude. Kept as a
+    // hazard fact rather than checked at the routing site so the reason a buffer was
+    // refused is visible in the model report.
+    //
+    // The encodable-pipe set is the one `BufidSyncCodegen::mapPipelineToSyncOpType`
+    // names; a pipe outside it fails the compilation rather than degrading, so it must
+    // be refused here instead.
+    for (Hazard& h : model.hazards) {
+        const bool pair = !h.isBarrier() && !h.bufferClusters.empty() && h.srcPipe() != h.dstPipe();
+        if (!pair) {
+            continue;
+        }
+        const bool encodable = encodablePipe(h.srcPipe()) && encodablePipe(h.dstPipe());
+        // A token on the original compound cannot cover a wait or set
+        // moved outside a conditional arm or a potentially empty loop.
+        const bool anchored = hasCompoundAnchor(h.setOp(), syncIR) && hasCompoundAnchor(h.waitOp(), syncIR);
+        if (!encodable || !anchored) {
+            continue;
+        }
+        bool scopesOk = true;
+        std::optional<pto::AddressSpace> scope;
+        for (const BaseMemInfo *mi : h.setOp()->depMemInfos) {
+            if (!mi) {
+                continue;
+            }
+            if (mi->scope == pto::AddressSpace::GM) {
+                scopesOk = false;
+                break;
+            }
+            if (!scope) {
+                scope = mi->scope;
+            } else if (*scope != mi->scope) {
+                scopesOk = false;
+                break;
+            }
+        }
+        if (scopesOk && scope) {
+            h.tokenExpressible = true;
+        }
     }
-    if (!encodablePipe(h.srcPipe()) || !encodablePipe(h.dstPipe())) {
-      continue;
-    }
-    bool scopesOk = true;
-    std::optional<pto::AddressSpace> scope;
-    for (const BaseMemInfo *mi : h.setOp()->depMemInfos) {
-      if (!mi) {
-        continue;
-      }
-      if (mi->scope == pto::AddressSpace::GM) {
-        scopesOk = false;
-        break;
-      }
-      if (!scope) {
-        scope = mi->scope;
-      } else if (*scope != mi->scope) {
-        scopesOk = false;
-        break;
-      }
-    }
-    if (scopesOk && scope) {
-      h.tokenExpressible = true;
-    }
-  }
 }
 
 static pto::AllocTileOp addrAllocOf(const BaseMemInfo *mi) {
@@ -473,22 +487,18 @@ static void buildBuffers(SyncModel &model, const SyncIRs &syncIR) { BufferModelB
 
 } // namespace
 
-SyncModel mlir::pto::unified::buildSyncModel(const SyncOperations &syncOps, unsigned bufidCapacity,
-                                             const MemInfoToClusters &memInfoToClusters, const SyncIRs &syncIR) {
-  SyncModel model;
-  model.resources.bufidCapacity = bufidCapacity;
-
-  buildHazards(model, syncOps, memInfoToClusters, syncIR);
-
-  markReverseHazards(model);
-
-  markTokenExpressible(model);
-
-  markAddressSharing(model);
-
-  buildBuffers(model, syncIR);
-
-  return model;
+SyncModel mlir::pto::unified::buildSyncModel(
+    const SyncOperations& syncOps, unsigned bufidCapacity, const MemInfoToClusters& memInfoToClusters,
+    const SyncIRs& syncIR)
+{
+    SyncModel model;
+    model.resources.bufidCapacity = bufidCapacity;
+    buildHazards(model, syncOps, memInfoToClusters, syncIR);
+    markReverseHazards(model);
+    markTokenExpressible(model, syncIR);
+    markAddressSharing(model);
+    buildBuffers(model, syncIR);
+    return model;
 }
 
 //===----------------------------------------------------------------------===//
@@ -528,23 +538,22 @@ llvm::SmallVector<unsigned> regionDepths(const SyncIRs &syncIR) {
   return depth;
 }
 
-bool touchesPrimedBuffer(const CompoundInstanceElement &cp, const SyncOperation &headSet) {
-  for (const BaseMemInfo *primed : headSet.depMemInfos) {
-    if (!primed) {
-      continue;
+bool touchesPrimedBuffer(
+    const CompoundInstanceElement& cp, const SyncOperation& headSet, const MemoryDependentAnalyzer& memAnalyzer)
+{
+    for (const BaseMemInfo* primed : headSet.depMemInfos) {
+        if (!primed) {
+            continue;
+        }
+        auto aliases = [&](const BaseMemInfo* other) {
+            return other && (*other == *primed || memAnalyzer.MemAlias(other, primed));
+        };
+        const bool touches = llvm::any_of(cp.defVec, aliases) || llvm::any_of(cp.useVec, aliases);
+        if (touches) {
+            return true;
+        }
     }
-    for (const BaseMemInfo *other : cp.defVec) {
-      if (other && *other == *primed) {
-        return true;
-      }
-    }
-    for (const BaseMemInfo *other : cp.useVec) {
-      if (other && *other == *primed) {
-        return true;
-      }
-    }
-  }
-  return false;
+    return false;
 }
 
 // Where a synthesised head-set may sit, given the loop that carries its hazard.
@@ -559,130 +568,149 @@ bool touchesPrimedBuffer(const CompoundInstanceElement &cp, const SyncOperation 
 // Nothing that touches the primed buffers may be crossed, on any pipe: the credit
 // permits the consumer to overwrite them, which must not be granted while a
 // region-local reader or writer is still ahead of it.
-unsigned hoistAnchorFor(const SyncIRs &syncIR, const LoopInstanceElement &loopEl, const SyncOperation &headSet) {
-  auto depth = regionDepths(syncIR);
-
-  const unsigned begin = loopEl.beginId;
-  if (begin >= syncIR.size()) {
-    return begin;
-  }
-  const unsigned regionDepth = depth[begin];
-  unsigned anchor = begin;
-  for (unsigned i = begin; i-- > 0;) {
-    if (depth[i] < regionDepth) {
-      break; // left the carrying loop's region
+unsigned hoistAnchorFor(const SyncIRs& syncIR, const LoopInstanceElement& loopEl, const SyncOperation& headSet,
+                        const MemoryDependentAnalyzer& memAnalyzer)
+{
+    const unsigned begin = loopEl.beginId;
+    if (begin >= syncIR.size()) {
+        return begin;
     }
-    const auto *cp = llvm::dyn_cast<CompoundInstanceElement>(syncIR[i].get());
-    if (cp && touchesPrimedBuffer(*cp, headSet)) {
-      break;
+    const Block* loopBlock = loopEl.elementOp ? loopEl.elementOp->getBlock() : nullptr;
+    auto depth = regionDepths(syncIR);
+    const unsigned regionDepth = depth[begin];
+    unsigned anchor = begin;
+    for (unsigned i = begin; i-- > 0;) {
+        if (depth[i] < regionDepth) {
+            break;
+        }
+        // The callee can independently use the same event ID.
+        if (isa_and_nonnull<CallOpInterface, SimtLaunchOp>(syncIR[i]->elementOp)) {
+            break;
+        }
+        // Both arms have the same depth. A credit must stay on the loop's path.
+        const bool sameDepth = depth[i] == regionDepth;
+        const auto* branch = dyn_cast<BranchInstanceElement>(syncIR[i].get());
+        if (sameDepth && branch && KindOfBranch::ELSE_BEGIN == branch->getBranchKind()) {
+            break;
+        }
+        const auto* cp = dyn_cast<CompoundInstanceElement>(syncIR[i].get());
+        if (!cp) {
+            continue;
+        }
+        if (touchesPrimedBuffer(*cp, headSet, memAnalyzer)) {
+            break;
+        }
+        if (!sameDepth) {
+            continue;
+        }
+        // Flattened section and fusion bodies can share the loop's depth.
+        if (loopBlock && (!cp->elementOp || loopBlock != cp->elementOp->getBlock())) {
+            break;
+        }
+        anchor = i;
     }
-    // Only a real op at region depth is a legal parking spot. A marker's pipeBefore
-    // belongs to the construct it delimits, and a deeper element is inside a sibling.
-    if (cp && depth[i] == regionDepth) {
-      anchor = i;
-    }
-  }
-  return anchor;
+    return anchor;
 }
 
 } // namespace
 
-unsigned mlir::pto::unified::synthesizeLoopCompensation(SyncModel& model, SyncOperations& syncOps, SyncIRs& syncIR)
+unsigned mlir::pto::unified::synthesizeLoopCompensation(
+    SyncModel& model, SyncOperations& syncOps, SyncIRs& syncIR, const MemoryDependentAnalyzer& memAnalyzer)
 {
-  unsigned synthesised = 0;
+    unsigned synthesised = 0;
 
-  // One pass, one pair per loop-carried hazard, no retry or reallocation.
-  for (Hazard &h : model.hazards) {
-    if (h.isBarrier()) {
-      continue;
-    }
-    SyncOperation *inSet = h.setOp();
+    // One pass, one pair per loop-carried hazard, no retry or reallocation.
+    for (Hazard &h : model.hazards) {
+        if (h.isBarrier()) {
+            continue;
+        }
+        SyncOperation *inSet = h.setOp();
         if (!inSet->needsLoopCompensation()) {
-      continue; // forward hazard: its 2 ops are already sufficient
-    }
+            continue; // forward hazard: its 2 ops are already sufficient
+        }
 
-    const auto *loopEl = llvm::dyn_cast<LoopInstanceElement>(syncIR[inSet->GetForEndIndex().value()].get());
-    if (!loopEl) {
-      continue; // unresolved carrying loop -- the fe/synthesised count check
-                // in the caller reports it rather than silently priming nothing
-    }
+        const auto *loopEl = llvm::dyn_cast<LoopInstanceElement>(syncIR[inSet->GetForEndIndex().value()].get());
+        if (!loopEl) {
+            continue; // unresolved carrying loop -- the fe/synthesised count check
+                      // in the caller reports it rather than silently priming nothing
+        }
 
-    // The head-set clones the in-body SET at the carrying loop's begin, raising the
-    // flag the in-body WAIT consumes on iteration 1; the tail-wait is its
-    // GetMatchSync mirror at the loop's end, draining the last iteration's set.
-    // Both are created WITHOUT an event id -- one coloring decision stamps set,
-    // wait, head and tail together, and they are never coloured separately.
-    unsigned groupIndex = static_cast<unsigned>(syncOps.size());
-    // `compensationOf` is what lets G2 recognise this pair as the other half of
-    // `inSet`'s hazard rather than a competing one.
-    //
-    // DELIBERATELY NOT `SyncOperation::isCompensation`. That flag drives codegen:
-    // `resolveSyncInsertAnchor` re-anchors a compensation op to its block
-    // terminator and can synthesise an `scf.if` else-region for it, and
-    // `shouldInsertBefore` forces insert-before. Nothing constructs a
-    // SyncOperation with `isComp=true`, so those reads are dormant and setting it
-    // here would activate placement logic no test covers. `compensationOf` is
-    // inert: only the extractor and G2 read it.
-    //
-    // The anchor is computed BEFORE the op is built, because a SyncOperation
-    // records its own SyncIR index and the hazard's interval must agree with it.
+        // The head-set clones the in-body SET at the carrying loop's begin, raising the
+        // flag the in-body WAIT consumes on iteration 1; the tail-wait is its
+        // GetMatchSync mirror at the loop's end, draining the last iteration's set.
+        // Both are created WITHOUT an event id -- one coloring decision stamps set,
+        // wait, head and tail together, and they are never coloured separately.
+        unsigned groupIndex = static_cast<unsigned>(syncOps.size());
+        // `compensationOf` is what lets G2 recognise this pair as the other half of
+        // `inSet`'s hazard rather than a competing one.
+        //
+        // DELIBERATELY NOT `SyncOperation::isCompensation`. That flag drives codegen:
+        // `resolveSyncInsertAnchor` re-anchors a compensation op to its block
+        // terminator and can synthesise an `scf.if` else-region for it, and
+        // `shouldInsertBefore` forces insert-before. Nothing constructs a
+        // SyncOperation with `isComp=true`, so those reads are dormant and setting it
+        // here would activate placement logic no test covers. `compensationOf` is
+        // inert: only the extractor and G2 read it.
+        //
+        // The anchor is computed BEFORE the op is built, because a SyncOperation
+        // records its own SyncIR index and the hazard's interval must agree with it.
         const unsigned headAnchor =
-            inSet->hasExplicitSlotProtocol ? loopEl->beginId : hoistAnchorFor(syncIR, *loopEl, *inSet);
+            inSet->hasExplicitSlotProtocol ? loopEl->beginId : hoistAnchorFor(syncIR, *loopEl, *inSet, memAnalyzer);
 
         auto headSet = std::make_unique<SyncOperation>(
             inSet->GetType(), inSet->GetSrcPipe(), inSet->GetDstPipe(), groupIndex, headAnchor,
             inSet->GetForEndIndex());
-    headSet->compensationOf = static_cast<int>(inSet->GetSyncIndex());
+        headSet->compensationOf = static_cast<int>(inSet->GetSyncIndex());
         headSet->boundaryPolicy = inSet->boundaryPolicy;
         headSet->hasExplicitSlotProtocol = inSet->hasExplicitSlotProtocol;
-    headSet->slotBoundaryMasks = inSet->slotBoundaryMasks;
-    headSet->slotCount = inSet->slotCount;
-    headSet->depRootBuffers = inSet->depRootBuffers;
-    headSet->depMemInfos = inSet->depMemInfos;
-    headSet->eventIdNum = inSet->eventIdNum;
-    headSet->syncCoreType = inSet->syncCoreType;
-    headSet->SetMechanism(inSet->GetMechanism());
+        headSet->slotBoundaryMasks = inSet->slotBoundaryMasks;
+        headSet->slotCount = inSet->slotCount;
+        headSet->depRootBuffers = inSet->depRootBuffers;
+        headSet->depMemInfos = inSet->depMemInfos;
+        headSet->eventIdNum = inSet->eventIdNum;
+        headSet->syncCoreType = inSet->syncCoreType;
+        headSet->SetMechanism(inSet->GetMechanism());
 
-    auto tailWait = headSet->GetMatchSync(loopEl->endId);
+        auto tailWait = headSet->GetMatchSync(loopEl->endId);
 
-    SyncOperation *headPtr = headSet.get();
-    SyncOperation *tailPtr = tailWait.get();
+        SyncOperation *headPtr = headSet.get();
+        SyncOperation *tailPtr = tailWait.get();
 
-    llvm::SmallVector<std::unique_ptr<SyncOperation>> group;
-    group.emplace_back(std::move(headSet));
-    group.emplace_back(std::move(tailWait));
-    syncOps.emplace_back(std::move(group));
+        llvm::SmallVector<std::unique_ptr<SyncOperation>> group;
+        group.emplace_back(std::move(headSet));
+        group.emplace_back(std::move(tailWait));
+        syncOps.emplace_back(std::move(group));
 
-    // --- Placement into syncIR ----------------------------------------------
-    // `SyncCodegen` emits by walking syncIR's pipeBefore/pipeAfter lists, not
-    // `SyncOperations`, so owning the pair in `syncOps` is not enough: without
-    // these inserts the head/tail are dropped silently at emission -- and
-    // invisibly, since the syncops-view gates would still be green. Mirrors
-    // `SyncEventIdAllocation`'s own carrying-loop placement.
-    //
-    // THE TAIL USES push_FRONT, AND THAT IS LOAD-BEARING. The tail-wait must
-    // precede any existing loop-end SET at this boundary, so the loop tail anchor
-    // does not emit a new set before consuming the previous iteration's carried
-    // event. push_back yields a correct-looking pipe list that emits a broken
-    // sequence.
-    syncIR[headAnchor]->pipeBefore.push_back(headPtr);
-    syncIR[loopEl->endId]->pipeAfter.push_front(tailPtr);
+        // --- Placement into syncIR ----------------------------------------------
+        // `SyncCodegen` emits by walking syncIR's pipeBefore/pipeAfter lists, not
+        // `SyncOperations`, so owning the pair in `syncOps` is not enough: without
+        // these inserts the head/tail are dropped silently at emission -- and
+        // invisibly, since the syncops-view gates would still be green. Mirrors
+        // `SyncEventIdAllocation`'s own carrying-loop placement.
+        //
+        // THE TAIL USES push_FRONT, AND THAT IS LOAD-BEARING. The tail-wait must
+        // precede any existing loop-end SET at this boundary, so the loop tail anchor
+        // does not emit a new set before consuming the previous iteration's carried
+        // event. push_back yields a correct-looking pipe list that emits a broken
+        // sequence.
+        syncIR[headAnchor]->pipeBefore.push_back(headPtr);
+        syncIR[loopEl->endId]->pipeAfter.push_front(tailPtr);
 
-    // The interval must COVER every op the hazard owns. Hoisting moves the head-set
-    // below the interval's start, so the id is held from the anchor instead;
-    // otherwise the colourer reuses the id while the hoisted head-set sits inside
-    // the other hazard's live range. Two head-sets on one element with one id are
-    // also indistinguishable to `MergeSyncList`, which drops the duplicate and
-    // leaves a wait with no set.
-    if (headAnchor < h.interval().start) {
-      h.setInterval(Interval{headAnchor, h.interval().end});
+        // The interval must COVER every op the hazard owns. Hoisting moves the head-set
+        // below the interval's start, so the id is held from the anchor instead;
+        // otherwise the colourer reuses the id while the hoisted head-set sits inside
+        // the other hazard's live range. Two head-sets on one element with one id are
+        // also indistinguishable to `MergeSyncList`, which drops the duplicate and
+        // leaves a wait with no set.
+        if (headAnchor < h.interval().start) {
+            h.setInterval(Interval{headAnchor, h.interval().end});
+        }
+
+        h.setCompensation(headPtr, tailPtr);
+        ++synthesised;
     }
 
-    h.setCompensation(headPtr, tailPtr);
-    ++synthesised;
-  }
-
-  return synthesised;
+    return synthesised;
 }
 
 //===----------------------------------------------------------------------===//
@@ -763,6 +791,40 @@ static bool bufferTokenExpressible(const Buffer &b, const SyncModel &model) {
   return true;
 }
 
+// A hazard cannot mix tokens and events. Propagate the event requirement
+// across shared hazards until no more buffers change mechanism.
+static void unrouteSplitComponents(SyncModel& model, BufferRouteResult& result)
+{
+    if (result.routed == 0 || result.routed == model.buffers.size()) {
+        return;
+    }
+    DenseSet<int> onEvents;
+    for (const Buffer& b : model.buffers) {
+        if (!b.routedToBufid) {
+            onEvents.insert(b.logicId);
+        }
+    }
+    size_t previousSize = 0;
+    while (previousSize != onEvents.size()) {
+        previousSize = onEvents.size();
+        for (const Hazard& h : model.hazards) {
+            if (h.isBarrier()) {
+                continue;
+            }
+            if (llvm::any_of(h.bufferClusters, [&onEvents](int id) { return onEvents.contains(id); })) {
+                onEvents.insert(h.bufferClusters.begin(), h.bufferClusters.end());
+            }
+        }
+    }
+    for (Buffer& b : model.buffers) {
+        if (b.routedToBufid && onEvents.contains(b.logicId)) {
+            b.routedToBufid = false;
+            --result.routed;
+            ++result.skippedNotExpressible;
+        }
+    }
+}
+
 static void countRoutedHazards(const SyncModel &model, BufferRouteResult &result) {
   // ALL-OR-NOTHING. A hazard touching both a routed and an unrouted buffer cannot be
   // wholly on one mechanism -- that is the split that hangs. Counted here; the caller
@@ -793,55 +855,58 @@ static void countRoutedHazards(const SyncModel &model, BufferRouteResult &result
 
 } // namespace
 
-BufferRouteResult mlir::pto::unified::routeBuffers(SyncModel &model) {
-  BufferRouteResult result;
-  result.buffersConsidered = unsigned(model.buffers.size());
+BufferRouteResult mlir::pto::unified::routeBuffers(SyncModel& model)
+{
+    BufferRouteResult result;
+    result.buffersConsidered = static_cast<unsigned>(model.buffers.size());
 
-  std::map<DirKey, unsigned> peakOf, poolOf;
-  directionPeaks(model, peakOf, poolOf);
+    std::map<DirKey, unsigned> peakOf;
+    std::map<DirKey, unsigned> poolOf;
+    directionPeaks(model, peakOf, poolOf);
 
-  const bool haveCapacity = model.resources.bufidCapacity > 0;
+    const bool haveCapacity = model.resources.bufidCapacity > 0;
 
-  for (Buffer &b : model.buffers) {
-    predictBufferPeak(b, model, peakOf, poolOf);
-    if (!haveCapacity) {
-      ++result.skippedNoCapacity;
-      continue;
+    for (Buffer &b : model.buffers) {
+        predictBufferPeak(b, model, peakOf, poolOf);
+        if (!haveCapacity) {
+            ++result.skippedNoCapacity;
+            continue;
+        }
+
+        // Second routing reason, off unless asked for: this buffer carries a hazard whose
+        // consuming pipe lives in only one arm of a branch its wait was hoisted out of.
+        //
+        // THE UNIT IS STILL THE BUFFER, NOT THE HAZARD, and that is forced rather than
+        // chosen: the token protocol is a counter cycle, so a buffer with some hazards on
+        // events and some on get/rls deadlocks. One qualifying hazard therefore carries
+        // its whole buffer across, including that buffer's other hazards.
+        // STRICT: omega == pool fits exactly, so routing it would be pure waste.
+        if (!(b.predictedPeakOverlap > b.smallestPool)) {
+            ++result.skippedNoOverflow;
+            continue;
+        }
+        if (!b.isWrittenBack) {
+            ++result.skippedNotWrittenBack;
+            continue;
+        }
+
+        // EVERY hazard on the buffer must be token-expressible, not just the one that
+        // triggered routing. Routing is all-or-nothing, so one inexpressible hazard means
+        // the whole buffer stays on events -- otherwise that hazard's event ops are
+        // suppressed and nothing replaces them.
+        bool allExpressible = bufferTokenExpressible(b, model);
+        if (!allExpressible) {
+            ++result.skippedNotExpressible;
+            continue;
+        }
+        b.routedToBufid = true;
+        ++result.routed;
     }
 
-    // Second routing reason, off unless asked for: this buffer carries a hazard whose
-    // consuming pipe lives in only one arm of a branch its wait was hoisted out of.
-    //
-    // THE UNIT IS STILL THE BUFFER, NOT THE HAZARD, and that is forced rather than
-    // chosen: the token protocol is a counter cycle, so a buffer with some hazards on
-    // events and some on get/rls deadlocks. One qualifying hazard therefore carries
-    // its whole buffer across, including that buffer's other hazards.
-    // STRICT: omega == pool fits exactly, so routing it would be pure waste.
-    if (!(b.predictedPeakOverlap > b.smallestPool)) {
-      ++result.skippedNoOverflow;
-      continue;
-    }
-    if (!b.isWrittenBack) {
-      ++result.skippedNotWrittenBack;
-      continue;
-    }
+    unrouteSplitComponents(model, result);
+    countRoutedHazards(model, result);
 
-    // EVERY hazard on the buffer must be token-expressible, not just the one that
-    // triggered routing. Routing is all-or-nothing, so one inexpressible hazard means
-    // the whole buffer stays on events -- otherwise that hazard's event ops are
-    // suppressed and nothing replaces them.
-    bool allExpressible = bufferTokenExpressible(b, model);
-    if (!allExpressible) {
-      ++result.skippedNotExpressible;
-      continue;
-    }
-    b.routedToBufid = true;
-    ++result.routed;
-  }
-
-  countRoutedHazards(model, result);
-
-  return result;
+    return result;
 }
 
 unsigned mlir::pto::unified::seedHiddenMacroEvents(SyncModel &model, const SyncIRs &syncIR) {

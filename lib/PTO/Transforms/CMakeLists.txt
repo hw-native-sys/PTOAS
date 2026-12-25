@@ -304,6 +304,7 @@ add_mlir_dialect_library(PTOTransforms
   InsertSync/SyncMacroModel.cpp
   InsertSync/SyncCommon.cpp
   InsertSync/SyncHelperCall.cpp
+    InsertSync/TInsertWriteRegion.cpp
   InsertSync/VectorWriteCompletion.cpp
   InsertSync/InsertSyncAnalysis.cpp
   InsertSync/UFTokenModel.cpp

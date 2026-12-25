@@ -16,6 +16,7 @@
 #include <tuple>
 
 #include "mlir/Dialect/SCF/IR/SCF.h"
+#include "llvm/ADT/STLExtras.h"
 #include "BufidSyncIdAlloc.h"
 
 
@@ -174,103 +175,107 @@ unsigned BufidSyncIdAlloc::getOutermostLoopEnd(Operation *op) const {
   return end;
 }
 
-void BufidSyncIdAlloc::computeLifeIntervals() {
-  DenseMap<int, unsigned> logicIdStartPos;
-  DenseMap<int, unsigned> logicIdEndPos;
+void BufidSyncIdAlloc::computeLifeIntervals()
+{
+    intervals_.clear();
+    DenseMap<int, unsigned> logicIdStartPos;
+    DenseMap<int, unsigned> logicIdEndPos;
 
-  for (auto &[op, build] : op2BufSync_) {
-    unsigned loopBegin = getOutermostLoopBegin(op);
-    unsigned loopEnd = getOutermostLoopEnd(op);
-    bool inLoop = (loopBegin != UINT_MAX && loopEnd > 0);
+    for (auto &[op, build] : op2BufSync_) {
+        unsigned loopBegin = getOutermostLoopBegin(op);
+        unsigned loopEnd = getOutermostLoopEnd(op);
+        bool inLoop = (loopBegin != UINT_MAX && loopEnd > 0);
 
-    for (auto &s : build.pipeBefore) {
-      unsigned pos = inLoop ? loopBegin : s.syncIRIndex;
-      if (!logicIdStartPos.contains(s.logicId)) {
-        logicIdStartPos[s.logicId] = pos;
-      } else {
-        logicIdStartPos[s.logicId] = std::min(logicIdStartPos[s.logicId], pos);
-}
-    }
-    for (auto &s : build.pipeAfter) {
-      unsigned pos = inLoop ? loopEnd : s.syncIRIndex;
-      if (!logicIdEndPos.contains(s.logicId)) {
-        logicIdEndPos[s.logicId] = pos;
-      } else {
-        logicIdEndPos[s.logicId] = std::max(logicIdEndPos[s.logicId], pos);
-}
-    }
-  }
-
-  for (auto &vbid : virtualBufIds_) {
-    BufIdInterval interval;
-    interval.logicId = vbid.logicId;
-
-    auto itStart = logicIdStartPos.find(vbid.logicId);
-    auto itEnd = logicIdEndPos.find(vbid.logicId);
-    if (itStart != logicIdStartPos.end() && itEnd != logicIdEndPos.end()) {
-      interval.startPos = itStart->second;
-      interval.endPos = itEnd->second;
-    } else {
-      interval.startPos = 0;
-      interval.endPos = 0;
-    }
-
-    collectPipeSignature(vbid.logicId, interval.pipes);
-    intervals_.push_back(std::move(interval));
-  }
-
-  std::sort(intervals_.begin(), intervals_.end(),
-            [](const BufIdInterval &a, const BufIdInterval &b) {
-              return a.startPos < b.startPos;
-            });
-
-  if (debugEnabled_) {
-    printLifeIntervals(llvm::outs(), intervals_);
-  }
-}
-
-void BufidSyncIdAlloc::linearScanAllocate() {
-  SmallVector<unsigned> active;
-  std::set<int> freeIds;
-
-  int nextPhysicalId = 0;
-  maxPhysicalIdUsed_ = -1;
-
-  for (unsigned intervalIdx = 0; intervalIdx < intervals_.size(); ++intervalIdx) {
-    auto &interval = intervals_[intervalIdx];
-    SmallVector<unsigned> newActive;
-
-    for (unsigned idx : active) {
-      if (intervals_[idx].endPos < interval.startPos) {
-        auto it = logicToPhysical_.find(intervals_[idx].logicId);
-        if (it != logicToPhysical_.end()) {
-          freeIds.insert(it->second);
+        for (auto &s : build.pipeBefore) {
+            unsigned pos = inLoop ? loopBegin : s.syncIRIndex;
+            if (!logicIdStartPos.contains(s.logicId)) {
+                logicIdStartPos[s.logicId] = pos;
+            } else {
+                logicIdStartPos[s.logicId] = std::min(logicIdStartPos[s.logicId], pos);
+            }
         }
-      } else {
-        newActive.push_back(idx);
-      }
-    }
-    active = newActive;
-
-    int physicalId;
-    if (!freeIds.empty()) {
-      auto freeIt = freeIds.begin();
-      physicalId = *freeIt;
-      freeIds.erase(freeIt);
-    } else {
-      physicalId = nextPhysicalId++;
+        for (auto &s : build.pipeAfter) {
+            unsigned pos = inLoop ? loopEnd : s.syncIRIndex;
+            if (!logicIdEndPos.contains(s.logicId)) {
+                logicIdEndPos[s.logicId] = pos;
+            } else {
+                logicIdEndPos[s.logicId] = std::max(logicIdEndPos[s.logicId], pos);
+            }
+        }
     }
 
-    logicToPhysical_[interval.logicId] = physicalId;
-    maxPhysicalIdUsed_ = std::max(maxPhysicalIdUsed_, physicalId);
-    active.push_back(intervalIdx);
-  }
+    for (auto &vbid : virtualBufIds_) {
+        BufIdInterval interval;
+        interval.logicId = vbid.logicId;
 
-  if (debugEnabled_) {
-    llvm::outs() << "[bufid_sync] LinearScan result: maxPhysicalIdUsed="
-                 << maxPhysicalIdUsed_ << "\n";
-    printLogicToPhysical(llvm::outs(), logicToPhysical_, "LinearScan logicId->physicalId");
-  }
+        auto itStart = logicIdStartPos.find(vbid.logicId);
+        auto itEnd = logicIdEndPos.find(vbid.logicId);
+        const bool found = itStart != logicIdStartPos.end() && itEnd != logicIdEndPos.end();
+        if (found) {
+            interval.startPos = itStart->second;
+            interval.endPos = itEnd->second;
+        } else {
+            interval.startPos = 0;
+            interval.endPos = 0;
+        }
+
+        collectPipeSignature(vbid.logicId, interval.pipes);
+        intervals_.push_back(std::move(interval));
+    }
+
+    llvm::sort(intervals_, [](const BufIdInterval& a, const BufIdInterval& b) {
+        return a.startPos < b.startPos;
+    });
+
+    if (debugEnabled_) {
+        printLifeIntervals(llvm::outs(), intervals_);
+    }
+}
+
+void BufidSyncIdAlloc::linearScanAllocate()
+{
+    logicToPhysical_.clear();
+    SmallVector<unsigned> active;
+    std::set<int> freeIds;
+
+    int nextPhysicalId = 0;
+    maxPhysicalIdUsed_ = -1;
+
+    for (unsigned intervalIdx = 0; intervalIdx < intervals_.size(); ++intervalIdx) {
+        auto &interval = intervals_[intervalIdx];
+        SmallVector<unsigned> newActive;
+
+        for (unsigned idx : active) {
+            if (intervals_[idx].endPos < interval.startPos) {
+                auto it = logicToPhysical_.find(intervals_[idx].logicId);
+                if (it != logicToPhysical_.end()) {
+                    freeIds.insert(it->second);
+                }
+            } else {
+                newActive.push_back(idx);
+            }
+        }
+        active = newActive;
+
+        int physicalId;
+        if (!freeIds.empty()) {
+            auto freeIt = freeIds.begin();
+            physicalId = *freeIt;
+            freeIds.erase(freeIt);
+        } else {
+            physicalId = nextPhysicalId++;
+        }
+
+        logicToPhysical_[interval.logicId] = physicalId;
+        maxPhysicalIdUsed_ = std::max(maxPhysicalIdUsed_, physicalId);
+        active.push_back(intervalIdx);
+    }
+
+    if (debugEnabled_) {
+        llvm::outs() << "[bufid_sync] LinearScan result: maxPhysicalIdUsed="
+                     << maxPhysicalIdUsed_ << "\n";
+        printLogicToPhysical(llvm::outs(), logicToPhysical_, "LinearScan logicId->physicalId");
+    }
 }
 
 void BufidSyncIdAlloc::compactPhysicalIds() {
@@ -577,35 +582,23 @@ bool BufidSyncIdAlloc::isConsecutiveOnPipe(const SmallVector<int> &ids,
   return true;
 }
 
-void BufidSyncIdAlloc::applyMerges(const DenseMap<int, int> &mergeMap) {
-  DenseMap<Operation *, BufSyncPipeBuild> newOp2BufSync;
-  for (auto &[op, build] : op2BufSync_) {
-    BufSyncPipeBuild newBuild;
-    remapSyncList(build.pipeBefore, mergeMap, newBuild.pipeBefore);
-    remapSyncList(build.pipeAfter, mergeMap, newBuild.pipeAfter);
-    newOp2BufSync[op] = std::move(newBuild);
-  }
-  op2BufSync_ = std::move(newOp2BufSync);
-
-  for (auto &[lid, donorLid] : mergeMap) {
-    logicToPhysical_[lid] = logicToPhysical_[donorLid];
-  }
-
-  virtualBufIds_.erase(
-      std::remove_if(virtualBufIds_.begin(), virtualBufIds_.end(),
-                     [&mergeMap](const VirtualBufId &vbid) {
-                       return mergeMap.contains(vbid.logicId);
-                     }),
-      virtualBufIds_.end());
-
-  for (auto &[lid, pid] : logicToPhysical_) {
-    auto it = mergeMap.find(lid);
-    if (it != mergeMap.end()) {
-      pid = logicToPhysical_[it->second];
+void BufidSyncIdAlloc::applyMerges(const DenseMap<int, int>& mergeMap)
+{
+    DenseMap<Operation*, BufSyncPipeBuild> newOp2BufSync;
+    for (auto& [op, build] : op2BufSync_) {
+        auto& remapped = newOp2BufSync[op];
+        remapSyncList(build.pipeBefore, mergeMap, remapped.pipeBefore);
+        remapSyncList(build.pipeAfter, mergeMap, remapped.pipeAfter);
     }
-  }
+    op2BufSync_ = std::move(newOp2BufSync);
+    llvm::erase_if(virtualBufIds_, [&mergeMap](const VirtualBufId& vbid) {
+        return mergeMap.contains(vbid.logicId);
+    });
 
-  compactPhysicalIds();
+    // A donor now spans its merged uses and may overlap a former ID sharer.
+    computeLifeIntervals();
+    linearScanAllocate();
+    compactPhysicalIds();
 }
 
 bool BufidSyncIdAlloc::reuseIdsStep(int iteration) {

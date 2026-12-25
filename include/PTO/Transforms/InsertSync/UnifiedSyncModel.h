@@ -26,6 +26,7 @@
 
 namespace mlir {
 namespace pto {
+class MemoryDependentAnalyzer;
 namespace unified {
 
 //===----------------------------------------------------------------------===//
@@ -472,7 +473,8 @@ SyncModel buildSyncModel(const SyncOperations &syncOps, unsigned bufidCapacity,
 /// owning the pair in `syncOps` alone would let emission drop it silently. Hence
 /// `syncIR` is mutable here.
 /// Runs after `buildSyncModel` and before `colorEventIds`.
-unsigned synthesizeLoopCompensation(SyncModel &model, SyncOperations &syncOps, SyncIRs &syncIR);
+unsigned synthesizeLoopCompensation(
+    SyncModel& model, SyncOperations& syncOps, SyncIRs& syncIR, const MemoryDependentAnalyzer& memAnalyzer);
 
 /// Deterministic, diff-friendly rendering (one hazard per line).
 void printSyncModel(llvm::raw_ostream &os, llvm::StringRef funcName, const SyncModel &model);

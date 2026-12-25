@@ -13,7 +13,8 @@
 
 #include "PTO/IR/PTO.h"
 #include "PTO/Support/CodeConstants.h"
-#include "mlir/Dialect/SCF/IR/SCF.h"
+#include "mlir/Interfaces/CallInterfaces.h"
+#include "llvm/ADT/STLExtras.h"
 #include "BufidSyncAnalysis.h"
 
 
@@ -43,110 +44,133 @@ void addSyncIfAbsent(SmallVector<BufSyncOperation> &list, BufSyncType type,
   list.push_back(op);
 }
 
-// mergeGetRls() helpers. Cancel/get state is tracked per region in an RlsMap
-// keyed by (logicId, pipe).
+// Both dependency collection and same-pipe merging need RAW, WAR and WAW.
+bool detectDependency(const MemoryDependentAnalyzer& analyzer, const CompoundInstanceElement* src,
+                      const CompoundInstanceElement* dst, DepBaseMemInfoPairVec& out)
+{
+    return analyzer.DepBetween(src->defVec, dst->useVec, out) ||
+           analyzer.DepBetween(src->useVec, dst->defVec, out) ||
+           analyzer.DepBetween(src->defVec, dst->defVec, out);
+}
+
+using Compounds = ArrayRef<const CompoundInstanceElement*>;
+
+// Only the most recent release of a physical ID can cancel a get. Another
+// logical buffer or pipe using that ID ends the cancellation window.
+struct PendingRelease {
+    int logicId;
+    PipelineType pipe;
+    BufSyncPipeBuild* build;
+    SmallVector<const CompoundInstanceElement*, kValue4> ops;
+};
+
 using RlsKey = std::pair<int, int>;
-using RlsMap = DenseMap<RlsKey, Operation *>;
+using RlsMap = DenseMap<RlsKey, PendingRelease>;
 
-// Try to cancel a pending get_buf against a matching rls_buf recorded in
-// `rlsMap`. On a match, erase the paired rls op and return true (the get should
-// be dropped). Otherwise drop any stale same-logicId/different-pipe entries and
-// return false.
-bool tryCancelGet(const BufSyncOperation &sync, RlsMap &rlsMap,
-                  DenseMap<Operation *, BufSyncPipeBuild> &op2BufSync,
-                  unsigned &cancelCount) {
-  RlsKey key(sync.logicId, static_cast<int>(sync.pipe));
-  auto mapIt = rlsMap.find(key);
-  if (mapIt != rlsMap.end()) {
-    Operation *rlsOp = mapIt->second;
-    auto rlsIt = op2BufSync.find(rlsOp);
-    if (rlsIt != op2BufSync.end()) {
-      auto &rlsPipeAfter = rlsIt->second.pipeAfter;
-      rlsPipeAfter.erase(
-          std::remove_if(rlsPipeAfter.begin(), rlsPipeAfter.end(),
-                         [&sync](const BufSyncOperation &s) {
-                           return s.type == BufSyncType::RLS_BUF &&
-                                  s.logicId == sync.logicId &&
-                                  s.pipe == sync.pipe;
-                         }),
-          rlsPipeAfter.end());
-    }
-    rlsMap.erase(mapIt);
-    ++cancelCount;
-    return true;
-  }
-  SmallVector<RlsKey> keysToErase;
-  for (auto &[existingKey, rlsOp] : rlsMap) {
-    if (existingKey.first == sync.logicId &&
-        existingKey.second != static_cast<int>(sync.pipe)) {
-      keysToErase.push_back(existingKey);
-    }
-  }
-  for (auto &k : keysToErase) {
-    rlsMap.erase(k);
-  }
-  return false;
+// An unmapped logical ID has its own namespace, including logical ID zero.
+RlsKey getRlsKey(int logicId, const DenseMap<int, int>& physicalIds)
+{
+    auto it = physicalIds.find(logicId);
+    return it == physicalIds.end() ? RlsKey{0, logicId} : RlsKey{1, it->second};
 }
 
-// Record every rls_buf in `build.pipeAfter` into `rlsMap` for later matching.
-void recordRls(Operation &op, BufSyncPipeBuild &build, RlsMap &rlsMap,
-               bool debugEnabled) {
-  for (auto &sync : build.pipeAfter) {
-    if (sync.type != BufSyncType::RLS_BUF) {
-      continue;
+// Each cancellation extends the held interval. Check all earlier accesses,
+// including those hidden by a previous cancellation on this physical ID.
+bool independent(Compounds previous, Compounds current, const MemoryDependentAnalyzer& analyzer)
+{
+    const bool missing = previous.empty() || current.empty();
+    if (missing) {
+        return false;
     }
-    RlsKey key(sync.logicId, static_cast<int>(sync.pipe));
-    rlsMap[key] = &op;
-    if (debugEnabled) {
-      llvm::outs() << "  ADD to map: RLS_BUF(pipe=" << static_cast<int>(sync.pipe)
-                   << ", lid=" << sync.logicId << ")\n";
-    }
-  }
-}
-
-// Cancel matching get/rls pairs for a single op: filter pipeBefore, then record
-// this op's pipeAfter releases.
-void cancelBuildGetRls(Operation &op, BufSyncPipeBuild &build, RlsMap &rlsMap,
-                       DenseMap<Operation *, BufSyncPipeBuild> &op2BufSync,
-                       bool debugEnabled, unsigned &cancelCount) {
-  SmallVector<BufSyncOperation> newPipeBefore;
-  for (auto &sync : build.pipeBefore) {
-    if (sync.type == BufSyncType::GET_BUF &&
-        tryCancelGet(sync, rlsMap, op2BufSync, cancelCount)) {
-      continue;
-    }
-    newPipeBefore.push_back(sync);
-  }
-  build.pipeBefore = std::move(newPipeBefore);
-  recordRls(op, build, rlsMap, debugEnabled);
-}
-
-// Walk a block cancelling get/rls pairs. scf::For/While/If regions are each
-// processed with a fresh map and do not carry linear-scan state across the loop
-// boundary: the loop may execute zero or many times, so an outer linear state
-// would be unsound.
-void cancelGetRlsInBlock(Block *block, RlsMap &rlsMap,
-                         DenseMap<Operation *, BufSyncPipeBuild> &op2BufSync,
-                         bool debugEnabled, unsigned &cancelCount) {
-  for (auto &op : *block) {
-    auto it = op2BufSync.find(&op);
-    if (it != op2BufSync.end()) {
-      cancelBuildGetRls(op, it->second, rlsMap, op2BufSync, debugEnabled,
-                        cancelCount);
-    }
-
-    if (isa<scf::ForOp, scf::WhileOp, scf::IfOp>(op)) {
-      for (auto &region : op.getRegions()) {
-        RlsMap freshMap;
-        for (auto &subBlock : region.getBlocks()) {
-          cancelGetRlsInBlock(&subBlock, freshMap, op2BufSync, debugEnabled,
-                              cancelCount);
+    for (const auto* prev : previous) {
+        for (const auto* cur : current) {
+            DepBaseMemInfoPairVec deps;
+            if (detectDependency(analyzer, prev, cur, deps)) {
+                return false;
+            }
         }
-      }
-      rlsMap.clear();
     }
-  }
+    return true;
 }
+
+struct ReleaseMerger {
+    DenseMap<Operation*, BufSyncPipeBuild>& op2BufSync;
+    const DenseMap<int, int>& physicalIds;
+    const MemoryDependentAnalyzer& memAnalyzer;
+    bool debugEnabled;
+    DenseMap<Operation*, SmallVector<const CompoundInstanceElement*, 1>> opToCompounds{};
+
+    bool tryCancelGet(const BufSyncOperation& sync, Compounds current, RlsMap& releases,
+                      SmallVectorImpl<PendingRelease>& merged) const
+    {
+        auto it = releases.find(getRlsKey(sync.logicId, physicalIds));
+        if (it == releases.end()) {
+            return false;
+        }
+        auto pending = std::move(it->second);
+        releases.erase(it);
+        const bool matches = pending.logicId == sync.logicId && pending.pipe == sync.pipe;
+        if (!matches || !independent(pending.ops, current, memAnalyzer)) {
+            return false;
+        }
+        llvm::erase_if(pending.build->pipeAfter, [&sync](const BufSyncOperation& release) {
+            return release.type == BufSyncType::RLS_BUF && release.logicId == sync.logicId && release.pipe == sync.pipe;
+        });
+        merged.push_back(std::move(pending));
+        return true;
+    }
+
+    void cancelBuildGetRls(BufSyncPipeBuild& build, Compounds current, RlsMap& releases) const
+    {
+        SmallVector<PendingRelease, 1> merged;
+        llvm::erase_if(build.pipeBefore, [&](const BufSyncOperation& sync) {
+            return sync.type == BufSyncType::GET_BUF && tryCancelGet(sync, current, releases, merged);
+        });
+        for (const auto& sync : build.pipeAfter) {
+            if (sync.type != BufSyncType::RLS_BUF) {
+                continue;
+            }
+            auto it = llvm::find_if(merged, [&](const PendingRelease& pending) {
+                return pending.logicId == sync.logicId && pending.pipe == sync.pipe;
+            });
+            PendingRelease next{sync.logicId, sync.pipe, &build, {}};
+            if (it != merged.end()) {
+                next.ops = std::move(it->ops);
+            }
+            next.ops.append(current.begin(), current.end());
+            releases[getRlsKey(sync.logicId, physicalIds)] = std::move(next);
+            if (debugEnabled) {
+                llvm::outs() << "  ADD to map: RLS_BUF(pipe=" << static_cast<int>(sync.pipe)
+                             << ", lid=" << sync.logicId << ")\n";
+            }
+        }
+    }
+
+    // A call or nested block can independently acquire the same physical ID.
+    void cancelGetRlsInBlock(Block& block)
+    {
+        RlsMap releases;
+        for (auto& op : block) {
+            const bool call = isa<CallOpInterface, SimtLaunchOp>(op);
+            if (call) {
+                releases.clear();
+            }
+            auto it = op2BufSync.find(&op);
+            if (it != op2BufSync.end()) {
+                cancelBuildGetRls(it->second, opToCompounds[&op], releases);
+            }
+            if (!call && !op.getNumRegions()) {
+                continue;
+            }
+            releases.clear();
+            for (auto& region : op.getRegions()) {
+                for (auto& subBlock : region.getBlocks()) {
+                    cancelGetRlsInBlock(subBlock);
+                }
+            }
+        }
+    }
+};
 
 } // namespace
 
@@ -186,20 +210,6 @@ bool BufidSyncAnalysis::isSamePipe(const CompoundInstanceElement *a,
   return a->kPipeValue == b->kPipeValue;
 }
 
-bool BufidSyncAnalysis::detectDependency(CompoundInstanceElement *src,
-                                         CompoundInstanceElement *dst,
-                                         DepBaseMemInfoPairVec &out) const {
-  if (memAnalyzer_.DepBetween(src->defVec, dst->useVec, out)) {
-    return true;
-  }
-  out.clear();
-  if (memAnalyzer_.DepBetween(src->useVec, dst->defVec, out)) {
-    return true;
-  }
-  out.clear();
-  return memAnalyzer_.DepBetween(src->defVec, dst->defVec, out);
-}
-
 void BufidSyncAnalysis::collectDependencies() {
   SmallVector<CompoundInstanceElement *> compounds;
   for (auto &element : syncIR_) {
@@ -227,61 +237,55 @@ void BufidSyncAnalysis::collectDependencies() {
   }
 }
 
-std::optional<DepPair>
-BufidSyncAnalysis::tryBuildDepPair(CompoundInstanceElement *src,
-                                   CompoundInstanceElement *dst) const {
-  if (isSamePipe(src, dst)) {
-    return std::nullopt;
-  }
-
-  DepBaseMemInfoPairVec depBaseMemInfosVec;
-  if (!detectDependency(src, dst, depBaseMemInfosVec)) {
-    return std::nullopt;
-  }
-
-  SmallVector<const BaseMemInfo *> depTiles;
-  for (auto &pair : depBaseMemInfosVec) {
-    if (pair.first->scope == pto::AddressSpace::GM ||
-        pair.second->scope == pto::AddressSpace::GM) {
-      continue;
+std::optional<DepPair> BufidSyncAnalysis::tryBuildDepPair(
+    CompoundInstanceElement* src, CompoundInstanceElement* dst) const
+{
+    if (isSamePipe(src, dst)) {
+        return std::nullopt;
     }
-    if (pair.first->scope != pair.second->scope) {
-      continue;
+
+    DepBaseMemInfoPairVec depBaseMemInfosVec;
+    if (!detectDependency(memAnalyzer_, src, dst, depBaseMemInfosVec)) {
+        return std::nullopt;
     }
-    depTiles.push_back(pair.first);
-    depTiles.push_back(pair.second);
-  }
 
-  if (depTiles.empty()) {
-    return std::nullopt;
-  }
+    SmallVector<const BaseMemInfo *> depTiles;
+    for (auto &pair : depBaseMemInfosVec) {
+        if (pair.first->scope == pto::AddressSpace::GM ||
+            pair.second->scope == pto::AddressSpace::GM) {
+            continue;
+        }
+        if (pair.first->scope != pair.second->scope) {
+            continue;
+        }
+        depTiles.push_back(pair.first);
+        depTiles.push_back(pair.second);
+    }
 
-  DepPair dp;
-  dp.srcElement = src;
-  dp.dstElement = dst;
-  dp.depTiles = depTiles;
-  dp.srcPipe = src->kPipeValue;
-  dp.dstPipe = dst->kPipeValue;
-  return dp;
+    if (depTiles.empty()) {
+        return std::nullopt;
+    }
+
+    DepPair dp;
+    dp.srcElement = src;
+    dp.dstElement = dst;
+    dp.depTiles = depTiles;
+    dp.srcPipe = src->kPipeValue;
+    dp.dstPipe = dst->kPipeValue;
+    return dp;
 }
 
 void BufidSyncAnalysis::collectRawTiles()
 {
-    DenseSet<Value> seenBaseBuffers;
-    DenseMap<Value, SmallVector<const BaseMemInfo*, kValue2>> scaleAccesses;
+    DenseMap<Value, SmallVector<const BaseMemInfo*, kValue2>> seenAccesses;
     for (auto& dp : depPairs_) {
         for (auto* memInfo : dp.depTiles) {
             Value baseBuf = memInfo->baseBuffer;
-            if (memInfo->scope == AddressSpace::SCALING) {
-                // One descriptor can appear at several storage addresses.
-                auto& accesses = scaleAccesses[baseBuf];
-                if (llvm::any_of(accesses, [memInfo](const BaseMemInfo* access) { return *access == *memInfo; })) {
-                    continue;
-                }
-                accesses.push_back(memInfo);
-            } else if (!seenBaseBuffers.insert(baseBuf).second) {
+            auto& accesses = seenAccesses[baseBuf];
+            if (llvm::any_of(accesses, [memInfo](const BaseMemInfo* access) { return *access == *memInfo; })) {
                 continue;
             }
+            accesses.push_back(memInfo);
             TileInfo ti;
             ti.memInfo = memInfo;
             ti.scope = memInfo->scope;
@@ -304,8 +308,9 @@ DenseSet<unsigned> BufidSyncAnalysis::computeRemovedTileIndices() const
     std::map<std::tuple<int, uint64_t, uint64_t>, SmallVector<unsigned>> keyToIndices;
     for (unsigned i = 0; i < allTiles_.size(); ++i) {
         auto& t = allTiles_[i];
-        if (t.scope == AddressSpace::SCALING) {
-            // Scale accesses were deduplicated using the full range above.
+        // The coarse key describes only a single known physical interval.
+        if (!t.memInfo || t.scope == AddressSpace::SCALING || !t.memInfo->hasKnownPhysicalAddresses ||
+            t.memInfo->aliasesUnknownRange || t.memInfo->baseAddresses.size() != 1) {
             continue;
         }
         auto key = std::make_tuple(static_cast<int>(t.scope), t.baseAddr, t.size);
@@ -434,106 +439,110 @@ void BufidSyncAnalysis::classifyTiles() {
 }
 
 void BufidSyncAnalysis::bronKerbosch(
-    const SmallVector<unsigned> &R, SmallVector<unsigned> P,
-    SmallVector<unsigned> X,
-    const SmallVector<SmallVector<bool>> &adjMatrix,
-    SmallVector<SmallVector<unsigned>> &maximalCliques) {
-  if (P.empty() && X.empty()) {
-    if (!R.empty()) {
-      maximalCliques.push_back(R);
+    const SmallVector<unsigned>& R, SmallVector<unsigned> P, SmallVector<unsigned> X,
+    const SmallVector<SmallVector<bool>>& adjMatrix, SmallVector<SmallVector<unsigned>>& maximalCliques,
+    unsigned& stepsLeft, bool& aborted)
+{
+    if (stepsLeft == 0) {
+        aborted = true;
+        return;
     }
-    return;
-  }
-
-  if (maximalCliques.size() > mlir::pto::kValue100000) {
-    llvm::errs() << "[bufid_sync] bronKerbosch WARNING: too many cliques ("
-                 << maximalCliques.size() << "), aborting!\n";
-    return;
-  }
-
-  unsigned pivot = P.empty() ? X[0] : P[0];
-  SmallVector<unsigned> candidates;
-  for (unsigned v : P) {
-    if (!adjMatrix[pivot][v]) {
-      candidates.push_back(v);
-    }
-  }
-
-  for (unsigned v : candidates) {
-    SmallVector<unsigned> newR = R;
-    newR.push_back(v);
-
-    SmallVector<unsigned> newP, newX;
-    for (unsigned u : P) {
-      if (adjMatrix[v][u]) {
-        newP.push_back(u);
-      }
-    }
-    for (unsigned u : X) {
-      if (adjMatrix[v][u]) {
-        newX.push_back(u);
-      }
+    --stepsLeft;
+    const bool maximal = P.empty() && X.empty();
+    if (maximal) {
+        if (!R.empty()) {
+            maximalCliques.push_back(R);
+            aborted = maximalCliques.size() > kValue32;
+        }
+        return;
     }
 
-    bronKerbosch(newR, newP, newX, adjMatrix, maximalCliques);
-
-    auto it = std::find(P.begin(), P.end(), v);
-    if (it != P.end()) {
-      P.erase(it);
+    unsigned pivot = P.empty() ? X.front() : P.front();
+    SmallVector<unsigned> candidates;
+    for (unsigned v : P) {
+        if (!adjMatrix[pivot][v]) {
+            candidates.push_back(v);
+        }
     }
-    X.push_back(v);
-  }
+
+    for (unsigned v : candidates) {
+        SmallVector<unsigned> newR = R;
+        newR.push_back(v);
+        SmallVector<unsigned> newP;
+        SmallVector<unsigned> newX;
+        for (unsigned u : P) {
+            if (adjMatrix[v][u]) {
+                newP.push_back(u);
+            }
+        }
+        for (unsigned u : X) {
+            if (adjMatrix[v][u]) {
+                newX.push_back(u);
+            }
+        }
+
+        bronKerbosch(newR, std::move(newP), std::move(newX), adjMatrix, maximalCliques, stepsLeft, aborted);
+        if (aborted) {
+            return;
+        }
+        P.erase(llvm::find(P, v));
+        X.push_back(v);
+    }
 }
 
-void BufidSyncAnalysis::allocateVirtualBufIds() {
-  int nextLogicId = 0;
-
-  for (unsigned gi = 0; gi < tileGroups_.size(); ++gi) {
-    auto &group = tileGroups_[gi];
-    unsigned n = group.size();
-    if (n == 0) {
-      continue;
-    }
-
-    SmallVector<SmallVector<bool>> adjMatrix(
-        n, SmallVector<bool>(n, false));
-    for (unsigned i = 0; i < n; ++i) {
-      for (unsigned j = i + 1; j < n; ++j) {
-        if (memAnalyzer_.MemAlias(allTiles_[group[i]].memInfo,
-                                  allTiles_[group[j]].memInfo)) {
-          adjMatrix[i][j] = true;
-          adjMatrix[j][i] = true;
+void BufidSyncAnalysis::allocateVirtualBufIds()
+{
+    int nextLogicId = 0;
+    for (unsigned gi = 0; gi < tileGroups_.size(); ++gi) {
+        auto& group = tileGroups_[gi];
+        unsigned n = group.size();
+        if (n == 0) {
+            continue;
         }
-      }
+
+        SmallVector<SmallVector<bool>> adjMatrix(n, SmallVector<bool>(n, false));
+        SmallVector<unsigned> members;
+        for (unsigned i = 0; i < n; ++i) {
+            members.push_back(i);
+            for (unsigned j = i + 1; j < n; ++j) {
+                const bool alias = memAnalyzer_.MemAlias(allTiles_[group[i]].memInfo, allTiles_[group[j]].memInfo);
+                adjMatrix[i][j] = alias;
+                adjMatrix[j][i] = alias;
+            }
+        }
+
+        SmallVector<SmallVector<unsigned>> maximalCliques;
+        // Bound search per component even when few maximal cliques have been found.
+        constexpr unsigned kMaxBronKerboschSteps = 4096;
+        unsigned stepsLeft = kMaxBronKerboschSteps;
+        bool aborted = false;
+        bronKerbosch({}, members, {}, adjMatrix, maximalCliques, stepsLeft, aborted);
+        if (aborted) {
+            // A partial enumeration can omit a dependency. Cover the entire group with one token.
+            maximalCliques.clear();
+            maximalCliques.push_back(std::move(members));
+            llvm::errs() << "[bufid_sync] clique budget exceeded, using one buffer ID for the group"
+                         << ", maximalCliques=" << maximalCliques.size() << "\n";
+        }
+        if (debugEnabled_) {
+            llvm::outs() << "[bufid_sync] allocateVirtualBufIds: group[" << gi
+                         << "] bronKerbosch done, maximalCliques=" << maximalCliques.size() << "\n";
+        }
+
+        for (const auto& clique : maximalCliques) {
+            VirtualBufId vbid;
+            vbid.logicId = nextLogicId++;
+            vbid.scope = allTiles_[group[clique.front()]].scope;
+            for (unsigned idx : clique) {
+                vbid.tiles.push_back(allTiles_[group[idx]]);
+            }
+            virtualBufIds_.push_back(std::move(vbid));
+        }
     }
 
-    SmallVector<unsigned> P;
-    for (unsigned i = 0; i < n; ++i) {
-      P.push_back(i);
-    }
-
-    SmallVector<SmallVector<unsigned>> maximalCliques;
-    bronKerbosch({}, P, {}, adjMatrix, maximalCliques);
     if (debugEnabled_) {
-      llvm::outs() << "[bufid_sync] allocateVirtualBufIds: group[" << gi
-                 << "] bronKerbosch done, maximalCliques="
-                 << maximalCliques.size() << "\n";
+        printVirtualBufIds(llvm::outs(), virtualBufIds_);
     }
-
-    for (auto &clique : maximalCliques) {
-      VirtualBufId vbid;
-      vbid.logicId = nextLogicId++;
-      vbid.scope = allTiles_[group[clique[0]]].scope;
-      for (unsigned idx : clique) {
-        vbid.tiles.push_back(allTiles_[group[idx]]);
-      }
-      virtualBufIds_.push_back(std::move(vbid));
-    }
-  }
-
-  if (debugEnabled_) {
-    printVirtualBufIds(llvm::outs(), virtualBufIds_);
-  }
 }
 
 bool BufidSyncAnalysis::virtualBufIdContainsTile(const VirtualBufId& vbid, const BaseMemInfo* tile) const
@@ -545,10 +554,9 @@ bool BufidSyncAnalysis::virtualBufIdContainsTile(const VirtualBufId& vbid, const
         return false;
     }
     for (auto& t : vbid.tiles) {
-        bool ptrMatch = (t.memInfo == tile);
-        bool valMatch = tile->scope != AddressSpace::SCALING && t.tileValue == tile->baseBuffer;
-        bool aliasMatch = (!ptrMatch && !valMatch && memAnalyzer_.MemAlias(t.memInfo, tile));
-        if (ptrMatch || valMatch || aliasMatch) {
+        const bool matches = t.memInfo ? t.memInfo == tile || memAnalyzer_.MemAlias(t.memInfo, tile) :
+                                         tile->scope != AddressSpace::SCALING && t.tileValue == tile->baseBuffer;
+        if (matches) {
             return true;
         }
     }
@@ -771,27 +779,31 @@ void BufidSyncAnalysis::optimizeSamePipeMerge() {
   }
 }
 
-void BufidSyncAnalysis::mergeGetRls() {
-  unsigned cancelCount = 0;
-
-  RlsMap rootMap;
-  for (auto &block : func_.getBody().getBlocks()) {
-    cancelGetRlsInBlock(&block, rootMap, op2BufSync_, debugEnabled_,
-                        cancelCount);
-  }
-
-  SmallVector<Operation *> emptyOps;
-  for (auto &[op, build] : op2BufSync_) {
-    if (build.pipeBefore.empty() && build.pipeAfter.empty()) {
-      emptyOps.push_back(op);
+void BufidSyncAnalysis::mergeGetRls()
+{
+    ReleaseMerger merger{op2BufSync_, logicToPhysicalId_, memAnalyzer_, debugEnabled_};
+    for (const auto& element : syncIR_) {
+        if (const auto* cp = dyn_cast<CompoundInstanceElement>(element.get())) {
+            merger.opToCompounds[cp->elementOp].push_back(cp);
+        }
     }
-  }
-  for (auto *op : emptyOps) {
-    op2BufSync_.erase(op);
-  }
+    for (auto& block : func_.getBody()) {
+        merger.cancelGetRlsInBlock(block);
+    }
 
-  if (debugEnabled_) {
-    printOp2BufSync(llvm::outs(), op2BufSync_, func_,
-                    "After mergeGetRls");
-  }
+    SmallVector<Operation *> emptyOps;
+    for (auto &[op, build] : op2BufSync_) {
+        const bool empty = build.pipeBefore.empty() && build.pipeAfter.empty();
+        if (empty) {
+            emptyOps.push_back(op);
+        }
+    }
+    for (auto *op : emptyOps) {
+        op2BufSync_.erase(op);
+    }
+
+    if (debugEnabled_) {
+        printOp2BufSync(llvm::outs(), op2BufSync_, func_,
+                        "After mergeGetRls");
+    }
 }
