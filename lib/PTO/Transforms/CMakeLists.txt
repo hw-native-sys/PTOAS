@@ -123,6 +123,7 @@ add_mlir_dialect_library(PTOTransforms
   Passes/PTOPromotePersistentFragmentLoopsPass.cpp
   Passes/PTOUnrollLoopsPass.cpp
   Passes/PTOValidateVMIIR.cpp
+  VMI/LosslessIntegerConversionFolder.cpp
   VMI/VMIBroadcastGatherCombine.cpp
   VMI/VMIPromoteByteGatherToVselr.cpp
   VMI/VMIPreAssignmentCombine.cpp

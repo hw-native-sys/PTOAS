@@ -1,0 +1,91 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the software license.
+
+// RUN: pto-test-opt %s -vmi-pre-assignment-combine | FileCheck %s
+// RUN: pto-test-opt --help-hidden > %t.help
+// RUN: sh -ec 'if grep -q -- "--debug-only=" "$1.help"; then \
+// RUN:   "$2" "$3" -vmi-pre-assignment-combine -debug-only=vmi-lossless-integer-conversion -o /dev/null > "$1.stats" 2>&1 && \
+// RUN:   "$4" "$3" --check-prefix=STATS < "$1.stats"; fi' _ %t pto-test-opt %s FileCheck
+
+!byte = !pto.vmi.vreg<128xui8>
+!halfword = !pto.vmi.vreg<128xi16>
+!unsigned_halfword = !pto.vmi.vreg<128xui16>
+!signed_byte = !pto.vmi.vreg<128xsi8>
+!signed_halfword = !pto.vmi.vreg<128xsi16>
+
+// The shared scalar and vector chains need only one analysis of each value
+// at a given depth. The visit count includes cache hits.
+// STATS: integer-range-visits: {{([3-5][0-9]|6[0-4])$}}
+
+// CHECK-LABEL: func.func @shared_integer_conversion_inputs
+// CHECK-COUNT-7: %[[INPUT:.*]] = pto.vmi.andi
+// CHECK: %[[BYTE:.*]] = pto.vmi.vcvt %[[INPUT]] {saturate = "SAT"}
+// CHECK-NEXT: %[[WIDE:.*]] = pto.vmi.vcvt %[[BYTE]]
+// CHECK-NEXT: return %[[WIDE]]
+func.func @shared_integer_conversion_inputs(%input: i16) -> !halfword {
+  %s1 = arith.addi %input, %input : i16
+  %s2 = arith.addi %s1, %s1 : i16
+  %s3 = arith.addi %s2, %s2 : i16
+  %s4 = arith.addi %s3, %s3 : i16
+  %s5 = arith.addi %s4, %s4 : i16
+  %s6 = arith.addi %s5, %s5 : i16
+  %s7 = arith.addi %s6, %s6 : i16
+  %s8 = arith.addi %s7, %s7 : i16
+  %s9 = arith.addi %s8, %s8 : i16
+  %s10 = arith.addi %s9, %s9 : i16
+  %s11 = arith.addi %s10, %s10 : i16
+  %s12 = arith.addi %s11, %s11 : i16
+  %s13 = arith.addi %s12, %s12 : i16
+  %s14 = arith.addi %s13, %s13 : i16
+  %s15 = arith.addi %s14, %s14 : i16
+  %s16 = arith.addi %s15, %s15 : i16
+  %v0 = pto.vmi.broadcast %s16 : i16 -> !halfword
+  %v1 = pto.vmi.andi %v0, %v0 : !halfword, !halfword -> !halfword
+  %v2 = pto.vmi.andi %v1, %v1 : !halfword, !halfword -> !halfword
+  %v3 = pto.vmi.andi %v2, %v2 : !halfword, !halfword -> !halfword
+  %v4 = pto.vmi.andi %v3, %v3 : !halfword, !halfword -> !halfword
+  %v5 = pto.vmi.andi %v4, %v4 : !halfword, !halfword -> !halfword
+  %v6 = pto.vmi.andi %v5, %v5 : !halfword, !halfword -> !halfword
+  %v7 = pto.vmi.andi %v6, %v6 : !halfword, !halfword -> !halfword
+  %byte = pto.vmi.vcvt %v7 {saturate = "SAT"} : !halfword -> !byte
+  %wide = pto.vmi.vcvt %byte : !byte -> !halfword
+  return %wide : !halfword
+}
+
+// Visit the first use before the producer block, so it caches the bitcast
+// chain while its source is still a conversion. Folding that conversion
+// exposes a longer chain and lets the second use fold as well.
+// CHECK-LABEL: func.func @shared_views_after_fold
+// CHECK: %[[NARROW:.*]] = pto.vmi.vcvt {{.*}} {saturate = "NOSAT"}
+// CHECK-NEXT: %[[WIDE:.*]] = pto.vmi.vcvt %[[NARROW]]
+// CHECK: %[[FIRST:.*]] = pto.vmi.bitcast {{.*}} : !pto.vmi.vreg<128xui16> -> !pto.vmi.vreg<128xsi16>
+// CHECK-NEXT: %[[SECOND:.*]] = pto.vmi.bitcast %[[FIRST]]
+// CHECK-NEXT: %[[VIEW:.*]] = pto.vmi.bitcast %[[SECOND]]
+// CHECK-NEXT: cf.br
+// CHECK: %{{.*}} = pto.vmi.vcvt %[[VIEW]] {saturate = "NOSAT"}
+// CHECK-NEXT: return %[[VIEW]], %[[WIDE]]
+func.func @shared_views_after_fold() -> (!signed_halfword, !signed_halfword) {
+  cf.br ^producer
+^first_use:
+  %first_byte = pto.vmi.vcvt %view {saturate = "NOSAT"} : !signed_halfword -> !signed_byte
+  %first_result = pto.vmi.vcvt %first_byte : !signed_byte -> !signed_halfword
+  cf.br ^second_use
+^producer:
+  %value = "pto.vmi.constant"() <{value = dense<7> : tensor<128xsi16>}> : () -> !signed_halfword
+  %input = pto.vmi.bitcast %value : !signed_halfword -> !unsigned_halfword
+  %byte = pto.vmi.vcvt %input {saturate = "SAT"} : !unsigned_halfword -> !byte
+  %wide = pto.vmi.vcvt %byte : !byte -> !unsigned_halfword
+  %signed = pto.vmi.bitcast %wide : !unsigned_halfword -> !signed_halfword
+  %unsigned = pto.vmi.bitcast %signed : !signed_halfword -> !unsigned_halfword
+  %view = pto.vmi.bitcast %unsigned : !unsigned_halfword -> !signed_halfword
+  cf.br ^first_use
+^second_use:
+  %second_byte = pto.vmi.vcvt %view {saturate = "NOSAT"} : !signed_halfword -> !signed_byte
+  %second_result = pto.vmi.vcvt %second_byte : !signed_byte -> !signed_halfword
+  return %second_result, %first_result : !signed_halfword, !signed_halfword
+}

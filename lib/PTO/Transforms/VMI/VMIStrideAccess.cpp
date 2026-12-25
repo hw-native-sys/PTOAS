@@ -47,22 +47,6 @@ std::optional<int64_t> mlir::pto::getStrideScalarConstant(Value value)
 
 namespace {
 
-Value stripIntegerBitcasts(Value value)
-{
-    while (auto bitcast = value.getDefiningOp<VMIBitcastOp>()) {
-        auto src = cast<VMIVRegType>(bitcast.getSource().getType());
-        auto dst = cast<VMIVRegType>(value.getType());
-        auto srcElem = dyn_cast<IntegerType>(src.getElementType());
-        auto dstElem = dyn_cast<IntegerType>(dst.getElementType());
-        if (!srcElem || !dstElem || srcElem.getWidth() != dstElem.getWidth() ||
-            src.getElementCount() != dst.getElementCount() || src.getLayoutAttr() || dst.getLayoutAttr()) {
-            break;
-        }
-        value = bitcast.getSource();
-    }
-    return value;
-}
-
 std::optional<int64_t> getBroadcastConstant(Value value)
 {
     if (auto broadcast = stripIntegerBitcasts(value).getDefiningOp<VMIBroadcastOp>()) {

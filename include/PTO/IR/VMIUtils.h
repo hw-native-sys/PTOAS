@@ -73,6 +73,32 @@ inline bool isVMIUnspecifiedValue(Operation* op)
 }
 bool isLegalVMILogicalLaneCount(int64_t count);
 
+/// Return the source of a lane-preserving integer bitcast before layout assignment.
+inline Value getIntegerBitcastSource(Value value)
+{
+    auto bitcast = value.getDefiningOp<VMIBitcastOp>();
+    if (!bitcast) {
+        return {};
+    }
+    auto src = cast<VMIVRegType>(bitcast.getSource().getType());
+    auto dst = cast<VMIVRegType>(value.getType());
+    auto srcElem = dyn_cast<IntegerType>(src.getElementType());
+    auto dstElem = dyn_cast<IntegerType>(dst.getElementType());
+    if (!srcElem || !dstElem || srcElem.getWidth() != dstElem.getWidth() ||
+        src.getElementCount() != dst.getElementCount() || src.getLayoutAttr() || dst.getLayoutAttr()) {
+        return {};
+    }
+    return bitcast.getSource();
+}
+
+inline Value stripIntegerBitcasts(Value value)
+{
+    while (Value source = getIntegerBitcastSource(value)) {
+        value = source;
+    }
+    return value;
+}
+
 inline bool isZeroPassthru(Value passthru)
 {
     auto constant = passthru.getDefiningOp<VMIConstantOp>();

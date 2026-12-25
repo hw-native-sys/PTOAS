@@ -9,6 +9,8 @@
 //===- VMIPreAssignmentCombine.cpp - Pre-assignment VMI combines ---------===//
 //===----------------------------------------------------------------------===//
 
+#include "LosslessIntegerConversionFolder.h"
+
 #include "PTO/IR/PTO.h"
 #include "PTO/IR/PTOTypeUtils.h"
 #include "PTO/IR/VMIUtils.h"
@@ -32,6 +34,7 @@
 #include "mlir/IR/Operation.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Pass/Pass.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <limits>
@@ -851,6 +854,7 @@ struct VMIPreAssignmentCombinePass : pto::impl::VMIPreAssignmentCombineBase<VMIP
     void runOnOperation() override
     {
         fuseMultiplyAdds(getOperation());
+        LosslessIntegerConversionFolder::run(getOperation());
         combinePartialVectors(getOperation());
         fuseDeinterleaveExtfFromIntlv(getOperation());
         combineStrideGathers(getOperation());

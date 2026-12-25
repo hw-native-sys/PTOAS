@@ -1,0 +1,37 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the software license.
+
+// RUN: pto-test-opt %s -vmi-pre-assignment-combine -verify-each | FileCheck %s
+
+!byte = !pto.vmi.vreg<64xui8>
+!halfword = !pto.vmi.vreg<64xui16>
+!laid_out_byte = !pto.vmi.vreg<64xui8, #pto.vmi.layout<contiguous, lane_stride = 2>>
+!laid_out_halfword = !pto.vmi.vreg<64xui16, #pto.vmi.layout<contiguous>>
+
+module {
+  // A direct conversion pair can have a layout only on its intermediate value.
+  // CHECK-LABEL: func.func @laid_out_intermediate
+  // CHECK: %[[WIDE:.*]] = pto.vmi.vcvt %arg0
+  // CHECK-NEXT: %[[BYTE:.*]] = pto.vmi.vcvt %[[WIDE]]
+  // CHECK-NEXT: return %[[BYTE]]
+  func.func @laid_out_intermediate(%input: !byte) -> !byte {
+    %wide = pto.vmi.vcvt %input : !byte -> !laid_out_halfword
+    %byte = pto.vmi.vcvt %wide {saturate = "SAT"} : !laid_out_halfword -> !byte
+    return %byte : !byte
+  }
+
+  // CHECK-LABEL: func.func @laid_out_endpoints
+  // CHECK: %[[WIDE:.*]] = pto.vmi.vcvt %arg0
+  // CHECK-NEXT: %[[BYTE:.*]] = pto.vmi.vcvt %[[WIDE]]
+  // CHECK-NEXT: return %[[BYTE]]
+  func.func @laid_out_endpoints(%input: !laid_out_byte) -> !laid_out_byte {
+    %wide = pto.vmi.vcvt %input : !laid_out_byte -> !halfword
+    %byte = pto.vmi.vcvt %wide {saturate = "SAT"} : !halfword -> !laid_out_byte
+    return %byte : !laid_out_byte
+  }
+}

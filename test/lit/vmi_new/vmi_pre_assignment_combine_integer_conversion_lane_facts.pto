@@ -1,0 +1,159 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the software license.
+
+// RUN: pto-test-opt %s -vmi-pre-assignment-combine -canonicalize | FileCheck %s
+
+// Non-splat constants exercise the logical VMI analysis before layout lowering.
+!short_byte = !pto.vmi.vreg<8xui8>
+!short_halfword = !pto.vmi.vreg<8xui16>
+!short_signed_byte = !pto.vmi.vreg<8xsi8>
+!short_signed_halfword = !pto.vmi.vreg<8xsi16>
+!byte = !pto.vmi.vreg<128xui8>
+!halfword = !pto.vmi.vreg<128xui16>
+!signed_byte = !pto.vmi.vreg<128xsi8>
+!signed_halfword = !pto.vmi.vreg<128xsi16>
+!mask = !pto.vmi.mask<128xpred>
+!ub = !pto.ptr<ui8, ub>
+
+module {
+  // CHECK-LABEL: func.func @and_inherits_gather_mask
+  // CHECK: %[[AND:.*]] = pto.vmi.andi
+  // CHECK-NOT: pto.vmi.vcvt
+  // CHECK: return %[[AND]]
+  func.func @and_inherits_gather_mask(%src: !ub, %idx: !halfword, %mask: !mask) -> !halfword {
+    %zero = "pto.vmi.constant"() <{value = dense<0> : tensor<128xui16>}> : () -> !halfword
+    %limit = "pto.vmi.constant"() <{value = dense<255> : tensor<128xui16>}> : () -> !halfword
+    %gather = pto.vmi.gather %src[%idx], %mask, %zero : !ub, !halfword, !mask, !halfword -> !halfword
+    %and = pto.vmi.andi %gather, %limit : !halfword, !halfword -> !halfword
+    %byte = pto.vmi.vcvt %and, %mask {saturate = "NOSAT"} : !halfword, !mask -> !byte
+    %wide = pto.vmi.vcvt %byte, %mask : !byte, !mask -> !halfword
+    return %wide : !halfword
+  }
+
+  // Either operand being inactive is enough to prove that the AND yields zero.
+  // CHECK-LABEL: func.func @and_inherits_both_masks
+  // CHECK: %[[AND:.*]] = pto.vmi.andi
+  // CHECK-NOT: pto.vmi.vcvt
+  // CHECK: return %[[AND]]
+  func.func @and_inherits_both_masks(%src: !ub, %idx: !halfword, %lhs_mask: !mask, %rhs_mask: !mask)
+      -> !halfword {
+    %zero = "pto.vmi.constant"() <{value = dense<0> : tensor<128xui16>}> : () -> !halfword
+    %lhs = pto.vmi.gather %src[%idx], %lhs_mask, %zero : !ub, !halfword, !mask, !halfword -> !halfword
+    %rhs = pto.vmi.gather %src[%idx], %rhs_mask, %zero : !ub, !halfword, !mask, !halfword -> !halfword
+    %and = pto.vmi.andi %lhs, %rhs : !halfword, !halfword -> !halfword
+    %byte = pto.vmi.vcvt %and, %lhs_mask {saturate = "NOSAT"} : !halfword, !mask -> !byte
+    %wide = pto.vmi.vcvt %byte, %rhs_mask : !byte, !mask -> !halfword
+    return %wide : !halfword
+  }
+
+  // CHECK-LABEL: func.func @and_with_unproven_conversion_mask
+  // CHECK: %[[AND:.*]] = pto.vmi.andi
+  // CHECK: %[[BYTE:.*]] = pto.vmi.vcvt %[[AND]]
+  // CHECK: %[[WIDE:.*]] = pto.vmi.vcvt %[[BYTE]]
+  // CHECK: return %[[WIDE]]
+  func.func @and_with_unproven_conversion_mask(%src: !ub, %idx: !halfword, %mask: !mask, %other: !mask)
+      -> !halfword {
+    %zero = "pto.vmi.constant"() <{value = dense<0> : tensor<128xui16>}> : () -> !halfword
+    %limit = "pto.vmi.constant"() <{value = dense<255> : tensor<128xui16>}> : () -> !halfword
+    %gather = pto.vmi.gather %src[%idx], %mask, %zero : !ub, !halfword, !mask, !halfword -> !halfword
+    %and = pto.vmi.andi %limit, %gather : !halfword, !halfword -> !halfword
+    %byte = pto.vmi.vcvt %and, %mask {saturate = "NOSAT"} : !halfword, !mask -> !byte
+    %wide = pto.vmi.vcvt %byte, %other : !byte, !mask -> !halfword
+    return %wide : !halfword
+  }
+
+  // CHECK-LABEL: func.func @extui_inherits_mask
+  // CHECK: %[[EXT:.*]] = pto.vmi.extui
+  // CHECK-NOT: pto.vmi.vcvt
+  // CHECK: return %[[EXT]]
+  func.func @extui_inherits_mask(%input: !byte, %mask: !mask) -> !halfword {
+    %zero = "pto.vmi.constant"() <{value = dense<0> : tensor<128xui8>}> : () -> !byte
+    %selected = pto.vmi.select %mask, %input, %zero : !mask, !byte, !byte -> !byte
+    %ext = pto.vmi.extui %selected : !byte -> !halfword
+    %byte = pto.vmi.vcvt %ext, %mask {saturate = "NOSAT"} : !halfword, !mask -> !byte
+    %wide = pto.vmi.vcvt %byte, %mask : !byte, !mask -> !halfword
+    return %wide : !halfword
+  }
+
+  // A masked extension stays zero outside both the input and extension masks.
+  // CHECK-LABEL: func.func @extsi_inherits_mask
+  // CHECK: %[[EXT:.*]] = pto.vmi.extsi
+  // CHECK-NOT: pto.vmi.vcvt
+  // CHECK: return %[[EXT]]
+  func.func @extsi_inherits_mask(%input: !signed_byte, %mask: !mask, %ext_mask: !mask) -> !signed_halfword {
+    %zero = "pto.vmi.constant"() <{value = dense<0> : tensor<128xsi8>}> : () -> !signed_byte
+    %selected = pto.vmi.select %mask, %input, %zero : !mask, !signed_byte, !signed_byte -> !signed_byte
+    %ext = pto.vmi.extsi %selected, %ext_mask : !signed_byte, !mask -> !signed_halfword
+    %byte = pto.vmi.vcvt %ext, %mask {saturate = "NOSAT"} : !signed_halfword, !mask -> !signed_byte
+    %wide = pto.vmi.vcvt %byte, %ext_mask : !signed_byte, !mask -> !signed_halfword
+    return %wide : !signed_halfword
+  }
+
+  // Both conversions clear inactive lanes that the gather filled with 255.
+  // CHECK-LABEL: func.func @masked_nonzero_passthru_in_range
+  // CHECK: %[[MASK:.*]] = pto.vmi.create_mask
+  // CHECK: %[[G:.*]] = pto.vmi.gather {{.*}}, %[[MASK]],
+  // CHECK: %[[BYTE:.*]] = pto.vmi.vcvt %[[G]], %[[MASK]]
+  // CHECK: %[[WIDE:.*]] = pto.vmi.vcvt %[[BYTE]], %[[MASK]]
+  // CHECK: return %[[WIDE]]
+  func.func @masked_nonzero_passthru_in_range(%src: !ub, %idx: !halfword) -> !halfword {
+    %active = arith.constant 96 : index
+    %mask = pto.vmi.create_mask %active : index -> !mask
+    %passthru = "pto.vmi.constant"() <{value = dense<255> : tensor<128xui16>}> : () -> !halfword
+    %gather = pto.vmi.gather %src[%idx], %mask, %passthru : !ub, !halfword, !mask, !halfword -> !halfword
+    %byte = pto.vmi.vcvt %gather, %mask {saturate = "SAT"} : !halfword, !mask -> !byte
+    %wide = pto.vmi.vcvt %byte, %mask : !byte, !mask -> !halfword
+    return %wide : !halfword
+  }
+
+  // CHECK-LABEL: func.func @saturating_last_lane
+  // CHECK: %[[BYTE:.*]] = pto.vmi.vcvt
+  // CHECK: %[[WIDE:.*]] = pto.vmi.vcvt %[[BYTE]]
+  // CHECK: return %[[WIDE]]
+  func.func @saturating_last_lane() -> !short_halfword {
+    %input = "pto.vmi.constant"() <{value = dense<[255, 255, 255, 255, 255, 255, 255, 256]> : tensor<8xui16>}>
+      : () -> !short_halfword
+    %byte = pto.vmi.vcvt %input {saturate = "SAT"} : !short_halfword -> !short_byte
+    %wide = pto.vmi.vcvt %byte : !short_byte -> !short_halfword
+    return %wide : !short_halfword
+  }
+
+  // CHECK-LABEL: func.func @signed_byte_limits
+  // CHECK: %[[INPUT:.*]] = "pto.vmi.constant"
+  // CHECK-NOT: pto.vmi.vcvt
+  // CHECK: return %[[INPUT]]
+  func.func @signed_byte_limits() -> !short_signed_halfword {
+    %input = "pto.vmi.constant"() <{value = dense<[-128, 127, 0, 0, 0, 0, 0, 0]> : tensor<8xsi16>}>
+      : () -> !short_signed_halfword
+    %byte = pto.vmi.vcvt %input {saturate = "NOSAT"} : !short_signed_halfword -> !short_signed_byte
+    %wide = pto.vmi.vcvt %byte : !short_signed_byte -> !short_signed_halfword
+    return %wide : !short_signed_halfword
+  }
+
+  // CHECK-LABEL: func.func @below_signed_byte_min
+  // CHECK: %[[BYTE:.*]] = pto.vmi.vcvt
+  // CHECK: %[[WIDE:.*]] = pto.vmi.vcvt %[[BYTE]]
+  // CHECK: return %[[WIDE]]
+  func.func @below_signed_byte_min() -> !short_signed_halfword {
+    %input = "pto.vmi.constant"() <{value = dense<-129> : tensor<8xsi16>}> : () -> !short_signed_halfword
+    %byte = pto.vmi.vcvt %input {saturate = "NOSAT"} : !short_signed_halfword -> !short_signed_byte
+    %wide = pto.vmi.vcvt %byte : !short_signed_byte -> !short_signed_halfword
+    return %wide : !short_signed_halfword
+  }
+
+  // CHECK-LABEL: func.func @above_signed_byte_max
+  // CHECK: %[[BYTE:.*]] = pto.vmi.vcvt
+  // CHECK: %[[WIDE:.*]] = pto.vmi.vcvt %[[BYTE]]
+  // CHECK: return %[[WIDE]]
+  func.func @above_signed_byte_max() -> !short_signed_halfword {
+    %input = "pto.vmi.constant"() <{value = dense<128> : tensor<8xsi16>}> : () -> !short_signed_halfword
+    %byte = pto.vmi.vcvt %input {saturate = "NOSAT"} : !short_signed_halfword -> !short_signed_byte
+    %wide = pto.vmi.vcvt %byte : !short_signed_byte -> !short_signed_halfword
+    return %wide : !short_signed_halfword
+  }
+}
