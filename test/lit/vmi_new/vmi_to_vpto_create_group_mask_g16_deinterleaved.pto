@@ -1,0 +1,56 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Mask producers are lane-wise predicates, not group-slot data operations.
+// The contiguous-only gate for grouped data operations above eight groups does
+// not apply: a sixteen-group mask lowers on a deinterleaved layout and feeds
+// vsel with matching deinterleaved inputs.
+//
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not=pto.por --implicit-check-not=unrealized_conversion_cast
+
+module {
+  func.func @group_mask_g16_deinterleaved_dynamic(%active: index)
+      -> !pto.vmi.mask<64xb32, #pto.vmi.layout<deinterleaved = 2>> {
+    %mask = pto.vmi.create_group_mask %active {num_groups = 16, group_size = 4}
+        : index -> !pto.vmi.mask<64xb32, #pto.vmi.layout<deinterleaved = 2>>
+    return %mask
+        : !pto.vmi.mask<64xb32, #pto.vmi.layout<deinterleaved = 2>>
+  }
+
+  func.func @group_mask_g16_deinterleaved_select(%active: index,
+      %x: !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>,
+      %y: !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>)
+      -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>> {
+    %mask = pto.vmi.create_group_mask %active {num_groups = 16, group_size = 4}
+        : index -> !pto.vmi.mask<64xb32, #pto.vmi.layout<deinterleaved = 2>>
+    %out = pto.vmi.vsel %mask, %x, %y
+        : !pto.vmi.mask<64xb32, #pto.vmi.layout<deinterleaved = 2>>,
+          !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>,
+          !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>
+          -> !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>
+    return %out
+        : !pto.vmi.vreg<64xf32, #pto.vmi.layout<deinterleaved = 2>>
+  }
+}
+
+// CHECK-LABEL: func.func @group_mask_g16_deinterleaved_dynamic(
+// CHECK-SAME: -> (!pto.mask<b32>, !pto.mask<b32>)
+// CHECK: arith.maxsi
+// CHECK: arith.minui
+// CHECK: arith.index_cast
+// CHECK: pto.vcmps
+// CHECK: pto.pand
+// CHECK: pto.vcmps
+// CHECK: pto.pand
+// CHECK: return
+// CHECK-LABEL: func.func @group_mask_g16_deinterleaved_select(
+// CHECK: pto.vcmps
+// CHECK: pto.vcmps
+// CHECK: pto.vsel
+// CHECK: pto.vsel
+// CHECK: return

@@ -1,0 +1,73 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Logical group counts beyond the old 1/2/4/8 list lower on independent
+// layouts.  Partial constants on the new groups share the comparison recipe,
+// while empty and full prefixes keep their direct predicate patterns.
+//
+// RUN: pto-test-opt %s -vmi-layout-assignment -vmi-to-vpto -verify-each | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not=pto.por
+
+module {
+  func.func @group_mask_g16_dynamic(%active: index)
+      -> !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>> {
+    %mask = pto.vmi.create_group_mask %active {num_groups = 16, group_size = 4}
+        : index -> !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
+    return %mask : !pto.vmi.mask<64xb32, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @group_mask_g16_constant(%active: index)
+      -> !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous>> {
+    %c7 = arith.constant 7 : index
+    %mask = pto.vmi.create_group_mask %c7 {num_groups = 16, group_size = 16}
+        : index -> !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous>>
+    return %mask : !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @group_mask_g16_empty(%active: index)
+      -> !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous>> {
+    %c0 = arith.constant 0 : index
+    %mask = pto.vmi.create_group_mask %c0 {num_groups = 16, group_size = 16}
+        : index -> !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous>>
+    return %mask : !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @group_mask_g16_full(%active: index)
+      -> !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous>> {
+    %c16 = arith.constant 16 : index
+    %mask = pto.vmi.create_group_mask %c16 {num_groups = 16, group_size = 16}
+        : index -> !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous>>
+    return %mask : !pto.vmi.mask<256xb16, #pto.vmi.layout<contiguous>>
+  }
+
+  func.func @group_mask_g256_dynamic(%active: index)
+      -> !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>> {
+    %mask = pto.vmi.create_group_mask %active {num_groups = 256, group_size = 1}
+        : index -> !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>
+    return %mask : !pto.vmi.mask<256xb32, #pto.vmi.layout<contiguous>>
+  }
+}
+
+// CHECK-LABEL: func.func @group_mask_g16_dynamic
+// CHECK: %[[POSITIVE:.*]] = arith.maxsi %arg0, %{{.*}} : index
+// CHECK: %[[CLAMPED:.*]] = arith.minui %[[POSITIVE]], %{{.*}} : index
+// CHECK: %[[ACTIVE:.*]] = arith.index_cast %[[CLAMPED]] : index to i32
+// CHECK: pto.vcmps
+// CHECK: return
+// CHECK-LABEL: func.func @group_mask_g16_constant
+// CHECK: pto.vci
+// CHECK: pto.vcmps
+// CHECK: return
+// CHECK-LABEL: func.func @group_mask_g16_empty
+// CHECK: pto.pset_b16 "PAT_ALLF"
+// CHECK: return
+// CHECK-LABEL: func.func @group_mask_g16_full
+// CHECK: pto.pset_b16 "PAT_ALL"
+// CHECK: return
+// CHECK-LABEL: func.func @group_mask_g256_dynamic
+// CHECK: pto.vcmps
+// CHECK: return

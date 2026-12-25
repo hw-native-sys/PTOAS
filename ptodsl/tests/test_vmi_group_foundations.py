@@ -25,6 +25,14 @@ def legal_group_probe():
 
 
 @pto.jit(target="a5", backend="vpto", mode="explicit")
+def legal_mask_arbitrary_group_probe():
+    mask = pto.vmi.create_mask(7, size=256, group=16)
+    zero = pto.vmi.vbrc(pto.f32(0.0), size=256)
+    one = pto.vmi.vbrc(pto.f32(1.0), size=256)
+    _ = pto.vmi.vsel(mask, zero, one)
+
+
+@pto.jit(target="a5", backend="vpto", mode="explicit")
 def invalid_group_probe():
     _ = pto.vmi.create_mask(1, size=64, group=3)
 
@@ -44,24 +52,29 @@ def invalid_reinterpret_lane_count_probe():
     _ = pto.vmi.vinterpret_cast(value, pto.si8)
 
 
-def main() -> None:
+def _parse_vreg_type(lanes):
+    return pto.vmi.vreg_type(lanes, pto.f32)
+
+
+def _reject_lane_type(factory, lanes, kind):
+    try:
+        factory(lanes)
+    except ValueError as exc:
+        assert "1, 2, 4, 8, 64, 128, 256" in str(exc)
+    else:
+        raise AssertionError(f"PTODSL VMI {kind} must reject lanes={lanes}")
+
+
+def _check_lane_types() -> None:
     for lanes in (1, 2, 4, 8, 64, 128, 256):
         pto.vmi.vreg_type(lanes, pto.f32)
         pto.vmi.mask_type(lanes)
     for lanes in (3, 16, 32, 512):
-        try:
-            pto.vmi.vreg_type(lanes, pto.f32)
-        except ValueError as exc:
-            assert "1, 2, 4, 8, 64, 128, 256" in str(exc)
-        else:
-            raise AssertionError(f"PTODSL VMI vreg must reject lanes={lanes}")
-        try:
-            pto.vmi.mask_type(lanes)
-        except ValueError as exc:
-            assert "1, 2, 4, 8, 64, 128, 256" in str(exc)
-        else:
-            raise AssertionError(f"PTODSL VMI mask must reject lanes={lanes}")
+        _reject_lane_type(_parse_vreg_type, lanes, "vreg")
+        _reject_lane_type(pto.vmi.mask_type, lanes, "mask")
 
+
+def _check_legal_group_lowering() -> None:
     text = legal_group_probe.compile().mlir_text()
     for spelling in (
         "pto.vmi.create_group_mask",
@@ -73,30 +86,44 @@ def main() -> None:
         assert spelling in text
     assert text.count("group = 4") >= 4
 
-    try:
-        invalid_group_probe.compile()
-    except ValueError as exc:
-        assert "size to be divisible by group" in str(exc)
-    else:
-        raise AssertionError("grouped mask must reject a group that does not divide size")
 
-    try:
-        invalid_reduce_group_probe.compile()
-    except ValueError as exc:
-        assert "group to be one of 1, 2, 4, 8" in str(exc)
-    else:
-        raise AssertionError("PTODSL grouped reduce must reject group=16")
+def _check_legal_mask_group_lowering() -> None:
+    mask_text = legal_mask_arbitrary_group_probe.compile().mlir_text()
+    assert "pto.vmi.create_group_mask" in mask_text
+    assert "num_groups = 16" in mask_text
+    assert "group_size = 16" in mask_text
+    assert "pto.vmi.vsel" in mask_text
 
-    try:
-        invalid_reinterpret_lane_count_probe.compile()
-    except ValueError as exc:
-        assert "1, 2, 4, 8, 64, 128, 256" in str(exc)
-    else:
-        raise AssertionError(
-            "PTODSL vinterpret_cast must reject a derived lane count outside "
-            "1, 2, 4, 8, 64, 128, 256"
-        )
 
+def _assert_compile_error(probe, message, reason) -> None:
+    try:
+        probe.compile()
+    except ValueError as exc:
+        assert message in str(exc)
+    else:
+        raise AssertionError(reason)
+
+
+def _check_invalid_groups() -> None:
+    _assert_compile_error(
+        invalid_group_probe,
+        "size to be divisible by group",
+        "grouped mask must reject a group that does not divide size",
+    )
+    _assert_compile_error(
+        invalid_reduce_group_probe,
+        "group to be one of 1, 2, 4, 8",
+        "PTODSL grouped reduce must reject group=16",
+    )
+    _assert_compile_error(
+        invalid_reinterpret_lane_count_probe,
+        "1, 2, 4, 8, 64, 128, 256",
+        "PTODSL vinterpret_cast must reject a derived lane count outside "
+        "1, 2, 4, 8, 64, 128, 256",
+    )
+
+
+def _check_layout_change_rejection() -> None:
     # A bit-reinterpretation that changes the lane count must not silently
     # reuse the source layout (group/slot counts are tied to the source lanes).
     from types import SimpleNamespace
@@ -120,6 +147,14 @@ def main() -> None:
                 "vinterpret_cast across a lane-count change must reject a "
                 "layout-assigned source"
             )
+
+
+def main() -> None:
+    _check_lane_types()
+    _check_legal_group_lowering()
+    _check_legal_mask_group_lowering()
+    _check_invalid_groups()
+    _check_layout_change_rejection()
 
 
 if __name__ == "__main__":

@@ -1463,14 +1463,19 @@ group_mask = pto.vmi.create_mask(
 ```
 
 **Constraints**:
-- When `group` is present, `size` must be divisible by `group`.
+
+- When `group` is present, `size` must be divisible by `group`. `group` is a
+  logical mask group count: it is independent of layout `num_groups` and is
+  not limited to the 1/2/4/8 groups accepted by grouped data operations such
+  as `vload`, `vcmax`, and `vbrc`.
 - In grouped form, `group_size` is inferred as `size / group`.
 - In grouped form, `active_lanes` must be ≤ inferred `group_size`.
 - On A5, a runtime grouped count supports b8, b16, and b32 consumers for
   contiguous, deinterleaved, and block-deinterleaved masks with unit lane
   stride and a power-of-two group size. A b32 consumer also supports
   group-slot masks with unit lane stride. For other group sizes, supply a
-  compile-time constant count.
+  compile-time constant count. More than eight logical groups do not add a
+  contiguous-only restriction for mask producers.
 
 ---
 

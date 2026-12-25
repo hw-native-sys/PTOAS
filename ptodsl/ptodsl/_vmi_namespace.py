@@ -1568,6 +1568,12 @@ class _VMINamespace:
         loc=None,
         ip=None,
     ):
+        """Create a prefix or grouped-prefix VMI mask.
+
+        ``group`` may be any positive divisor of ``size``.  It is the logical
+        mask group count, independent of layout ``num_groups`` and of the
+        1/2/4/8 group limit of grouped data operations.
+        """
         context = "pto.vmi.create_mask(...)"
         result_type = _resolve_vmi_mask_type(size, context=context)
         if group is None:

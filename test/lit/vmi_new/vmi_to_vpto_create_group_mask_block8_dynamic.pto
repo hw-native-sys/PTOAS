@@ -29,9 +29,9 @@ module {
 
 // CHECK-LABEL: func.func @vmi_to_vpto_create_group_mask_block8_dynamic(
 // CHECK-SAME: -> (!pto.mask<b32>, !pto.mask<b32>)
-// CHECK: arith.index_cast
 // CHECK: arith.maxsi
 // CHECK: arith.minui
+// CHECK: arith.index_cast
 // CHECK: pto.vci
 // CHECK: pto.vshrs
 // CHECK: pto.vshls

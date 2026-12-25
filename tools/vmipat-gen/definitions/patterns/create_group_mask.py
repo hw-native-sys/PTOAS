@@ -8,9 +8,18 @@
 
 """Group prefixes: constant true runs and dynamic vector index arithmetic.
 
-Runtime prefixes compare lane positions in the destination layout. Narrow
+Every positive divisor of the lane count is a legal logical group count,
+independent of the layout group axis. Mask producers are lane-wise predicates
+and do not use group-slot layouts, so more than eight logical groups are
+allowed on every supported mask layout; they are not subject to the
+contiguous-only gate of grouped data operations. Runtime prefixes compare lane
+positions in the destination layout. Dynamic active counts still follow the
+legacy layout domain (unit lane stride and, for sub-b32 widths, no group
+layouts), while other layouts register compile-time active counts only. Narrow
 flat layouts compare in the destination width when the position fits. Other
-layouts use b32 comparisons and pack to the requested predicate width.
+layouts use b32 comparisons and pack to the requested predicate width. New
+groups beyond eight reuse the comparison path for partially active constants;
+empty and full prefixes stay direct.
 """
 from itertools import product
 
@@ -18,7 +27,7 @@ from vmipat_framework import Mask
 from vmipat_framework import Scalar
 
 from framework.model.spec_types import MaskGranularity, NumericAttr, builtin
-from definitions.representations.type_expansion import PHYSICAL_VREG_BITS
+from definitions.representations.type_expansion import PHYSICAL_VREG_BITS, operation_group_counts
 
 from framework.model.spec_layouts import LayoutKind
 from vmipat_framework import NonConstant
@@ -131,9 +140,13 @@ def _b32_compare(pto, arith, active, group_size, factor, block, part, first, ful
 
 def _dynamic_parts(pto, active, count, bits, layout, group_size):
     arith = ODSOps(pto.graph, pto.schemas, "arith")
+    # Clamp in the full index width before narrowing; clamping after an i32
+    # truncation would turn a large positive count into a small or zero value.
+    active = arith.maxsi(active, _constant(arith, 0, builtin.index),
+                         result=builtin.index, role="scalar")
+    active = arith.minui(active, _constant(arith, group_size, builtin.index),
+                         result=builtin.index, role="scalar")
     active = arith.index_cast(active, out=builtin.i32, role="scalar")
-    active = arith.maxsi(active, _constant(arith, 0), result=builtin.i32, role="scalar")
-    active = arith.minui(active, _constant(arith, group_size), result=builtin.i32, role="scalar")
 
     kind, factor, _, _ = layout_fields(layout)
     factor = factor if kind in (LayoutKind.DEINTERLEAVED, LayoutKind.BLOCK_DEINTERLEAVED) else 1
@@ -178,25 +191,40 @@ def _register_dynamic_case(pattern, mask_type, scalar_type, pto, count, bits, la
         return _dynamic_parts(pto, active[0], count, bits, layout, group_size)
 
 
+_LEGACY_GROUP_COUNTS = (1, 2, 4, 8)
+
+
 def _register_case(pattern, mask_type, scalar_type, pto, count, bits, layout, suffix, groups):
     result = mask_type[count, MaskGranularity(bits), layout]
     source = scalar_type[builtin.index]
     width, windows = mask_windows(count, bits, layout)
     group_size = count // groups
 
-    def register_constant(active):
-        condition = (ConstantRange(-(2**63), 0) if active == 0 else
-                     ConstantRange(group_size, 2**63 - 1) if active == group_size else active)
-
+    def register_constant(active, condition, name_suffix):
         @pattern("pto.vmi.create_group_mask", N=(count,),
                  attrs={"num_groups": groups, "group_size": NumericAttr(group_size, builtin.i64)},
-                 name=f"create_group_mask_b{bits}_{suffix}_g{groups}_active{active}",
+                 name=f"create_group_mask_b{bits}_{suffix}_g{groups}_{name_suffix}",
                  where={"active_elems_per_group": condition})
         def constant(active_elems: source) -> result:
+            if active is None:
+                return _dynamic_parts(pto, active_elems[0], count, bits, layout, group_size)
             return _constant_parts(pto, windows, width, group_size, active)
 
-    for active in range(group_size + 1):
-        register_constant(active)
+    if groups not in _LEGACY_GROUP_COUNTS and _dynamic_case_enabled(bits, layout):
+        # Newly supported groups share one comparison rule for partially active
+        # constants: the lowering reads the constant from its scalar operand, so
+        # the graph does not depend on the pattern-time value.  Empty and full
+        # prefixes keep their direct all-false/all-true lowering.
+        register_constant(0, ConstantRange(-(2**63), 0), "active0")
+        if group_size > 1:
+            register_constant(None, ConstantRange(1, group_size - 1), "active_partial")
+        register_constant(group_size, ConstantRange(group_size, 2**63 - 1),
+                          f"active{group_size}")
+    else:
+        for active in range(group_size + 1):
+            condition = (ConstantRange(-(2**63), 0) if active == 0 else
+                         ConstantRange(group_size, 2**63 - 1) if active == group_size else active)
+            register_constant(active, condition, f"active{active}")
 
 
 def _group_mask_domains():
@@ -212,13 +240,15 @@ def _group_mask_domains():
             yield count, bits, layout, suffix
 
 
+def _dynamic_case_enabled(bits, layout):
+    kind, _, stride, _ = layout_fields(layout)
+    return stride == 1 and (bits == 32 or kind != LayoutKind.GROUP)
+
+
 def register(pattern, pto):
     for count, bits, layout, suffix in _group_mask_domains():
-        kind, _, stride, _ = layout_fields(layout)
-        for groups in (1, 2, 4, 8):
-            if count % groups:
-                continue
-            if stride == 1 and (bits == 32 or kind != LayoutKind.GROUP):
+        for groups in operation_group_counts(count):
+            if _dynamic_case_enabled(bits, layout):
                 _register_dynamic_case(pattern, Mask, Scalar, pto, count,
                                        bits, layout, suffix, groups)
             _register_case(pattern, Mask, Scalar, pto, count, bits, layout, suffix, groups)
