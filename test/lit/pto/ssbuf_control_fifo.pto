@@ -1,0 +1,108 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: not ptoas --pto-arch=a5 --pto-level=level3 %t/mixed.pto -o - 2>&1 | FileCheck %s --check-prefix=MIXED
+// RUN: not ptoas --pto-arch=a3 %t/arch.pto -o - 2>&1 | FileCheck %s --check-prefix=ARCH
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 %t/peers.pto -o - | FileCheck %s
+// RUN: not ptoas --pto-arch=a5 %t/merge.pto -o - 2>&1 | FileCheck %s --check-prefix=MERGE
+// RUN: not ptoas --pto-arch=a5 %t/role.pto -o - 2>&1 | FileCheck %s --check-prefix=ROLE
+// RUN: not ptoas --pto-arch=a5 %t/slots.pto -o - 2>&1 | FileCheck %s --check-prefix=SLOTS
+// RUN: not ptoas --pto-arch=a5 %t/flags.pto -o - 2>&1 | FileCheck %s --check-prefix=FLAGS
+// RUN: not ptoas --pto-arch=a5 %t/align.pto -o - 2>&1 | FileCheck %s --check-prefix=ALIGN
+
+// CHECK: TPUSH<Pipe, Ctrl, TileSplitAxis::TILE_NO_SPLIT>(pipe, value)
+// CHECK: TPOP<Pipe, Ctrl, TileSplitAxis::TILE_NO_SPLIT>(pipe, value)
+// CHECK: TFREE<Pipe, TileSplitAxis::TILE_NO_SPLIT>(pipe)
+// CHECK-LABEL: void vector_ctrl(
+// CHECK: TPipe<0, Direction::DIR_V2C_CTRL, 4, 2, 2, false, false, CtrlPipeConfig<CtrlMergeMode::OR, VecCubeRatio::V2C1_VECS>>
+// CHECK: TPipe<2, Direction::DIR_C2V_CTRL, 4, 2, 2, false, false, CtrlPipeConfig<CtrlMergeMode::NONE, VecCubeRatio::V2C1_VECS>>
+// CHECK: PTOAS__CTRL_PUSH(
+// CHECK: PTOAS__CTRL_POP(
+// CHECK: PTOAS__CTRL_FREE(
+// CHECK-LABEL: void cube_ctrl(
+// CHECK: PTOAS__CTRL_POP(
+// CHECK: PTOAS__CTRL_PUSH(
+// CHECK: PTOAS__CTRL_FREE(
+// MIXED: data pipe flag_base overlaps SSBUF control events
+// ARCH: requires an A5 target
+// MERGE: raw V2C requires exactly one active AIV
+// ROLE: must be inside a vector kernel function or section
+// SLOTS: overlapping SSBUF control FIFOs
+// FLAGS: conflicting flag_base
+// ALIGN: requires a nonnegative 4-byte aligned SSBUF base
+
+//--- peers.pto
+module attributes {pto.target_arch = "a5"} {
+  func.func @vector_ctrl(%x: ui32) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %req = pto.initialize_ctrl_pipe {dir_mask = 4 : i32, slot_num = 2 : i32, flag_base = 0 : i32, ssbuf_base = 256 : i32, aiv_mask = 3 : i32, merge = "or"} -> !pto.pipe
+    %rep = pto.initialize_ctrl_pipe {dir_mask = 8 : i32, slot_num = 2 : i32, flag_base = 2 : i32, ssbuf_base = 272 : i32, aiv_mask = 3 : i32, merge = "none"} -> !pto.pipe
+    pto.ctrl_push %req, %x : !pto.pipe, ui32
+    %reply = pto.ctrl_pop %rep : !pto.pipe -> ui32
+    pto.ctrl_free %rep : !pto.pipe
+    return
+  }
+  func.func @cube_ctrl() attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %req = pto.initialize_ctrl_pipe {dir_mask = 4 : i32, slot_num = 2 : i32, flag_base = 0 : i32, ssbuf_base = 256 : i32, aiv_mask = 3 : i32, merge = "or"} -> !pto.pipe
+    %rep = pto.initialize_ctrl_pipe {dir_mask = 8 : i32, slot_num = 2 : i32, flag_base = 2 : i32, ssbuf_base = 272 : i32, aiv_mask = 3 : i32, merge = "none"} -> !pto.pipe
+    %vote = pto.ctrl_pop %req : !pto.pipe -> ui32
+    pto.ctrl_push %rep, %vote : !pto.pipe, ui32
+    pto.ctrl_free %req : !pto.pipe
+    return
+  }
+}
+
+//--- merge.pto
+func.func @bad_merge() attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+  %p = pto.initialize_ctrl_pipe {dir_mask = 4 : i32, slot_num = 2 : i32, flag_base = 0 : i32, ssbuf_base = 0 : i32, aiv_mask = 3 : i32, merge = "none"} -> !pto.pipe
+  return
+}
+
+//--- role.pto
+func.func @bad_role(%x: ui32) attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+  %p = pto.initialize_ctrl_pipe {dir_mask = 4 : i32, slot_num = 2 : i32, flag_base = 0 : i32, ssbuf_base = 0 : i32, aiv_mask = 2 : i32, merge = "none"} -> !pto.pipe
+  pto.ctrl_push %p, %x : !pto.pipe, ui32
+  return
+}
+
+//--- slots.pto
+func.func @bad_slots() attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+  %p = pto.initialize_ctrl_pipe {dir_mask = 4 : i32, slot_num = 2 : i32, flag_base = 0 : i32, ssbuf_base = 0 : i32, aiv_mask = 3 : i32, merge = "and"} -> !pto.pipe
+  %q = pto.initialize_ctrl_pipe {dir_mask = 8 : i32, slot_num = 1 : i32, flag_base = 2 : i32, ssbuf_base = 12 : i32, aiv_mask = 3 : i32, merge = "none"} -> !pto.pipe
+  return
+}
+
+//--- flags.pto
+func.func @bad_flags() attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+  %p = pto.initialize_ctrl_pipe {dir_mask = 4 : i32, slot_num = 2 : i32, flag_base = 0 : i32, ssbuf_base = 0 : i32, aiv_mask = 1 : i32, merge = "none"} -> !pto.pipe
+  %q = pto.initialize_ctrl_pipe {dir_mask = 8 : i32, slot_num = 1 : i32, flag_base = 1 : i32, ssbuf_base = 8 : i32, aiv_mask = 3 : i32, merge = "none"} -> !pto.pipe
+  return
+}
+
+//--- align.pto
+func.func @bad_alignment() attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+  %p = pto.initialize_ctrl_pipe {dir_mask = 8 : i32, slot_num = 2 : i32, flag_base = 0 : i32, ssbuf_base = 2 : i32, aiv_mask = 3 : i32, merge = "none"} -> !pto.pipe
+  return
+}
+
+//--- mixed.pto
+module attributes {pto.target_arch = "a5"} {
+  func.func @mixed(%addr: i32) attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %d = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 8, flag_base = 0} (%addr : i32) -> !pto.pipe
+    %p = pto.initialize_ctrl_pipe {dir_mask = 4 : i32, slot_num = 2 : i32, flag_base = 0 : i32, ssbuf_base = 0 : i32, aiv_mask = 1 : i32, merge = "none"} -> !pto.pipe
+    return
+  }
+}
+
+//--- arch.pto
+module attributes {pto.target_arch = "a3"} {
+  func.func @a3_ctrl() attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %p = pto.initialize_ctrl_pipe {dir_mask = 4 : i32, slot_num = 1 : i32, flag_base = 0 : i32, ssbuf_base = 0 : i32, aiv_mask = 1 : i32, merge = "none"} -> !pto.pipe
+    return
+  }
+}

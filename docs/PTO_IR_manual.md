@@ -10522,6 +10522,38 @@ also carries the entry descriptor returned by the matching `pto.tpop_from_aiv`.
 
 ---
 
+#### A5 scalar control FIFOs in SSBUF
+
+Use `pto.initialize_ctrl_pipe` on **both** endpoints with identical attributes
+outside the message loop. Its `!pto.pipe` handle is local to the function.
+Each entry carries one `ui32` through PTO-ISA `TileType::Ctrl` and `PIPE_S`.
+The data-pipe initializers above keep their original direction encodings.
+
+```mlir
+// Vector producer. %word has type ui32.
+%tx = pto.initialize_ctrl_pipe {dir_mask = 4 : i32, slot_num = 2 : i32, flag_base = 0 : i32, ssbuf_base = 256 : i32, aiv_mask = 3 : i32, merge = "or"} -> !pto.pipe
+pto.ctrl_push %tx, %word : !pto.pipe, ui32
+
+// Cube consumer in the peer function.
+%rx = pto.initialize_ctrl_pipe {dir_mask = 4 : i32, slot_num = 2 : i32, flag_base = 0 : i32, ssbuf_base = 256 : i32, aiv_mask = 3 : i32, merge = "or"} -> !pto.pipe
+%any = pto.ctrl_pop %rx : !pto.pipe -> ui32
+pto.ctrl_free %rx : !pto.pipe
+```
+
+- `dir_mask = 4` sends Vector to Cube. `merge = "none"` preserves a single
+  producer's word. `"or"` and `"and"` reduce nonzero predicates to 0 or 1.
+- `dir_mask = 8` broadcasts a raw Cube word to selected Vector readers.
+  Use `merge = "none"`. `aiv_mask` selects AIV0 (1), AIV1 (2) or both (3).
+  An inactive AIV skips the protocol and reads zero on pop.
+- Reserve two consecutive events from `flag_base` for ready and release.
+  Allocate `slot_num` slots at the 4-byte aligned byte offset `ssbuf_base`.
+  Each slot occupies 8 bytes for dual-producer V2C and 4 bytes otherwise.
+  Keep the range inside the available SSBUF allocation and clear of runtime
+  reservations. The compiler checks overlap within each function.
+- Match each push with one pop and one free on every participating reader,
+  in message order. All endpoints must agree on which messages are skipped.
+  The producer drains outstanding releases at the end of its scope.
+
 ### 4.19 Runtime Intrinsics
 
 ##### `pto.get_block_idx`
