@@ -477,6 +477,33 @@ struct PTOResolveReservedBuffersPass
 
     OpBuilder builder(moduleOp.getContext());
     PipeFlagUsage usedByFunc;
+    // Reserve explicit SSBUF control events before assigning data pipe flags.
+    // Dual-producer V2C stores two words per slot. Broadcast stores just one.
+    std::map<std::string, SmallVector<std::pair<int64_t, int64_t>>> ssbuf;
+    WalkResult ctrl = moduleOp.walk([&](InitializeCtrlPipeOp init) {
+      auto func = init->getParentOfType<func::FuncOp>();
+      std::string name = func.getSymName().str();
+      int64_t base = init.getSsbufBase();
+      int64_t stride = init.getDirMask() == 4 && init.getAivMask() == 3 ? 8 : 4;
+      int64_t end = base + stride * init.getSlotNum();
+      for (auto [begin, limit] : ssbuf[name]) {
+        if (base < limit && begin < end) {
+          init.emitOpError("overlapping SSBUF control FIFOs in one function");
+          return WalkResult::interrupt();
+        }
+      }
+      ssbuf[name].emplace_back(base, end);
+      PipeComponent component;
+      component.ops.push_back(init);
+      component.participants.insert(name);
+      component.flagWidth = kSingleDirectionFlagWidth;
+      return failed(reserveComponentFlagBase(component, init.getFlagBase(),
+                                             usedByFunc))
+                 ? WalkResult::interrupt()
+                 : WalkResult::advance();
+    });
+    if (ctrl.wasInterrupted())
+      return failure();
     for (const PipeComponent &component : *componentsOr) {
       auto chosenBaseOr = chooseFlagBaseForComponent(component, usedByFunc);
       if (failed(chosenBaseOr)) {

@@ -122,6 +122,59 @@ struct PTOInitializeL2LPipeToEmitC
   PTOArch targetArch;
 };
 
+struct PTOInitializeCtrlPipeToEmitC
+    : public OpConversionPattern<InitializeCtrlPipeOp> {
+  using OpConversionPattern::OpConversionPattern;
+
+  LogicalResult matchAndRewrite(InitializeCtrlPipeOp op, OpAdaptor,
+                                ConversionPatternRewriter &rewriter) const override {
+    const bool v2c = op.getDirMask() == 4;
+    StringRef ratio = op.getAivMask() == 1 ? "V1C1_VEC0" :
+                      op.getAivMask() == 2 ? "V1C1_VEC1" : "V2C1_VECS";
+    std::string token;
+    llvm::raw_string_ostream os(token);
+    os << "TPipe<" << op.getFlagBase() << ", Direction::"
+       << (v2c ? "DIR_V2C_CTRL" : "DIR_C2V_CTRL") << ", 4, "
+       << op.getSlotNum() << ", 2, false, false, CtrlPipeConfig<CtrlMergeMode::"
+       << op.getMerge().upper() << ", VecCubeRatio::" << ratio << ">>";
+
+    auto *ctx = rewriter.getContext();
+    auto gmPtrTy =
+        emitc::PointerType::get(emitc::OpaqueType::get(ctx, "__gm__ void"));
+    Value nullGm =
+        makeEmitCOpaqueConstant(rewriter, op.getLoc(), gmPtrTy, "nullptr");
+    auto i32Ty = emitc::OpaqueType::get(ctx, "int32_t");
+    Value zero = makeEmitCIntConstant(rewriter, op.getLoc(), i32Ty, 0);
+    Value base = makeEmitCIntConstant(rewriter, op.getLoc(), i32Ty,
+                                      op.getSsbufBase());
+    Type type = getTypeConverter()->convertType(op.getPipe().getType());
+    rewriter.replaceOpWithNewOp<emitc::CallOpaqueOp>(
+        op, TypeRange{type}, token, ArrayAttr{}, ArrayAttr{},
+        ValueRange{nullGm, v2c ? zero : base, v2c ? base : zero});
+    return success();
+  }
+};
+
+template <typename CtrlOp>
+struct PTOControlTransferToEmitC : public OpConversionPattern<CtrlOp> {
+  PTOControlTransferToEmitC(TypeConverter &converter, MLIRContext *ctx,
+                            StringRef callee)
+      : OpConversionPattern<CtrlOp>(converter, ctx), callee(callee) {}
+
+  LogicalResult matchAndRewrite(CtrlOp op, typename CtrlOp::Adaptor adaptor,
+                                ConversionPatternRewriter &rewriter) const override {
+    SmallVector<Type> results;
+    if (failed(this->getTypeConverter()->convertTypes(op->getResultTypes(), results)))
+      return failure();
+    rewriter.replaceOpWithNewOp<emitc::CallOpaqueOp>(
+        op, TypeRange(results), callee, ArrayAttr{}, ArrayAttr{},
+        adaptor.getOperands());
+    return success();
+  }
+
+  StringRef callee;
+};
+
 struct PTOBuildAsyncSessionToEmitC
     : public OpConversionPattern<mlir::pto::BuildAsyncSessionOp> {
   PTOBuildAsyncSessionToEmitC(const TypeConverter &typeConverter, MLIRContext *ctx)
@@ -473,6 +526,13 @@ void populateScalarMiscAsyncSessionPatterns(RewritePatternSet &patterns,
                         PTOArch targetArch) {
   patterns.add<PTOBuildAsyncSessionToEmitC>(typeConverter, ctx);
   if (targetArch == PTOArch::A5) {
+    patterns.add<PTOInitializeCtrlPipeToEmitC>(typeConverter, ctx);
+    patterns.add<PTOControlTransferToEmitC<CtrlPushOp>>(typeConverter, ctx,
+                                                        "PTOAS__CTRL_PUSH");
+    patterns.add<PTOControlTransferToEmitC<CtrlPopOp>>(typeConverter, ctx,
+                                                       "PTOAS__CTRL_POP");
+    patterns.add<PTOControlTransferToEmitC<CtrlFreeOp>>(typeConverter, ctx,
+                                                        "PTOAS__CTRL_FREE");
     patterns.add<PTOBuildUrmaSessionToEmitC, PTOUrmaGatherToEmitC, PTOUrmaGetToEmitC>(typeConverter, ctx);
   }
   patterns.add<PTOAsyncTransferToEmitC<pto::TPutAsyncOp>>(typeConverter, ctx,

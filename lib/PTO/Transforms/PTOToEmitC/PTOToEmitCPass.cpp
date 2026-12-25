@@ -828,6 +828,7 @@ struct EmitPTOManualPass
     bool tRandom = false;
     bool globalTensorData = false;
     bool bitcast = false;
+    bool ctrlPipe = false;
     bool convTileInit = false;
     bool debugHeader = false;
     bool urmaSession = false;
@@ -836,6 +837,8 @@ struct EmitPTOManualPass
   };
 
   static void setHelperFlagsForOp(Operation *op, HelperFlags &flags) {
+    if (isa<pto::InitializeCtrlPipeOp>(op))
+      flags.ctrlPipe = true;
     if (isa<pto::BuildUrmaSessionOp>(op)) {
       flags.urmaSession = true;
     }
@@ -1077,6 +1080,31 @@ static AICORE inline void PTOAS__INIT_CONVTILE_CONFIG(
   static void emitPreambleRuntimeHelpers(ModuleOp mop, OpBuilder &builder,
                                          const HelperFlags &flags) {
     Location loc = mop->getLoc();
+    if (flags.ctrlPipe) {
+      builder.create<emitc::VerbatimOp>(
+          loc, builder.getStringAttr(R"cpp(
+template <typename Pipe>
+static AICORE inline void PTOAS__CTRL_PUSH(Pipe &pipe, uint32_t scalar) {
+  using Ctrl = Tile<TileType::Ctrl, uint32_t, 1, 1>;
+  Ctrl value;
+  value.data() = scalar;
+  TPUSH<Pipe, Ctrl, TileSplitAxis::TILE_NO_SPLIT>(pipe, value);
+}
+template <typename Pipe>
+static AICORE inline uint32_t PTOAS__CTRL_POP(Pipe &pipe) {
+  using Ctrl = Tile<TileType::Ctrl, uint32_t, 1, 1>;
+  Ctrl value;
+  // An unselected AIV does not participate in TPOP.
+  value.data() = 0;
+  TPOP<Pipe, Ctrl, TileSplitAxis::TILE_NO_SPLIT>(pipe, value);
+  return value.data();
+}
+template <typename Pipe>
+static AICORE inline void PTOAS__CTRL_FREE(Pipe &pipe) {
+  TFREE<Pipe, TileSplitAxis::TILE_NO_SPLIT>(pipe);
+}
+)cpp"));
+    }
     if (flags.globalTensorData) {
       builder.create<emitc::VerbatimOp>(
           loc, builder.getStringAttr(R"cpp(

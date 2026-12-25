@@ -2683,6 +2683,38 @@ def InitializeL2LPipeOp : PTO_Op<"initialize_l2l_pipe", [
   }];
 }
 
+// Control pipes carry one ui32 in SSBUF. No GM operand or tile allocation.
+def InitializeCtrlPipeOp : PTO_Op<"initialize_ctrl_pipe"> {
+  let summary = "Create an A5 SSBUF control FIFO with explicit events";
+  let arguments = (ins I32Attr:$dir_mask, I32Attr:$slot_num, I32Attr:$flag_base,
+                       I32Attr:$ssbuf_base, I32Attr:$aiv_mask, StrAttr:$merge);
+  let results = (outs PipeType:$pipe);
+  let assemblyFormat = "attr-dict `->` qualified(type($pipe))";
+  let hasVerifier = 1;
+}
+
+def CtrlPushOp : PTO_Op<"ctrl_push"> {
+  let summary = "Publish a scalar to an A5 control FIFO";
+  let arguments = (ins PipeType:$pipe, UI32:$value);
+  let assemblyFormat = "$pipe `,` $value attr-dict `:` qualified(type($pipe)) `,` type($value)";
+  let hasVerifier = 1;
+}
+
+def CtrlPopOp : PTO_Op<"ctrl_pop"> {
+  let summary = "Acquire a scalar without releasing its control slot";
+  let arguments = (ins PipeType:$pipe);
+  let results = (outs UI32:$value);
+  let assemblyFormat = "$pipe attr-dict `:` qualified(type($pipe)) `->` type($value)";
+  let hasVerifier = 1;
+}
+
+def CtrlFreeOp : PTO_Op<"ctrl_free"> {
+  let summary = "Release one previously acquired control slot";
+  let arguments = (ins PipeType:$pipe);
+  let assemblyFormat = "$pipe attr-dict `:` qualified(type($pipe))";
+  let hasVerifier = 1;
+}
+
 def TPushOp : PTO_TOp<"tpush", [
     OpPipeInterface,
     DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
