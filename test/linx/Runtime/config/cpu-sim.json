@@ -5,5 +5,10 @@
   "defines": ["__CPU_SIM", "PTO_CPU_SIM_TARGET_LINX"],
   "compile_flags": ["-O2", "-ffp-contract=off", "-pthread"],
   "include_dirs": ["include"],
-  "absolute_tolerance": 0.000001
+  "absolute_tolerance": 0.000001,
+  "cases": {
+    "vadd": {"generated.cpp": "test/linx/Runtime/vadd/kernel.pto"},
+    "matmul": {"generated.cpp": "test/lit/pto/linx/matmul.pto"},
+    "softmax": {"generated.cpp": "test/lit/pto/linx/softmax.pto"}
+  }
 }
