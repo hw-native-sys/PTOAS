@@ -1,3 +1,11 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
 // RUN: pto-test-opt %s -vmi-pre-assignment-combine -verify-each | FileCheck %s
 // RUN: sed 's/253568/253696/' %s | pto-test-opt -vmi-pre-assignment-combine | FileCheck %s --check-prefix=BOUND
 // RUN: sed 's/253568/2/' %s | pto-test-opt -vmi-pre-assignment-combine | FileCheck %s --check-prefix=KEEP
@@ -9,11 +17,16 @@
 // CHECK: scf.for
 // CHECK: pto.vmi.load {{.*}} -> !pto.vmi.vreg<128xbf16>
 // CHECK: pto.vmi.deinterleave_extf
-// CHECK-COUNT-2: pto.vmi.store
+// CHECK: pto.vmi.channel_merge
+// CHECK: pto.vmi.truncf {{.*}} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xbf16>
+// CHECK: pto.vmi.store {{.*}} : !pto.vmi.vreg<128xbf16>, !pto.ptr<bf16, ub>, index
+// CHECK-NOT: pto.vmi.store
 // LOWER: pto.vlds
 // LOWER: pto.vcvt {{.*}}part = "EVEN"
 // LOWER: pto.vcvt {{.*}}part = "ODD"
-// LOWER-COUNT-2: pto.vsts
+// LOWER: pto.vor
+// LOWER: pto.vsts {{.*}} : !pto.vreg<128xbf16>, !pto.ptr<bf16, ub>, index, !pto.mask<b16>
+// LOWER-NOT: pto.vsts
 // BOUND-COUNT-2: pto.vmi.gather
 // BOUND: pto.vmi.masked_store
 // KEEP-COUNT-2: pto.vmi.gather

@@ -1,0 +1,371 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Two parity-split BF16 channels, each widened to F32 and narrowed to FP8, are
+// stored half a block row apart with the same block stride. The two halves are
+// one interleave, and every operation between them is pointwise, so the chain is
+// fused into one `channel_merge` plus a single pointwise chain and one strided
+// store. The solver then picks the packed part conversions instead of an
+// interleave/unpack epilogue (issue #1818).
+// RUN: pto-test-opt %s -vmi-pre-assignment-combine -pto-erase-assume-divisible | FileCheck %s --check-prefix=COMBINE
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -pto-erase-assume-divisible | FileCheck %s --check-prefix=PIPELINE
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment -pto-erase-assume-divisible | FileCheck %s --check-prefix=ASSIGN
+// RUN: pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-pre-assignment-combine -vmi-mask-granularity-assignment -vmi-layout-assignment -vmi-to-vpto -pto-erase-assume-divisible | FileCheck %s --check-prefix=LOWER
+
+module {
+  // The narrowed halves are stored directly: 128 F8 lanes are four 32B blocks,
+  // so the second half starts four blocks times the block stride of nine later.
+  func.func @qt_f8(%even: !pto.ptr<bf16, ub>, %odd: !pto.ptr<bf16, ub>, %out: !pto.ptr<f8E4M3FN, ub>) {
+    %c0 = arith.constant 0 : index
+    %c1152 = arith.constant 1152 : index
+    %c9 = arith.constant 9 : i16
+    %out_aligned = pto.assume_divisible %out, 256 : !pto.ptr<f8E4M3FN, ub>
+    %e = pto.vmi.load %even[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
+    %o = pto.vmi.load %odd[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
+    %all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+    %lo, %hi = pto.vmi.vintlv %e, %o, %all {pmode = "zero"} : !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>
+    %f0 = pto.vmi.extf %lo : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+    %f1 = pto.vmi.extf %hi : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+    %q0 = pto.vmi.truncf %f0 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+    %q1 = pto.vmi.truncf %f1 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+    %store_all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+    pto.vmi.stride_store %q0, %out_aligned[%c0], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+    pto.vmi.stride_store %q1, %out_aligned[%c1152], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+    return
+  }
+
+  // The narrowed halves are reinterpreted as 16-bit words: 64 lanes are still
+  // four blocks, so the same fusion applies and the merged value is 128 lanes.
+  func.func @qt_u16(%even: !pto.ptr<bf16, ub>, %odd: !pto.ptr<bf16, ub>, %out: !pto.ptr<ui16, ub>) {
+    %c0 = arith.constant 0 : index
+    %c576 = arith.constant 576 : index
+    %c9 = arith.constant 9 : i16
+    %out_aligned = pto.assume_divisible %out, 256 : !pto.ptr<ui16, ub>
+    %e = pto.vmi.load %even[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
+    %o = pto.vmi.load %odd[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
+    %all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+    %lo, %hi = pto.vmi.vintlv %e, %o, %all {pmode = "zero"} : !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>
+    %f0 = pto.vmi.extf %lo : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+    %f1 = pto.vmi.extf %hi : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+    %q0 = pto.vmi.truncf %f0 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+    %q1 = pto.vmi.truncf %f1 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+    %w0 = pto.vmi.bitcast %q0 : !pto.vmi.vreg<128xf8E4M3FN> -> !pto.vmi.vreg<64xui16>
+    %w1 = pto.vmi.bitcast %q1 : !pto.vmi.vreg<128xf8E4M3FN> -> !pto.vmi.vreg<64xui16>
+    %store_all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<64xpred>
+    pto.vmi.stride_store %w0, %out_aligned[%c0], %c9, %store_all : !pto.vmi.vreg<64xui16>, !pto.ptr<ui16, ub>, index, i16, !pto.vmi.mask<64xpred>
+    pto.vmi.stride_store %w1, %out_aligned[%c576], %c9, %store_all : !pto.vmi.vreg<64xui16>, !pto.ptr<ui16, ub>, index, i16, !pto.vmi.mask<64xpred>
+    return
+  }
+
+  // The destination offsets are materialized as `pto.addptr` on a dynamic base,
+  // which is the shape the full Q-Tail loop generates.
+  func.func @qt_dynamic(%even: !pto.ptr<bf16, ub>, %odd: !pto.ptr<bf16, ub>, %out: !pto.ptr<f8E4M3FN, ub>, %off: index) {
+    %c0 = arith.constant 0 : index
+    %c1152 = arith.constant 1152 : index
+    %c9 = arith.constant 9 : i16
+    %off1 = arith.addi %off, %c1152 overflow<nsw> : index
+    %p0 = pto.addptr %out, %off : <f8E4M3FN, ub>, index -> <f8E4M3FN, ub>
+    %p1 = pto.addptr %out, %off1 : <f8E4M3FN, ub>, index -> <f8E4M3FN, ub>
+    %e = pto.vmi.load %even[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
+    %o = pto.vmi.load %odd[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
+    %all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+    %lo, %hi = pto.vmi.vintlv %e, %o, %all {pmode = "zero"} : !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>
+    %f0 = pto.vmi.extf %lo : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+    %f1 = pto.vmi.extf %hi : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+    %q0 = pto.vmi.truncf %f0 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+    %q1 = pto.vmi.truncf %f1 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+    %store_all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+    pto.vmi.stride_store %q0, %p0[%c0], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+    pto.vmi.stride_store %q1, %p1[%c0], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+    return
+  }
+
+  // The pipeline order used by `ptoas` expands the unified VMI ops before the
+  // combine runs, so the same epilogue must fuse from its `vcvt` spelling too.
+  func.func @qt_unified(%even: !pto.ptr<bf16, ub>, %odd: !pto.ptr<bf16, ub>, %out: !pto.ptr<ui16, ub>) {
+    %c0 = arith.constant 0 : index
+    %c576 = arith.constant 576 : index
+    %c9 = arith.constant 9 : i16
+    %out_aligned = pto.assume_divisible %out, 256 : !pto.ptr<ui16, ub>
+    %e = pto.vmi.vload %even[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
+    %o = pto.vmi.vload %odd[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
+    %all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+    %lo, %hi = pto.vmi.vintlv %e, %o, %all {pmode = "zero"} : !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>
+    %f0 = pto.vmi.vcvt %lo : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+    %f1 = pto.vmi.vcvt %hi : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+    %q0 = pto.vmi.vcvt %f0 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+    %q1 = pto.vmi.vcvt %f1 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+    %w0 = pto.vmi.vinterpret_cast %q0 : !pto.vmi.vreg<128xf8E4M3FN> -> !pto.vmi.vreg<64xui16>
+    %w1 = pto.vmi.vinterpret_cast %q1 : !pto.vmi.vreg<128xf8E4M3FN> -> !pto.vmi.vreg<64xui16>
+    %store_all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<64xpred>
+    pto.vmi.vsstb %w0, %out_aligned[%c0], %c9, %store_all : !pto.vmi.vreg<64xui16>, !pto.ptr<ui16, ub>, index, !pto.vmi.mask<64xpred>
+    pto.vmi.vsstb %w1, %out_aligned[%c576], %c9, %store_all : !pto.vmi.vreg<64xui16>, !pto.ptr<ui16, ub>, index, !pto.vmi.mask<64xpred>
+    return
+  }
+
+  // Negative: the two halves no longer sit one half row apart.
+  func.func @offset_gap(%even: !pto.ptr<bf16, ub>, %odd: !pto.ptr<bf16, ub>, %out: !pto.ptr<f8E4M3FN, ub>) {
+    %c0 = arith.constant 0 : index
+    %c1153 = arith.constant 1153 : index
+    %c9 = arith.constant 9 : i16
+    %out_aligned = pto.assume_divisible %out, 256 : !pto.ptr<f8E4M3FN, ub>
+    %e = pto.vmi.load %even[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
+    %o = pto.vmi.load %odd[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
+    %all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+    %lo, %hi = pto.vmi.vintlv %e, %o, %all {pmode = "zero"} : !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>
+    %f0 = pto.vmi.extf %lo : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+    %f1 = pto.vmi.extf %hi : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+    %q0 = pto.vmi.truncf %f0 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+    %q1 = pto.vmi.truncf %f1 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+    %store_all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+    pto.vmi.stride_store %q0, %out_aligned[%c0], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+    pto.vmi.stride_store %q1, %out_aligned[%c1153], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+    return
+  }
+
+  // Negative: the halves must share one block stride.
+  func.func @stride_mismatch(%even: !pto.ptr<bf16, ub>, %odd: !pto.ptr<bf16, ub>, %out: !pto.ptr<f8E4M3FN, ub>) {
+    %c0 = arith.constant 0 : index
+    %c1152 = arith.constant 1152 : index
+    %c9 = arith.constant 9 : i16
+    %c10 = arith.constant 10 : i16
+    %out_aligned = pto.assume_divisible %out, 256 : !pto.ptr<f8E4M3FN, ub>
+    %e = pto.vmi.load %even[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
+    %o = pto.vmi.load %odd[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
+    %all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+    %lo, %hi = pto.vmi.vintlv %e, %o, %all {pmode = "zero"} : !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>
+    %f0 = pto.vmi.extf %lo : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+    %f1 = pto.vmi.extf %hi : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+    %q0 = pto.vmi.truncf %f0 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+    %q1 = pto.vmi.truncf %f1 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+    %store_all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+    pto.vmi.stride_store %q0, %out_aligned[%c0], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+    pto.vmi.stride_store %q1, %out_aligned[%c1152], %c10, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+    return
+  }
+
+  // Negative: a predicated interleave does not describe both halves.
+  func.func @partial_mask(%even: !pto.ptr<bf16, ub>, %odd: !pto.ptr<bf16, ub>, %out: !pto.ptr<f8E4M3FN, ub>) {
+    %c0 = arith.constant 0 : index
+    %c1152 = arith.constant 1152 : index
+    %c9 = arith.constant 9 : i16
+    %active = arith.constant 127 : index
+    %out_aligned = pto.assume_divisible %out, 256 : !pto.ptr<f8E4M3FN, ub>
+    %e = pto.vmi.load %even[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
+    %o = pto.vmi.load %odd[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
+    %all = pto.vmi.create_mask %active : index -> !pto.vmi.mask<128xpred>
+    %lo, %hi = pto.vmi.vintlv %e, %o, %all {pmode = "zero"} : !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>
+    %f0 = pto.vmi.extf %lo : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+    %f1 = pto.vmi.extf %hi : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+    %q0 = pto.vmi.truncf %f0 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+    %q1 = pto.vmi.truncf %f1 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+    %store_all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+    pto.vmi.stride_store %q0, %out_aligned[%c0], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+    pto.vmi.stride_store %q1, %out_aligned[%c1152], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+    return
+  }
+
+  // Negative: the halves must round and saturate identically.
+  func.func @different_rounding(%even: !pto.ptr<bf16, ub>, %odd: !pto.ptr<bf16, ub>, %out: !pto.ptr<f8E4M3FN, ub>) {
+    %c0 = arith.constant 0 : index
+    %c1152 = arith.constant 1152 : index
+    %c9 = arith.constant 9 : i16
+    %out_aligned = pto.assume_divisible %out, 256 : !pto.ptr<f8E4M3FN, ub>
+    %e = pto.vmi.load %even[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
+    %o = pto.vmi.load %odd[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
+    %all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+    %lo, %hi = pto.vmi.vintlv %e, %o, %all {pmode = "zero"} : !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>
+    %f0 = pto.vmi.extf %lo : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+    %f1 = pto.vmi.extf %hi : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+    %q0 = pto.vmi.truncf %f0 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+    %q1 = pto.vmi.truncf %f1 {rounding = "Z", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+    %store_all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+    pto.vmi.stride_store %q0, %out_aligned[%c0], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+    pto.vmi.stride_store %q1, %out_aligned[%c1152], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+    return
+  }
+
+  // Negative: another memory access separates the two stores.
+  func.func @memory_between(%even: !pto.ptr<bf16, ub>, %odd: !pto.ptr<bf16, ub>, %out: !pto.ptr<f8E4M3FN, ub>) {
+    %c0 = arith.constant 0 : index
+    %c1152 = arith.constant 1152 : index
+    %c9 = arith.constant 9 : i16
+    %out_aligned = pto.assume_divisible %out, 256 : !pto.ptr<f8E4M3FN, ub>
+    %e = pto.vmi.load %even[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
+    %o = pto.vmi.load %odd[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
+    %all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+    %lo, %hi = pto.vmi.vintlv %e, %o, %all {pmode = "zero"} : !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>
+    %f0 = pto.vmi.extf %lo : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+    %f1 = pto.vmi.extf %hi : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+    %q0 = pto.vmi.truncf %f0 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+    %q1 = pto.vmi.truncf %f1 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+    %store_all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+    pto.vmi.stride_store %q0, %out_aligned[%c0], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+    %probe = pto.vmi.load %even[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
+    pto.vmi.stride_store %q1, %out_aligned[%c1152], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+    return
+  }
+
+  // Negative: the interleaved half has a second use.
+  func.func @extra_user(%even: !pto.ptr<bf16, ub>, %odd: !pto.ptr<bf16, ub>, %out: !pto.ptr<f8E4M3FN, ub>, %other: !pto.ptr<bf16, ub>) {
+    %c0 = arith.constant 0 : index
+    %c1152 = arith.constant 1152 : index
+    %c9 = arith.constant 9 : i16
+    %out_aligned = pto.assume_divisible %out, 256 : !pto.ptr<f8E4M3FN, ub>
+    %e = pto.vmi.load %even[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
+    %o = pto.vmi.load %odd[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<128xbf16>
+    %all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+    %lo, %hi = pto.vmi.vintlv %e, %o, %all {pmode = "zero"} : !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>
+    pto.vmi.store %lo, %other[%c0] : !pto.vmi.vreg<128xbf16>, !pto.ptr<bf16, ub>, index
+    %f0 = pto.vmi.extf %lo : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+    %f1 = pto.vmi.extf %hi : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+    %q0 = pto.vmi.truncf %f0 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+    %q1 = pto.vmi.truncf %f1 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+    %store_all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+    pto.vmi.stride_store %q0, %out_aligned[%c0], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+    pto.vmi.stride_store %q1, %out_aligned[%c1152], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+    return
+  }
+
+  // Negative: a half row of two 32B blocks is not one 256B carrier, so the merged
+  // store could not stay a single block-strided access.
+  func.func @narrow_half_row(%even: !pto.ptr<bf16, ub>, %odd: !pto.ptr<bf16, ub>, %out: !pto.ptr<f8E4M3FN, ub>) {
+    %c0 = arith.constant 0 : index
+    %c576 = arith.constant 576 : index
+    %c9 = arith.constant 9 : i16
+    %out_aligned = pto.assume_divisible %out, 256 : !pto.ptr<f8E4M3FN, ub>
+    %e = pto.vmi.load %even[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %o = pto.vmi.load %odd[%c0] : !pto.ptr<bf16, ub>, index -> !pto.vmi.vreg<64xbf16>
+    %all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<64xpred>
+    %lo, %hi = pto.vmi.vintlv %e, %o, %all {pmode = "zero"} : !pto.vmi.vreg<64xbf16>, !pto.vmi.vreg<64xbf16>, !pto.vmi.mask<64xpred> -> !pto.vmi.vreg<64xbf16>, !pto.vmi.vreg<64xbf16>
+    %f0 = pto.vmi.extf %lo : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %f1 = pto.vmi.extf %hi : !pto.vmi.vreg<64xbf16> -> !pto.vmi.vreg<64xf32>
+    %q0 = pto.vmi.truncf %f0 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<64xf32> -> !pto.vmi.vreg<64xf8E4M3FN>
+    %q1 = pto.vmi.truncf %f1 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<64xf32> -> !pto.vmi.vreg<64xf8E4M3FN>
+    %store_all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<64xpred>
+    pto.vmi.stride_store %q0, %out_aligned[%c0], %c9, %store_all : !pto.vmi.vreg<64xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<64xpred>
+    pto.vmi.stride_store %q1, %out_aligned[%c576], %c9, %store_all : !pto.vmi.vreg<64xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<64xpred>
+    return
+  }
+}
+
+// COMBINE-LABEL: func.func @qt_f8
+// COMBINE: "pto.vmi.channel_merge"(%{{.*}}, %{{.*}}) : (!pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>) -> !pto.vmi.vreg<256xbf16>
+// COMBINE: pto.vmi.extf %{{.*}} : !pto.vmi.vreg<256xbf16> -> !pto.vmi.vreg<256xf32>
+// COMBINE: pto.vmi.truncf %{{.*}} {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<256xf32> -> !pto.vmi.vreg<256xf8E4M3FN>
+// COMBINE: pto.vmi.stride_store %{{.*}}, %{{.*}}[%{{.*}}], %{{.*}}, %{{.*}} : !pto.vmi.vreg<256xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<256xpred>
+// COMBINE-NOT: pto.vmi.stride_store
+// COMBINE-NOT: pto.vmi.vintlv
+// COMBINE: return
+// COMBINE-LABEL: func.func @qt_u16
+// COMBINE: "pto.vmi.channel_merge"(%{{.*}}, %{{.*}}) : (!pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>) -> !pto.vmi.vreg<256xbf16>
+// COMBINE: pto.vmi.truncf %{{.*}} {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<256xf32> -> !pto.vmi.vreg<256xf8E4M3FN>
+// COMBINE: pto.vmi.bitcast %{{.*}} : !pto.vmi.vreg<256xf8E4M3FN> -> !pto.vmi.vreg<128xui16>
+// COMBINE: pto.vmi.stride_store %{{.*}}, %{{.*}}[%{{.*}}], %{{.*}}, %{{.*}} : !pto.vmi.vreg<128xui16>, !pto.ptr<ui16, ub>, index, i16, !pto.vmi.mask<128xpred>
+// COMBINE-NOT: pto.vmi.stride_store
+// COMBINE-NOT: pto.vmi.vintlv
+// COMBINE: return
+// COMBINE-LABEL: func.func @qt_dynamic
+// COMBINE: "pto.vmi.channel_merge"(%{{.*}}, %{{.*}}) : (!pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>) -> !pto.vmi.vreg<256xbf16>
+// COMBINE: pto.vmi.stride_store %{{.*}}, %{{.*}}[%{{.*}}], %{{.*}}, %{{.*}} : !pto.vmi.vreg<256xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<256xpred>
+// COMBINE-NOT: pto.vmi.stride_store
+// COMBINE-NOT: pto.vmi.vintlv
+// COMBINE: return
+
+// COMBINE-LABEL: func.func @offset_gap
+// COMBINE-NOT: pto.vmi.channel_merge
+// COMBINE: pto.vmi.vintlv
+// COMBINE: return
+// COMBINE-LABEL: func.func @stride_mismatch
+// COMBINE-NOT: pto.vmi.channel_merge
+// COMBINE: pto.vmi.vintlv
+// COMBINE: return
+// COMBINE-LABEL: func.func @partial_mask
+// COMBINE-NOT: pto.vmi.channel_merge
+// COMBINE: pto.vmi.vintlv
+// COMBINE: return
+// COMBINE-LABEL: func.func @different_rounding
+// COMBINE-NOT: pto.vmi.channel_merge
+// COMBINE: pto.vmi.vintlv
+// COMBINE: return
+// COMBINE-LABEL: func.func @memory_between
+// COMBINE-NOT: pto.vmi.channel_merge
+// COMBINE: pto.vmi.vintlv
+// COMBINE: return
+// COMBINE-LABEL: func.func @extra_user
+// COMBINE-NOT: pto.vmi.channel_merge
+// COMBINE: pto.vmi.vintlv
+// COMBINE: return
+// COMBINE-LABEL: func.func @narrow_half_row
+// COMBINE-NOT: pto.vmi.channel_merge
+// COMBINE: pto.vmi.vintlv
+// COMBINE: return
+
+// The pipeline order of `ptoas` expands the unified ops before the combine runs.
+// PIPELINE-LABEL: func.func @qt_unified
+// PIPELINE: "pto.vmi.channel_merge"(%{{.*}}, %{{.*}}) : (!pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>) -> !pto.vmi.vreg<256xbf16>
+// PIPELINE: pto.vmi.extf %{{.*}} : !pto.vmi.vreg<256xbf16> -> !pto.vmi.vreg<256xf32>
+// PIPELINE: pto.vmi.truncf %{{.*}} {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<256xf32> -> !pto.vmi.vreg<256xf8E4M3FN>
+// PIPELINE: pto.vmi.bitcast %{{.*}} : !pto.vmi.vreg<256xf8E4M3FN> -> !pto.vmi.vreg<128xui16>
+// PIPELINE: pto.vmi.stride_store %{{.*}}, %{{.*}}[%{{.*}}], %{{.*}}, %{{.*}} : !pto.vmi.vreg<128xui16>, !pto.ptr<ui16, ub>, index, i16, !pto.vmi.mask<128xpred>
+// PIPELINE-NOT: pto.vmi.stride_store
+// PIPELINE-NOT: pto.vmi.vintlv
+// PIPELINE: return
+
+// The solver sees one 2N-lane value, so the widening takes the packed
+// deinterleaved relation and the narrowing the packed four-part relation.
+// ASSIGN-LABEL: func.func @qt_f8
+// ASSIGN: pto.vmi.channel_merge"(%{{.*}}, %{{.*}}){{.*}} -> !pto.vmi.vreg<256xbf16, #pto.vmi.layout<deinterleaved = 2>>
+// ASSIGN: pto.vmi.extf %{{.*}}{{.*}} -> !pto.vmi.vreg<256xf32, #pto.vmi.layout<deinterleaved = 4>>
+// ASSIGN: pto.vmi.truncf %{{.*}}rounding = "R", saturate = "SAT"{{.*}} -> !pto.vmi.vreg<256xf8E4M3FN, #pto.vmi.layout<contiguous>>
+// ASSIGN-NOT: pto.vmi.ensure_layout
+// ASSIGN: return
+// ASSIGN-LABEL: func.func @qt_u16
+// ASSIGN: pto.vmi.truncf %{{.*}}rounding = "R", saturate = "SAT"{{.*}} -> !pto.vmi.vreg<256xf8E4M3FN, #pto.vmi.layout<contiguous>>
+// ASSIGN: pto.vmi.bitcast %{{.*}}{{.*}} -> !pto.vmi.vreg<128xui16, #pto.vmi.layout<contiguous>>
+// ASSIGN-NOT: pto.vmi.ensure_layout
+// ASSIGN: return
+
+// LOWER-LABEL: func.func @qt_f8
+// LOWER-NOT: pto.vintlv
+// LOWER-NOT: pto.vdintlv
+// LOWER-NOT: pto.vpack
+// LOWER-COUNT-2: pto.vcvt %{{.*}}{part = "EVEN"}
+// LOWER-COUNT-2: pto.vcvt %{{.*}}{part = "ODD"}
+// LOWER-COUNT-4: pto.vcvt %{{.*}}{part = "P{{[0-3]}}", rnd = "R", sat = "SAT"}
+// LOWER-COUNT-3: pto.vor
+// LOWER: pto.vsstb %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}} : !pto.vreg<256xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, i16, i16, !pto.mask<b8>
+// LOWER-NOT: pto.vsstb
+// LOWER: return
+// LOWER-LABEL: func.func @qt_u16
+// LOWER-NOT: pto.vintlv
+// LOWER-COUNT-4: pto.vcvt %{{.*}}{part = "P{{[0-3]}}", rnd = "R", sat = "SAT"}
+// LOWER-COUNT-3: pto.vor
+// LOWER: pto.vsstb %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}} : !pto.vreg<128xui16>, !pto.ptr<ui16, ub>, i16, i16, !pto.mask<b16>
+// LOWER-NOT: pto.vsstb
+// LOWER: return
+
+// ASSIGN-LABEL: func.func @qt_dynamic
+// ASSIGN: pto.vmi.channel_merge
+// ASSIGN-NOT: pto.vmi.ensure_layout
+// ASSIGN: return
+// LOWER-LABEL: func.func @qt_dynamic
+// LOWER-NOT: pto.vintlv
+// LOWER: pto.vsstb
+// LOWER-NOT: pto.vsstb
+// LOWER: return
+
+// ASSIGN-LABEL: func.func @qt_unified
+// ASSIGN: pto.vmi.channel_merge
+// ASSIGN-NOT: pto.vmi.ensure_layout
+// ASSIGN: return
+// LOWER-LABEL: func.func @qt_unified
+// LOWER-NOT: pto.vintlv
+// LOWER: pto.vsstb
+// LOWER-NOT: pto.vsstb
+// LOWER: return

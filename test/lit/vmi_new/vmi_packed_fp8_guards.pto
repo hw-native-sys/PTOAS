@@ -1,0 +1,278 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-pre-assignment-combine | FileCheck %s
+
+// CHECK-LABEL: func.func @may_wrap
+// CHECK: pto.vmi.vintlv
+// CHECK-COUNT-2: pto.vmi.stride_store
+func.func @may_wrap(%e: !pto.vmi.vreg<128xbf16>, %o: !pto.vmi.vreg<128xbf16>, %out: !pto.ptr<f8E4M3FN, ub>, %off: index) {
+  %c0 = pto.constant 0 : index
+  %c1152 = pto.constant 1152 : index
+  %next = pto.addi %c1152, %off : index
+  %c9 = pto.constant 9 : i16
+  %all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+  %lo, %hi = pto.vmi.vintlv %e, %o, %all {pmode = "zero"} : !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>
+  %f0 = pto.vmi.extf %lo : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+  %f1 = pto.vmi.extf %hi : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+  %q0 = pto.vmi.truncf %f0 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+  %q1 = pto.vmi.truncf %f1 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+  %store_all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+  pto.vmi.stride_store %q0, %out[%off], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+  pto.vmi.stride_store %q1, %out[%next], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+  return
+}
+
+// CHECK-LABEL: func.func @signed_no_wrap
+// CHECK: pto.vmi.channel_merge
+// CHECK: pto.vmi.stride_store
+// CHECK-NOT: pto.vmi.stride_store
+// CHECK: return
+func.func @signed_no_wrap(%e: !pto.vmi.vreg<128xbf16>, %o: !pto.vmi.vreg<128xbf16>, %out: !pto.ptr<f8E4M3FN, ub>, %off: index) {
+  %c0 = pto.constant 0 : index
+  %c1152 = pto.constant 1152 : index
+  %next = arith.addi %c1152, %off overflow<nsw> : index
+  %c9 = pto.constant 9 : i16
+  %all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+  %lo, %hi = pto.vmi.vintlv %e, %o, %all {pmode = "zero"} : !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>
+  %f0 = pto.vmi.extf %lo : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+  %f1 = pto.vmi.extf %hi : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+  %q0 = pto.vmi.truncf %f0 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+  %q1 = pto.vmi.truncf %f1 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+  %store_all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+  pto.vmi.stride_store %q0, %out[%off], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+  pto.vmi.stride_store %q1, %out[%next], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+  return
+}
+
+// CHECK-LABEL: func.func @unfolded_constant
+// CHECK: pto.vmi.channel_merge
+// CHECK: pto.vmi.truncf
+// CHECK: scf.for
+// CHECK: pto.vmi.stride_store
+// CHECK-NOT: pto.vmi.stride_store
+// CHECK: return
+func.func @unfolded_constant(%e: !pto.vmi.vreg<128xbf16>, %o: !pto.vmi.vreg<128xbf16>, %out: !pto.ptr<f8E5M2, ub>) {
+  %c0 = pto.constant 0 : index
+  %c1152 = pto.constant 1152 : index
+  %next = pto.addi %c0, %c1152 : index
+  %c9 = pto.constant 9 : i16
+  %all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+  %lo, %hi = pto.vmi.vintlv %e, %o, %all {pmode = "zero"} : !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>
+  %f0 = pto.vmi.extf %lo : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+  %f1 = pto.vmi.extf %hi : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+  %q0 = pto.vmi.truncf %f0 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E5M2>
+  %q1 = pto.vmi.truncf %f1 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E5M2>
+  %store_all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+  %one = pto.constant 1 : index
+  scf.for %iv = %c0 to %c1152 step %one {
+    pto.vmi.stride_store %q0, %out[%c0], %c9, %store_all : !pto.vmi.vreg<128xf8E5M2>, !pto.ptr<f8E5M2, ub>, index, i16, !pto.vmi.mask<128xpred>
+    pto.vmi.stride_store %q1, %out[%next], %c9, %store_all : !pto.vmi.vreg<128xf8E5M2>, !pto.ptr<f8E5M2, ub>, index, i16, !pto.vmi.mask<128xpred>
+  }
+  return
+}
+
+// CHECK-LABEL: func.func @unsigned_stride
+// CHECK: pto.vmi.channel_merge
+// CHECK: pto.vmi.stride_store
+// CHECK-NOT: pto.vmi.stride_store
+// CHECK: return
+func.func @unsigned_stride(%e: !pto.vmi.vreg<128xbf16>, %o: !pto.vmi.vreg<128xbf16>, %out: !pto.ptr<f8E4M3FN, ub>) {
+  %c0 = pto.constant 0 : index
+  %c1152 = pto.constant 8388480 : index
+  %c9 = pto.constant -1 : i16
+  %all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+  %lo, %hi = pto.vmi.vintlv %e, %o, %all {pmode = "zero"} : !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>
+  %f0 = pto.vmi.extf %lo : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+  %f1 = pto.vmi.extf %hi : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+  %q0 = pto.vmi.truncf %f0 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+  %q1 = pto.vmi.truncf %f1 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+  %store_all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+  pto.vmi.stride_store %q0, %out[%c0], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+  pto.vmi.stride_store %q1, %out[%c1152], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+  return
+}
+
+// CHECK-LABEL: func.func @zero_stride
+// CHECK: pto.vmi.vintlv
+// CHECK-COUNT-2: pto.vmi.stride_store
+func.func @zero_stride(%e: !pto.vmi.vreg<128xbf16>, %o: !pto.vmi.vreg<128xbf16>, %out: !pto.ptr<f8E4M3FN, ub>) {
+  %c0 = pto.constant 0 : index
+  %c1152 = pto.constant 1152 : index
+  %c9 = pto.constant 0 : i16
+  %all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+  %lo, %hi = pto.vmi.vintlv %e, %o, %all {pmode = "zero"} : !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>
+  %f0 = pto.vmi.extf %lo : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+  %f1 = pto.vmi.extf %hi : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+  %q0 = pto.vmi.truncf %f0 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+  %q1 = pto.vmi.truncf %f1 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+  %store_all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+  pto.vmi.stride_store %q0, %out[%c0], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+  pto.vmi.stride_store %q1, %out[%c0], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+  return
+}
+
+// CHECK-LABEL: func.func @different_store_attrs
+// CHECK: pto.vmi.vintlv
+// CHECK-COUNT-2: pto.vmi.stride_store
+func.func @different_store_attrs(%e: !pto.vmi.vreg<128xbf16>, %o: !pto.vmi.vreg<128xbf16>, %out: !pto.ptr<f8E4M3FN, ub>) {
+  %c0 = pto.constant 0 : index
+  %c1152 = pto.constant 1152 : index
+  %c9 = pto.constant 9 : i16
+  %all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+  %lo, %hi = pto.vmi.vintlv %e, %o, %all {pmode = "zero"} : !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>
+  %f0 = pto.vmi.extf %lo : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+  %f1 = pto.vmi.extf %hi : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+  %q0 = pto.vmi.truncf %f0 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+  %q1 = pto.vmi.truncf %f1 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+  %store_all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+  pto.vmi.stride_store %q0, %out[%c0], %c9, %store_all {tag = "store"} : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+  pto.vmi.stride_store %q1, %out[%c1152], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+  return
+}
+
+// CHECK-LABEL: func.func @different_view_attrs
+// CHECK: pto.vmi.vintlv
+// CHECK-COUNT-2: pto.vmi.stride_store
+func.func @different_view_attrs(%e: !pto.vmi.vreg<128xbf16>, %o: !pto.vmi.vreg<128xbf16>, %out: !pto.ptr<ui16, ub>) {
+  %c0 = pto.constant 0 : index
+  %c576 = pto.constant 576 : index
+  %c9 = pto.constant 9 : i16
+  %all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+  %lo, %hi = pto.vmi.vintlv %e, %o, %all {pmode = "zero"} : !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>
+  %f0 = pto.vmi.extf %lo : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+  %f1 = pto.vmi.extf %hi : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+  %q0 = pto.vmi.truncf %f0 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+  %q1 = pto.vmi.truncf %f1 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+  %w0 = pto.vmi.bitcast %q0 {tag = "view"} : !pto.vmi.vreg<128xf8E4M3FN> -> !pto.vmi.vreg<64xui16>
+  %w1 = pto.vmi.bitcast %q1 : !pto.vmi.vreg<128xf8E4M3FN> -> !pto.vmi.vreg<64xui16>
+  %store_all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<64xpred>
+  pto.vmi.stride_store %w0, %out[%c0], %c9, %store_all : !pto.vmi.vreg<64xui16>, !pto.ptr<ui16, ub>, index, i16, !pto.vmi.mask<64xpred>
+  pto.vmi.stride_store %w1, %out[%c576], %c9, %store_all : !pto.vmi.vreg<64xui16>, !pto.ptr<ui16, ub>, index, i16, !pto.vmi.mask<64xpred>
+  return
+}
+
+// CHECK-LABEL: func.func @matching_attrs
+// CHECK: pto.vmi.channel_merge
+// CHECK: pto.vmi.bitcast {{.*}}{tag = "view"}
+// CHECK: pto.vmi.stride_store {{.*}}{tag = "store"}
+// CHECK-NOT: pto.vmi.stride_store
+// CHECK: return
+func.func @matching_attrs(%e: !pto.vmi.vreg<128xbf16>, %o: !pto.vmi.vreg<128xbf16>, %out: !pto.ptr<ui16, ub>) {
+  %c0 = pto.constant 0 : index
+  %c576 = pto.constant 576 : index
+  %c9 = pto.constant 9 : i16
+  %all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+  %lo, %hi = pto.vmi.vintlv %e, %o, %all {pmode = "zero"} : !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>
+  %f0 = pto.vmi.extf %lo : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+  %f1 = pto.vmi.extf %hi : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+  %q0 = pto.vmi.truncf %f0 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+  %q1 = pto.vmi.truncf %f1 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+  %w0 = pto.vmi.bitcast %q0 {tag = "view"} : !pto.vmi.vreg<128xf8E4M3FN> -> !pto.vmi.vreg<64xui16>
+  %w1 = pto.vmi.bitcast %q1 {tag = "view"} : !pto.vmi.vreg<128xf8E4M3FN> -> !pto.vmi.vreg<64xui16>
+  %store_all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<64xpred>
+  pto.vmi.stride_store %w0, %out[%c0], %c9, %store_all {tag = "store"} : !pto.vmi.vreg<64xui16>, !pto.ptr<ui16, ub>, index, i16, !pto.vmi.mask<64xpred>
+  pto.vmi.stride_store %w1, %out[%c576], %c9, %store_all {tag = "store"} : !pto.vmi.vreg<64xui16>, !pto.ptr<ui16, ub>, index, i16, !pto.vmi.mask<64xpred>
+  return
+}
+
+// CHECK-LABEL: func.func @partial_store
+// CHECK: pto.vmi.vintlv
+// CHECK-COUNT-2: pto.vmi.stride_store
+func.func @partial_store(%e: !pto.vmi.vreg<128xbf16>, %o: !pto.vmi.vreg<128xbf16>, %out: !pto.ptr<f8E4M3FN, ub>) {
+  %c0 = pto.constant 0 : index
+  %c1152 = pto.constant 1152 : index
+  %c9 = pto.constant 9 : i16
+  %all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+  %lo, %hi = pto.vmi.vintlv %e, %o, %all {pmode = "zero"} : !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>
+  %f0 = pto.vmi.extf %lo : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+  %f1 = pto.vmi.extf %hi : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+  %q0 = pto.vmi.truncf %f0 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+  %q1 = pto.vmi.truncf %f1 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+  %count = pto.constant 127 : index
+  %store_all = pto.vmi.create_mask %count : index -> !pto.vmi.mask<128xpred>
+  pto.vmi.stride_store %q0, %out[%c0], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+  pto.vmi.stride_store %q1, %out[%c1152], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+  return
+}
+
+// CHECK-LABEL: func.func @group_store
+// CHECK: pto.vmi.vintlv
+// CHECK-COUNT-2: pto.vmi.stride_store
+func.func @group_store(%e: !pto.vmi.vreg<128xbf16>, %o: !pto.vmi.vreg<128xbf16>, %out: !pto.ptr<f8E4M3FN, ub>) {
+  %c0 = pto.constant 0 : index
+  %c1152 = pto.constant 1152 : index
+  %c9 = pto.constant 9 : i16
+  %all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+  %lo, %hi = pto.vmi.vintlv %e, %o, %all {pmode = "zero"} : !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>
+  %f0 = pto.vmi.extf %lo : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+  %f1 = pto.vmi.extf %hi : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+  %q0 = pto.vmi.truncf %f0 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+  %q1 = pto.vmi.truncf %f1 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+  %store_all = pto.vmi.pset "PAT_ALL" {group = 2 : i64} : !pto.vmi.mask<128xpred>
+  pto.vmi.stride_store %q0, %out[%c0], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+  pto.vmi.stride_store %q1, %out[%c1152], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+  return
+}
+
+// CHECK-LABEL: func.func @masked_extend
+// CHECK: pto.vmi.vintlv
+// CHECK-COUNT-2: pto.vmi.stride_store
+func.func @masked_extend(%e: !pto.vmi.vreg<128xbf16>, %o: !pto.vmi.vreg<128xbf16>, %out: !pto.ptr<f8E4M3FN, ub>) {
+  %c0 = pto.constant 0 : index
+  %c1152 = pto.constant 1152 : index
+  %c9 = pto.constant 9 : i16
+  %all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+  %lo, %hi = pto.vmi.vintlv %e, %o, %all {pmode = "zero"} : !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>
+  %f0 = pto.vmi.extf %lo, %all : !pto.vmi.vreg<128xbf16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xf32>
+  %f1 = pto.vmi.extf %hi : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+  %q0 = pto.vmi.truncf %f0 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+  %q1 = pto.vmi.truncf %f1 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+  %store_all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+  pto.vmi.stride_store %q0, %out[%c0], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+  pto.vmi.stride_store %q1, %out[%c1152], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+  return
+}
+
+// CHECK-LABEL: func.func @masked_trunc
+// CHECK: pto.vmi.vintlv
+// CHECK-COUNT-2: pto.vmi.stride_store
+func.func @masked_trunc(%e: !pto.vmi.vreg<128xbf16>, %o: !pto.vmi.vreg<128xbf16>, %out: !pto.ptr<f8E4M3FN, ub>) {
+  %c0 = pto.constant 0 : index
+  %c1152 = pto.constant 1152 : index
+  %c9 = pto.constant 9 : i16
+  %all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+  %lo, %hi = pto.vmi.vintlv %e, %o, %all {pmode = "zero"} : !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xbf16>, !pto.vmi.vreg<128xbf16>
+  %f0 = pto.vmi.extf %lo : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+  %f1 = pto.vmi.extf %hi : !pto.vmi.vreg<128xbf16> -> !pto.vmi.vreg<128xf32>
+  %q0 = pto.vmi.truncf %f0, %all {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32>, !pto.vmi.mask<128xpred> -> !pto.vmi.vreg<128xf8E4M3FN>
+  %q1 = pto.vmi.truncf %f1 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32> -> !pto.vmi.vreg<128xf8E4M3FN>
+  %store_all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xpred>
+  pto.vmi.stride_store %q0, %out[%c0], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+  pto.vmi.stride_store %q1, %out[%c1152], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xpred>
+  return
+}
+
+// CHECK-LABEL: func.func @assigned_mask
+// CHECK: pto.vmi.vintlv
+// CHECK-COUNT-2: pto.vmi.stride_store
+func.func @assigned_mask(%e: !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>, %o: !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>, %out: !pto.ptr<f8E4M3FN, ub>) {
+  %c0 = pto.constant 0 : index
+  %c1152 = pto.constant 1152 : index
+  %c9 = pto.constant 9 : i16
+  %all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>>
+  %lo, %hi = pto.vmi.vintlv %e, %o, %all {pmode = "zero"} : !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>, !pto.vmi.mask<128xb16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>, !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>>
+  %f0 = pto.vmi.extf %lo : !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+  %f1 = pto.vmi.extf %hi : !pto.vmi.vreg<128xbf16, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>>
+  %q0 = pto.vmi.truncf %f0 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>
+  %q1 = pto.vmi.truncf %f1 {rounding = "R", saturate = "SAT"} : !pto.vmi.vreg<128xf32, #pto.vmi.layout<contiguous>> -> !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>
+  %store_all = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<128xb8, #pto.vmi.layout<contiguous>>
+  pto.vmi.stride_store %q0, %out[%c0], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xb8, #pto.vmi.layout<contiguous>>
+  pto.vmi.stride_store %q1, %out[%c1152], %c9, %store_all : !pto.vmi.vreg<128xf8E4M3FN, #pto.vmi.layout<contiguous>>, !pto.ptr<f8E4M3FN, ub>, index, i16, !pto.vmi.mask<128xb8, #pto.vmi.layout<contiguous>>
+  return
+}

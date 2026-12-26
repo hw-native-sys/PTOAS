@@ -1269,7 +1269,8 @@ def VMIPreAssignmentCombine
     `--vmi-fastmath=false` disables it.
   }];
   let constructor = "mlir::pto::createVMIPreAssignmentCombinePass()";
-  let dependentDialects = ["mlir::func::FuncDialect",
+  let dependentDialects = ["mlir::arith::ArithDialect",
+                           "mlir::func::FuncDialect",
                            "mlir::pto::PTODialect"];
 }
 
