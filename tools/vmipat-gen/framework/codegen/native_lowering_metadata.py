@@ -9,6 +9,7 @@
 """Memory-effect metadata; dense lowering owns its templates and graph sharing."""
 
 from framework.codegen.artifact_output import write_if_changed
+from framework.model.graph_model import MASK_COUNT_OP
 from framework.codegen.native_dense_lowering import NativeDenseLowering
 
 
@@ -34,6 +35,6 @@ class NativeLoweringMetadata:
 
     def _effect_free(self, graph):
         # Stateful register effects are declared by ODS, separately from Pure.
-        return all(self.schemas[node.op].regions == 0 and
-                   (self.schemas[node.op].is_pure or self.schemas[node.op].has_only_implicit_register_effects)
+        return all(node.op == MASK_COUNT_OP or (self.schemas[node.op].regions == 0 and
+                   (self.schemas[node.op].is_pure or self.schemas[node.op].has_only_implicit_register_effects))
                    for node in graph.nodes)

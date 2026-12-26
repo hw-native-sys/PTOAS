@@ -25,6 +25,9 @@ READ_PROOF = NativeType("PTOReadEnvelopeProof")
 STRIDE_INTERPRETATION = EnumType("PTOReadEnvelopeStrideInterpretation", StrideInterpretation)
 
 ZERO_SPLAT = NativeFunction("isZeroPassthru", BOOL, (Parameter("value", VALUE, VRegSpec),))
+STATIC_PREFIX_MASK = NativeFunction("isVMIPATStaticPrefixMask", BOOL, (
+    Parameter("mask", VALUE, MaskSpec),
+))
 ALL_ACTIVE = NativeFunction("nativeAllActive", BOOL, (
     Parameter("mask", VALUE, MaskSpec), Parameter("knownAllActive", KNOWN_ALL_ACTIVE.type),
 ))

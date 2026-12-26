@@ -154,6 +154,16 @@ PTOReadEnvelopeProof getVMIPATReadSafety(Operation* op, NativeConditionSet condi
 // invariant-preserving ensure-mask conversions.
 bool isVMIPATAllActiveMask(Value mask);
 
+/// True when the mask is a compile-time `create_mask` prefix, i.e. lanes [0, k)
+/// are active. Such a store writes a contiguous low-bit prefix, which has an
+/// exact form even at an unaligned destination.
+bool isVMIPATStaticPrefixMask(Value mask);
+
+/// Resolve the `create_mask` behind \p mask through the same bounded walk the
+/// predicates use, so a match and the builder cannot disagree. Null when the
+/// chain does not end in a create_mask.
+pto::VMICreateMaskOp getVMIPATStaticPrefixProducer(Value mask);
+
 // Validate the complete structured port signature before indexing.
 bool getVMIPATPortTypes(
     Operation* op, const VMIPATPattern& pattern, SmallVectorImpl<uint32_t>& sourceTypes,

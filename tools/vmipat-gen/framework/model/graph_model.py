@@ -14,6 +14,9 @@ from enum import Enum
 from framework.model.lane_proof import LaneProof
 from framework.model.spec_types import TypeRef
 
+# Schema-less peek node: derives a scalar from a mask operand's producer.
+MASK_COUNT_OP = "@mask_count"
+
 ATTRIBUTE_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
@@ -136,6 +139,13 @@ class Graph:
         self._next_result += len(results)
         return results
 
+    def append_peek(self, op, operand, result_type, role):
+        """Record a schema-less node that derives a value from \p operand."""
+        result = Value(f"%v{self._next_result}", result_type)
+        self.nodes.append(Node(op, (operand,), (), (result,), role, None))
+        self._next_result += 1
+        return result
+
     def finish(self, outputs, expected_types):
         self.outputs = tuple(outputs)
         if not self.outputs and expected_types:
@@ -180,3 +190,4 @@ class Graph:
             counts["instructionTotal"] += 1
             counts[node.role] += 1
         return counts
+

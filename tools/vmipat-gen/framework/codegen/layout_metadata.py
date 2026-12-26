@@ -33,6 +33,7 @@ layout assignment and do not acquire fabricated direct patterns.
 from dataclasses import dataclass
 
 from framework.ods.ods_api import (OpSchema)
+from framework.model.graph_model import MASK_COUNT_OP
 
 
 REPRESENTATION_BOUNDARY_TRAIT = "VMIRepresentationBoundary"
@@ -87,7 +88,7 @@ def classify_representation_boundary_roots(rules, schemas, *, build_graph=None):
         if build_graph is None:
             raise ValueError("conservative boundary requires a physical graph proof")
         graph, _, _, _ = build_graph(rule, schemas)
-        if not all(schemas[node.op].is_pure for node in graph.nodes):
+        if not all(node.op == MASK_COUNT_OP or schemas[node.op].is_pure for node in graph.nodes):
             raise ValueError(f"representation boundary has effectful graph: {rule.pattern}")
     return {
         root: RepresentationBoundaryRoot(

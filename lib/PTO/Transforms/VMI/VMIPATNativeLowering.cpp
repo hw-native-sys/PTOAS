@@ -7,7 +7,9 @@
 // See LICENSE in the root of the software repository for the full text of the License.
 
 #include "VMIPATNativeLowering.h"
+#include "PTO/Transforms/VMIPATPatterns.h"
 #include "PTO/IR/PTO.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/IR/BuiltinAttributes.h"
 #include "llvm/ADT/STLExtras.h"
 

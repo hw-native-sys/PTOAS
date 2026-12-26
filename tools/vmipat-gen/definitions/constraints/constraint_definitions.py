@@ -343,6 +343,22 @@ class NotProvenZeroSplat(NativeCondition):
 
 
 @dataclass(frozen=True)
+class StaticPrefixMask(NativeCondition):
+    """Require the bound mask to be `create_mask` with a compile-time count.
+
+    A `create_mask` predicate activates lanes [0, k), so a masked store with such
+    a mask writes a contiguous low-bit prefix and needs no compaction. The store
+    stream still needs the length as a scalar, which the lowering reads from the
+    mask producer, so one registration serves every constant k. A runtime prefix
+    length keeps the aligned store requirement instead.
+    """
+
+    def native_call(self):
+        from definitions.constraints.native_api import STATIC_PREFIX_MASK
+        return STATIC_PREFIX_MASK(Operand(0))
+
+
+@dataclass(frozen=True)
 class AllActiveMask(NativeCondition):
     """Require proof that every logical lane of one root mask is active.
 

@@ -264,3 +264,14 @@ class ODSOps:
             else:
                 result_types.append(value)
         return result_types
+
+    def mask_count(self, mask, *, role="scalar"):
+        """Bind the compile-time prefix length of a `create_mask` mask as i32.
+
+        The value is not a graph input: the builder reads it from the mask
+        producer, so one registration serves every constant prefix length.
+        """
+        from framework.model.graph_model import MASK_COUNT_OP
+        from framework.model.spec_types import builtin
+        graph = self.graph() if callable(self.graph) else self.graph
+        return graph.append_peek(MASK_COUNT_OP, mask, builtin.i32, role)

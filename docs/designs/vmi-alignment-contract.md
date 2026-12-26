@@ -129,8 +129,11 @@ lowers a masked store to `pto.vsts`, while
     %d = pto.assume_divisible %addr, 4 : i64    // 4 % 32 != 0 -> ask %addr
 
 proves nothing for the 32-byte boundary: if `%addr` is an unknown function
-argument, the masked store is still rejected with the alignment diagnostic.
-A truthful 4-byte assertion is legal but weak.
+argument, a masked store with an arbitrary predicate is still rejected with the
+alignment diagnostic, while a compile-time `create_mask` prefix lowers through
+the unaligned store stream (its low `k` lanes are exactly the semantic footprint,
+so the stream form cannot write outside it).  A truthful 4-byte assertion is
+legal but weak.
 
 ## 4. What was removed
 
@@ -259,8 +262,10 @@ the launcher does not cover.
 3. **No silent degradation for masked stores.**  An arbitrary-predicate store
    whose footprint cannot be expressed exactly (no alignment proof) is
    **rejected** with a precise diagnostic.  The target's unaligned store form
-   covers prefix predicates only, so lowering to it would write outside the
-   semantic footprint; a scatter fallback exists as a possible future option but
+   covers *prefix* predicates only: a compile-time `create_mask` prefix writes
+   lanes `[0, k)` contiguously, which is exactly the semantic footprint, so it
+   lowers through `vstus`; any other predicate still has no exact unaligned form
+   and stays rejected.  A scatter fallback exists as a possible future option but
    is deliberately not the default.
 4. **Whoever knows the fact provides it**: the launcher for kernel buffers (via
    the specialization above), the front end for what it derives from

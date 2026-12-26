@@ -1,0 +1,36 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+
+// RUN: not pto-test-opt %s -vmi-lower-unified-to-legacy -vmi-mask-granularity-assignment \
+// RUN:   -cse -vmi-layout-assignment -vmi-to-vpto 2>&1 | FileCheck %s
+
+// A runtime prefix length has no exact unaligned form: the store must prove the
+// destination 32-byte aligned, so the diagnostic has to name that cause instead
+// of leaving the reader with a bare operand-constraint message.
+
+module attributes {
+  pto.target_arch = "a5",
+  pto.kernel_kind = #pto.kernel_kind<vector>
+} {
+  func.func @runtime_prefix_masked_store(
+      %addr: i64,
+      %value: !pto.vmi.vreg<128xf32>,
+      %prefix_lanes: index) attributes {pto.kernel} {
+    %dst = pto.castptr %addr : i64 -> !pto.ptr<f32, ub>
+    %prefix = pto.vmi.create_mask %prefix_lanes : index -> !pto.vmi.mask<128xpred>
+    pto.vecscope {
+      pto.vmi.masked_store %value, %dst[%prefix_lanes], %prefix
+          : !pto.vmi.vreg<128xf32>, !pto.ptr<f32, ub>, index, !pto.vmi.mask<128xpred>
+    }
+    return
+  }
+}
+
+// CHECK: error: VMI-{{UNSUPPORTED}}: generated operand constraint is not satisfied
+// CHECK-SAME: the create_mask prefix length is not a compile-time constant

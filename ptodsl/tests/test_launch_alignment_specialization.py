@@ -1258,26 +1258,23 @@ def check_vpto_lowering(aligned, mixed, weak):
             "the fact must be erased before emission",
         )
 
-    # The weak launch keeps the conservative variant.  This kernel's masked store
-    # needs the proof, so the compiler rejects it loudly instead of emitting a
-    # wrong store -- the design's "failure is loud" case.
+    # The weak launch has no proof, but this kernel's mask is a compile-time
+    # `create_mask` prefix: the low k lanes already are the contiguous prefix, so
+    # the store has an exact unaligned form and lowers through the store stream.
+    # An arbitrary predicate would still be rejected.
     result, emitted = _run_ptoas(ptoas_bin, weak.mlir_text(), "no-fact")
     expect(
-        result.returncode != 0,
-        "a launch that cannot prove the store boundary must fail, not lower; got:\n"
-        + emitted,
-    )
-    # The generated VMIPAT patterns own the masked-store alignment constraint
-    # after the VMI migration; keep the legacy VMI-to-VPTO spelling accepted so
-    # the check is about the missing proof, not one diagnostic string.
-    missing_alignment_markers = (
-        "generated operand constraint is not satisfied",
-        "proven store alignment",
+        result.returncode == 0,
+        "a static-prefix masked store has an exact unaligned form, so an unproven "
+        "store boundary must still compile; ptoas said:\n" + result.stderr,
     )
     expect(
-        any(marker in result.stderr for marker in missing_alignment_markers),
-        "the failure must name the missing alignment proof; ptoas said:\n"
-        + result.stderr,
+        "pto.vstus" in emitted,
+        "the unproven boundary must lower to the store stream; got:\n" + emitted,
+    )
+    expect(
+        "pto.vsqz" not in emitted,
+        "the prefix needs no compaction before the store; got:\n" + emitted,
     )
     expect("pto.vsts" not in emitted, "the weak variant must never lower to pto.vsts")
     logging.info("PASS VPTO lowering: aligned/mixed -> pto.vsts, unproven -> rejected")

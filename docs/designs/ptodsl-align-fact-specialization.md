@@ -190,8 +190,9 @@ a wrong lowering.
 
 Nothing. Existing kernels keep working: a kernel whose buffers happen to be
 aligned gets the fact automatically; one whose buffers are weaker takes the
-conservative path; one that requires a proof and does not get it fails with the
-diagnostic above.
+conservative path. A store that needs a proof and does not get one fails with the
+diagnostic above, unless its predicate is a compile-time prefix: those have an
+exact unaligned form and lower through the unaligned store stream instead.
 
 ## Test plan
 

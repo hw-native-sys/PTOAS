@@ -832,7 +832,19 @@ static std::string describeRejectedVMIPATOperands(Operation* op, bool matchLayou
             continue;
         }
         if (auto rejected = getVMIPATRejectedOperandCondition(op, pattern->operandConditions); !rejected.empty()) {
-            return "generated operand constraint is not satisfied: " + rejected.str();
+            std::string text = "generated operand constraint is not satisfied: " + rejected.str();
+            // A masked store whose mask is a create_mask is the one shape a reader
+            // misattributes here: a compile-time prefix has an exact unaligned
+            // form, a runtime length does not.
+            if (auto store = dyn_cast<VMIMaskedStoreOp>(op)) {
+                if (getVMIPATStaticPrefixProducer(store.getMask()) &&
+                    !isVMIPATStaticPrefixMask(store.getMask())) {
+                    text += " (the create_mask prefix length is not a compile-time constant: "
+                            "make the prefix length constant or prove the destination "
+                            "32-byte aligned)";
+                }
+            }
+            return text;
         }
     }
     return {};

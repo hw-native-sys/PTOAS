@@ -74,6 +74,7 @@ from definitions.constraints.constraint_definitions import (
     NotProvenZeroSplat,
     AllActiveMask,
     NotProvenAllActiveMask,
+    StaticPrefixMask,
     ExactMaskedRead,
     RootMaskedRead,
 )

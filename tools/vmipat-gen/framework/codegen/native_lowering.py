@@ -10,7 +10,7 @@
 from functools import lru_cache
 
 from framework.codegen.native_lowering_types import render_attribute, render_type
-from framework.model.graph_model import (AttrElement)
+from framework.model.graph_model import (AttrElement, MASK_COUNT_OP)
 
 
 BLOCK_WIDTH = 8
@@ -68,6 +68,14 @@ class NativeLowering:
         write_builders(self, output_dir)
 
     def _node(self, node, values, inputs, words, checks):
+        if node.op == MASK_COUNT_OP:
+            # Pseudo node: reads the mask producer's count, no ODS schema.
+            words.append(values[node.operands[0].name])
+            values[node.results[0].name] = len(values)
+            return f'builderNode{intern(self.nodes, (node.op, 1, (), 1))}'
+        return self._node_fields(node, values, inputs, words, checks)
+
+    def _node_fields(self, node, values, inputs, words, checks):
         fields = tuple(name for name, _ in node.attrs)
         shape = (node.op, len(node.operands), fields, len(node.results))
         buffers = any(result.type.kind == 'pointer' for result in node.results)

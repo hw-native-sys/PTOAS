@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 
 from framework.codegen.native_lowering import BLOCK_WIDTH, MEMREF_OPERAND, intern
+from framework.model.graph_model import MASK_COUNT_OP
 
 
 def _array(lines, name, values):
@@ -67,6 +68,12 @@ def _constructors(lines, name, table, kind):
 
 def _node(lines, shape, index):
     op, operands, attrs, results = shape
+    if op == MASK_COUNT_OP:
+        lines.extend([f'static LLVM_ATTRIBUTE_NOINLINE void builderNode{index}(BuilderState& s)', '{',
+                      '    s.values.push_back(s.maskCount(s.operand()));', '}'])
+        return
+
+    op, operands, attrs, results = shape
     lines.extend([f'static LLVM_ATTRIBUTE_NOINLINE void builderNode{index}(BuilderState& s)', '{',
                   f'    OperationState op(s.root->getLoc(), {json.dumps(op)});'])
     lines.extend(['    op.addOperands(s.operand());'] * operands)
@@ -110,6 +117,35 @@ struct BuilderState {
         unsigned index = cursor++;
         unsigned block = builderBlocks[blockOffset + index / BLOCK_WIDTH];
         return builderWords[block * BLOCK_WIDTH + index % BLOCK_WIDTH];
+    }
+
+    Value maskCount(Value mask)
+    {
+        // Same producer walk the predicate uses, so a match and the builder can
+        // never disagree about which create_mask supplied the length. A split
+        // operand may hand us a part value instead of the root mask, so fall back
+        // to the root's own mask operand before giving up.
+        auto create = getVMIPATStaticPrefixProducer(mask);
+        if (!create && root) {
+            for (Value operand : root->getOperands()) {
+                if (isa<pto::VMIMaskType>(operand.getType())) {
+                    create = getVMIPATStaticPrefixProducer(operand);
+                    if (create) {
+                        break;
+                    }
+                }
+            }
+        }
+        Type i32 = b.getI32Type();
+        if (!create) {
+            assert(false && "static_prefix_mask matched a mask without a create_mask producer");
+            return b.create<arith::ConstantOp>(mask.getLoc(), b.getI32IntegerAttr(0));
+        }
+        Value count = create.getActiveLanes();
+        if (count.getType() == i32) {
+            return count;
+        }
+        return b.create<arith::IndexCastOp>(mask.getLoc(), i32, count);
     }
 
     Value operand()

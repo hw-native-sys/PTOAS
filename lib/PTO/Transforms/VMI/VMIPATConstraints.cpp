@@ -44,6 +44,21 @@ static PTOReadEnvelopeProof finishReadSafety(
     return result;
 }
 
+static IntegerAttr getVMIPATCreateMaskCount(VMICreateMaskOp prefix)
+{
+    Value active = prefix.getActiveLanes();
+    if (!active.getType().isIndex()) {
+        return {};
+    }
+    if (auto constant = active.getDefiningOp<arith::ConstantOp>()) {
+        return dyn_cast<IntegerAttr>(constant.getValue());
+    }
+    if (auto constant = active.getDefiningOp<pto::ConstantOp>()) {
+        return dyn_cast<IntegerAttr>(constant.getValue());
+    }
+    return {};
+}
+
 static bool isVMIPATAllActiveMaskProducer(Value mask, VMIMaskType type)
 {
     if (auto pset = mask.getDefiningOp<VMIPsetOp>()) {
@@ -63,16 +78,10 @@ static bool isVMIPATAllActiveMaskProducer(Value mask, VMIMaskType type)
         return true;
     }
     auto prefix = mask.getDefiningOp<VMICreateMaskOp>();
-    if (!prefix || !prefix.getActiveLanes().getType().isIndex()) {
+    if (!prefix) {
         return false;
     }
-    Value active = prefix.getActiveLanes();
-    IntegerAttr value;
-    if (auto constant = active.getDefiningOp<arith::ConstantOp>()) {
-        value = dyn_cast<IntegerAttr>(constant.getValue());
-    } else if (auto constant = active.getDefiningOp<pto::ConstantOp>()) {
-        value = dyn_cast<IntegerAttr>(constant.getValue());
-    }
+    IntegerAttr value = getVMIPATCreateMaskCount(prefix);
     return value && !value.getValue().isNegative() &&
            value.getValue().getLimitedValue() >= static_cast<uint64_t>(count);
 }
@@ -117,6 +126,54 @@ bool isVMIPATAllActiveMask(Value mask)
         mask = getVMIPATAllActiveMaskSource(mask, type);
     }
     return false;
+}
+
+pto::VMICreateMaskOp getVMIPATStaticPrefixProducer(Value mask)
+{
+    // Only lane-set-preserving conversions are transparent here. mask_not,
+    // mask_and, ... change the active lanes and must never be walked through:
+    // mask_not(create_mask(k)) activates [k, N), which the prefix lowering would
+    // write as [0, k). The transparent set is the two ensure-mask ops (they only
+    // restate layout/granularity) and the unrealized conversion boundary; all of
+    // them must keep the logical mask element count.
+    constexpr unsigned maxConversions = 32;
+    for (unsigned depth = 0; mask && depth <= maxConversions; ++depth) {
+        if (auto prefix = mask.getDefiningOp<VMICreateMaskOp>()) {
+            return prefix;
+        }
+        Operation* def = mask.getDefiningOp();
+        if (!def || def->getNumResults() != 1 || def->getNumOperands() != 1) {
+            return {};
+        }
+        if (!isa<UnrealizedConversionCastOp>(def) && !isa<VMIEnsureMaskLayoutOp>(def) &&
+            !isa<VMIEnsureMaskGranularityOp>(def)) {
+            return {};
+        }
+        Value source = def->getOperand(0);
+        auto sourceType = dyn_cast<VMIMaskType>(source.getType());
+        if (!sourceType) {
+            return {};
+        }
+        auto type = dyn_cast<VMIMaskType>(mask.getType());
+        if (type && sourceType.getElementCount() != type.getElementCount()) {
+            return {};
+        }
+        mask = source;
+    }
+    return {};
+}
+
+bool isVMIPATStaticPrefixMask(Value mask)
+{
+    auto prefix = getVMIPATStaticPrefixProducer(mask);
+    auto type = dyn_cast<VMIMaskType>(mask.getType());
+    if (!prefix || !type || type.getElementCount() <= 0) {
+        return false;
+    }
+    IntegerAttr value = getVMIPATCreateMaskCount(prefix);
+    // k = 0 is allowed: the prefix covers no lane, so the store writes nothing.
+    return value && !value.getValue().isNegative() &&
+           value.getValue().getLimitedValue() <= static_cast<uint64_t>(type.getElementCount());
 }
 
 // Unlike policy-dependent ReadEnvelope, this is a mandatory admission check.

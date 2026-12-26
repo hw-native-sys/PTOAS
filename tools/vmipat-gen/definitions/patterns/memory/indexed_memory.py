@@ -179,6 +179,7 @@ from definitions.representations.type_expansion import (LEGAL_ELEMENT_COUNTS, ME
                             STORAGE_BITS)
 from vmipat_framework import AlignedAddress
 from vmipat_framework import (ExactMaskedRead, RootMaskedRead, IdentityMemRef, ODSOps,
+                              StaticPrefixMask,
                               AllActiveMask, LoadPolicy, NotProvenAllActiveMask,
                               ZeroSplat, NotProvenZeroSplat)
 
@@ -621,9 +622,48 @@ def register(pattern, pto):
             # resolves it into a chain link, a materialized addptr, or a flush.
             return (pto.align_next(align, base, next=dst[0].type, role="scalar"),)
 
+    def masked_prefix_store(element, count):
+        vector = vreg[count, element, layout_types.contiguous()]
+        predicate = Mask[count, MaskGranularity(STORAGE_BITS[element]), layout_types.contiguous()]
+        destination = pointer(element)
+        lanes_per_part = PHYSICAL_VREG_BITS // STORAGE_BITS[element]
+
+        @pattern("pto.vmi.masked_store", N=(count,),
+                 name=f"indexed_masked_prefix_store_{_tag(element)}",
+                 where={("destination", "offset"): AlignedAddress("destination", "offset",
+                                                                 bytes=32, negate=True),
+                        "mask": StaticPrefixMask()})
+        def masked_store(value: vector, dst: destination,
+                         offset: scalar_type[(builtin.index, builtin.i32, builtin.i64)], mask: predicate) -> ():
+            # A create_mask prefix activates lanes [0, k), so the low k lanes are
+            # already the contiguous prefix: nothing needs compaction. The length
+            # comes from the mask producer, so one registration serves every
+            # constant k; a part the prefix does not reach gets a zero advance,
+            # which the model treats as a no-op.
+            arith = ODSOps(pto.graph, pto.schemas, "arith")
+            lanes = arith.constant(value=NumericAttr(lanes_per_part, builtin.i32),
+                                   result=builtin.i32, role="scalar")
+            zero = arith.constant(value=NumericAttr(0, builtin.i32), result=builtin.i32, role="scalar")
+            remaining = pto.mask_count(mask[0])
+            base = pto.addptr(dst[0], offset[0], result=dst[0].type, role="scalar")
+            align = pto.init_align(result=pto.align, role="memorySetup")
+            advanced = base
+            for index, data in enumerate(value):
+                capped = arith.minsi(remaining, lanes, result=builtin.i32, role="scalar")
+                advance = arith.maxsi(capped, zero, result=builtin.i32, role="scalar")
+                align, advanced = pto.vstus(align, advance, data, advanced,
+                                            align_out=pto.align, base_out=base.type,
+                                            role="memoryWrite")
+                if index + 1 < len(value):
+                    remaining = arith.subi(remaining, lanes, result=builtin.i32, role="scalar")
+            pto.vstas(align, advanced, zero, role="memoryWrite")
+            return ()
+
     # The native contract is one full contiguous carrier. Custom storage
     # views are supported for register compression, not for pointer stores.
     for element in COMPRESS_ELEMENTS:
         compress(element, PHYSICAL_VREG_BITS // STORAGE_BITS[element])
     for element in COMPRESS_NATIVE_ELEMENTS:
         compress_store(element, PHYSICAL_VREG_BITS // STORAGE_BITS[element])
+        for count in sorted(LEGAL_ELEMENT_COUNTS):
+            masked_prefix_store(element, count)

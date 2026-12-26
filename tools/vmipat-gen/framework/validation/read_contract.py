@@ -20,6 +20,7 @@ from definitions.representations.arity_contract import mask_carrier, mask_window
 from definitions.representations.type_expansion import PHYSICAL_VREG_BITS
 from definitions.constraints.constraint_definitions import (ExactMaskedRead, RootMaskedRead)
 from framework.model.pattern_model import (MaskSpec, N)
+from framework.model.graph_model import MASK_COUNT_OP
 
 
 def _mask_bits(type_name):
@@ -623,6 +624,9 @@ def validate_read_contract(rule, schema, graph, source_groups):
 
     used_parts = set()
     for node in read_nodes:
+        if node.op == MASK_COUNT_OP:
+            # Peek node: derives a scalar from a mask operand, not a memory read.
+            continue
         physical_schema = graph.schemas[node.op]
         mask_value = _operand_named(node, physical_schema, "mask")
         if root_masked:
@@ -843,6 +847,8 @@ def _validate_read_mask(rule, graph, node, mask_value, root_masks, defining, mas
 
 def _read_nodes(rule, graph):
     for node in graph.nodes:
+        if node.op == MASK_COUNT_OP:
+            continue
         node_schema = graph.schemas.get(node.op)
         if node_schema is None:
             raise ValueError(f"exact masked read uses an unknown physical op: {node.op}")
