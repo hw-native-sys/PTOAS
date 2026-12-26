@@ -21,7 +21,7 @@ from vmipat_framework import Mask as mask_type
 from vmipat_framework import N as n
 
 from framework.model.spec_types import MaskGranularity, builtin
-from definitions.representations.type_expansion import PHYSICAL_VREG_BITS
+from definitions.representations.type_expansion import PHYSICAL_VREG_BITS, physical_type
 
 
 from framework.model.spec_layouts import layouts as layout_types
@@ -52,6 +52,8 @@ FLOAT_TYPES = ((builtin.f16, 16), (builtin.bf16, 16), (builtin.f32, 32))
 INTEGER_TYPES = tuple((types_by_width[bits], bits)
                       for bits in (8, 16, 32)
                       for types_by_width in (builtin.signless, builtin.signed, builtin.unsigned))
+FP8_SELECT_TYPES = ((builtin.f8E4M3FN, 8), (builtin.f8E5M2, 8))
+SELECT_TYPES = FLOAT_TYPES + INTEGER_TYPES + FP8_SELECT_TYPES
 FLOAT_MODES = (("eq", 'eq'), ("ne", 'ne'), ("lt", 'lt'),
                ("le", 'le'), ("gt", 'gt'), ("ge", 'ge'),
                ("oeq", 'eq'), ("one", 'ne'), ("olt", 'lt'),
@@ -151,6 +153,8 @@ def register(pattern, pto):
     def register_select(element, bits, layout, suffix, count):
         vector = vreg[n, element, layout]
         mask = mask_type[n, MaskGranularity(bits), layout]
+        # Select FP8 as bytes to preserve signed zeros and NaN payloads.
+        carrier = physical_type(builtin.ui8) if (element, bits) in FP8_SELECT_TYPES else None
 
         @pattern("pto.vmi.select", N=(count,),
                  name=f"select_{element}_b{bits}_{suffix}")
@@ -161,8 +165,14 @@ def register(pattern, pto):
                 raise ValueError("select physical operand arity mismatch")
             results = []
             for pred, yes, no in zip(aligned, true_value, false_value):
-                results.append(pto.vsel(yes, no, pred, result=yes.type,
-                                        role="semantic"))
+                result_type = yes.type
+                if carrier is not None:
+                    yes = pto.vbitcast(yes, result=carrier, role="view")
+                    no = pto.vbitcast(no, result=carrier, role="view")
+                result = pto.vsel(yes, no, pred, result=yes.type, role="semantic")
+                if carrier is not None:
+                    result = pto.vbitcast(result, result=result_type, role="view")
+                results.append(result)
             return tuple(results)
 
     def register_compare_cases(element, bits, modes, register_case):
@@ -174,21 +184,22 @@ def register(pattern, pto):
         register_compare_cases(element, bits, FLOAT_MODES, register_float)
     for element, bits in INTEGER_TYPES:
         register_compare_cases(element, bits, INTEGER_MODES, register_integer)
-    for element, bits in FLOAT_TYPES + INTEGER_TYPES:
+    for element, bits in SELECT_TYPES:
         for layout, suffix, count in _base_layout_cases():
             register_select(element, bits, layout, suffix, count)
 
     def register_strided_cases(layout_cases):
-        for element, bits in FLOAT_TYPES + INTEGER_TYPES:
-            register_case = register_float if (element, bits) in FLOAT_TYPES else register_integer
-            modes = FLOAT_MODES if (element, bits) in FLOAT_TYPES else INTEGER_MODES
-            for layout, suffix, domain in layout_cases:
-                counts = tuple(count for count in domain
-                               if _matching_physical_arity(count, bits, layout))
+        for (element, bits), (layout, suffix, domain) in product(SELECT_TYPES, layout_cases):
+            counts = tuple(count for count in domain
+                           if _matching_physical_arity(count, bits, layout))
+            if (element, bits) not in FP8_SELECT_TYPES:
+                is_float = (element, bits) in FLOAT_TYPES
+                register_case = register_float if is_float else register_integer
+                modes = FLOAT_MODES if is_float else INTEGER_MODES
                 for (predicate, mode), count in product(modes, counts):
                     register_case(element, bits, predicate, mode, layout, suffix, count)
-                for count in counts:
-                    register_select(element, bits, layout, suffix, count)
+            for count in counts:
+                register_select(element, bits, layout, suffix, count)
 
     register_strided_cases(_strided_dense_layouts())
     register_strided_cases(_strided_group_layouts())

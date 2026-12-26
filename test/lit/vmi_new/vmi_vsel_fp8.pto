@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-mask-granularity-assignment -vmi-lower-unified-to-legacy \
+// RUN:   -vmi-layout-assignment -vmi-to-vpto -verify-each \
+// RUN:   | FileCheck %s --implicit-check-not=pto.vmi. --implicit-check-not=pto.vcvt
+
+#split = #pto.vmi.layout<deinterleaved = 2, lane_stride = 2>
+!mask = !pto.vmi.mask<128xb8, #split>
+!vec = !pto.vmi.vreg<128xf8E5M2, #split>
+
+module {
+  func.func @select_e4m3fn(%active: index, %new: !pto.vmi.vreg<64xf8E4M3FN>,
+                           %old: !pto.vmi.vreg<64xf8E4M3FN>) -> !pto.vmi.vreg<64xf8E4M3FN> {
+    %mask = pto.vmi.create_mask %active : index -> !pto.vmi.mask<64xpred>
+    %result = pto.vmi.vsel %mask, %new, %old
+        : !pto.vmi.mask<64xpred>, !pto.vmi.vreg<64xf8E4M3FN>, !pto.vmi.vreg<64xf8E4M3FN>
+        -> !pto.vmi.vreg<64xf8E4M3FN>
+    return %result : !pto.vmi.vreg<64xf8E4M3FN>
+  }
+
+// CHECK-LABEL: func.func @select_e4m3fn(
+// CHECK: %[[MASK:[^,]+]], {{.*}} = pto.plt_b8
+// CHECK: %[[NEW:.*]] = pto.vbitcast %arg1 : !pto.vreg<256xf8E4M3FN> -> !pto.vreg<256xui8>
+// CHECK: %[[OLD:.*]] = pto.vbitcast %arg2 : !pto.vreg<256xf8E4M3FN> -> !pto.vreg<256xui8>
+// CHECK: %[[BYTES:.*]] = pto.vsel %[[NEW]], %[[OLD]], %[[MASK]] : !pto.vreg<256xui8>, !pto.vreg<256xui8>, !pto.mask<b8> -> !pto.vreg<256xui8>
+// CHECK: %[[RES:.*]] = pto.vbitcast %[[BYTES]] : !pto.vreg<256xui8> -> !pto.vreg<256xf8E4M3FN>
+// CHECK: return %[[RES]] : !pto.vreg<256xf8E4M3FN>
+
+  // Both physical parts must select with their own data-aligned predicate.
+  func.func @select_e5m2(%mask: !mask, %new: !vec, %old: !vec) -> !vec {
+    %result = pto.vmi.vsel %mask, %new, %old : !mask, !vec, !vec -> !vec
+    return %result : !vec
+  }
+
+// CHECK-LABEL: func.func @select_e5m2(
+// CHECK: %[[M0:.*]] = pto.pbitcast %arg0 : !pto.mask<b16> -> !pto.mask<b8>
+// CHECK: %[[M1:.*]] = pto.pbitcast %arg1 : !pto.mask<b16> -> !pto.mask<b8>
+// CHECK: %[[N0:.*]] = pto.vbitcast %arg2 : !pto.vreg<256xf8E5M2> -> !pto.vreg<256xui8>
+// CHECK: %[[O0:.*]] = pto.vbitcast %arg4 : !pto.vreg<256xf8E5M2> -> !pto.vreg<256xui8>
+// CHECK: %[[B0:.*]] = pto.vsel %[[N0]], %[[O0]], %[[M0]]
+// CHECK: %[[R0:.*]] = pto.vbitcast %[[B0]] : !pto.vreg<256xui8> -> !pto.vreg<256xf8E5M2>
+// CHECK: %[[N1:.*]] = pto.vbitcast %arg3 : !pto.vreg<256xf8E5M2> -> !pto.vreg<256xui8>
+// CHECK: %[[O1:.*]] = pto.vbitcast %arg5 : !pto.vreg<256xf8E5M2> -> !pto.vreg<256xui8>
+// CHECK: %[[B1:.*]] = pto.vsel %[[N1]], %[[O1]], %[[M1]]
+// CHECK: %[[R1:.*]] = pto.vbitcast %[[B1]] : !pto.vreg<256xui8> -> !pto.vreg<256xf8E5M2>
+// CHECK: return %[[R0]], %[[R1]] : !pto.vreg<256xf8E5M2>, !pto.vreg<256xf8E5M2>
+}

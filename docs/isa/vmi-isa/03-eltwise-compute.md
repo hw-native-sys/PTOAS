@@ -580,9 +580,9 @@ scalar type must match the vector element type.
 
   | Attribute | Values | Default | Description |
   |---|---|---|---|
-  | `pmode` | `"zero"` | `"zero"` | Inactive-lane behavior: inactive lanes write 0 |
+  | `pmode` | `"zero"` | `"zero"` | Inactive result lanes write 0. A false selector bit picks `false_val`. |
 
-- **datatypes:** `i8`–`i32`, `f16`, `bf16`, `f32`
+- **datatypes:** `i8`–`i32`, `f8E4M3FN`, `f8E5M2`, `f16`, `bf16`, `f32`
 - **mask granularity:** A surface `pred` mask is accepted. The
   `vmi-mask-granularity-assignment` pass requests `b8`, `b16`, or `b32` at
   each `vsel` use according to the result element width, just as for legacy
@@ -599,6 +599,12 @@ scalar type must match the vector element type.
   K × pto.vsel
   ```
   `#mi = K`, `dep = 1`.
+
+  For `f8E4M3FN` and `f8E5M2`, both inputs and the result have the same
+  FP8 type. Each physical part uses `pto.vbitcast` to view both inputs as
+  `ui8`, selects with the aligned `b8` mask, then bitcasts the result back
+  to FP8. This preserves all eight bits of the chosen lane, including signed
+  zeros and NaN payloads.
 
 - **example:**
   ```mlir
