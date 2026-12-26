@@ -32,8 +32,6 @@ should_skip_roundtrip() {
     # current PTO-BC v0 round-trip schema. Keep stage9 focused on its supported
     # serialization corpus instead of treating imported model coverage as new
     # PTO-BC compatibility requirements.
-    */test/samples/DeepseekV3_2*/*.pto) return 0 ;;
-    */test/samples/DeepseekV4*/*.pto) return 0 ;;
     */test/samples/Qwen3*/*.pto) return 0 ;;
     */tmov_fp_result_v0_reject.pto) return 0 ;;
     */tstore_fp_extended_v0_reject.pto) return 0 ;;

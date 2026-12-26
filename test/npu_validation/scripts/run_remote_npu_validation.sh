@@ -343,23 +343,6 @@ case_requires_multicard_comm() {
   grep -Eiq 'pto::comm::|CommRemoteOffset_|(^|[^A-Za-z0-9_])(tput|tnotify|twait)([^A-Za-z0-9_]|$)' "${cpp}"
 }
 
-board_runtime_skip_reason() {
-  local stage="$1"
-  local sample_name="$2"
-  local testcase="$3"
-
-  if [[ "${stage}" == "run" && "${sample_name}" == "DeepseekV4DecodeA3" ]]; then
-    case "${testcase}" in
-      qr_hadamard_quant | rope_interleave | rmsnorm_rope_cache_write | rmsnorm_rope | rope_cs | \
-        swa_cache_insert_valid_bias)
-        printf '%s\n' "A3 level2 implicit-tmp fallback cannot preserve explicit UB address aliases"
-        return 0
-        ;;
-    esac
-  fi
-  return 1
-}
-
 SKIP_CASES_NORM="$(normalize_list "${SKIP_CASES}")"
 RUN_ONLY_CASES_NORM="$(normalize_list "${RUN_ONLY_CASES}")"
 EXPECTED_CASES_FILTER_NORM="$(normalize_list "${EXPECTED_CASES_FILTER}")"
@@ -698,46 +681,6 @@ while IFS= read -r -d '' cpp; do
     continue
   fi
 
-  # The A3 legacy EmitC lowering materializes this dynamic-stride tensor view
-  # as a static 16x8 MTE transfer.  The generated kernel faults at the same PC
-  # even with oversized GM buffers, so retain export/build coverage and skip
-  # only this unsupported A3 runtime path.
-  if [[ "${STAGE}" == "run" && "${testcase}" == "hc_head_reduce" \
-        && "${sample_name}" == "DeepseekV4DecodeA3" ]]; then
-    skip_count=$((skip_count + 1))
-    printf "%s\tSKIP\t%s\tA3 legacy EmitC dynamic-stride MTE runtime incompatibility\n" "${case_id}" "${STAGE}" >> "${RESULTS_TSV}"
-    log "SKIP: ${testcase} (A3 legacy EmitC dynamic-stride MTE runtime incompatibility)"
-    continue
-  fi
-
-  # These level-3 PyPTO snapshots use repeated explicit UB addresses as
-  # physical dataflow aliases. Their implicit TCI/TCVT scratch operands force
-  # runop.sh through the level-2 compatibility path, whose current PlanMemory
-  # model treats the address-aliased alloc_tile roots as independent buffers.
-  # The derived kernels compile but read uninitialized/replanned storage on A3.
-  # Keep source export and host/device build coverage, and skip only execution
-  # until fixed-address planning can preserve those aliases while adding tmp.
-  runtime_skip_reason=""
-  if runtime_skip_reason="$(board_runtime_skip_reason "${STAGE}" "${sample_name}" "${testcase}")"; then
-    skip_count=$((skip_count + 1))
-    printf "%s\tSKIP\t%s\t%s\n" "${case_id}" "${STAGE}" "${runtime_skip_reason}" >> "${RESULTS_TSV}"
-    log "SKIP: ${testcase} (${runtime_skip_reason})"
-    continue
-  fi
-
-  # This direct PyPTO export uses a single-row 1024-element index TGATHER.
-  # The current A5 runtime faults in that path even with the complete GM
-  # backing tensors, and the device fault can make later otherwise-valid
-  # cases fail during cleanup. Keep export/build coverage and skip only the
-  # affected model revision at board runtime.
-  if [[ "${STAGE}" == "run" && "${testcase}" == "rmsnorm_rope" \
-        && "${sample_name}" == "DeepseekV4ProDecodeA5" ]]; then
-    skip_count=$((skip_count + 1))
-    printf "%s\tSKIP\t%s\tA5 single-row 1024-element index TGATHER runtime incompatibility\n" "${case_id}" "${STAGE}" >> "${RESULTS_TSV}"
-    log "SKIP: ${testcase} (A5 single-row 1024-element index TGATHER runtime incompatibility)"
-    continue
-  fi
-
   # The legacy mixed-kernel path does not provide a stable C2V handoff for this
   # direct model export: repeated A3/A5 runs disagree in the valid output
   # region or fault in the D-cache/UB transfer.
@@ -757,17 +700,6 @@ while IFS= read -r -d '' cpp; do
     skip_count=$((skip_count + 1))
     printf "%s\tSKIP\t%s\tlegacy EmitC Qwen down-projection C2V runtime incompatibility\n" "${case_id}" "${STAGE}" >> "${RESULTS_TSV}"
     log "SKIP: ${testcase} (legacy EmitC Qwen down-projection C2V runtime incompatibility)"
-    continue
-  fi
-
-  # The legacy PTOAS EmitC path lowers this model's partition-tensor CMO
-  # operand as a GlobalTensor object.  CANN's host parse rejects the resulting
-  # cast even though the vendored PTO is valid; keep the case in build/direct
-  # export coverage and make the board-runtime limitation explicit.
-  if [[ "${STAGE}" == "run" && ( "${testcase}" == "moe_signal_clear" || "${testcase}" == "lm_head_signal_clear" ) ]]; then
-    skip_count=$((skip_count + 1))
-    printf "%s\tSKIP\t%s\tlegacy EmitC partition-tensor CMO host-compile incompatibility\n" "${case_id}" "${STAGE}" >> "${RESULTS_TSV}"
-    log "SKIP: ${testcase} (legacy EmitC partition-tensor CMO host-compile incompatibility)"
     continue
   fi
 
