@@ -421,6 +421,25 @@ def _find_op_anywhere(operation, name):
     return None
 
 
+@contextlib.contextmanager
+def _parsed_mlir_function(text, label):
+    """Verify text and yield (module, func) while its MLIR context is live."""
+    expect_parse_roundtrip_and_verify(text, label)
+    with make_context() as ctx:
+        module = Module.parse(text, ctx)
+        func = _find_op_anywhere(module.operation, 'func.func')
+        expect(func is not None, f'{label} should contain a func.func op')
+        yield module, func
+
+
+def _scf_for_ops(container):
+    return [
+        op
+        for op in _all_operations(container)
+        if op.operation.name == 'scf.for'
+    ]
+
+
 def _assert_ast_rewrite_nested_partial_assign_ssa_identity():
     # Focused probe 1: sibling-tracing isolation without a loop.
     isolated_text = ast_nested_partial_assign_entry_isolated_probe.compile().mlir_text()
@@ -2232,6 +2251,316 @@ def ast_runtime_for_augassign_carry_probe(rows: pto.i32):
     for _ in range(rows):
         acc += one
     _ = acc
+
+
+@pto.jit(target="a5")
+def ast_runtime_for_last_value_probe(rows: pto.i32):
+    # Issue #1862: a definitely-bound value fully overwritten in each iteration
+    # must become an iter_arg so zero iterations keep the initial value.
+    value = pto.const(0, dtype=pto.i32)
+    for _ in range(rows):
+        value = pto.const(1, dtype=pto.i32)
+    _ = value
+
+
+@pto.jit(target="a5")
+def ast_runtime_for_fixed_last_value_probe(*, TRIPS: pto.const_expr = 0):
+    value = pto.const(0, dtype=pto.i32)
+    for _ in range(TRIPS):
+        value = pto.const(1, dtype=pto.i32)
+    _ = value
+
+
+@pto.jit(target="a5")
+def ast_runtime_for_consecutive_last_value_probe(rows: pto.i32):
+    value = pto.const(0, dtype=pto.i32)
+    for _ in range(2):
+        value = pto.const(1, dtype=pto.i32)
+    for _ in range(rows):
+        value = pto.const(2, dtype=pto.i32)
+    _ = value
+
+
+@pto.jit(target="a5")
+def ast_runtime_for_nested_last_value_probe(rows: pto.i32):
+    value = pto.const(0, dtype=pto.i32)
+    one = pto.const(1, dtype=pto.i32)
+    for _ in range(rows):
+        observed = value + one
+        for _ in range(rows):
+            value = pto.const(1, dtype=pto.i32)
+    # No use of value after the outer loop: the outer carry is needed only by
+    # the next iteration's read before the inner loop overwrites it.
+
+
+@pto.jit(target="a5")
+def ast_runtime_for_dead_last_value_probe(rows: pto.i32):
+    value = pto.const(0, dtype=pto.i32)
+    for _ in range(rows):
+        value = pto.const(1, dtype=pto.i32)
+    value = pto.const(2, dtype=pto.i32)
+    _ = value
+
+
+@pto.jit(name="last_write_last_value_probe", kernel_kind="vector", target="a5", mode="explicit")
+def ast_runtime_for_last_value_vmi_probe(n: pto.si32):
+    pto.init_core()
+    src = pto.castptr(pto.const(0, dtype=pto.i64), pto.ptr(pto.f32, "ub"))
+    dst = pto.addptr(src, 128)
+    with pto.vecscope():
+        mask = pto.vmi.create_mask(64, size=64)
+        x = pto.vmi.vbrc(pto.f32(2.0), size=64)
+        for q in range(0, n, 1):
+            i = pto.cast(q, pto.si32)
+            x = pto.vmi.vload(pto.addptr(src, i * 64), 0, size=64)
+        pto.vmi.vstore(x, dst, 0, mask)
+
+
+@pto.jit(target="a5")
+def ast_runtime_for_nested_unbound_last_value_probe(rows: pto.i32, cols: pto.i32):
+    # The inner loop may execute zero times, so the outer body's read of x
+    # still needs a definite pre-loop binding.  It must stay on the explicit
+    # last-iteration-only diagnostic path and name x.
+    one = pto.const(1, dtype=pto.i32)
+    for _ in range(rows):
+        for _ in range(cols):
+            x = one
+        y = x + one
+
+
+@pto.jit(target="a5")
+def ast_runtime_for_nested_inner_zero_trip_probe(rows: pto.i32, cols: pto.i32):
+    # With x initialized before the outer loop, the inner loop must carry the
+    # outer iter_arg and the following add must read the inner loop result, so
+    # a zero-trip inner loop still exposes the value passed in by the caller.
+    one = pto.const(1, dtype=pto.i32)
+    x = pto.const(0, dtype=pto.i32)
+    for _ in range(rows):
+        for _ in range(cols):
+            x = one
+        y = x + one
+    _ = x
+
+
+@pto.jit(target="a5")
+def ast_runtime_for_static_range_nested_last_value_probe(rows: pto.i32, cols: pto.i32):
+    # The nested runtime loop inside the statically expanded loop may execute
+    # zero times, so the first runtime loop must still produce x for the second.
+    x = pto.const(0, dtype=pto.i32)
+    for _ in range(rows):
+        x = pto.const(1, dtype=pto.i32)
+    for _ in pto.static_range(1):
+        for _ in range(cols):
+            x = pto.const(2, dtype=pto.i32)
+    _ = x
+
+
+@pto.jit(target="a5")
+def ast_runtime_for_python_literal_last_value_probe(rows: pto.i32):
+    x = pto.const(0, dtype=pto.i32)
+    for _ in range(rows):
+        x = 1
+    _ = x
+
+
+@pto.jit(target="a5")
+def ast_runtime_for_bad_literal_update_probe(rows: pto.i32):
+    x = pto.const(0, dtype=pto.i32)
+    for _ in range(rows):
+        x = 1.5
+    _ = x
+
+
+@pto.jit(target="a5")
+def ast_runtime_for_string_literal_update_probe(rows: pto.i32):
+    x = pto.const(0, dtype=pto.i32)
+    for _ in range(rows):
+        x = "42"
+    _ = x
+
+
+@pto.jit(target="a5")
+def ast_runtime_for_overflow_literal_update_probe(rows: pto.i32):
+    x = pto.const(0, dtype=pto.i32)
+    for _ in range(rows):
+        x = 4294967297
+    _ = x
+
+
+@pto.jit(target="a5")
+def ast_runtime_for_dead_static_range_overwrite_probe(rows: pto.i32):
+    # static_range(1) definitely overwrites x, so the earlier runtime loop must
+    # not keep x live or ask for its carry.
+    for _ in range(rows):
+        x = pto.const(1, dtype=pto.i32)
+    for _ in pto.static_range(1):
+        x = pto.const(2, dtype=pto.i32)
+    _ = x
+
+
+@pto.jit(target="a5")
+def ast_runtime_for_static_range_target_reuse_probe(rows: pto.i32):
+    # A static_range target rebinds i; `_ = i` must not make the earlier
+    # runtime loop's induction variable live after that loop.
+    for i in range(rows):
+        a = i
+    for i in pto.static_range(1):
+        _ = i
+    _ = i
+
+
+@pto.jit(target="a5")
+def ast_runtime_for_empty_static_range_last_value_probe(rows: pto.i32):
+    # static_range(0) never runs its body, so the first runtime loop's result
+    # must remain available after it.
+    x = pto.const(0, dtype=pto.i32)
+    for _ in range(rows):
+        x = pto.const(1, dtype=pto.i32)
+    for _ in pto.static_range(0):
+        x = pto.const(2, dtype=pto.i32)
+    _ = x
+
+
+@pto.jit(target="a5")
+def explicit_carry_literal_update_probe(rows: pto.i32):
+    seed = pto.const(0, dtype=pto.i32)
+    loop = pto.for_(0, rows, step=1).carry(value=seed)
+    with loop:
+        loop.update(value=1)
+    result = loop.final("value")
+    _ = result
+
+
+@pto.jit(target="a5")
+def ast_runtime_for_const_branch_inside_probe(rows: pto.i32):
+    x = pto.const(2, dtype=pto.i32)
+    one = pto.const(1, dtype=pto.i32)
+    if pto.const_expr(True):
+        y = x
+    for _ in range(rows):
+        y = y + one
+
+
+@pto.jit(target="a5", backend="vpto", mode="explicit")
+def ast_runtime_for_const_branch_after_probe(rows: pto.i32):
+    x = pto.const(2, dtype=pto.i32)
+    one = pto.const(1, dtype=pto.i32)
+    if pto.const_expr(True):
+        y = x
+    for _ in range(rows):
+        y = y + one
+    pto.wait_flag(pto.Pipe.V, pto.Pipe.MTE2, event_id=y)
+
+
+@pto.jit(target="a5")
+def ast_runtime_for_const_branch_false_probe(rows: pto.i32):
+    x = pto.const(2, dtype=pto.i32)
+    one = pto.const(1, dtype=pto.i32)
+    if pto.const_expr(False):
+        y = x
+    for _ in range(rows):
+        y = y + one
+    _ = y
+
+
+@pto.jit(name="const_branch_for_vmi_probe", kernel_kind="vector", target="a5", mode="explicit")
+def ast_runtime_for_const_branch_vmi_probe(n: pto.si32):
+    pto.init_core()
+    src = pto.castptr(pto.const(0, dtype=pto.i64), pto.ptr(pto.f32, "ub"))
+    dst = pto.addptr(src, 128)
+    with pto.vecscope():
+        mask = pto.vmi.create_mask(64, size=64)
+        x = pto.vmi.vbrc(pto.f32(2.0), size=64)
+        one = pto.vmi.vbrc(pto.f32(1.0), size=64)
+        if pto.const_expr(True):
+            y = x
+        for _ in range(0, n, 1):
+            y = pto.vmi.vadd(y, one, mask)
+            pto.vmi.vstore(y, dst, 0, mask)
+
+
+@pto.jit(target="a5")
+def ast_runtime_while_const_branch_inside_probe(limit: pto.i32):
+    x = pto.const(2, dtype=pto.i32)
+    one = pto.const(1, dtype=pto.i32)
+    i = pto.const(0, dtype=pto.i32)
+    if pto.const_expr(True):
+        y = x
+    while i < limit:
+        y = y + one
+        i = i + one
+
+
+@pto.jit(target="a5", backend="vpto", mode="explicit")
+def ast_runtime_while_const_branch_after_probe(limit: pto.i32):
+    x = pto.const(2, dtype=pto.i32)
+    one = pto.const(1, dtype=pto.i32)
+    i = pto.const(0, dtype=pto.i32)
+    if pto.const_expr(True):
+        y = x
+    while i < limit:
+        y = y + one
+        i = i + one
+    pto.wait_flag(pto.Pipe.V, pto.Pipe.MTE2, event_id=y)
+
+
+@pto.jit(target="a5")
+def ast_runtime_while_const_branch_false_probe(limit: pto.i32):
+    x = pto.const(2, dtype=pto.i32)
+    one = pto.const(1, dtype=pto.i32)
+    i = pto.const(0, dtype=pto.i32)
+    if pto.const_expr(False):
+        y = x
+    while i < limit:
+        y = y + one
+        i = i + one
+    _ = y
+
+
+@pto.jit(target="a5")
+def ast_runtime_while_const_branch_false_test_read_probe(limit: pto.i32):
+    x = pto.const(2, dtype=pto.i32)
+    one = pto.const(1, dtype=pto.i32)
+    i = pto.const(0, dtype=pto.i32)
+    if pto.const_expr(False):
+        y = x
+    while i < limit and y < one:
+        y = one
+        i = i + one
+    _ = y
+
+
+@pto.jit(target="a5", backend="vpto", mode="explicit")
+def ast_runtime_while_literal_update_probe(limit: pto.i32):
+    x = pto.const(7, dtype=pto.i32)
+    i = pto.const(0, dtype=pto.i32)
+    one = pto.const(1, dtype=pto.i32)
+    while i < limit:
+        x = 1
+        i = i + one
+    pto.wait_flag(pto.Pipe.V, pto.Pipe.MTE2, event_id=x)
+
+
+@pto.jit(target="a5")
+def ast_runtime_while_float_literal_update_probe(limit: pto.i32):
+    x = pto.const(7, dtype=pto.i32)
+    i = pto.const(0, dtype=pto.i32)
+    one = pto.const(1, dtype=pto.i32)
+    while i < limit:
+        x = 1.25
+        i = i + one
+    _ = x
+
+
+@pto.jit(target="a5")
+def ast_runtime_while_overflow_literal_update_probe(limit: pto.i32):
+    x = pto.const(7, dtype=pto.i32)
+    i = pto.const(0, dtype=pto.i32)
+    one = pto.const(1, dtype=pto.i32)
+    while i < limit:
+        x = 4294967297
+        i = i + one
+    _ = x
 
 
 @pto.jit(target="a5")
@@ -7881,6 +8210,675 @@ def main() -> None:
     expect(
         "iter_args(" in ast_runtime_for_augassign_carry_text and "scf.yield" in ast_runtime_for_augassign_carry_text,
         "ast_rewrite=True accumulator loops using += should lower through scf.for iter_args",
+    )
+
+    # Issue #1862: a full overwrite of a definitely-bound value is live out of
+    # a runtime for-loop through iter_args, preserving the initial value when
+    # the loop executes zero times and the last assignment otherwise.
+    with _parsed_mlir_function(
+        ast_runtime_for_last_value_probe.compile().mlir_text(),
+        "AST-rewritten runtime for last-value specialization",
+    ) as (last_value_module, last_value_func):
+        last_value_loops = _scf_for_ops(last_value_func)
+        expect(len(last_value_loops) == 1, 'last-value probe should lower to one scf.for')
+        last_value_loop = last_value_loops[0]
+        last_value_block = last_value_loop.regions[0].blocks[0]
+        expect(
+            len(last_value_block.arguments) == 2,
+            'last-value loop should carry one iter_arg',
+        )
+        last_value_init = list(last_value_loop.operands)[3]
+        last_value_zeros = _ui32_const_results(last_value_module.operation, 0)
+        expect(
+            any(_same_ssa(last_value_init, zero) for zero in last_value_zeros),
+            'last-value loop iter_arg init should be the pre-loop value',
+        )
+        last_value_yields = [
+            op
+            for op in last_value_block.operations
+            if op.operation.name == 'scf.yield'
+        ]
+        expect(len(last_value_yields) == 1, 'last-value loop should yield once')
+        expect(
+            not _same_ssa(last_value_yields[0].operands[0], last_value_block.arguments[1]),
+            'full overwrite should yield the new value, not the previous iter_arg',
+        )
+
+    for trips in (0, 1, 2):
+        fixed_last_value_text = (
+            ast_runtime_for_fixed_last_value_probe.compile(TRIPS=trips).mlir_text()
+        )
+        with _parsed_mlir_function(
+            fixed_last_value_text,
+            f"AST-rewritten fixed-trip({trips}) runtime for last-value specialization",
+        ) as (_, fixed_last_value_func):
+            fixed_last_value_loops = _scf_for_ops(fixed_last_value_func)
+            expect(
+                len(fixed_last_value_loops) == 1,
+                f'fixed-trip({trips}) last-value probe should lower to one scf.for',
+            )
+            expect(
+                len(fixed_last_value_loops[0].regions[0].blocks[0].arguments) == 2,
+                f'fixed-trip({trips}) last-value loop should carry one iter_arg',
+            )
+
+    with _parsed_mlir_function(
+        ast_runtime_for_consecutive_last_value_probe.compile().mlir_text(),
+        "AST-rewritten consecutive runtime for last-value specialization",
+    ) as (_, consecutive_last_value_func):
+        consecutive_last_value_loops = _scf_for_ops(consecutive_last_value_func)
+        expect(
+            len(consecutive_last_value_loops) == 2,
+            'consecutive last-value probe should lower to two scf.for ops',
+        )
+        expect(
+            len(consecutive_last_value_loops[1].regions[0].blocks[0].arguments) == 2,
+            'second consecutive loop should carry the first loop result',
+        )
+        expect(
+            _same_ssa(
+                consecutive_last_value_loops[0].results[0],
+                list(consecutive_last_value_loops[1].operands)[3],
+            ),
+            'second loop iter_arg init must be the first loop result',
+        )
+
+    with _parsed_mlir_function(
+        ast_runtime_for_nested_last_value_probe.compile().mlir_text(),
+        "AST-rewritten nested runtime for last-value specialization",
+    ) as (_, nested_last_value_func):
+        nested_last_value_loops = _scf_for_ops(nested_last_value_func)
+        expect(len(nested_last_value_loops) == 2, 'nested last-value probe should lower to two scf.for ops')
+        nested_outer = nested_last_value_loops[0]
+        nested_inner = nested_last_value_loops[1]
+        nested_outer_block = nested_outer.regions[0].blocks[0]
+        nested_outer_addis = [
+            op
+            for op in nested_outer_block.operations
+            if op.operation.name == 'pto.addi'
+        ]
+        expect(len(nested_outer_addis) == 1, 'nested outer loop should read the carried value once')
+        expect(
+            any(
+                _same_ssa(operand, nested_outer_block.arguments[1])
+                for operand in nested_outer_addis[0].operands
+            ),
+            'outer loop consumer must read the outer iter_arg',
+        )
+        expect(
+            _same_ssa(
+                list(nested_inner.operands)[3],
+                nested_outer_block.arguments[1],
+            ),
+            'inner loop iter_arg init must be the outer loop iter_arg',
+        )
+        nested_outer_yields = [
+            op
+            for op in nested_outer_block.operations
+            if op.operation.name == 'scf.yield'
+        ]
+        expect(len(nested_outer_yields) == 1, 'nested outer loop should yield once')
+        expect(
+            _same_ssa(nested_outer_yields[0].operands[0], nested_inner.results[0]),
+            'outer loop yield must be the inner loop result',
+        )
+
+    with _parsed_mlir_function(
+        ast_runtime_for_nested_inner_zero_trip_probe.compile().mlir_text(),
+        "AST-rewritten nested runtime for inner zero-trip specialization",
+    ) as (_, nested_zero_trip_func):
+        nested_zero_trip_loops = _scf_for_ops(nested_zero_trip_func)
+        expect(
+            len(nested_zero_trip_loops) == 2,
+            'nested zero-trip probe should lower to two scf.for ops',
+        )
+        zero_trip_outer = nested_zero_trip_loops[0]
+        zero_trip_inner = nested_zero_trip_loops[1]
+        zero_trip_outer_block = zero_trip_outer.regions[0].blocks[0]
+        expect(
+            len(zero_trip_outer_block.arguments) == 2,
+            'outer loop should carry the initialized x',
+        )
+        expect(
+            _same_ssa(
+                list(zero_trip_inner.operands)[3],
+                zero_trip_outer_block.arguments[1],
+            ),
+            'inner loop iter_arg init must be the outer loop iter_arg',
+        )
+        zero_trip_addis = [
+            op
+            for op in zero_trip_outer_block.operations
+            if op.operation.name == 'pto.addi'
+        ]
+        expect(len(zero_trip_addis) == 1, 'outer loop should materialize y = x + one once')
+        expect(
+            any(
+                _same_ssa(operand, zero_trip_inner.results[0])
+                for operand in zero_trip_addis[0].operands
+            ),
+            'y must read the inner loop result, which equals the outer value on zero inner trips',
+        )
+
+    nested_unbound_error = expect_raises(
+        PTODSLAstRewriteError,
+        lambda: ast_runtime_for_nested_unbound_last_value_probe.compile(),
+        'last-iteration-only',
+    )
+    expect("'x'" in str(nested_unbound_error), 'nested unbound live-out diagnostic should name x')
+
+    with _parsed_mlir_function(
+        ast_runtime_for_static_range_nested_last_value_probe.compile().mlir_text(),
+        "AST-rewritten static-range nested runtime for last-value specialization",
+    ) as (_, static_range_nested_func):
+        static_range_nested_loops = _scf_for_ops(static_range_nested_func)
+        expect(
+            len(static_range_nested_loops) == 2,
+            'static-range nested probe should lower to two scf.for ops',
+        )
+        expect(
+            _same_ssa(
+                static_range_nested_loops[0].results[0],
+                list(static_range_nested_loops[1].operands)[3],
+            ),
+            'second loop iter_arg init must be the first loop result through the static range',
+        )
+
+    with _parsed_mlir_function(
+        ast_runtime_for_python_literal_last_value_probe.compile().mlir_text(),
+        "AST-rewritten Python literal runtime for last-value specialization",
+    ) as (literal_last_value_module, literal_last_value_func):
+        literal_last_value_loops = _scf_for_ops(literal_last_value_func)
+        expect(len(literal_last_value_loops) == 1, 'literal last-value probe should lower to one scf.for')
+        literal_last_value_block = literal_last_value_loops[0].regions[0].blocks[0]
+        expect(
+            len(literal_last_value_block.arguments) == 2,
+            'literal last-value loop should carry one iter_arg',
+        )
+        literal_last_value_yields = [
+            op
+            for op in literal_last_value_block.operations
+            if op.operation.name == 'scf.yield'
+        ]
+        expect(len(literal_last_value_yields) == 1, 'literal last-value loop should yield once')
+        literal_last_value_ones = _ui32_const_results(literal_last_value_module.operation, 1)
+        expect(
+            any(
+                _same_ssa(literal_last_value_yields[0].operands[0], one)
+                for one in literal_last_value_ones
+            ),
+            'loop must yield the materialized Python int constant',
+        )
+
+    bad_literal_error = expect_raises(
+        TypeError,
+        lambda: ast_runtime_for_bad_literal_update_probe.compile(),
+        "carry 'x'",
+    )
+    expect('i32' in str(bad_literal_error), 'bad literal diagnostic should include the expected carry type')
+    expect('float' in str(bad_literal_error), 'bad literal diagnostic should include the actual literal type')
+    expect('pto.const' in str(bad_literal_error), 'bad literal diagnostic should point to pto.const')
+
+    string_literal_error = expect_raises(
+        TypeError,
+        lambda: ast_runtime_for_string_literal_update_probe.compile(),
+        "carry 'x'",
+    )
+    expect('i32' in str(string_literal_error), 'string diagnostic should include the expected carry type')
+    expect('str value' in str(string_literal_error), 'string diagnostic should reject str explicitly')
+    expect('pto.const' in str(string_literal_error), 'string diagnostic should point to pto.const')
+
+    overflow_literal_error = expect_raises(
+        TypeError,
+        lambda: ast_runtime_for_overflow_literal_update_probe.compile(),
+        "carry 'x'",
+    )
+    expect(
+        '4294967297' in str(overflow_literal_error),
+        'overflow diagnostic should show the rejected literal',
+    )
+    expect(
+        'out of range' in str(overflow_literal_error),
+        'overflow diagnostic should reject values that do not fit the carry type',
+    )
+
+    with _parsed_mlir_function(
+        ast_runtime_for_dead_static_range_overwrite_probe.compile().mlir_text(),
+        "AST-rewritten dead static-range overwrite specialization",
+    ) as (_, dead_static_range_func):
+        dead_static_range_loops = _scf_for_ops(dead_static_range_func)
+        expect(
+            len(dead_static_range_loops) == 1,
+            'dead static-range probe should lower only the runtime loop to scf.for',
+        )
+        expect(
+            len(dead_static_range_loops[0].regions[0].blocks[0].arguments) == 1,
+            'a definite static_range overwrite should not keep the earlier runtime result live',
+        )
+
+    with _parsed_mlir_function(
+        ast_runtime_for_static_range_target_reuse_probe.compile().mlir_text(),
+        "AST-rewritten static-range target reuse specialization",
+    ) as (_, static_range_target_reuse_func):
+        static_range_target_reuse_loops = _scf_for_ops(static_range_target_reuse_func)
+        expect(
+            len(static_range_target_reuse_loops) == 1,
+            'static-range target reuse probe should lower only the runtime loop to scf.for',
+        )
+        expect(
+            len(static_range_target_reuse_loops[0].regions[0].blocks[0].arguments) == 1,
+            'a static_range target rebinding i should not make the runtime loop expose i',
+        )
+
+    with _parsed_mlir_function(
+        ast_runtime_for_empty_static_range_last_value_probe.compile().mlir_text(),
+        "AST-rewritten empty static-range last-value specialization",
+    ) as (_, empty_static_range_func):
+        empty_static_range_loops = _scf_for_ops(empty_static_range_func)
+        expect(
+            len(empty_static_range_loops) == 1,
+            'empty static-range probe should lower the runtime loop to scf.for',
+        )
+        expect(
+            len(empty_static_range_loops[0].regions[0].blocks[0].arguments) == 2,
+            'empty static_range must keep the earlier runtime loop result live',
+        )
+
+    with _parsed_mlir_function(
+        explicit_carry_literal_update_probe.compile().mlir_text(),
+        "explicit carry literal update specialization",
+    ) as (explicit_carry_literal_module, explicit_carry_literal_func):
+        explicit_carry_literal_loops = _scf_for_ops(explicit_carry_literal_func)
+        expect(
+            len(explicit_carry_literal_loops) == 1,
+            'explicit carry literal probe should lower to one scf.for',
+        )
+        explicit_carry_literal_block = explicit_carry_literal_loops[0].regions[0].blocks[0]
+        expect(
+            len(explicit_carry_literal_block.arguments) == 2,
+            'explicit carry literal loop should carry one iter_arg',
+        )
+        explicit_carry_literal_yields = [
+            op
+            for op in explicit_carry_literal_block.operations
+            if op.operation.name == 'scf.yield'
+        ]
+        expect(len(explicit_carry_literal_yields) == 1, 'explicit carry literal loop should yield once')
+        explicit_carry_literal_ones = _ui32_const_results(
+            explicit_carry_literal_module.operation, 1
+        )
+        expect(
+            any(
+                _same_ssa(explicit_carry_literal_yields[0].operands[0], one)
+                for one in explicit_carry_literal_ones
+            ),
+            'explicit loop.update must materialize the Python literal as a typed constant',
+        )
+
+    with _parsed_mlir_function(
+        ast_runtime_for_dead_last_value_probe.compile().mlir_text(),
+        "AST-rewritten dead runtime for last-value specialization",
+    ) as (_, dead_last_value_func):
+        dead_last_value_loops = _scf_for_ops(dead_last_value_func)
+        expect(len(dead_last_value_loops) == 1, 'dead last-value probe should lower to one scf.for')
+        expect(
+            len(dead_last_value_loops[0].regions[0].blocks[0].arguments) == 1,
+            'a loop result overwritten before use should not add an iter_arg',
+        )
+
+    with _parsed_mlir_function(
+        ast_runtime_for_last_value_vmi_probe.compile().mlir_text(),
+        "AST-rewritten VMI runtime for last-value specialization",
+    ) as (last_value_vmi_module, last_value_vmi_func):
+        last_value_vmi_loops = _scf_for_ops(last_value_vmi_func)
+        expect(len(last_value_vmi_loops) == 1, 'VMI last-value probe should lower to one scf.for')
+        last_value_vmi_loop = last_value_vmi_loops[0]
+        last_value_vmi_block = last_value_vmi_loop.regions[0].blocks[0]
+        expect(
+            len(last_value_vmi_block.arguments) == 2
+            and str(last_value_vmi_block.arguments[1].type) == '!pto.vmi.vreg<64xf32>',
+            'VMI last-value loop should carry the initial vector through iter_args',
+        )
+        last_value_vmi_brcs = [
+            op
+            for op in _all_operations(last_value_vmi_func)
+            if op.operation.name == 'pto.vmi.vbrc'
+        ]
+        expect(len(last_value_vmi_brcs) == 1, 'VMI last-value probe should lower one vbrc')
+        expect(
+            _same_ssa(
+                list(last_value_vmi_loop.operands)[3],
+                last_value_vmi_brcs[0].results[0],
+            ),
+            'VMI last-value loop iter_arg init must be the vbrc result',
+        )
+        last_value_vmi_loads = [
+            op
+            for op in _all_operations(last_value_vmi_func)
+            if op.operation.name == 'pto.vmi.vload'
+        ]
+        expect(len(last_value_vmi_loads) == 1, 'VMI last-value probe should lower one vload')
+        last_value_vmi_yields = [
+            op
+            for op in last_value_vmi_block.operations
+            if op.operation.name == 'scf.yield'
+        ]
+        expect(len(last_value_vmi_yields) == 1, 'VMI last-value loop should yield once')
+        expect(
+            _same_ssa(
+                last_value_vmi_yields[0].operands[0],
+                last_value_vmi_loads[0].results[0],
+            ),
+            'VMI last-value loop must yield the vload result',
+        )
+        last_value_vmi_stores = [
+            op
+            for op in _all_operations(last_value_vmi_func)
+            if op.operation.name == 'pto.vmi.vstore'
+        ]
+        expect(len(last_value_vmi_stores) == 1, 'VMI last-value probe should lower one vstore')
+        expect(
+            _same_ssa(list(last_value_vmi_stores[0].operands)[0], last_value_vmi_loop.results[0]),
+            'vstore must consume the scf.for result',
+        )
+
+    with _parsed_mlir_function(
+        ast_runtime_for_const_branch_inside_probe.compile().mlir_text(),
+        "AST-rewritten const_expr branch runtime for accumulation specialization",
+    ) as (for_const_inside_module, for_const_inside_func):
+        for_const_inside_loops = _scf_for_ops(for_const_inside_func)
+        expect(len(for_const_inside_loops) == 1, 'const-branch for probe should lower to one scf.for')
+        for_const_inside_loop = for_const_inside_loops[0]
+        for_const_inside_block = for_const_inside_loop.regions[0].blocks[0]
+        expect(
+            len(for_const_inside_block.arguments) == 2,
+            'const-branch for accumulation should carry y',
+        )
+        for_const_inside_addis = [
+            op
+            for op in for_const_inside_block.operations
+            if op.operation.name == 'pto.addi'
+        ]
+        expect(len(for_const_inside_addis) == 1, 'const-branch for body should add once')
+        expect(
+            _same_ssa(
+                for_const_inside_addis[0].operands[0],
+                for_const_inside_block.arguments[1],
+            ),
+            'for accumulation must add the loop-carried block argument',
+        )
+        for_const_inside_yields = [
+            op
+            for op in for_const_inside_block.operations
+            if op.operation.name == 'scf.yield'
+        ]
+        expect(len(for_const_inside_yields) == 1, 'const-branch for loop should yield once')
+        expect(
+            _same_ssa(
+                for_const_inside_yields[0].operands[0],
+                for_const_inside_addis[0].results[0],
+            ),
+            'for loop must yield the updated accumulator',
+        )
+        for_const_inside_twos = _ui32_const_results(for_const_inside_module.operation, 2)
+        expect(
+            any(
+                _same_ssa(list(for_const_inside_loop.operands)[3], two)
+                for two in for_const_inside_twos
+            ),
+            'const-branch initialization must supply the loop init value 2',
+        )
+
+    with _parsed_mlir_function(
+        ast_runtime_for_const_branch_after_probe.compile().mlir_text(),
+        "AST-rewritten const_expr branch post-loop read specialization",
+    ) as (_, for_const_after_func):
+        for_const_after_loops = _scf_for_ops(for_const_after_func)
+        expect(len(for_const_after_loops) == 1, 'const-branch for-after probe should lower to one scf.for')
+        for_const_after_loop = for_const_after_loops[0]
+        for_const_after_block = for_const_after_loop.regions[0].blocks[0]
+        for_const_after_addis = [
+            op
+            for op in for_const_after_block.operations
+            if op.operation.name == 'pto.addi'
+        ]
+        expect(len(for_const_after_addis) == 1, 'for-after body should add once')
+        expect(
+            _same_ssa(
+                for_const_after_addis[0].operands[0],
+                for_const_after_block.arguments[1],
+            ),
+            'for-after accumulation must read the loop-carried block argument',
+        )
+        for_const_after_casts = [
+            op
+            for op in _all_operations(for_const_after_func)
+            if op.operation.name == 'pto.index_cast'
+        ]
+        expect(
+            any(
+                _same_ssa(list(cast.operands)[0], for_const_after_loop.results[0])
+                for cast in for_const_after_casts
+            ),
+            'post-loop consumer must read the scf.for result',
+        )
+
+    for_const_false_error = expect_raises(
+        PTODSLAstRewriteError,
+        lambda: ast_runtime_for_const_branch_false_probe.compile(),
+        'last-iteration-only',
+    )
+    expect(
+        "'y'" in str(for_const_false_error),
+        'uninitialized const-branch for recurrence should name y',
+    )
+
+    with _parsed_mlir_function(
+        ast_runtime_for_const_branch_vmi_probe.compile().mlir_text(),
+        "AST-rewritten const_expr branch VMI accumulation specialization",
+    ) as (_, for_const_vmi_func):
+        for_const_vmi_loops = _scf_for_ops(for_const_vmi_func)
+        expect(len(for_const_vmi_loops) == 1, 'const-branch VMI probe should lower to one scf.for')
+        for_const_vmi_loop = for_const_vmi_loops[0]
+        for_const_vmi_block = for_const_vmi_loop.regions[0].blocks[0]
+        expect(
+            len(for_const_vmi_block.arguments) == 2
+            and str(for_const_vmi_block.arguments[1].type) == '!pto.vmi.vreg<64xf32>',
+            'const-branch VMI loop should carry y as a vector iter_arg',
+        )
+        for_const_vmi_adds = [
+            op
+            for op in for_const_vmi_block.operations
+            if op.operation.name == 'pto.vmi.vadd'
+        ]
+        expect(len(for_const_vmi_adds) == 1, 'const-branch VMI body should add once')
+        expect(
+            _same_ssa(
+                for_const_vmi_adds[0].operands[0],
+                for_const_vmi_block.arguments[1],
+            ),
+            'VMI vadd must read the loop-carried vector argument',
+        )
+        for_const_vmi_yields = [
+            op
+            for op in for_const_vmi_block.operations
+            if op.operation.name == 'scf.yield'
+        ]
+        expect(
+            _same_ssa(
+                for_const_vmi_yields[0].operands[0],
+                for_const_vmi_adds[0].results[0],
+            ),
+            'VMI loop must yield the vadd result',
+        )
+
+    with _parsed_mlir_function(
+        ast_runtime_while_const_branch_inside_probe.compile().mlir_text(),
+        "AST-rewritten const_expr branch runtime while accumulation specialization",
+    ) as (while_const_inside_module, while_const_inside_func):
+        while_const_inside_loops = [
+            op
+            for op in _all_operations(while_const_inside_func)
+            if op.operation.name == 'scf.while'
+        ]
+        expect(len(while_const_inside_loops) == 1, 'const-branch while probe should lower to one scf.while')
+        while_const_inside_loop = while_const_inside_loops[0]
+        while_const_inside_body = while_const_inside_loop.regions[1].blocks[0]
+        expect(
+            len(while_const_inside_body.arguments) == 2,
+            'const-branch while accumulation should carry i and y',
+        )
+        while_const_inside_addis = [
+            op
+            for op in while_const_inside_body.operations
+            if op.operation.name == 'pto.addi'
+        ]
+        expect(len(while_const_inside_addis) == 2, 'const-branch while body should add i and y')
+        while_const_inside_y_updates = [
+            addi
+            for addi in while_const_inside_addis
+            if _same_ssa(addi.operands[0], while_const_inside_body.arguments[1])
+        ]
+        expect(
+            len(while_const_inside_y_updates) == 1,
+            'while accumulation must add the loop-carried y block argument',
+        )
+        while_const_inside_yields = [
+            op
+            for op in while_const_inside_body.operations
+            if op.operation.name == 'scf.yield'
+        ]
+        expect(
+            _same_ssa(
+                while_const_inside_yields[0].operands[1],
+                while_const_inside_y_updates[0].results[0],
+            ),
+            'while loop must yield the updated accumulator',
+        )
+        while_const_inside_twos = _ui32_const_results(while_const_inside_module.operation, 2)
+        expect(
+            any(
+                _same_ssa(list(while_const_inside_loop.operands)[1], two)
+                for two in while_const_inside_twos
+            ),
+            'const-branch initialization must supply the while state value 2',
+        )
+
+    with _parsed_mlir_function(
+        ast_runtime_while_const_branch_after_probe.compile().mlir_text(),
+        "AST-rewritten const_expr branch post-loop while read specialization",
+    ) as (_, while_const_after_func):
+        while_const_after_loops = [
+            op
+            for op in _all_operations(while_const_after_func)
+            if op.operation.name == 'scf.while'
+        ]
+        expect(len(while_const_after_loops) == 1, 'const-branch while-after probe should lower to one scf.while')
+        while_const_after_loop = while_const_after_loops[0]
+        while_const_after_body = while_const_after_loop.regions[1].blocks[0]
+        while_const_after_addis = [
+            op
+            for op in while_const_after_body.operations
+            if op.operation.name == 'pto.addi'
+        ]
+        expect(
+            any(
+                _same_ssa(addi.operands[0], while_const_after_body.arguments[1])
+                for addi in while_const_after_addis
+            ),
+            'while-after accumulation must read the loop-carried y block argument',
+        )
+        while_const_after_casts = [
+            op
+            for op in _all_operations(while_const_after_func)
+            if op.operation.name == 'pto.index_cast'
+        ]
+        expect(
+            any(
+                _same_ssa(list(cast.operands)[0], while_const_after_loop.results[1])
+                for cast in while_const_after_casts
+            ),
+            'post-loop consumer must read the scf.while y result',
+        )
+
+    while_const_false_error = expect_raises(
+        PTODSLAstRewriteError,
+        lambda: ast_runtime_while_const_branch_false_probe.compile(),
+        'last-iteration-only',
+    )
+    expect(
+        "'y'" in str(while_const_false_error),
+        'uninitialized const-branch while recurrence should name y',
+    )
+
+    while_const_false_test_error = expect_raises(
+        PTODSLAstRewriteError,
+        lambda: ast_runtime_while_const_branch_false_test_read_probe.compile(),
+        'last-iteration-only',
+    )
+    expect(
+        "'y'" in str(while_const_false_test_error),
+        'uninitialized const-branch while test read should name y',
+    )
+
+    with _parsed_mlir_function(
+        ast_runtime_while_literal_update_probe.compile().mlir_text(),
+        "AST-rewritten Python literal runtime while update specialization",
+    ) as (while_literal_module, while_literal_func):
+        while_literal_loops = [
+            op
+            for op in _all_operations(while_literal_func)
+            if op.operation.name == 'scf.while'
+        ]
+        expect(len(while_literal_loops) == 1, 'while literal probe should lower to one scf.while')
+        while_literal_loop = while_literal_loops[0]
+        while_literal_body = while_literal_loop.regions[1].blocks[0]
+        expect(len(while_literal_body.arguments) == 2, 'while literal probe should carry i and x')
+        while_literal_yields = [
+            op
+            for op in while_literal_body.operations
+            if op.operation.name == 'scf.yield'
+        ]
+        expect(len(while_literal_yields) == 1, 'while literal loop should yield once')
+        while_literal_ones = _ui32_const_results(while_literal_module.operation, 1)
+        expect(
+            any(
+                _same_ssa(while_literal_yields[0].operands[1], one)
+                for one in while_literal_ones
+            ),
+            'while literal update must materialize the integer as a typed constant',
+        )
+        while_literal_casts = [
+            op
+            for op in _all_operations(while_literal_func)
+            if op.operation.name == 'pto.index_cast'
+        ]
+        expect(
+            any(
+                _same_ssa(list(cast.operands)[0], while_literal_loop.results[1])
+                for cast in while_literal_casts
+            ),
+            'while post-loop consumer must read the carried x result',
+        )
+
+    while_float_literal_error = expect_raises(
+        TypeError,
+        lambda: ast_runtime_while_float_literal_update_probe.compile(),
+        "carry 'x'",
+    )
+    expect(
+        'i32' in str(while_float_literal_error) and 'float' in str(while_float_literal_error),
+        'while float literal diagnostic should include expected and actual types',
+    )
+
+    while_overflow_literal_error = expect_raises(
+        TypeError,
+        lambda: ast_runtime_while_overflow_literal_update_probe.compile(),
+        "carry 'x'",
+    )
+    expect(
+        'out of range' in str(while_overflow_literal_error),
+        'while overflow literal diagnostic should reject out-of-range values',
     )
 
     ast_runtime_for_branch_local_temp_text = ast_runtime_for_branch_local_temp_probe.compile().mlir_text()

@@ -42,7 +42,11 @@ from ._scalar_adaptation import (
 from ._scalar_coercion import coerce_scalar_to_type
 from ._surface_types import const_expr
 from ._tracing.active import current_session, require_active_session
-from ._tracing.control_flow import apply_unroll_hint, normalize_unroll_hint
+from ._tracing.control_flow import (
+    apply_unroll_hint,
+    coerce_carry_update_value,
+    normalize_unroll_hint,
+)
 from ._surface_values import (
     RuntimeValue,
     unwrap_surface_value,
@@ -285,6 +289,7 @@ class _WhileCM:
         self._state_names = tuple(name for name, _ in self._state_items)
         self._templates = tuple(value for _, value in self._state_items)
         self._inits = [_materialize_carry_init(value) for value in self._templates]
+        self._state_types = tuple(value.type for value in self._inits)
         self._op = None
         self._ip = None
         self._yield_values = None
@@ -330,7 +335,10 @@ class _WhileCM:
             raise RuntimeError("while.update(...) must match carry names exactly; " + "; ".join(pieces))
         if self._yield_values is not None:
             raise RuntimeError("while.update(...) may only be called once per loop body")
-        self._yield_values = [unwrap_surface_value(kwargs[name]) for name in self._state_names]
+        self._yield_values = [
+            coerce_carry_update_value(name, kwargs[name], carry_type)
+            for name, carry_type in zip(self._state_names, self._state_types)
+        ]
 
     def final(self, name):
         try:
@@ -367,8 +375,6 @@ class _WhileBuilder:
 def _while(condition, **kwargs):
     if not callable(condition):
         raise TypeError("internal while builder expects condition(state)")
-    if not kwargs:
-        raise ValueError("internal while builder requires at least one named carry value")
     return _WhileBuilder(condition, tuple(kwargs.items()))
 
 
@@ -473,9 +479,13 @@ class _CarryForCM(_ForCM):
             raise RuntimeError("loop.update(...) must match carry names exactly; " + "; ".join(pieces))
         if self._yield_values is not None:
             raise RuntimeError("loop.update(...) may only be called once per loop body")
+        iter_args = [
+            unwrap_surface_value(value)
+            for value in self._loop_handle.iter_args
+        ]
         self._yield_values = [
-            unwrap_surface_value(kwargs[name])
-            for name in self._state_names
+            coerce_carry_update_value(name, kwargs[name], iter_arg.type)
+            for name, iter_arg in zip(self._state_names, iter_args)
         ]
 
     def final(self, name):

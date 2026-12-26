@@ -119,6 +119,8 @@ def carry_loop_probe(*, BLOCK: pto.const_expr = 128):
 
 `.carry(name=initial_value)` declares named state variables that are passed from one iteration to the next. Inside the loop body, access the current value with `loop.name`. At the end of the body, call `loop.update(name=new_value)` to set what the next iteration receives. After the loop exits, `loop.final("name")` retrieves the value from the last iteration.
 
+A Python integer literal passed to `loop.update(...)` is range-checked against the carry integer type (including a vector's element type) and materialized as a typed constant. Already-typed numeric updates use legal conversion operations: integer width or signedness changes lower through `pto.exti`/`pto.trunci`, while index/integer conversions use `pto.index_cast`. Incompatible vector shapes or non-numeric categories raise a `TypeError` naming the carry and both types; for generated runtime loops, use an explicit typed value when you want to control narrowing.
+
 This pattern is central to algorithms like online softmax, where each KV block updates running statistics (row max, sum, output accumulator). The ping-pong tile pattern — allocating two tiles and swapping them each iteration — is the idiomatic way to manage this state:
 
 <!-- ptodsl-doc-test: {"mode":"compile_fragment","fixture":"control_flow.carry_pingpong","symbol":"control_flow_carry_pingpong_probe","compile":{"Br":16,"num_blocks":4}} -->
@@ -468,9 +470,12 @@ while value < limit:
 ```
 
 The runtime rewrite supports condition-driven loops with inferred loop-carried
-values. `break`, `continue`, and loop `else` are lowered through hidden
-control-state values in `scf.while`. A plain loop over `pto.static_range(...)`
-remains trace-time Python and keeps ordinary Python execution semantics.
+values. A runtime loop that only updates memory (for example through
+`pto.store`) needs no Python loop-carried value and lowers to a state-free
+`scf.while : () -> ()`. `break`, `continue`, and loop `else` are lowered through
+hidden control-state values in `scf.while`. A plain loop over
+`pto.static_range(...)` remains trace-time Python and keeps ordinary Python
+execution semantics.
 
 ### Loop-carried values
 
@@ -491,12 +496,19 @@ def ast_rewrite_accumulator_kernel(rows: pto.i32):
 
 This lowers to an `scf.for` with `iter_args`.
 
+A runtime `for` loop also carries a value that is definitely bound before the
+loop and assigned in the body when the value is read after the loop. The loop
+result is the last iteration's assignment, and an empty range leaves the
+initial value unchanged. A value without a definite pre-loop binding still
+reports `last-iteration-only`, because zero iterations would leave it undefined.
+
 The loop-carried state of a native runtime `while` is inferred from values that
 are assigned in the loop and used by the condition, by later iterations, or
-after the loop. Each such value must have a stable type and a well-defined
-initial value before the loop. Loop-local temporaries that are written before
-they are read inside every iteration (e.g. `col = base + index`) are not
-loop-carried and need no initial value outside the loop.
+after the loop, including values that are fully overwritten on each iteration.
+Each such value must have a stable type and a well-defined initial value before
+the loop. Loop-local temporaries that are written before they are read inside
+every iteration (e.g. `col = base + index`) are not loop-carried and need no
+initial value outside the loop.
 
 For a value assigned only on some iterations but used after the loop, the
 default path preserves the entering value and therefore requires that value to

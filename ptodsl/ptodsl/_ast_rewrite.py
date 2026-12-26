@@ -17,9 +17,11 @@ import textwrap
 
 from ._ast_rewrite_errors import PTODSLAstRewriteError
 from ._ast_rewrite_analysis import (
+    _StaticEvalEnv,
     _SubscriptSlot,
     _drop_unreachable_tails,
     _read_before_assignment_slots,
+    _static_eval_hidden_names,
     _vreg_array_handles,
 )
 from ._ast_rewrite_normalizers import (
@@ -108,6 +110,10 @@ def _normalize_function_ast(function_def, fn, static_bindings, rewrite_control_f
     function_def = _ConditionalExpressionNormalizer().visit(function_def)
     section_rewriter = _SectionLexicalRewriter()
     function_def = section_rewriter.visit(function_def)
+    static_env = _StaticEvalEnv(
+        static_env,
+        hidden_names=_static_eval_hidden_names(function_def, static_bindings or {}),
+    )
     return (
         function_def,
         static_env,

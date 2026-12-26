@@ -15,11 +15,24 @@ from ptodsl import pto
 from ptodsl._ast_rewrite import _drop_unreachable_tails
 
 
+_WHILE_SIGNATURE_RE = re.compile(
+    r"scf\.while(?:\s*\([^)]*\))?\s*:\s*\(([^)]*)\)"
+)
+
+
 def _while_iter_arg_count(mlir_text: str) -> int:
     """Count the loop-carried state slots of the top-level scf.while op."""
-    match = re.search(r"scf\.while\s*\([^)]*\)\s*:\s*\(([^)]*)\)", mlir_text)
+    match = _WHILE_SIGNATURE_RE.search(mlir_text)
     assert match is not None, "scf.while signature not found in MLIR"
     return len([part for part in match.group(1).split(",") if part.strip()])
+
+
+def _while_iter_arg_counts(mlir_text: str) -> list[int]:
+    """Count the loop-carried state slots of every scf.while op."""
+    return [
+        len([part for part in match.split(",") if part.strip()])
+        for match in _WHILE_SIGNATURE_RE.findall(mlir_text)
+    ]
 
 
 def _region_close(text: str, open_brace: int) -> int:
@@ -247,6 +260,78 @@ def while_unbound_partial_liveout(limit: pto.i32, cond: pto.i1):
             value = one
         index = index + one
     _ = value
+
+
+@pto.jit(target="a5")
+def while_full_overwrite_liveout(limit: pto.i32):
+    x = pto.const(0, dtype=pto.i32)
+    i = pto.const(0, dtype=pto.i32)
+    one = pto.const(1, dtype=pto.i32)
+    while i < limit:
+        x = one
+        i = i + one
+    _ = x
+
+
+@pto.jit(target="a5", backend="vpto", mode="explicit")
+def while_full_overwrite_consumer(limit: pto.i32):
+    x = pto.const(0, dtype=pto.i32)
+    i = pto.const(0, dtype=pto.i32)
+    one = pto.const(1, dtype=pto.i32)
+    while i < limit:
+        x = one
+        i = i + one
+    pto.wait_flag(pto.Pipe.V, pto.Pipe.MTE2, event_id=x)
+
+
+@pto.jit(target="a5")
+def while_consecutive_full_overwrite(limit: pto.i32):
+    x = pto.const(0, dtype=pto.i32)
+    i = pto.const(0, dtype=pto.i32)
+    one = pto.const(1, dtype=pto.i32)
+    while i < limit:
+        x = one
+        i = i + one
+    j = pto.const(0, dtype=pto.i32)
+    while j < limit:
+        x = pto.const(2, dtype=pto.i32)
+        j = j + one
+    _ = x
+
+
+@pto.jit(target="a5")
+def while_nested_full_overwrite(limit: pto.i32, inner: pto.i32):
+    x = pto.const(0, dtype=pto.i32)
+    i = pto.const(0, dtype=pto.i32)
+    j = pto.const(0, dtype=pto.i32)
+    one = pto.const(1, dtype=pto.i32)
+    while i < limit:
+        _ = x
+        while j < inner:
+            x = one
+            j = j + one
+        i = i + one
+    _ = x
+
+
+@pto.jit(target="a5")
+def while_unbound_full_overwrite(limit: pto.i32):
+    i = pto.const(0, dtype=pto.i32)
+    one = pto.const(1, dtype=pto.i32)
+    while i < limit:
+        x = one
+        i = i + one
+    _ = x
+
+
+@pto.jit(name="while_memory_only", kernel_kind="vector", target="a5", mode="explicit")
+def while_memory_only(limit: pto.si32):
+    pto.init_core()
+    p = pto.castptr(pto.const(0, dtype=pto.i64), pto.ptr(pto.si32, "ub"))
+    with pto.vecscope():
+        pto.store(limit, p, 0)
+        while pto.load(p, 0) > 0:
+            pto.store(pto.load(p, 0) - 1, p, 0)
 
 
 @pto.jit(target="a5")
@@ -610,6 +695,33 @@ def _check_loop_carry_contract():
             "loop-local temporaries must not enter the carry state")
 
 
+def _check_full_overwrite_and_memory_only_while():
+    full_text = while_full_overwrite_liveout.compile().mlir_text()
+    assert _while_iter_arg_count(full_text) == 2
+    consumer_text = while_full_overwrite_consumer.compile().mlir_text()
+    assert _while_iter_arg_count(consumer_text) == 2
+    assert re.search(r"pto\.index_cast %\d+#1\b", consumer_text), (
+        "a consumed while live-out must use the scf.while result")
+    consecutive_text = while_consecutive_full_overwrite.compile().mlir_text()
+    assert _while_iter_arg_counts(consecutive_text) == [2, 2]
+    nested_text = while_nested_full_overwrite.compile().mlir_text()
+    assert _while_iter_arg_counts(nested_text) == [3, 2]
+    try:
+        while_unbound_full_overwrite.compile()
+    except Exception as exc:
+        assert "last-iteration-only" in str(exc), str(exc)
+    else:
+        raise AssertionError("unbound while live-out must stay on the diagnostics path")
+    memory_text = while_memory_only.compile().mlir_text()
+    assert "scf.while : () -> ()" in memory_text
+    assert _while_iter_arg_count(memory_text) == 0
+    loop_start = memory_text.index("scf.while : () -> ()")
+    open_brace = memory_text.index("{", loop_start)
+    condition_region = memory_text[open_brace:_region_close(memory_text, open_brace)]
+    assert "pto.load" in condition_region
+    assert "scf.condition" in condition_region
+
+
 def _check_partial_liveout():
     # While-loop partial live-outs use the same definite-binding rule as
     # runtime for-loops: an unbound default path is diagnosed explicitly,
@@ -805,6 +917,7 @@ def main():
     _check_issue_1589_nested_while()
     _check_loop_carry_contract()
     _check_partial_liveout()
+    _check_full_overwrite_and_memory_only_while()
     _check_tail_predication()
     _check_dead_tail_carry_contract()
     _check_storeless_body_diagnostics()

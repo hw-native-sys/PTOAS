@@ -15,16 +15,20 @@ from dataclasses import dataclass
 
 from ptoas.mlir.dialects import scf
 from ptoas.mlir.ir import (
-    Attribute,
-    IndexType,
     InsertionPoint,
     IntegerAttr,
     IntegerType,
     Operation,
     StringAttr,
+    VectorType,
 )
 
-from .._scalar_adaptation import coerce_runtime_loop_bounds
+from .._scalar_adaptation import (
+    _pto_cast,
+    classify_runtime_scalar_type,
+    coerce_runtime_loop_bounds,
+    materialize_scalar_literal,
+)
 from .._surface_values import unwrap_surface_value
 from .._types import _is_struct_type
 
@@ -115,25 +119,87 @@ def build_carry_loop_frame(start, stop, step, state_items, *, unroll=None, unrol
     )
 
 
-def _cast_to_carry_type(value, carry_type):
-    """Yield @p value as @p carry_type when the two only differ in int spelling.
+def _carry_integer_element_type(carry_type):
+    element_type = carry_type
+    if VectorType.isinstance(carry_type):
+        element_type = VectorType(carry_type).element_type
+    return element_type if IntegerType.isinstance(element_type) else None
 
-    A slot initialised from a Python ``int`` carries ``i32``, while the value that
-    updates it may be an ``index`` (a loop induction variable, for one). The loop
-    body has to yield the type its region argument declares, so the two spellings
-    are bridged here instead of failing verification on an otherwise valid program.
-    """
-    value_type = getattr(value, "type", None)
+
+def _cast_to_carry_type(name, value, carry_type):
+    """Convert one typed carry update to the iter_arg type with legal MLIR casts."""
+    value_type = getattr(value, "type", type(value).__name__)
     if value_type == carry_type:
         return value
-    if not isinstance(value_type, (IntegerType, IndexType)) or not isinstance(
-        carry_type, (IntegerType, IndexType)
-    ):
-        return value
-    signedness = Attribute.parse("#pto.signedness<signed>")
-    return Operation.create(
-        "pto.index_cast", results=[carry_type], operands=[value], attributes={"signedness": signedness}
-    ).results[0]
+    try:
+        source_vector = VectorType.isinstance(value_type)
+        target_vector = VectorType.isinstance(carry_type)
+        if source_vector != target_vector:
+            raise TypeError(
+                f"carry conversion requires both scalar or both vector types, got "
+                f"{value_type} -> {carry_type}"
+            )
+        if source_vector:
+            source_shape = VectorType(value_type)
+            target_shape = VectorType(carry_type)
+            shape_differs = tuple(source_shape.shape) != tuple(target_shape.shape)
+            scalable_differs = tuple(source_shape.scalable_dims) != tuple(target_shape.scalable_dims)
+            if shape_differs or scalable_differs:
+                raise TypeError(
+                    f"carry conversion requires matching vector shapes, got "
+                    f"{value_type} -> {carry_type}"
+                )
+        classify_runtime_scalar_type(value_type)
+        classify_runtime_scalar_type(carry_type)
+        return _pto_cast(value, carry_type)
+    except (TypeError, ValueError) as exc:
+        raise TypeError(
+            f"loop.update(...) carry '{name}' cannot convert {value_type} to "
+            f"{carry_type}: {exc}; use an explicit pto.* cast or an explicitly typed value"
+        ) from exc
+
+
+def coerce_carry_update_value(name, value, carry_type):
+    """Materialize one authored carry update operand as the iter_arg type.
+
+    Only explicit Python ``int``/``float`` literals are auto-materialized.
+    Integer literals must fit ``carry_type`` without wrapping; other untyped
+    Python objects (strings, containers, ...) need an explicit typed
+    constructor.
+    """
+    raw_value = unwrap_surface_value(value)
+    if not hasattr(raw_value, "type"):
+        if type(raw_value) not in (int, float):
+            raise TypeError(
+                f"loop.update(...) cannot materialize carry '{name}' as {carry_type} "
+                f"from {type(raw_value).__name__} value {raw_value!r}; use an explicit "
+                "typed value such as pto.const(..., dtype=...) or the matching pto.* constructor"
+            )
+        integer_type = _carry_integer_element_type(carry_type)
+        if type(raw_value) is int and integer_type is not None:
+            width = integer_type.width
+            if width == 1 or integer_type.is_unsigned:
+                lower, upper = 0, (1 << width) - 1
+            else:
+                lower, upper = -(1 << (width - 1)), (1 << (width - 1)) - 1
+            if raw_value < lower or raw_value > upper:
+                raise TypeError(
+                    f"loop.update(...) carry '{name}' value {raw_value} is out of range "
+                    f"for {carry_type}; use an explicit typed value or cast to the intended width"
+                )
+        try:
+            return materialize_scalar_literal(
+                raw_value,
+                carry_type,
+                context=f"loop.update(...) carry '{name}'",
+            )
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise TypeError(
+                f"loop.update(...) cannot materialize carry '{name}' as {carry_type} "
+                f"from {type(raw_value).__name__} value {raw_value!r}; use an explicit "
+                "typed value such as pto.const(..., dtype=...) or the matching pto.* constructor"
+            ) from exc
+    return _cast_to_carry_type(name, raw_value, carry_type)
 
 
 def yield_carry_loop_state(frame: CarryLoopFrame, **kwargs) -> None:
@@ -155,8 +221,7 @@ def yield_carry_loop_state(frame: CarryLoopFrame, **kwargs) -> None:
         iter_args = iter_args[1:]
     values = []
     for name, iter_arg in zip(frame.state_names, iter_args):
-        value = unwrap_surface_value(kwargs[name])
-        values.append(_cast_to_carry_type(value, iter_arg.type))
+        values.append(coerce_carry_update_value(name, kwargs[name], iter_arg.type))
     scf.YieldOp(values)
     frame.yielded = True
 
@@ -192,6 +257,7 @@ def _materialize_carry_init(value):
 
 __all__ = [
     "CarryLoopFrame",
+    "coerce_carry_update_value",
     "apply_unroll_hint",
     "build_carry_loop_frame",
     "normalize_unroll_hint",

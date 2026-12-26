@@ -16,12 +16,31 @@ import copy
 from dataclasses import dataclass
 
 from ._ast_rewrite_errors import PTODSLAstRewriteError
+from ._ast_rewrite_plans import (
+    _ControlledForPlan,
+    _ControlFlowExitVisitor,
+    _ForCarryPlan,
+    _ForRangeSpec,
+    _IfBranchPlan,
+    _IfRewriteAnalysis,
+    _PlainForPlan,
+    _StaticRangeRewriteContext,
+    _WhilePlan,
+    _reject_control_flow_exits,
+)
+from ._ast_rewrite_slot_rewriters import (
+    _SlotCarryRewriter,
+    _SlotValueRewriter,
+)
 from ._ast_rewrite_analysis import (
     _NameInfo,
     _ScopeBindingVisitor,
     _SlotInfo,
+    _StaticEvalEnv,
     _SubscriptSlot,
     _definite_out_stmt,
+    _maybe_out_stmt,
+    _static_eval_hidden_names,
     _drop_unreachable_tails,
     _is_pto_attr_call,
     _local_bindings,
@@ -34,10 +53,13 @@ from ._ast_rewrite_analysis import (
     _range_triplet_and_hints,
     _read_before_assignment_names,
     _read_before_assignment_slots,
-    _resolve_subscript_slots,
+    _scope_stores,
     _simple_name_targets,
     _slot_info,
     _slot_live_before_stmt,
+    _static_iters_after_range_body,
+    _static_iters_for_range_body,
+    _static_iters_without_assignments,
     _try_eval_static_range,
 )
 
@@ -90,199 +112,6 @@ def _map_subscript(map_name: str, index: int, ctx=ast.Load()):
     )
 
 
-def _rewrite_static_range_for_body(node, static_env, static_iters, visit):
-    """Rewrite body/orelse of a ``pto.static_range`` for under a temporary binding."""
-    if not (_is_pto_attr_call(node.iter, "static_range") and isinstance(node.target, ast.Name)):
-        return None
-    values = _try_eval_static_range(node.iter, static_env, static_iters)
-    if values is not None:
-        old = static_iters.get(node.target.id)
-        static_iters[node.target.id] = values
-        try:
-            node.body = [visit(stmt) for stmt in node.body]
-        finally:
-            if old is None:
-                static_iters.pop(node.target.id, None)
-            else:
-                static_iters[node.target.id] = old
-    else:
-        node.body = [visit(stmt) for stmt in node.body]
-    node.orelse = [visit(stmt) for stmt in node.orelse]
-    return node
-
-
-class _StaticRangeForRewriter(ast.NodeTransformer):
-    """Lower ``pto.static_range`` loops under a shared lexical binding."""
-
-    def __init__(self, static_env, static_iters=None):
-        self._static_env = static_env
-        self._static_iters = dict(static_iters or {})
-
-    def visit_For(self, node):
-        rewritten = _rewrite_static_range_for_body(
-            node, self._static_env, self._static_iters, self.visit
-        )
-        if rewritten is None:
-            return self.generic_visit(node)
-        return rewritten
-
-
-class _SlotCarryRewriter(_StaticRangeForRewriter):
-    def __init__(self, slot_maps, static_env, static_iters=None):
-        super().__init__(static_env, static_iters)
-        self._slot_maps = slot_maps
-
-    def visit_Subscript(self, node):
-        slots = _resolve_subscript_slots(node, self._static_env, self._static_iters, require_static=False)
-        if slots and len({slot.base for slot in slots}) == 1:
-            base = next(iter(slots)).base
-            if base in self._slot_maps and slots <= set(self._slot_maps[base]["slots"]):
-                return ast.copy_location(
-                    ast.Subscript(
-                        value=_name(self._slot_maps[base]["map_name"]),
-                        slice=copy.deepcopy(node.slice),
-                        ctx=node.ctx,
-                    ),
-                    node,
-                )
-        return self.generic_visit(node)
-
-
-class _SlotValueRewriter(_StaticRangeForRewriter):
-    """Replace selected static list slots with scalar branch state names."""
-
-    def __init__(self, slot_values, static_env, static_iters=None):
-        super().__init__(static_env, static_iters)
-        self._slot_values = dict(slot_values)
-
-    def visit_Subscript(self, node):
-        slots = _resolve_subscript_slots(node, self._static_env, self._static_iters, require_static=False)
-        if len(slots) == 1:
-            slot = next(iter(slots))
-            value_name = self._slot_values.get(slot)
-            if value_name is not None:
-                return ast.copy_location(_name(value_name, node.ctx), node)
-        return self.generic_visit(node)
-
-
-class _ControlFlowExitVisitor(ast.NodeVisitor):
-    def __init__(self, *, reject_bare_returns: bool):
-        self.exit_node = None
-        self._reject_bare_returns = reject_bare_returns
-
-    def visit_Return(self, node):
-        if self._reject_bare_returns:
-            self.exit_node = node
-
-    def visit_Yield(self, node):
-        self.exit_node = node
-
-    def visit_YieldFrom(self, node):
-        self.exit_node = node
-
-    def visit_FunctionDef(self, node):
-        return
-
-    def visit_AsyncFunctionDef(self, node):
-        return
-
-    def visit_Lambda(self, node):
-        return
-
-    def visit_ClassDef(self, node):
-        return
-
-
-def _reject_control_flow_exits(stmts, context: str, *, reject_bare_returns: bool):
-    visitor = _ControlFlowExitVisitor(reject_bare_returns=reject_bare_returns)
-    for stmt in stmts:
-        visitor.visit(stmt)
-        if visitor.exit_node is not None:
-            raise PTODSLAstRewriteError(
-                f"ast_rewrite=True does not support return/yield inside rewritten {context}; "
-                "assign values to locals and return after the rewritten control flow"
-            )
-
-
-@dataclass
-class _IfRewriteAnalysis:
-    """Precomputed state for lowering one runtime ``if`` statement."""
-    cond_name: str
-    then_info: _NameInfo
-    else_info: _NameInfo
-    then_slot_info: _SlotInfo
-    else_slot_info: _SlotInfo
-    merge_slots: tuple
-    merge_names: tuple
-    old_value_names: dict
-    control_state: object
-    then_control: dict
-    else_control: dict
-    assigned_any: set
-
-
-@dataclass
-class _IfBranchPlan:
-    """Generated names shared by the branch/merge lowering of one runtime if."""
-    branch_name: str
-    if_entry_names: dict
-    slot_value_names: dict
-    old_slot_value_names: dict
-
-
-@dataclass
-class _ForRangeSpec:
-    """Range bounds plus hint keywords parsed from one runtime range-for."""
-    start: object
-    stop: object
-    step: object
-    hint_keywords: tuple
-
-
-@dataclass
-class _ForCarryPlan:
-    """Reserved SSA names for the loop-carried names/slots of one plain for."""
-    loop_carried: tuple
-    loop_carried_slots: tuple
-    slot_carry_names: dict
-    slot_maps: dict
-
-
-@dataclass
-class _PlainForPlan:
-    """Shared context for lowering one plain runtime for-loop with carries."""
-    stmt: ast.stmt
-    spec: _ForRangeSpec
-    loop_name: str
-    body: list
-    static_iters: dict
-    carry: _ForCarryPlan
-
-
-@dataclass
-class _ControlledForPlan:
-    """Generated state names for one controlled (break/continue/else) for."""
-    iv_name: str
-    loop_carried: set
-    skip_name: str
-    did_break_name: str
-    state_name: str
-    state_names: tuple
-    loop_name: str
-
-
-@dataclass
-class _WhilePlan:
-    """Generated state names for one runtime while lowering."""
-    loop_name: str
-    carry_names: tuple
-    active_name: str
-    did_break_name: str
-    state_name: str
-    state_names: tuple
-    controlled: bool
-
-
 class _StateNameRewriter(ast.NodeTransformer):
     """Rewrite loop-state name loads to attribute loads off a state name."""
 
@@ -320,7 +149,14 @@ class _ControlFlowRewriter:
         reject_bare_returns: bool = False,
         array_handles=None,
     ):
-        self._static_env = dict(static_env or {})
+        raw_static_env = static_env or {}
+        self._static_env = _StaticEvalEnv(
+            raw_static_env,
+            hidden_names=getattr(raw_static_env, "hidden_names", ()),
+        )
+        # Names possibly bound before each statement, tracked alongside the
+        # definite set so unbound diagnostics can distinguish unknown bindings.
+        self._may_bound_before_by_stmt = {}
         # Names bound to a vreg array: their subscripts are buffer accesses with
         # a side effect, so they stay out of the Python-container slot ledger.
         self._array_handles = frozenset(array_handles or ())
@@ -802,21 +638,17 @@ class _ControlFlowRewriter:
 
     def rewrite_block(
         self, stmts, *, live_after, live_after_slots=None, allow_loop_control=False,
-        static_iters=None, bound_on_entry=None,
+        static_iters=None, bound_on_entry=None, may_bound_on_entry=None,
     ):
         rewritten_reversed = []
         live = set(live_after)
         live_slots = set(live_after_slots or ())
         static_iters = dict(static_iters or {})
-        # Names definitely bound on entry to this block, plus the per-position
-        # definite-in used to avoid turning unbound partial live-outs into loop
-        # carries. Nested blocks inherit the definite-in of their enclosing
-        # statement; the root block starts from the function parameters.
-        definite_in = set(bound_on_entry or ())
-        bound_before_by_stmt = {}
-        for preceding in stmts:
-            bound_before_by_stmt[id(preceding)] = set(definite_in)
-            definite_in = _definite_out_stmt(preceding, definite_in, self._static_env, static_iters)
+        # Nested blocks inherit the definite and possible bindings of their
+        # enclosing statement; the root block starts from function parameters.
+        bound_before_by_stmt = self._compute_block_bindings(
+            stmts, static_iters, bound_on_entry, may_bound_on_entry
+        )
         control = self._loop_control_stack[-1] if self._loop_control_stack else None
         tail_assigned = set()
         tail_flags = {"break": False, "continue": False}
@@ -824,7 +656,7 @@ class _ControlFlowRewriter:
             # Compute liveness from the authored AST before rewrite_stmt mutates
             # sibling statements in-place, otherwise later rewrites can pollute
             # earlier live-after analysis.
-            live_before = _live_before_stmt(stmt, live)
+            live_before = _live_before_stmt(stmt, live, self._static_env, static_iters)
             live_before_slots = _slot_live_before_stmt(stmt, live_slots, self._static_env, static_iters)
             stmt_stores = _name_info(stmt).stores
             stmt_flags = _loop_control_flags([stmt]) if control is not None else None
@@ -886,6 +718,35 @@ class _ControlFlowRewriter:
                 bound_before=bound_before,
             )
         ]
+
+    def _may_bound_before_stmt(self, stmt, fallback=()):
+        return set(self._may_bound_before_by_stmt.get(id(stmt), fallback or ()))
+
+    def _nested_block_may_entry_bindings(self, stmt, field, bound_before):
+        """Return names possibly bound on entry to a nested block field."""
+        entry_bindings = self._may_bound_before_stmt(stmt, bound_before)
+        if field == "body" and isinstance(stmt, ast.With):
+            for item in stmt.items:
+                if item.optional_vars is not None:
+                    entry_bindings |= _simple_name_targets(item.optional_vars)
+        return entry_bindings
+
+    def _compute_block_bindings(
+        self, stmts, static_iters, bound_on_entry, may_bound_on_entry
+    ):
+        """Record definite and possible bindings before each statement."""
+        definite_in = set(bound_on_entry or ())
+        if may_bound_on_entry is None:
+            may_in = set(definite_in)
+        else:
+            may_in = set(may_bound_on_entry)
+        bound_before_by_stmt = {}
+        for preceding in stmts:
+            bound_before_by_stmt[id(preceding)] = set(definite_in)
+            self._may_bound_before_by_stmt[id(preceding)] = set(may_in)
+            definite_in = _definite_out_stmt(preceding, definite_in, self._static_env, static_iters)
+            may_in = _maybe_out_stmt(preceding, may_in, self._static_env, static_iters)
+        return bound_before_by_stmt
 
     def _read_before_assignment_slots(self, stmts, static_iters=None, live_after=None):
         return _read_before_assignment_slots(
@@ -971,7 +832,8 @@ class _ControlFlowRewriter:
         )
 
     def _rewrite_loop_body(self, stmts, *, live_after, live_after_slots=None, static_iters=None,
-                           control=None, bound_on_entry=None, forced_tail_merge_names=()):
+                           control=None, bound_on_entry=None, may_bound_on_entry=None,
+                           forced_tail_merge_names=()):
         """Rewrite loop statements while keeping each authored statement atomic.
 
         A rewritten dynamic ``if`` may contain several setup/branch/merge
@@ -985,15 +847,13 @@ class _ControlFlowRewriter:
             live |= {control["active"], control["did_break"]}
         live_slots = set(live_after_slots or ())
         static_iters = dict(static_iters or {})
-        definite_in = set(bound_on_entry or ())
-        bound_before_by_stmt = {}
-        for preceding in stmts:
-            bound_before_by_stmt[id(preceding)] = set(definite_in)
-            definite_in = _definite_out_stmt(preceding, definite_in, self._static_env, static_iters)
+        bound_before_by_stmt = self._compute_block_bindings(
+            stmts, static_iters, bound_on_entry, may_bound_on_entry
+        )
         tail_assigned = set()
         tail_flags = {"break": False, "continue": False}
         for stmt in reversed(stmts):
-            live_before = _live_before_stmt(stmt, live)
+            live_before = _live_before_stmt(stmt, live, self._static_env, static_iters)
             live_before_slots = _slot_live_before_stmt(stmt, live_slots, self._static_env, static_iters)
             rewrite_live = live
             if control is not None:
@@ -1112,7 +972,11 @@ class _ControlFlowRewriter:
         for arg in stmt.args.posonlyargs + stmt.args.args + stmt.args.kwonlyargs:
             inner_params.add(arg.arg)
         saved_scope_names = self._external_scope_names
+        saved_static_env = self._static_env
         self._external_scope_names = _external_scope_names(stmt.body)
+        hidden_names = set(getattr(saved_static_env, "hidden_names", ()))
+        hidden_names.update(_static_eval_hidden_names(stmt, ()))
+        self._static_env = _StaticEvalEnv(saved_static_env, hidden_names=hidden_names)
         try:
             stmt.body = self.rewrite_block(
                 stmt.body,
@@ -1121,9 +985,11 @@ class _ControlFlowRewriter:
                 allow_loop_control=False,
                 static_iters={},
                 bound_on_entry=inner_params,
+                may_bound_on_entry=inner_params,
             )
         finally:
             self._external_scope_names = saved_scope_names
+            self._static_env = saved_static_env
         return stmt
 
     def _rewrite_nested_statement_fields(
@@ -1143,6 +1009,9 @@ class _ControlFlowRewriter:
                         allow_loop_control=allow_loop_control,
                         static_iters=static_iters,
                         bound_on_entry=self._nested_block_entry_bindings(
+                            stmt, field, bound_before,
+                        ),
+                        may_bound_on_entry=self._nested_block_may_entry_bindings(
                             stmt, field, bound_before,
                         ),
                     ),
@@ -1211,6 +1080,7 @@ class _ControlFlowRewriter:
         bound_before,
     ):
         """Rewrite a compile-time ``pto.const_expr`` conditional in place."""
+        may_before = self._may_bound_before_stmt(stmt, bound_before)
         stmt.body = self.rewrite_block(
             stmt.body,
             live_after=live_after,
@@ -1218,6 +1088,7 @@ class _ControlFlowRewriter:
             allow_loop_control=allow_loop_control,
             static_iters=static_iters,
             bound_on_entry=bound_before,
+            may_bound_on_entry=may_before,
         )
         stmt.orelse = self.rewrite_block(
             stmt.orelse,
@@ -1226,6 +1097,7 @@ class _ControlFlowRewriter:
             allow_loop_control=allow_loop_control,
             static_iters=static_iters,
             bound_on_entry=bound_before,
+            may_bound_on_entry=may_before,
         )
         return [stmt]
 
@@ -1387,13 +1259,14 @@ class _ControlFlowRewriter:
         branch_entry_names = set(analysis.old_value_names) | (
             analysis.assigned_any
             & (
-                _live_before_block(stmt.body, branch_live_after)
-                | _live_before_block(stmt.orelse, branch_live_after)
+                _live_before_block(stmt.body, branch_live_after, self._static_env, static_iters)
+                | _live_before_block(stmt.orelse, branch_live_after, self._static_env, static_iters)
             )
         )
         if_entry_names = {
             name: self._fresh(f"if_entry_{name}") for name in sorted(branch_entry_names)
         }
+        may_before = self._may_bound_before_stmt(stmt, bound_before)
         then_body = self.rewrite_block(
             stmt.body,
             live_after=branch_live_after,
@@ -1401,6 +1274,7 @@ class _ControlFlowRewriter:
             allow_loop_control=False,
             static_iters=static_iters,
             bound_on_entry=bound_before,
+            may_bound_on_entry=may_before,
         )
         else_body = self.rewrite_block(
             stmt.orelse,
@@ -1409,6 +1283,7 @@ class _ControlFlowRewriter:
             allow_loop_control=False,
             static_iters=static_iters,
             bound_on_entry=bound_before,
+            may_bound_on_entry=may_before,
         )
         trace_time_if = ast.If(
             test=_name(analysis.cond_name),
@@ -1629,41 +1504,72 @@ class _ControlFlowRewriter:
             bound_before=bound_before,
         )
 
-    def _rewrite_static_range_for(self, stmt, *, live_after, live_after_slots, static_iters, bound_before):
-        """Rewrite a compile-time ``pto.static_range`` loop in place."""
-        next_static_iters = dict(static_iters)
-        if isinstance(stmt.target, ast.Name):
-            values = _try_eval_static_range(stmt.iter, self._static_env, static_iters)
-            if values is not None:
-                next_static_iters[stmt.target.id] = values
-        saved_control_stack = self._loop_control_stack
-        self._loop_control_stack = []
-        name_target = stmt.target.id if isinstance(stmt.target, ast.Name) else None
+    def _static_range_rewrite_context(
+        self, stmt, static_iters, bound_before, name_target, values, assigned_in_body
+    ):
+        """Compute binding context for a static_range body and else clause."""
+        next_static_iters = _static_iters_for_range_body(
+            static_iters, name_target, values, assigned_in_body
+        )
         entry_with_iv = set(bound_before or ())
+        orelse_with_iv = set(bound_before or ())
         if name_target is not None:
             entry_with_iv.add(name_target)
-        orelse_with_iv = set(bound_before or ())
-        # The induction target is only definitely bound in the else clause
-        # when the static range is known non-empty; an empty static range
-        # jumps straight to the else clause with the target unbound.
-        if name_target is not None and values is not None and len(values) > 0:
-            orelse_with_iv.add(name_target)
+            if values is not None and len(values) > 0:
+                orelse_with_iv.add(name_target)
+        orelse_static_iters = _static_iters_after_range_body(
+            static_iters, name_target, values, assigned_in_body,
+            has_break=_loop_control_flags(stmt.body)["break"],
+        )
+        orelse_static_iters = _static_iters_without_assignments(
+            orelse_static_iters, _scope_stores(stmt.orelse)
+        )
+        may_before = self._may_bound_before_stmt(stmt, bound_before)
+        body_may = set(may_before)
+        orelse_may = set(may_before)
+        if name_target is not None:
+            if values is None or len(values) > 0:
+                body_may.add(name_target)
+                orelse_may.add(name_target)
+        return _StaticRangeRewriteContext(
+            next_static_iters=next_static_iters,
+            entry_with_iv=entry_with_iv,
+            orelse_static_iters=orelse_static_iters,
+            orelse_with_iv=orelse_with_iv,
+            body_may=body_may,
+            orelse_may=orelse_may,
+        )
+
+    def _rewrite_static_range_for(self, stmt, *, live_after, live_after_slots, static_iters, bound_before):
+        """Rewrite a compile-time ``pto.static_range`` loop in place."""
+        name_target = stmt.target.id if isinstance(stmt.target, ast.Name) else None
+        values = None
+        if name_target is not None:
+            values = _try_eval_static_range(stmt.iter, self._static_env, static_iters)
+        assigned_in_body = _scope_stores(stmt.body)
+        context = self._static_range_rewrite_context(
+            stmt, static_iters, bound_before, name_target, values, assigned_in_body
+        )
+        saved_control_stack = self._loop_control_stack
+        self._loop_control_stack = []
         try:
             stmt.body = self.rewrite_block(
                 stmt.body,
                 live_after=live_after,
                 live_after_slots=live_after_slots,
                 allow_loop_control=True,
-                static_iters=next_static_iters,
-                bound_on_entry=entry_with_iv,
+                static_iters=context.next_static_iters,
+                bound_on_entry=context.entry_with_iv,
+                may_bound_on_entry=context.body_may,
             )
             stmt.orelse = self.rewrite_block(
                 stmt.orelse,
                 live_after=live_after,
                 live_after_slots=live_after_slots,
                 allow_loop_control=True,
-                static_iters=static_iters,
-                bound_on_entry=orelse_with_iv,
+                static_iters=context.orelse_static_iters,
+                bound_on_entry=context.orelse_with_iv,
+                may_bound_on_entry=context.orelse_may,
             )
         finally:
             self._loop_control_stack = saved_control_stack
@@ -1711,28 +1617,36 @@ class _ControlFlowRewriter:
             raise PTODSLAstRewriteError(body_slot_info.invalid_stores[0])
         assigned_live_after = body_info.stores & set(live_after)
         assigned_slots_live_after = body_slot_info.stores & set(live_after_slots)
-        # Seed backward liveness with the body stores that are live after the
-        # loop so that a partial assignment whose default path keeps the previous
-        # value is recognized as a live-in and therefore a loop-carried iter_arg.
-        # Only the implicit (default-path) reads are additionally gated on a
-        # definite binding before the loop: carrying an unbound name would read
-        # an unbound Python local when the loop is entered, instead of the clear
-        # last-iteration-only diagnostics below. The same gate applies to static
+        # A value read before assignment inside the body depends on the
+        # previous iteration even when the body always overwrites it.  Keep the
+        # dependency explicit: a missing pre-loop binding is a hard diagnostic,
+        # not a silently dropped carry.  The same gate applies to static
         # subscript slots, keyed on the definite binding of the slot base list.
-        reads_before_raw = _read_before_assignment_names(stmt.body)
-        reads_before = _read_before_assignment_names(stmt.body, live_after=assigned_live_after)
-        implicit_reads = reads_before - reads_before_raw
-        safe_reads = reads_before_raw | {
-            name for name in implicit_reads if name in (bound_before or set())
-        }
+        bound = set(bound_before or ())
+        reads_before = _read_before_assignment_names(
+            stmt.body, static_env=self._static_env, static_iters=static_iters
+        )
+        recurrence_carries = body_info.stores & set(reads_before)
+        may_bound = self._may_bound_before_stmt(stmt, bound_before)
+        unbound_recurrence = sorted(
+            recurrence_carries - may_bound - {stmt.target.id}
+        )
+        if unbound_recurrence:
+            raise PTODSLAstRewriteError(
+                "ast_rewrite=True runtime for-loops require a definite pre-loop binding for "
+                "loop-carried values; cannot expose last-iteration-only or unbound values "
+                f"for {unbound_recurrence}; initialize them before the loop or use explicit "
+                "pto.for_(...).carry(...)"
+            )
+        # Values whose binding is statically unknown are kept as carries and
+        # validated by the trace-time Python binding, rather than rejected or
+        # silently dropped. Only definitely-unbound live-outs take the
+        # last-iteration-only diagnostic below.
+        liveout_carries = assigned_live_after & may_bound
         # The induction variable is re-bound at the top of every iteration and
         # must never be inferred as a carried name, otherwise the carry init
         # would read it before the loop (unbound) or shadow the fresh binding.
-        loop_carried = tuple(
-            name
-            for name in sorted(body_info.stores & safe_reads)
-            if name != stmt.target.id
-        )
+        loop_carried = tuple(sorted((recurrence_carries | liveout_carries) - {stmt.target.id}))
         slot_reads_raw = self._read_before_assignment_slots(stmt.body, static_iters)
         slot_reads = self._read_before_assignment_slots(
             stmt.body, static_iters, live_after=assigned_slots_live_after
@@ -1764,6 +1678,7 @@ class _ControlFlowRewriter:
         """Rewrite the plain for body with the loop-carried names live."""
         loop_live_after = set(live_after) | set(loop_carried)
         loop_live_after_slots = set(live_after_slots) | set(loop_carried_slots)
+        may_before = self._may_bound_before_stmt(stmt, bound_before)
         return self.rewrite_block(
             stmt.body,
             live_after=loop_live_after,
@@ -1771,6 +1686,12 @@ class _ControlFlowRewriter:
             static_iters=static_iters,
             bound_on_entry=(
                 set(bound_before or ())
+                | {stmt.target.id}
+                | set(loop_carried)
+                | {slot.base for slot in loop_carried_slots}
+            ),
+            may_bound_on_entry=(
+                may_before
                 | {stmt.target.id}
                 | set(loop_carried)
                 | {slot.base for slot in loop_carried_slots}
@@ -2001,9 +1922,14 @@ class _ControlFlowRewriter:
             raise PTODSLAstRewriteError(
                 "ast_rewrite=True runtime for break/continue does not support static subscript carries yet"
             )
-        reads_before_raw = _read_before_assignment_names(stmt.body)
+        reads_before_raw = _read_before_assignment_names(
+            stmt.body, static_env=self._static_env, static_iters=static_iters
+        )
         assigned_live_after = body_info.stores & set(live_after)
-        reads_before = _read_before_assignment_names(stmt.body, live_after=assigned_live_after)
+        reads_before = _read_before_assignment_names(
+            stmt.body, live_after=assigned_live_after,
+            static_env=self._static_env, static_iters=static_iters,
+        )
         implicit_reads = (reads_before - reads_before_raw) | assigned_live_after
         safe_reads = reads_before_raw | {
             name for name in implicit_reads if name in (bound_before or set())
@@ -2041,6 +1967,12 @@ class _ControlFlowRewriter:
                 control={"active": skip_name, "did_break": did_break_name},
                 static_iters=static_iters,
                 bound_on_entry=set(bound_before or ()) | set(loop_carried) | {iv_name},
+                may_bound_on_entry=(
+                    self._may_bound_before_stmt(stmt, bound_before)
+                    | _name_info(stmt.body).stores
+                    | set(loop_carried)
+                    | {iv_name}
+                ),
                 forced_tail_merge_names=loop_carried,
             )
         finally:
@@ -2058,6 +1990,10 @@ class _ControlFlowRewriter:
             allow_loop_control=False,
             static_iters=static_iters,
             bound_on_entry=bound_before,
+            may_bound_on_entry=(
+                self._may_bound_before_stmt(stmt, bound_before)
+                | _name_info(stmt).stores
+            ),
         )
         else_info = _name_info(stmt.orelse)
         else_merge_names = tuple(sorted(else_info.stores & set(live_after)))
@@ -2154,13 +2090,28 @@ class _ControlFlowRewriter:
         # setup.  This mirrors _rewrite_for while retaining explicit reads from
         # the authored body and test.
         assigned_live_after = body_info.stores & set(live_after)
-        reads_before_raw = _read_before_assignment_names(stmt.body)
-        reads_before = _read_before_assignment_names(stmt.body, live_after=assigned_live_after)
-        implicit_reads = reads_before - reads_before_raw
-        safe_reads = reads_before_raw | {
-            name for name in implicit_reads if name in (bound_before or set())
-        }
-        required_carries = test_info.loads | safe_reads
+        # Separate recurrence dependencies (read before assignment inside the
+        # body) from live-out values kept by the zero-iteration/default path.
+        # A missing pre-loop binding for a recurrence dependency must produce
+        # an explicit diagnostic instead of silently dropping the carry.
+        bound = set(bound_before or ())
+        reads_before = _read_before_assignment_names(
+            stmt.body, static_env=self._static_env, static_iters=static_iters
+        )
+        recurrence_carries = body_info.stores & set(reads_before)
+        test_carries = body_info.stores & set(test_info.loads)
+        entry_carries = recurrence_carries | test_carries
+        may_bound = self._may_bound_before_stmt(stmt, bound_before)
+        unbound_entry = sorted(entry_carries - may_bound)
+        if unbound_entry:
+            raise PTODSLAstRewriteError(
+                "ast_rewrite=True runtime while requires a definite pre-loop binding for "
+                "loop-carried values; cannot expose last-iteration-only or unbound values "
+                f"for {unbound_entry}; initialize them before the loop or use explicit "
+                "pto.while_(...) state"
+            )
+        liveout_carries = assigned_live_after & may_bound
+        required_carries = test_info.loads | recurrence_carries | liveout_carries
         # A controlled loop (break/continue/else) may legitimately need no
         # user-level carry: its test reads only loop-invariant names and every
         # body store is a loop-local temporary.  The active/did_break control
@@ -2178,10 +2129,6 @@ class _ControlFlowRewriter:
             raise PTODSLAstRewriteError(
                 "ast_rewrite=True runtime while cannot expose last-iteration-only values yet; "
                 f"use explicit pto.while_(...) state for {unsupported_last_values}"
-            )
-        if not carry_names and not (control["break"] or control["continue"] or stmt.orelse):
-            raise PTODSLAstRewriteError(
-                "ast_rewrite=True runtime while requires at least one loop-carried value"
             )
         return carry_names, control
 
@@ -2212,6 +2159,11 @@ class _ControlFlowRewriter:
                 ),
                 static_iters=static_iters,
                 bound_on_entry=set(bound_before or ()) | set(carry_names),
+                may_bound_on_entry=(
+                    self._may_bound_before_stmt(stmt, bound_before)
+                    | _name_info(stmt.body).stores
+                    | set(carry_names)
+                ),
                 forced_tail_merge_names=carry_names,
             )
         finally:
