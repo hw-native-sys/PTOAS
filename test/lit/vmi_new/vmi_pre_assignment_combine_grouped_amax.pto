@@ -1,0 +1,169 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: pto-test-opt %s -vmi-pre-assignment-combine -canonicalize -verify-each | FileCheck %s
+// RUN: pto-test-opt %s -canonicalize -cse -vmi-pre-assignment-combine -canonicalize -cse -verify-each | FileCheck %s
+
+module {
+  // CHECK-LABEL: func.func @shared_init(
+  // CHECK: %[[INIT:.*]] = pto.vmi.broadcast
+  // CHECK: %[[ABS:.*]] = pto.vmi.vabs
+  // CHECK-NOT: pto.vmi.cmpf
+  // CHECK-NOT: pto.vmi.select
+  // CHECK: %[[MAX:.*]] = pto.vmi.group_reduce_maxf %[[ABS]],
+  // CHECK: return %[[MAX]], %[[INIT]]
+  func.func @shared_init(%x: !pto.vmi.vreg<64xf32>) -> (!pto.vmi.vreg<2xf32>, !pto.vmi.vreg<64xf32>) {
+    %n = arith.constant 64 : index
+    %c = arith.constant 0xFF800000 : f32
+    %m = pto.vmi.create_mask %n : index -> !pto.vmi.mask<64xpred>
+    %init = pto.vmi.broadcast %c : f32 -> !pto.vmi.vreg<64xf32>
+    %abs = pto.vmi.vabs %x, %m : !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred> -> !pto.vmi.vreg<64xf32>
+    %cmp = pto.vmi.cmpf "ogt", %init, %abs : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32> -> !pto.vmi.mask<64xpred>
+    %sel = pto.vmi.select %cmp, %init, %abs : !pto.vmi.mask<64xpred>, !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32> -> !pto.vmi.vreg<64xf32>
+    %r = pto.vmi.group_reduce_maxf %sel, %m {num_groups = 2 : i64} : !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred> -> !pto.vmi.vreg<2xf32>
+    return %r, %init : !pto.vmi.vreg<2xf32>, !pto.vmi.vreg<64xf32>
+  }
+
+  // CHECK-LABEL: func.func @dynamic(
+  // CHECK: %[[CMP:.*]] = pto.vmi.cmpf
+  // CHECK: %[[SEL:.*]] = pto.vmi.select %[[CMP]],
+  // CHECK: pto.vmi.group_reduce_maxf %[[SEL]],
+  func.func @dynamic(%x: !pto.vmi.vreg<64xf32>, %active: index) -> !pto.vmi.vreg<2xf32> {
+    %c = arith.constant 0xFF800000 : f32
+    %m = pto.vmi.create_mask %active : index -> !pto.vmi.mask<64xpred>
+    %init = pto.vmi.broadcast %c : f32 -> !pto.vmi.vreg<64xf32>
+    %abs = pto.vmi.vabs %x, %m : !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred> -> !pto.vmi.vreg<64xf32>
+    %cmp = pto.vmi.cmpf "ogt", %init, %abs : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32> -> !pto.vmi.mask<64xpred>
+    %sel = pto.vmi.select %cmp, %init, %abs : !pto.vmi.mask<64xpred>, !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32> -> !pto.vmi.vreg<64xf32>
+    %r = pto.vmi.group_reduce_maxf %sel, %m {num_groups = 2 : i64} : !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred> -> !pto.vmi.vreg<2xf32>
+    return %r : !pto.vmi.vreg<2xf32>
+  }
+
+  // CHECK-LABEL: func.func @seed(
+  // CHECK: %[[CMP:.*]] = pto.vmi.cmpf
+  // CHECK: %[[SEL:.*]] = pto.vmi.select %[[CMP]],
+  // CHECK: pto.vmi.group_reduce_maxf %[[SEL]],
+  func.func @seed(%x: !pto.vmi.vreg<64xf32>) -> !pto.vmi.vreg<2xf32> {
+    %n = arith.constant 64 : index
+    %c = arith.constant 7.0 : f32
+    %m = pto.vmi.create_mask %n : index -> !pto.vmi.mask<64xpred>
+    %init = pto.vmi.broadcast %c : f32 -> !pto.vmi.vreg<64xf32>
+    %abs = pto.vmi.vabs %x, %m : !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred> -> !pto.vmi.vreg<64xf32>
+    %cmp = pto.vmi.cmpf "ogt", %init, %abs : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32> -> !pto.vmi.mask<64xpred>
+    %sel = pto.vmi.select %cmp, %init, %abs : !pto.vmi.mask<64xpred>, !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32> -> !pto.vmi.vreg<64xf32>
+    %r = pto.vmi.group_reduce_maxf %sel, %m {num_groups = 2 : i64} : !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred> -> !pto.vmi.vreg<2xf32>
+    return %r : !pto.vmi.vreg<2xf32>
+  }
+
+  // CHECK-LABEL: func.func @reverse(
+  // CHECK: %[[CMP:.*]] = pto.vmi.cmpf
+  // CHECK: %[[SEL:.*]] = pto.vmi.select %[[CMP]],
+  // CHECK: pto.vmi.group_reduce_maxf %[[SEL]],
+  func.func @reverse(%x: !pto.vmi.vreg<64xf32>) -> !pto.vmi.vreg<2xf32> {
+    %n = arith.constant 64 : index
+    %c = arith.constant 0xFF800000 : f32
+    %m = pto.vmi.create_mask %n : index -> !pto.vmi.mask<64xpred>
+    %init = pto.vmi.broadcast %c : f32 -> !pto.vmi.vreg<64xf32>
+    %abs = pto.vmi.vabs %x, %m : !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred> -> !pto.vmi.vreg<64xf32>
+    %cmp = pto.vmi.cmpf "ogt", %abs, %init : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32> -> !pto.vmi.mask<64xpred>
+    %sel = pto.vmi.select %cmp, %init, %abs : !pto.vmi.mask<64xpred>, !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32> -> !pto.vmi.vreg<64xf32>
+    %r = pto.vmi.group_reduce_maxf %sel, %m {num_groups = 2 : i64} : !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred> -> !pto.vmi.vreg<2xf32>
+    return %r : !pto.vmi.vreg<2xf32>
+  }
+
+  // CHECK-LABEL: func.func @sel_shared(
+  // CHECK: %[[ABS:.*]] = pto.vmi.vabs
+  // CHECK-NOT: pto.vmi.cmpf
+  // CHECK-NOT: pto.vmi.select
+  // CHECK: %[[R:.*]] = pto.vmi.group_reduce_maxf %[[ABS]],
+  // CHECK: return %[[R]], %[[ABS]]
+  func.func @sel_shared(%x: !pto.vmi.vreg<64xf32>) -> (!pto.vmi.vreg<2xf32>, !pto.vmi.vreg<64xf32>) {
+    %n = arith.constant 64 : index
+    %c = arith.constant 0xFF800000 : f32
+    %m = pto.vmi.create_mask %n : index -> !pto.vmi.mask<64xpred>
+    %init = pto.vmi.broadcast %c : f32 -> !pto.vmi.vreg<64xf32>
+    %abs = pto.vmi.vabs %x, %m : !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred> -> !pto.vmi.vreg<64xf32>
+    %cmp = pto.vmi.cmpf "ogt", %init, %abs : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32> -> !pto.vmi.mask<64xpred>
+    %sel = pto.vmi.select %cmp, %init, %abs : !pto.vmi.mask<64xpred>, !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32> -> !pto.vmi.vreg<64xf32>
+    %r = pto.vmi.group_reduce_maxf %sel, %m {num_groups = 2 : i64} : !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred> -> !pto.vmi.vreg<2xf32>
+    return %r, %sel : !pto.vmi.vreg<2xf32>, !pto.vmi.vreg<64xf32>
+  }
+
+  // CSE merges the two selects before combine in the production pipeline.
+  // CHECK-LABEL: func.func @cse_two_groups(
+  // CHECK: %[[ABS:.*]] = pto.vmi.vabs
+  // CHECK-NOT: pto.vmi.cmpf
+  // CHECK-NOT: pto.vmi.select
+  // CHECK: %[[R2:.*]] = pto.vmi.group_reduce_maxf %[[ABS]], {{.*}}num_groups = 2
+  // CHECK-NOT: pto.vmi.cmpf
+  // CHECK-NOT: pto.vmi.select
+  // CHECK: %[[R4:.*]] = pto.vmi.group_reduce_maxf %[[ABS]], {{.*}}num_groups = 4
+  // CHECK: return %[[R2]], %[[R4]]
+  func.func @cse_two_groups(%x: !pto.vmi.vreg<64xf32>) -> (!pto.vmi.vreg<2xf32>, !pto.vmi.vreg<4xf32>) {
+    %n = arith.constant 64 : index
+    %c = arith.constant 0xFF800000 : f32
+    %m = pto.vmi.create_mask %n : index -> !pto.vmi.mask<64xpred>
+    %init = pto.vmi.broadcast %c : f32 -> !pto.vmi.vreg<64xf32>
+    %abs = pto.vmi.vabs %x, %m : !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred> -> !pto.vmi.vreg<64xf32>
+    %cmp = pto.vmi.cmpf "ogt", %init, %abs : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32> -> !pto.vmi.mask<64xpred>
+    %sel = pto.vmi.select %cmp, %init, %abs : !pto.vmi.mask<64xpred>, !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32> -> !pto.vmi.vreg<64xf32>
+    %r = pto.vmi.group_reduce_maxf %sel, %m {num_groups = 2 : i64} : !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred> -> !pto.vmi.vreg<2xf32>
+    %cmp2 = pto.vmi.cmpf "ogt", %init, %abs : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32> -> !pto.vmi.mask<64xpred>
+    %sel2 = pto.vmi.select %cmp2, %init, %abs : !pto.vmi.mask<64xpred>, !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32> -> !pto.vmi.vreg<64xf32>
+    %r2 = pto.vmi.group_reduce_maxf %sel2, %m {num_groups = 4 : i64} : !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred> -> !pto.vmi.vreg<4xf32>
+    return %r, %r2 : !pto.vmi.vreg<2xf32>, !pto.vmi.vreg<4xf32>
+  }
+
+  // A shared comparison must survive even when the select is folded.
+  // CHECK-LABEL: func.func @cmp_shared(
+  // CHECK: %[[ADD:.*]] = pto.vmi.vadd
+  // CHECK: %[[CMP:.*]] = pto.vmi.cmpf "ogt"
+  // CHECK-NOT: pto.vmi.select
+  // CHECK: return %[[ADD]], %[[CMP]]
+  func.func @cmp_shared(%x: !pto.vmi.vreg<64xf32>) -> (!pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred>) {
+    %m = pto.vmi.pset "PAT_ALL" : !pto.vmi.mask<64xpred>
+    %c = arith.constant 0xFF800000 : f32
+    %init = pto.vmi.broadcast %c : f32 -> !pto.vmi.vreg<64xf32>
+    %add = pto.vmi.vadd %x, %x, %m : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred> -> !pto.vmi.vreg<64xf32>
+    %cmp = pto.vmi.cmpf "ogt", %init, %add : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32> -> !pto.vmi.mask<64xpred>
+    %sel = pto.vmi.select %cmp, %init, %add : !pto.vmi.mask<64xpred>, !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32> -> !pto.vmi.vreg<64xf32>
+    return %sel, %cmp : !pto.vmi.vreg<64xf32>, !pto.vmi.mask<64xpred>
+  }
+
+  // The selected values need not be the operands of the comparison.
+  // CHECK-LABEL: func.func @independent_arms(
+  // CHECK-SAME: %[[X:.*]]: !pto.vmi.vreg<64xf32>
+  // CHECK-NOT: pto.vmi.cmpf
+  // CHECK-NOT: pto.vmi.select
+  // CHECK: return %[[X]]
+  func.func @independent_arms(%x: !pto.vmi.vreg<64xf32>) -> !pto.vmi.vreg<64xf32> {
+    %c = arith.constant 0xFF800000 : f32
+    %init = pto.vmi.broadcast %c : f32 -> !pto.vmi.vreg<64xf32>
+    %add = pto.vmi.vadd %x, %x : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32> -> !pto.vmi.vreg<64xf32>
+    %cmp = pto.vmi.cmpf "ogt", %init, %add : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32> -> !pto.vmi.mask<64xpred>
+    %sel = pto.vmi.select %cmp, %add, %x : !pto.vmi.mask<64xpred>, !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32> -> !pto.vmi.vreg<64xf32>
+    return %sel : !pto.vmi.vreg<64xf32>
+  }
+
+  // A shared predicate does not extend the fold to non-FP32 select results.
+  // CHECK-LABEL: func.func @mixed_select_types(
+  // CHECK: %[[ADD:.*]] = pto.vmi.vadd
+  // CHECK: %[[CMP:.*]] = pto.vmi.cmpf "ogt"
+  // CHECK-NOT: pto.vmi.select {{.*}}xf32>
+  // CHECK: %[[INT:.*]] = pto.vmi.select %[[CMP]], {{.*}}xsi32>
+  // CHECK: return %[[ADD]], %[[INT]]
+  func.func @mixed_select_types(%x: !pto.vmi.vreg<64xf32>, %a: !pto.vmi.vreg<64xsi32>, %b: !pto.vmi.vreg<64xsi32>) -> (!pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xsi32>) {
+    %c = arith.constant 0xFF800000 : f32
+    %init = pto.vmi.broadcast %c : f32 -> !pto.vmi.vreg<64xf32>
+    %add = pto.vmi.vadd %x, %x : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32> -> !pto.vmi.vreg<64xf32>
+    %cmp = pto.vmi.cmpf "ogt", %init, %add : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32> -> !pto.vmi.mask<64xpred>
+    %fv = pto.vmi.select %cmp, %init, %add : !pto.vmi.mask<64xpred>, !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xf32> -> !pto.vmi.vreg<64xf32>
+    %iv = pto.vmi.select %cmp, %a, %b : !pto.vmi.mask<64xpred>, !pto.vmi.vreg<64xsi32>, !pto.vmi.vreg<64xsi32> -> !pto.vmi.vreg<64xsi32>
+    return %fv, %iv : !pto.vmi.vreg<64xf32>, !pto.vmi.vreg<64xsi32>
+  }
+}

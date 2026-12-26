@@ -25,6 +25,7 @@
 #include "PTO/Analysis/PTOScalarOps.h"
 #include "PTO/Transforms/Passes.h"
 #include "PTO/Transforms/VMIFastmathState.h"
+#include "PTO/Transforms/VMIPATPatterns.h"
 
 #include "mlir/Analysis/AliasAnalysis.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
@@ -36,6 +37,7 @@
 #include "mlir/Pass/Pass.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/TypeSwitch.h"
 
 #include <limits>
 #include <optional>
@@ -850,6 +852,67 @@ static void combineInterleavedMemoryOps(ModuleOp module)
     }
 }
 
+// Only admit producers that write every logical lane. In particular, do not
+// infer this from the result width of a partial or compacting operation.
+static bool hasFullLaneProducer(Value value)
+{
+    Operation* producer = value.getDefiningOp();
+    if (!producer) {
+        return false;
+    }
+    return llvm::TypeSwitch<Operation*, bool>(producer)
+        .Case<VMIBroadcastOp>([](auto) { return true; })
+        .Case<VMIVabsOp, VMIVnegOp, VMIVaddOp, VMIVsubOp, VMIVmulOp, VMIVdivOp, VMIVminOp, VMIVmaxOp>([](auto op) {
+            auto masks = op.getMask();
+            return masks.empty() || (masks.size() == 1 && !cast<VMIMaskType>(masks.front().getType()).hasLayout() &&
+                                     isVMIPATAllActiveMask(masks.front()));
+        })
+        .Default(false);
+}
+
+static std::optional<bool> evaluateConstantFloatComparison(VMICmpFOp cmp)
+{
+    auto type = cast<VMIVRegType>(cmp.getRhs().getType());
+    if (cmp.getPredicate() != "ogt" || !type.getElementType().isF32() || type.hasLayout() ||
+        cmp.getLhs().getType() != type || cast<VMIMaskType>(cmp.getResult().getType()).hasLayout()) {
+        return std::nullopt;
+    }
+    auto lhs = cmp.getLhs().getDefiningOp<VMIBroadcastOp>();
+    FloatAttr constant;
+    if (!lhs || !matchPattern(lhs.getValue(), m_Constant(&constant)) || !constant.getType().isF32() ||
+        !constant.getValue().isNegInfinity() || !hasFullLaneProducer(cmp.getRhs())) {
+        return std::nullopt;
+    }
+    // Ordered (-inf > x) is false even when x is NaN.
+    return false;
+}
+
+static bool isLegalSelectReplacement(VMISelectOp select, Value replacement)
+{
+    auto type = cast<VMIVRegType>(select.getResult().getType());
+    // The chosen arm was already read on every lane. Identical types allow
+    // all users to consume it directly without a representation change.
+    return type.getElementType().isF32() && !type.hasLayout() && replacement.getType() == type;
+}
+
+static void foldConstantFloatSelects(ModuleOp module)
+{
+    module.walk([](VMISelectOp select) {
+        auto cmp = select.getMask().getDefiningOp<VMICmpFOp>();
+        if (!cmp) {
+            return;
+        }
+        auto result = evaluateConstantFloatComparison(cmp);
+        if (!result.has_value()) {
+            return;
+        }
+        Value replacement = *result ? select.getTrueValue() : select.getFalseValue();
+        if (isLegalSelectReplacement(select, replacement)) {
+            select.getResult().replaceAllUsesWith(replacement);
+        }
+    });
+}
+
 struct VMIPreAssignmentCombinePass : pto::impl::VMIPreAssignmentCombineBase<VMIPreAssignmentCombinePass> {
     void runOnOperation() override
     {
@@ -873,6 +936,7 @@ struct VMIPreAssignmentCombinePass : pto::impl::VMIPreAssignmentCombineBase<VMIP
             return;
         }
         rewriteFloatScalarBroadcasts(getOperation());
+        foldConstantFloatSelects(getOperation());
     }
 };
 
