@@ -7,6 +7,7 @@
 // See LICENSE in the root of the software repository for the full text of the License.
 
 // pto.assert must lower to a condition-guarded trap before LLVM export.
+// Scalar code keeps llvm.hivm.TRAP; SIMT code uses the SIMT GM byte store.
 // The message attribute has no device printf channel on the VPTO backend
 // and is dropped by the lowering.
 // RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto-llvm-ir %s -o - 2>&1 | FileCheck %s
@@ -16,6 +17,11 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
     pto.assert %arg0 {message = "bounds check"} : i1
     return
   }
+
+  func.func @simt_assert_vpto_llvm(%arg0: i1) attributes {pto.simt_entry, pto.simt_max_threads = 32 : i32} {
+    pto.assert %arg0 {message = "simt bounds check"} : i1
+    return
+  }
 }
 
 // CHECK-DAG: declare void @llvm.hivm.TRAP()
@@ -23,3 +29,10 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
 // CHECK: xor i1 %{{.*}}, true
 // CHECK: br i1 %{{.*}}
 // CHECK: call void @llvm.hivm.TRAP()
+// CHECK-LABEL: define linkonce_odr simt_entry void @simt_assert_vpto_llvm(
+// CHECK-NOT: call void @llvm.hivm.TRAP()
+// CHECK: xor i1 %{{.*}}, true
+// CHECK: br i1 %{{.*}}
+// CHECK: store i8 0, ptr addrspace(1) inttoptr (i64 -1 to ptr addrspace(1)), align 1
+// CHECK-NOT: call void @llvm.hivm.TRAP()
+// CHECK: ret void

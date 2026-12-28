@@ -14,6 +14,7 @@
 import os
 import platform
 import re
+import shutil
 import subprocess
 import tempfile
 
@@ -48,6 +49,23 @@ config.substitutions.append(('%shlibext', config.llvm_shlib_ext))
 
 if getattr(config, 'pto_enable_vfsim_costmodel', False):
     config.available_features.add('vfsim-costmodel')
+
+
+def _has_bisheng():
+    if shutil.which('bisheng'):
+        return True
+    for root in (os.environ.get('ASCEND_HOME_PATH'),
+                 os.environ.get('ASCEND_TOOLKIT_HOME')):
+        if root and any(
+                os.path.isfile(os.path.join(root, rel))
+                for rel in ('bin/bisheng',
+                            'tools/bisheng_compiler/bin/bisheng')):
+            return True
+    return False
+
+
+if _has_bisheng():
+    config.available_features.add('bisheng')
 
 llvm_config.with_system_environment(
     ['HOME', 'INCLUDE', 'LIB', 'TMP', 'TEMP',

@@ -1,13 +1,14 @@
 // Copyright (c) 2026 Huawei Technologies Co., Ltd.
-// This program is free software, you can redistribute it and/or modify it under the terms of
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
 // CANN Open Software License Agreement Version 2.0 (the "License").
 // Please refer to the License for details in the License.
 // THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER IMPLIED,
 // INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY OR FITNESS FOR A PARTICULAR PURPOSE.
 // See the License for the full text of the License.
 
-// pto.trap must lower to Bisheng's AICore trap intrinsic before LLVM export.
-// RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto-llvm-ir %s -o - 2>&1 | FileCheck %s
+// Scalar pto.trap must keep lowering to Bisheng's AICore trap intrinsic.
+// SIMT pto.trap must lower to the SIMT GM byte store used by CANN's
+// __asc_simt_vf::__trap() helper and never call the scalar intrinsic.
 // RUN: ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto-llvm-ir %s -o - 2>&1 | FileCheck %s
 
 module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<vector>} {
@@ -17,8 +18,34 @@ module attributes {pto.target_arch = "a5", pto.kernel_kind = #pto.kernel_kind<ve
     }
     return
   }
+
+  func.func @simt_trap_vpto_llvm(%arg0: i1) attributes {pto.simt_entry, pto.simt_max_threads = 32 : i32} {
+    scf.if %arg0 {
+      pto.trap
+    }
+    return
+  }
+
+  func.func @simt_section_trap_vpto_llvm() attributes {pto.entry} {
+    pto.section.simt<<<32, 1, 1>>> {
+      pto.trap
+    }
+    return
+  }
 }
 
 // CHECK-DAG: declare void @llvm.hivm.TRAP()
 // CHECK-LABEL: define void @trap_vpto_llvm_mix_aiv
 // CHECK: call void @llvm.hivm.TRAP()
+// CHECK-LABEL: define linkonce_odr simt_entry void @simt_trap_vpto_llvm(
+// CHECK-NOT: call void @llvm.hivm.TRAP()
+// CHECK: store i8 0, ptr addrspace(1) inttoptr (i64 -1 to ptr addrspace(1)), align 1
+// CHECK-NOT: call void @llvm.hivm.TRAP()
+// CHECK: ret void
+// An inline pto.section.simt is outlined before emission; its outlined body
+// must take the same SIMT lowering path.
+// CHECK-LABEL: define linkonce_odr simt_entry void @simt_section_trap_vpto_llvm_simt_0(
+// CHECK-NOT: call void @llvm.hivm.TRAP()
+// CHECK: store i8 0, ptr addrspace(1) inttoptr (i64 -1 to ptr addrspace(1)), align 1
+// CHECK-NOT: call void @llvm.hivm.TRAP()
+// CHECK: ret void

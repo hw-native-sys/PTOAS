@@ -11,15 +11,9 @@
 #include "VPTOCANN900LLVMEmitterScalarTemplates.h"
 #include "VPTOCANN900LLVMEmitterTemplates.h"
 
-#include "PTO/Transforms/VPTOAssertLowering.h"
+#include "PTO/Transforms/VPTOTrapLowering.h"
 
 namespace mlir::pto::detail {
-
-static bool isInsideSimtScope(Operation *op) {
-  auto funcOp = op->getParentOfType<func::FuncOp>();
-  return (funcOp && funcOp->hasAttr(pto::kPTOSimtEntryAttrName)) ||
-         op->getParentOfType<pto::SectionSimtOp>();
-}
 
 /// Resolve the concrete pipe of a buffer sync pattern to its immediate value.
 template <typename BufSyncOp>
@@ -45,27 +39,6 @@ static FailureOr<uint64_t> resolveBufSyncPipeImmediate(BufSyncOp op,
   }
   return *pipeImm;
 }
-
-class LowerTrapOpPattern final : public OpConversionPattern<pto::TrapOp> {
-public:
-  explicit LowerTrapOpPattern(const TypeConverter &typeConverter, MLIRContext *context, LoweringState &state)
-      : OpConversionPattern<pto::TrapOp>(typeConverter, context), state(state) {}
-
-  LogicalResult matchAndRewrite(pto::TrapOp op, pto::TrapOp::Adaptor,
-                                ConversionPatternRewriter &rewriter) const override {
-    constexpr StringLiteral calleeName = "llvm.hivm.TRAP";
-    auto funcType = rewriter.getFunctionType({}, {});
-    rewriter.create<func::CallOp>(op.getLoc(), calleeName, TypeRange{}, ValueRange{});
-    state.plannedDecls.push_back(PlannedDecl{calleeName.str(), funcType});
-    rewriter.eraseOp(op);
-    return success();
-  }
-
-private:
-  LoweringState &state;
-};
-
-using AssertOpPattern = mlir::pto::LowerAssertOpPattern<LoweringState>;
 
 static LogicalResult appendVcvtImmediate(pto::VcvtOp op, StringRef name, std::optional<uint64_t> immediate,
                                          SmallVectorImpl<Value> &callArgs, SmallVectorImpl<Type> &argTypes,
@@ -1968,8 +1941,8 @@ static void populateVPTOSIMTAndScalarPatterns(const VPTOTypeConverter &typeConve
       LowerAtomicBinaryOpPattern<pto::AtomicExchOp>, LowerAtomicBinaryOpPattern<pto::AtomicAddOp>,
       LowerAtomicBinaryOpPattern<pto::AtomicSubOp>, LowerAtomicBinaryOpPattern<pto::AtomicMinOp>,
       LowerAtomicBinaryOpPattern<pto::AtomicMaxOp>, LowerAtomicBinaryOpPattern<pto::AtomicAndOp>,
-      LowerAtomicBinaryOpPattern<pto::AtomicOrOp>, LowerAtomicBinaryOpPattern<pto::AtomicXorOp>, LowerTrapOpPattern,
-      AssertOpPattern,
+      LowerAtomicBinaryOpPattern<pto::AtomicOrOp>, LowerAtomicBinaryOpPattern<pto::AtomicXorOp>,
+      LowerTrapOpPattern<LoweringState>, LowerAssertOpPattern<LoweringState>,
       LowerScalarIntrinsicOpPattern<pto::PrmtOp>, LowerMulhiOpPattern, LowerMulI32ToI64OpPattern, LowerSqrtOpPattern,
       LowerUnaryScalarMathOpPattern<pto::AbsFOp>, LowerUnaryScalarMathOpPattern<pto::ExpOp>,
       LowerUnaryScalarMathOpPattern<pto::LogOp>, LowerUnaryScalarMathOpPattern<pto::CeilOp>,

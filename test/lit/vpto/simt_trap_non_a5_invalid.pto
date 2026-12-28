@@ -1,0 +1,21 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// A SIMT trap on a non-A5 target must fail in PTOAS with a clear diagnostic
+// instead of emitting an unverified SIMT sequence.
+// RUN: not ptoas --pto-arch=a3 --pto-backend=vpto --emit-vpto-llvm-ir %s -o - 2>&1 | FileCheck %s
+
+module attributes {pto.target_arch = "a3", pto.kernel_kind = #pto.kernel_kind<vector>} {
+  func.func @simt_trap_a3() attributes {pto.simt_entry, pto.simt_max_threads = 32 : i32} {
+    pto.trap
+    return
+  }
+}
+
+// CHECK: error: SIMT trap lowering is unsupported for non-A5 target architectures
+// CHECK: error: failed to legalize operation 'pto.trap' that was explicitly marked illegal
