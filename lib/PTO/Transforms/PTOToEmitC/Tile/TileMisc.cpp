@@ -142,53 +142,30 @@ struct PTOAllocTileToEmitC
     return success();
   }
 
-  // Keep runtime valid dimensions in the same unit as the emitted Tile type.
-  // Vec FP4 tiles expose packed dimensions to the A5 transfer path; cube and
-  // matmul tiles keep their logical dimensions.
-  FailureOr<SmallVector<Value>>
-  buildDynamicValidShapeArgs(pto::AllocTileOp op, OpAdaptor adaptor,
-                             ConversionPatternRewriter &rewriter,
-                             pto::TileBufType tileTy) const {
-    auto validShape = tileTy.getValidShape();
-    Type elemTy = tileTy.getElementType();
-    pto::BLayout blayout = getTileBufBLayoutValue(tileTy.getConfigAttr());
-    const bool scalePackedFp4Dim =
-        shouldScalePackedFp4TileDimensions(tileTy.getMemorySpace());
-    auto scaleValid = [&scalePackedFp4Dim, &elemTy, &blayout, &rewriter,
-                       &op](Value value, int dimIdx) -> Value {
-      if (!scalePackedFp4Dim || !pto::isPTOFloat4PackedType(elemTy)) {
-        return value;
-      }
-      int packedDim = blayout == pto::BLayout::ColMajor ? 0 : 1;
-      if (dimIdx != packedDim) {
-        return value;
-      }
-      auto i32Ty = emitc::OpaqueType::get(rewriter.getContext(), "int32_t");
-      Value two = makeEmitCIntConstant(rewriter, op.getLoc(), i32Ty,
-                                       mlir::pto::kValue2);
-      return rewriter.create<emitc::MulOp>(op.getLoc(), i32Ty, value, two)
-          .getResult();
-    };
-
-    SmallVector<Value> constructorArgs;
-    if (validShape.size() > 0 && validShape[0] < 0) {
-      Value validRow = adaptor.getValidRow();
-      if (!validRow)
-        return rewriter.notifyMatchFailure(
-            op, "dynamic alloc_tile valid row must have an operand");
-      validRow = peelUnrealized(validRow);
-      constructorArgs.push_back(scaleValid(validRow, 0));
+    FailureOr<SmallVector<Value>> buildDynamicValidShapeArgs(
+        pto::AllocTileOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter, pto::TileBufType tileTy) const
+    {
+        auto validShape = tileTy.getValidShape();
+        const auto rank = validShape.size();
+        SmallVector<Value> constructorArgs;
+        if (rank > 0 && validShape[0] < 0) {
+            Value validRow = adaptor.getValidRow();
+            if (!validRow) {
+                return rewriter.notifyMatchFailure(op, "dynamic alloc_tile valid row must have an operand");
+            }
+            constructorArgs.push_back(convertTileValidDim(
+                rewriter, op.getLoc(), tileTy, peelUnrealized(validRow), 0, ValidDimConversion::ToTile));
+        }
+        if (rank > 1 && validShape[1] < 0) {
+            Value validCol = adaptor.getValidCol();
+            if (!validCol) {
+                return rewriter.notifyMatchFailure(op, "dynamic alloc_tile valid col must have an operand");
+            }
+            constructorArgs.push_back(convertTileValidDim(
+                rewriter, op.getLoc(), tileTy, peelUnrealized(validCol), 1, ValidDimConversion::ToTile));
+        }
+        return constructorArgs;
     }
-    if (validShape.size() > 1 && validShape[1] < 0) {
-      Value validCol = adaptor.getValidCol();
-      if (!validCol)
-        return rewriter.notifyMatchFailure(
-            op, "dynamic alloc_tile valid col must have an operand");
-      validCol = peelUnrealized(validCol);
-      constructorArgs.push_back(scaleValid(validCol, 1));
-    }
-    return constructorArgs;
-  }
 };
 
 void populateTileTileMiscPatterns(RewritePatternSet &patterns,

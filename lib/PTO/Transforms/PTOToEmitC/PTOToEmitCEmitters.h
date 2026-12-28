@@ -466,6 +466,10 @@ int64_t renderTileTemplateDim(int64_t rawDim, Type elemTy,
                               pto::BLayout blayout, int dimIdx,
                               bool scalePackedFp4Dim = false);
 bool shouldScalePackedFp4TileDimensions(Attribute memorySpace);
+enum class ValidDimConversion { ToTile, FromTile };
+Value convertTileValidDim(ConversionPatternRewriter &rewriter, Location loc,
+                          TileBufType tileTy, Value value, int dimIdx,
+                          ValidDimConversion direction);
 void replaceOrEraseWithOpaqueCallAndReturnDst(Operation *op, Value dst, StringRef callee, ArrayRef<Value> args, ArrayAttr templateArgs, ConversionPatternRewriter &rewriter) ;
 FailureOr<TileBufType> resolveFixpipeConsumerTileType(Value pipeHandle) ;
 std::string resolveGlobalTensorLayout(Operation *anchor, Value basePtr, ArrayRef<int64_t> shape, ArrayRef<int64_t> strides, Type elemTy) ;

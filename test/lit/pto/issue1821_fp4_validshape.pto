@@ -1,0 +1,82 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-level=level2 --pto-arch=a5 --enable-insert-sync %s -o - | FileCheck %s
+
+!src = !pto.tile_buf<vec, 32x64x!pto.f4E1M2x2, valid=?x?>
+!dst = !pto.tile_buf<loc=vec, dtype=!pto.f4E1M2x2, rows=32, cols=64, v_row=?, v_col=?,
+                     blayout=row_major, slayout=none_box, fractal=512, pad=2>
+!input = !pto.partition_tensor_view<13x23x!pto.f4E1M2x2>
+!output = !pto.partition_tensor_view<32x64x!pto.f4E1M2x2>
+!view = !pto.tensor_view<?x?x!pto.f4E1M2x2>
+!col = !pto.tile_buf<vec, 32x64x!pto.f4E2M1x2, valid=?x?, blayout=col_major, slayout=none_box>
+!mat = !pto.tile_buf<mat, 32x64x!pto.f4E1M2x2, valid=?x?, blayout=row_major, slayout=none_box>
+
+module attributes {pto.target_arch = "a5"} {
+  // The view must expose all 64 bytes per row to TSTORE after in-place padding.
+  // CHECK-LABEL: void fillpad(
+  // CHECK: const int64_t [[R:v[0-9]+]] = 32;
+  // CHECK: const int64_t [[C:v[0-9]+]] = 64;
+  // CHECK: Tile<TileType::Vec, float4_e1m2x2_t, 32, 128, BLayout::RowMajor, -1, -1, {{.*}}PadValue::Max,
+  // CHECK-SAME: {{.*}}> [[DST:v[0-9]+]];
+  // CHECK: TRESHAPE([[DST]], [[SRC:v[0-9]+]]);
+  // CHECK: const int32_t [[PACK:v[0-9]+]] = 2;
+  // CHECK: int64_t [[WIDTH:v[0-9]+]] = [[C]] * [[PACK]];
+  // CHECK-NEXT: [[DST]].SetValidShape([[R]], [[WIDTH]]);
+  // CHECK: TFILLPAD<pto::TFillPadMode::InPlace>([[DST]], [[SRC]]);
+  // CHECK: TSTORE({{.*}}, [[DST]]);
+  func.func @fillpad(%a: !pto.ptr<!pto.f4E1M2x2>, %b: !pto.ptr<!pto.f4E1M2x2>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %r = arith.constant 13 : index
+    %c = arith.constant 23 : index
+    %rows = arith.constant 32 : index
+    %cols = arith.constant 64 : index
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %va = pto.make_tensor_view %a, shape = [%rows, %cols], strides = [%cols, %one] : !view
+    %vb = pto.make_tensor_view %b, shape = [%rows, %cols], strides = [%cols, %one] : !view
+    %in = pto.partition_view %va, offsets = [%zero, %zero], sizes = [%r, %c] : !view -> !input
+    %out = pto.partition_view %vb, offsets = [%zero, %zero], sizes = [%rows, %cols] : !view -> !output
+    %x = pto.alloc_tile valid_row = %r valid_col = %c : !src
+    pto.tload ins(%in : !input) outs(%x : !src)
+    %y = pto.treshape %x : !src -> !dst
+    pto.set_validshape %y, %rows, %cols : !dst
+    pto.tfillpad ins(%x : !src) outs(%y : !dst)
+    pto.tstore ins(%y : !dst) outs(%out : !output)
+    return
+  }
+
+  // A runtime read returns PTO extents, even when the packed axis is the row.
+  // CHECK-LABEL: void col_roundtrip(
+  // CHECK: Tile<TileType::Vec, float4_e2m1x2_t, 64, 64, BLayout::ColMajor, {{.*}}> [[T:v[0-9]+]] = Tile
+  // CHECK: int64_t [[ROW:v[0-9]+]] = [[T]].GetValidRow();
+  // CHECK: int64_t [[COL:v[0-9]+]] = [[T]].GetValidCol();
+  // CHECK: const int32_t [[DIV:v[0-9]+]] = 2;
+  // CHECK: const int32_t [[MUL:v[0-9]+]] = 2;
+  // CHECK: int64_t [[HEIGHT:v[0-9]+]] = ([[ROW]] / [[DIV]]) * [[MUL]];
+  // CHECK-NEXT: [[T]].SetValidShape([[HEIGHT]], [[COL]]);
+  func.func @col_roundtrip(%r: index, %c: index) {
+    %x = pto.alloc_tile valid_row = %r valid_col = %c : !col
+    %vr, %vc = pto.get_validshape %x : !col
+    pto.set_validshape %x, %vr, %vc : !col
+    return
+  }
+
+  // FP4 matrix tiles already count individual values in PTO IR.
+  // CHECK-LABEL: void mat_roundtrip(
+  // CHECK: Tile<TileType::Mat, float4_e1m2x2_t, 32, 64, {{.*}}> [[MAT:v[0-9]+]] = Tile
+  // CHECK: int64_t [[MR:v[0-9]+]] = [[MAT]].GetValidRow();
+  // CHECK: int64_t [[MC:v[0-9]+]] = [[MAT]].GetValidCol();
+  // CHECK-NEXT: [[MAT]].SetValidShape([[MR]], [[MC]]);
+  func.func @mat_roundtrip(%r: index, %c: index) {
+    %x = pto.alloc_tile valid_row = %r valid_col = %c : !mat
+    %vr, %vc = pto.get_validshape %x : !mat
+    pto.set_validshape %x, %vr, %vc : !mat
+    return
+  }
+}

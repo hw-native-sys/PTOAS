@@ -1900,25 +1900,42 @@ std::string renderStructFieldDecl(Type fieldTy,
   return getEmitCScalarTypeToken(fieldTy) + " " + name + ";";
 }
 
-int64_t renderTileTemplateDim(int64_t rawDim, Type elemTy,
-                              pto::BLayout blayout, int dimIdx,
-                              bool scalePackedFp4Dim) {
-  if (dimIdx < 0 || dimIdx >= kTileRank) {
-    return rawDim;
-  }
-  if (rawDim == ShapedType::kDynamic) {
-    return rawDim;
-  }
-  if (!scalePackedFp4Dim || !pto::isPTOFloat4PackedType(elemTy)) {
-    return rawDim;
-  }
-  int packedDim = blayout == pto::BLayout::ColMajor ? 0 : 1;
-  return dimIdx == packedDim ? rawDim * kFp4PackFactor : rawDim;
+static bool isPackedFp4TileDim(Type elemTy, pto::BLayout blayout, int dimIdx, bool scalePackedFp4Dim)
+{
+    int packedDim = blayout == pto::BLayout::ColMajor ? 0 : 1;
+    return scalePackedFp4Dim && dimIdx == packedDim && pto::isPTOFloat4PackedType(elemTy);
+}
+
+int64_t renderTileTemplateDim(int64_t rawDim, Type elemTy, pto::BLayout blayout, int dimIdx, bool scalePackedFp4Dim)
+{
+    if (rawDim == ShapedType::kDynamic || !isPackedFp4TileDim(elemTy, blayout, dimIdx, scalePackedFp4Dim)) {
+        return rawDim;
+    }
+    return rawDim * kFp4PackFactor;
 }
 
 bool shouldScalePackedFp4TileDimensions(Attribute memorySpace) {
   auto asAttr = dyn_cast_or_null<pto::AddressSpaceAttr>(memorySpace);
   return asAttr && asAttr.getAddressSpace() == pto::AddressSpace::VEC;
+}
+
+// PTO counts packed FP4 pairs on the contiguous Vec axis. The C++ Tile
+// constructor, setters and getters all use individual FP4 elements there.
+Value convertTileValidDim(
+    ConversionPatternRewriter& rewriter, Location loc, TileBufType tileTy, Value value, int dimIdx,
+    ValidDimConversion direction)
+{
+    const auto layout = getTileBufBLayoutValue(tileTy.getConfigAttr());
+    const bool scale = shouldScalePackedFp4TileDimensions(tileTy.getMemorySpace());
+    if (!isPackedFp4TileDim(tileTy.getElementType(), layout, dimIdx, scale)) {
+        return value;
+    }
+    auto i32Ty = emitc::OpaqueType::get(rewriter.getContext(), "int32_t");
+    Value factor = makeEmitCIntConstant(rewriter, loc, i32Ty, kFp4PackFactor);
+    if (direction == ValidDimConversion::FromTile) {
+        return rewriter.create<emitc::DivOp>(loc, value.getType(), value, factor);
+    }
+    return rewriter.create<emitc::MulOp>(loc, value.getType(), value, factor);
 }
 
 FailureOr<TileBufType> resolveFixpipeConsumerTileType(Value pipeHandle) {

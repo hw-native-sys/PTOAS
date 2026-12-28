@@ -180,13 +180,16 @@ struct PTOSetValidShapeToEmitC : public OpConversionPattern<pto::SetValidShapeOp
   LogicalResult matchAndRewrite(pto::SetValidShapeOp op, OpAdaptor adaptor,
                                 ConversionPatternRewriter &rewriter) const override {
     Value src = peelAllConversionCasts(adaptor.getSource());
-    Value row = adaptor.getValidRow();
-    Value col = adaptor.getValidCol();
-
-    if (!isTileLikeValue(src))
+    if (!isTileLikeValue(src)) {
       return rewriter.notifyMatchFailure(
           op, "set_validshape source must lower to a tile-like value");
+    }
 
+    TileBufType tileTy = op.getSource().getType();
+    Value row = convertTileValidDim(rewriter, op.getLoc(), tileTy, adaptor.getValidRow(),
+                                    0, ValidDimConversion::ToTile);
+    Value col = convertTileValidDim(rewriter, op.getLoc(), tileTy, adaptor.getValidCol(),
+                                    1, ValidDimConversion::ToTile);
     rewriter.create<emitc::CallOpaqueOp>(
         op.getLoc(), TypeRange{}, "PTOAS__TILE_SET_VALIDSHAPE", ArrayAttr{},
         ArrayAttr{}, ValueRange{src, row, col});
@@ -225,6 +228,11 @@ struct PTOGetValidShapeToEmitC
                         "PTOAS__TILE_GET_VALID_COL", ArrayAttr{},
                         ArrayAttr{}, ValueRange{src})
                     .getResult(0);
+    TileBufType tileTy = op.getSource().getType();
+    row = convertTileValidDim(rewriter, rowLoc, tileTy, row, 0,
+                              ValidDimConversion::FromTile);
+    col = convertTileValidDim(rewriter, colLoc, tileTy, col, 1,
+                              ValidDimConversion::FromTile);
     rewriter.replaceOp(op, ValueRange{row, col});
     return success();
   }

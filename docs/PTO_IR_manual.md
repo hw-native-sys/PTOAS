@@ -1189,6 +1189,12 @@ result.valid = clip(explicit_valid_or_sizes, sizes)
 set_validshape(source, valid_row, valid_col)
 ```
 
+Both `pto.set_validshape` and `pto.get_validshape` use the same units as the
+tile shape. For packed FP4 Vec tiles, one column in row-major layout or one
+row in column-major layout represents a pair of FP4 values. For example,
+a row-major `32x64x!pto.f4E1M2x2` tile takes a full valid shape of `(32, 64)`
+in PTO IR and `(32, 128)` in the generated C++ Tile.
+
 **Arguments:**
 
 | Name | Type | Description |
