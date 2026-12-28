@@ -135,6 +135,7 @@ LogicalResult mlir::pto::verifyFrontendPeerContracts(ModuleOp module) {
 }
 
 #include "PTOPipeline/PTOFrontendPipelineTransferOps.cpp"
+#include "PTOPipeline/PTOControlPipe.cpp"
 #include "PTOPipeline/PTOInternalPipelineOps.cpp"
 #include "PTOPipeline/PTOSimtVerificationAndAsyncEffects.cpp"
 #include "PTOPipeline/PTOCollectivePipelineEffectsAndConvertAssembly.cpp"
