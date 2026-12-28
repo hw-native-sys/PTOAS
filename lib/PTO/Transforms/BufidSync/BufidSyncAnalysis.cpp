@@ -14,6 +14,7 @@
 #include "PTO/IR/PTO.h"
 #include "PTO/Support/CodeConstants.h"
 #include "mlir/Interfaces/CallInterfaces.h"
+#include "mlir/Interfaces/LoopLikeInterface.h"
 #include "llvm/ADT/STLExtras.h"
 #include "BufidSyncAnalysis.h"
 
@@ -45,12 +46,22 @@ void addSyncIfAbsent(SmallVector<BufSyncOperation> &list, BufSyncType type,
 }
 
 // Both dependency collection and same-pipe merging need RAW, WAR and WAW.
-bool detectDependency(const MemoryDependentAnalyzer& analyzer, const CompoundInstanceElement* src,
-                      const CompoundInstanceElement* dst, DepBaseMemInfoPairVec& out)
+// Evaluate all three without short-circuiting so a GM hit never masks a
+// co-existing local on-chip hazard between the same pair of compounds.
+bool detectDependency(
+    const MemoryDependentAnalyzer& analyzer, const CompoundInstanceElement* src, const CompoundInstanceElement* dst,
+    DepBaseMemInfoPairVec& out)
 {
-    return analyzer.DepBetween(src->defVec, dst->useVec, out) ||
-           analyzer.DepBetween(src->useVec, dst->defVec, out) ||
-           analyzer.DepBetween(src->defVec, dst->defVec, out);
+    const bool hasRaw = analyzer.DepBetween(src->defVec, dst->useVec, out);
+    const bool hasWar = analyzer.DepBetween(src->useVec, dst->defVec, out);
+    const bool hasWaw = analyzer.DepBetween(src->defVec, dst->defVec, out);
+    return hasRaw || hasWar || hasWaw;
+}
+
+bool isIntraMacroPhasePair(const CompoundInstanceElement* src, const CompoundInstanceElement* dst)
+{
+    const bool sameSourceOp = src->elementOp != nullptr && src->elementOp == dst->elementOp;
+    return sameSourceOp && src->macroOpInstanceId >= 0 && dst->macroOpInstanceId >= 0;
 }
 
 using Compounds = ArrayRef<const CompoundInstanceElement*>;
@@ -122,15 +133,18 @@ struct ReleaseMerger {
 
     void cancelBuildGetRls(BufSyncPipeBuild& build, Compounds current, RlsMap& releases) const
     {
+        for (const auto& fence : build.beforeFence) {
+            releases.erase(getRlsKey(fence.logicId, physicalIds));
+        }
         SmallVector<PendingRelease, 1> merged;
-        llvm::erase_if(build.pipeBefore, [&](const BufSyncOperation& sync) {
+        llvm::erase_if(build.pipeBefore, [this, &current, &releases, &merged](const BufSyncOperation& sync) {
             return sync.type == BufSyncType::GET_BUF && tryCancelGet(sync, current, releases, merged);
         });
         for (const auto& sync : build.pipeAfter) {
             if (sync.type != BufSyncType::RLS_BUF) {
                 continue;
             }
-            auto it = llvm::find_if(merged, [&](const PendingRelease& pending) {
+            auto it = llvm::find_if(merged, [&sync](const PendingRelease& pending) {
                 return pending.logicId == sync.logicId && pending.pipe == sync.pipe;
             });
             PendingRelease next{sync.logicId, sync.pipe, &build, {}};
@@ -143,6 +157,9 @@ struct ReleaseMerger {
                 llvm::outs() << "  ADD to map: RLS_BUF(pipe=" << static_cast<int>(sync.pipe)
                              << ", lid=" << sync.logicId << ")\n";
             }
+        }
+        for (const auto& fence : build.afterFence) {
+            releases.erase(getRlsKey(fence.logicId, physicalIds));
         }
     }
 
@@ -195,6 +212,16 @@ void mlir::pto::remapSyncList(const SmallVector<BufSyncOperation> &in,
   }
 }
 
+void mlir::pto::sortBufSyncListByKey(
+    const DenseMap<int, int>& logicToPhysical, SmallVector<BufSyncOperation>& syncs, bool descending)
+{
+    std::sort(syncs.begin(), syncs.end(), [&logicToPhysical, descending](const auto& lhs, const auto& rhs) {
+        auto lhsKey = std::make_tuple(logicToPhysical.lookup(lhs.logicId), static_cast<int>(lhs.pipe), lhs.logicId);
+        auto rhsKey = std::make_tuple(logicToPhysical.lookup(rhs.logicId), static_cast<int>(rhs.pipe), rhs.logicId);
+        return descending ? (lhsKey > rhsKey) : (lhsKey < rhsKey);
+    });
+}
+
 bool BufidSyncAnalysis::isGMDependency(
     const SmallVector<const BaseMemInfo *> &tiles) const {
   for (auto *tile : tiles) {
@@ -237,41 +264,55 @@ void BufidSyncAnalysis::collectDependencies() {
   }
 }
 
+static SmallVector<const BaseMemInfo*> collectLocalSameScopeTiles(const DepBaseMemInfoPairVec& depPairs)
+{
+    SmallVector<const BaseMemInfo*> depTiles;
+    for (const auto& pair : depPairs) {
+        const bool isGm = pair.first->scope == pto::AddressSpace::GM || pair.second->scope == pto::AddressSpace::GM;
+        if (isGm || pair.first->scope != pair.second->scope) {
+            continue;
+        }
+        depTiles.push_back(pair.first);
+        depTiles.push_back(pair.second);
+    }
+    return depTiles;
+}
+
 std::optional<DepPair> BufidSyncAnalysis::tryBuildDepPair(
     CompoundInstanceElement* src, CompoundInstanceElement* dst) const
 {
     if (isSamePipe(src, dst)) {
         return std::nullopt;
     }
+    CompoundInstanceElement* effectiveSrc = src;
+    CompoundInstanceElement* effectiveDst = dst;
+    if (isIntraMacroPhasePair(src, dst)) {
+        if (!src->elementOp->getParentOfType<LoopLikeOpInterface>()) {
+            return std::nullopt;
+        }
+        // Forward intra-macro phases are synchronized inside pto-isa, whereas
+        // across loop iterations the trailing phase may race with the next
+        // iteration's leading phase unless ordered by a loop-carried handoff.
+        effectiveSrc = dst;
+        effectiveDst = src;
+    }
 
     DepBaseMemInfoPairVec depBaseMemInfosVec;
-    if (!detectDependency(memAnalyzer_, src, dst, depBaseMemInfosVec)) {
+    if (!detectDependency(memAnalyzer_, effectiveSrc, effectiveDst, depBaseMemInfosVec)) {
         return std::nullopt;
     }
 
-    SmallVector<const BaseMemInfo *> depTiles;
-    for (auto &pair : depBaseMemInfosVec) {
-        if (pair.first->scope == pto::AddressSpace::GM ||
-            pair.second->scope == pto::AddressSpace::GM) {
-            continue;
-        }
-        if (pair.first->scope != pair.second->scope) {
-            continue;
-        }
-        depTiles.push_back(pair.first);
-        depTiles.push_back(pair.second);
-    }
-
+    SmallVector<const BaseMemInfo*> depTiles = collectLocalSameScopeTiles(depBaseMemInfosVec);
     if (depTiles.empty()) {
         return std::nullopt;
     }
 
     DepPair dp;
-    dp.srcElement = src;
-    dp.dstElement = dst;
-    dp.depTiles = depTiles;
-    dp.srcPipe = src->kPipeValue;
-    dp.dstPipe = dst->kPipeValue;
+    dp.srcElement = effectiveSrc;
+    dp.dstElement = effectiveDst;
+    dp.depTiles = std::move(depTiles);
+    dp.srcPipe = effectiveSrc->kPipeValue;
+    dp.dstPipe = effectiveDst->kPipeValue;
     return dp;
 }
 
@@ -612,51 +653,334 @@ int BufidSyncAnalysis::findBestVirtualBufId(const DepPair &depPair) const {
   return bestLogicId;
 }
 
-void BufidSyncAnalysis::insertSyncOperations() {
-  for (auto &dp : depPairs_) {
-    int bestLogicId = findBestVirtualBufId(dp);
-    if (bestLogicId < 0) {
-      continue;
-    }
+namespace {
 
-    Operation *srcOp = dp.srcElement->elementOp;
-    Operation *dstOp = dp.dstElement->elementOp;
-    unsigned srcIdx = dp.srcElement->GetIndex();
-    unsigned dstIdx = dp.dstElement->GetIndex();
-
-    addSyncIfAbsent(op2BufSync_[srcOp].pipeBefore, BufSyncType::GET_BUF,
-                    dp.srcPipe, bestLogicId, srcIdx, dstIdx);
-    addSyncIfAbsent(op2BufSync_[srcOp].pipeAfter, BufSyncType::RLS_BUF,
-                    dp.srcPipe, bestLogicId, srcIdx, dstIdx);
-    addSyncIfAbsent(op2BufSync_[dstOp].pipeBefore, BufSyncType::GET_BUF,
-                    dp.dstPipe, bestLogicId, dstIdx, srcIdx);
-    addSyncIfAbsent(op2BufSync_[dstOp].pipeAfter, BufSyncType::RLS_BUF,
-                    dp.dstPipe, bestLogicId, dstIdx, srcIdx);
-  }
-
-  if (debugEnabled_) {
-    printOp2BufSync(llvm::outs(), op2BufSync_, func_);
-  }
+bool hasFenceUseOnBuild(const BufSyncPipeBuild& build, int logicId)
+{
+    auto matchesId = [logicId](const BufSyncOperation& sync) { return sync.logicId == logicId; };
+    return llvm::any_of(build.beforeFence, matchesId) || llvm::any_of(build.afterFence, matchesId);
 }
 
-DenseMap<int, DenseSet<int>> BufidSyncAnalysis::computeLogicIdToPipeInts() const {
-  DenseMap<int, DenseSet<int>> logicIdToPipeInts;
-  for (auto &[op, build] : op2BufSync_) {
-    DenseSet<std::pair<int, int>> seen;
-    for (auto &s : build.pipeBefore) {
-      auto key = std::make_pair(static_cast<int>(s.pipe), s.logicId);
-      if (seen.insert(key).second) {
-        logicIdToPipeInts[s.logicId].insert(static_cast<int>(s.pipe));
-      }
+bool hasBodyUseOnBuild(const BufSyncPipeBuild& build, int logicId)
+{
+    auto matchesId = [logicId](const BufSyncOperation& sync) { return sync.logicId == logicId; };
+    return llvm::any_of(build.pipeBefore, matchesId) || llvm::any_of(build.pipeAfter, matchesId);
+}
+
+bool hasCrossPipeUseOnBuild(const BufSyncPipeBuild& build, int logicId, PipelineType pipe)
+{
+    auto mismatchesPipe = [logicId, pipe](const BufSyncOperation& sync) {
+        return sync.logicId == logicId && sync.pipe != pipe;
+    };
+    const bool bodyMismatch =
+        llvm::any_of(build.pipeBefore, mismatchesPipe) || llvm::any_of(build.pipeAfter, mismatchesPipe);
+    return bodyMismatch || hasFenceUseOnBuild(build, logicId);
+}
+
+bool conflictsOnEndpoint(
+    const DenseMap<Operation*, BufSyncPipeBuild>& op2BufSync, Operation* const op, PipelineType pipe, int logicId)
+{
+    auto it = op2BufSync.find(op);
+    if (it == op2BufSync.end()) {
+        return false;
     }
-    for (auto &s : build.pipeAfter) {
-      auto key = std::make_pair(static_cast<int>(s.pipe), s.logicId);
-      if (seen.insert(key).second) {
-        logicIdToPipeInts[s.logicId].insert(static_cast<int>(s.pipe));
-      }
+    return hasCrossPipeUseOnBuild(it->second, logicId, pipe);
+}
+
+int resolveMergedLogicId(int logicId, const DenseMap<int, int>& mergeMap)
+{
+    int current = logicId;
+    while (mergeMap.contains(current)) {
+        current = mergeMap.lookup(current);
     }
-  }
-  return logicIdToPipeInts;
+    return current;
+}
+
+bool hasDifferentPipePair(const DenseSet<int>& lhsPipes, const DenseSet<int>& rhsPipes)
+{
+    for (int lhs : lhsPipes) {
+        for (int rhs : rhsPipes) {
+            if (lhs != rhs) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool hasFenceResolvedId(
+    const BufSyncPipeBuild& build, const DenseMap<int, int>& mergeMap, int targetId)
+{
+    for (const auto* syncs : {&build.beforeFence, &build.afterFence}) {
+        for (const auto& sync : *syncs) {
+            if (resolveMergedLogicId(sync.logicId, mergeMap) == targetId) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void collectResolvedBodyPipes(
+    const BufSyncPipeBuild& build, const DenseMap<int, int>& mergeMap, int targetId, DenseSet<int>& pipesOut)
+{
+    for (const auto* syncs : {&build.pipeBefore, &build.pipeAfter}) {
+        for (const auto& sync : *syncs) {
+            if (resolveMergedLogicId(sync.logicId, mergeMap) == targetId) {
+                pipesOut.insert(static_cast<int>(sync.pipe));
+            }
+        }
+    }
+}
+
+bool buildConflictsAfterMerge(
+    const BufSyncPipeBuild& build, const DenseMap<int, int>& mergeMap, int candidateId, int survivorId)
+{
+    DenseSet<int> pipesForCandidate;
+    DenseSet<int> pipesForSurvivor;
+    collectResolvedBodyPipes(build, mergeMap, candidateId, pipesForCandidate);
+    collectResolvedBodyPipes(build, mergeMap, survivorId, pipesForSurvivor);
+    const bool fenceCandidate = hasFenceResolvedId(build, mergeMap, candidateId);
+    const bool fenceSurvivor = hasFenceResolvedId(build, mergeMap, survivorId);
+    if ((fenceCandidate && !pipesForSurvivor.empty()) || (fenceCandidate && fenceSurvivor)) {
+        return true;
+    }
+    if (fenceSurvivor && !pipesForCandidate.empty()) {
+        return true;
+    }
+    if (pipesForCandidate.empty() || pipesForSurvivor.empty()) {
+        return false;
+    }
+    return hasDifferentPipePair(pipesForCandidate, pipesForSurvivor);
+}
+
+bool exceedsTwoPipesWithPair(
+    const DenseMap<int, DenseSet<int>>& logicIdPipes, int logicId, PipelineType srcPipe, PipelineType dstPipe)
+{
+    constexpr size_t kMaxPipesPerPhysicalBufId = 2;
+    auto it = logicIdPipes.find(logicId);
+    if (it == logicIdPipes.end()) {
+        return false;
+    }
+    DenseSet<int> combined = it->second;
+    combined.insert(static_cast<int>(srcPipe));
+    combined.insert(static_cast<int>(dstPipe));
+    return combined.size() > kMaxPipesPerPhysicalBufId;
+}
+
+DenseSet<const Operation*> collectMultiPhaseOperations(const SyncIRs& syncIR)
+{
+    DenseMap<const Operation*, unsigned> counts;
+    DenseSet<const Operation*> multiPhaseOps;
+    for (const auto& element : syncIR) {
+        const auto* comp = dyn_cast<CompoundInstanceElement>(element.get());
+        if (!comp || !comp->elementOp) {
+            continue;
+        }
+        if (++counts[comp->elementOp] > 1U) {
+            multiPhaseOps.insert(comp->elementOp);
+        }
+    }
+    return multiPhaseOps;
+}
+
+struct VirtualBufIdSplitState {
+    VirtualBufIdSplitState(
+        const SmallVector<VirtualBufId>& baseVbufs, const DenseMap<Operation*, BufSyncPipeBuild>& syncs,
+        DenseSet<const Operation*> multiOps)
+        : baseVirtualBufIds(baseVbufs), op2BufSync(syncs), multiPhaseOps(std::move(multiOps))
+    {}
+
+    const SmallVector<VirtualBufId>& baseVirtualBufIds;
+    const DenseMap<Operation*, BufSyncPipeBuild>& op2BufSync;
+    DenseSet<const Operation*> multiPhaseOps;
+    SmallVector<VirtualBufId> clonedVirtualBufIds;
+    DenseMap<int, DenseSet<int>> logicIdPipes;
+    DenseSet<int> multiPhaseBoundIds;
+    DenseMap<int, SmallVector<int>> splitIds;
+    int nextLogicId = 0;
+};
+
+bool canAssignVirtualBufId(
+    int candidateId, const DepPair& dp, bool involvesMultiPhaseOp, const VirtualBufIdSplitState& state)
+{
+    Operation* srcOp = dp.srcElement->elementOp;
+    Operation* dstOp = dp.dstElement->elementOp;
+    if (isIntraMacroPhasePair(dp.srcElement, dp.dstElement)) {
+        auto it = state.op2BufSync.find(srcOp);
+        const bool usedOnMacroOp =
+            it != state.op2BufSync.end() &&
+            (hasBodyUseOnBuild(it->second, candidateId) || hasFenceUseOnBuild(it->second, candidateId));
+        if (usedOnMacroOp) {
+            return false;
+        }
+        return !exceedsTwoPipesWithPair(state.logicIdPipes, candidateId, dp.srcPipe, dp.dstPipe);
+    }
+    if (conflictsOnEndpoint(state.op2BufSync, srcOp, dp.srcPipe, candidateId)) {
+        return false;
+    }
+    if (conflictsOnEndpoint(state.op2BufSync, dstOp, dp.dstPipe, candidateId)) {
+        return false;
+    }
+    const bool checkTwoPipeCap = involvesMultiPhaseOp || state.multiPhaseBoundIds.contains(candidateId);
+    return !checkTwoPipeCap || !exceedsTwoPipesWithPair(state.logicIdPipes, candidateId, dp.srcPipe, dp.dstPipe);
+}
+
+int resolveNonConflictingVirtualBufId(int baseLogicId, const DepPair& dp, VirtualBufIdSplitState& state)
+{
+    Operation* srcOp = dp.srcElement->elementOp;
+    Operation* dstOp = dp.dstElement->elementOp;
+    const bool involvesMultiPhaseOp = state.multiPhaseOps.contains(srcOp) || state.multiPhaseOps.contains(dstOp);
+    if (canAssignVirtualBufId(baseLogicId, dp, involvesMultiPhaseOp, state)) {
+        return baseLogicId;
+    }
+    auto& siblings = state.splitIds[baseLogicId];
+    for (int siblingId : siblings) {
+        if (canAssignVirtualBufId(siblingId, dp, involvesMultiPhaseOp, state)) {
+            return siblingId;
+        }
+    }
+    auto baseIt = llvm::find_if(
+        state.baseVirtualBufIds, [baseLogicId](const VirtualBufId& vbid) { return vbid.logicId == baseLogicId; });
+    if (baseIt == state.baseVirtualBufIds.end()) {
+        return baseLogicId;
+    }
+    VirtualBufId cloned;
+    cloned.logicId = state.nextLogicId++;
+    cloned.scope = baseIt->scope;
+    cloned.tiles = baseIt->tiles;
+    int clonedId = cloned.logicId;
+    siblings.push_back(clonedId);
+    state.clonedVirtualBufIds.push_back(std::move(cloned));
+    return clonedId;
+}
+
+bool hasMatchingMacroFence(const BufSyncPipeBuild& build, PipelineType beforePipe, PipelineType afterPipe)
+{
+    for (const auto& before : build.beforeFence) {
+        if (before.pipe != beforePipe) {
+            continue;
+        }
+        for (const auto& after : build.afterFence) {
+            if (after.logicId == before.logicId && after.pipe == afterPipe) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void recordPipeSetForBuild(const BufSyncPipeBuild& build, DenseMap<int, DenseSet<int>>& logicIdToPipeInts)
+{
+    for (const auto* syncs : {&build.pipeBefore, &build.pipeAfter, &build.beforeFence, &build.afterFence}) {
+        for (const auto& sync : *syncs) {
+            logicIdToPipeInts[sync.logicId].insert(static_cast<int>(sync.pipe));
+        }
+    }
+}
+
+SmallVector<Operation*> collectDeterministicSyncOps(
+    func::FuncOp func, const DenseMap<Operation*, BufSyncPipeBuild>& op2BufSync)
+{
+    DenseMap<const Operation*, unsigned> walkOrder;
+    unsigned nextOrder = 0;
+    func.walk([&walkOrder, &nextOrder](Operation* op) { walkOrder[op] = nextOrder++; });
+
+    SmallVector<Operation*> orderedOps;
+    orderedOps.reserve(op2BufSync.size());
+    for (const auto& entry : op2BufSync) {
+        orderedOps.push_back(entry.first);
+    }
+    llvm::sort(orderedOps, [&walkOrder](const Operation* lhs, const Operation* rhs) {
+        return walkOrder.lookup(lhs) < walkOrder.lookup(rhs);
+    });
+    return orderedOps;
+}
+
+} // namespace
+
+bool mlir::pto::canMergeBufSyncLogicIds(
+    const DenseMap<Operation*, BufSyncPipeBuild>& op2BufSync, const DenseMap<int, int>& mergeMap, int candidateId,
+    int survivorId)
+{
+    int resolvedCandidate = resolveMergedLogicId(candidateId, mergeMap);
+    int resolvedSurvivor = resolveMergedLogicId(survivorId, mergeMap);
+    if (resolvedCandidate == resolvedSurvivor) {
+        return false;
+    }
+    for (const auto& entry : op2BufSync) {
+        if (buildConflictsAfterMerge(entry.second, mergeMap, resolvedCandidate, resolvedSurvivor)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void insertIntraMacroHandoffFence(
+    int baseLogicId, const DepPair& dp, VirtualBufIdSplitState& splitState,
+    DenseMap<Operation*, BufSyncPipeBuild>& op2BufSync)
+{
+    Operation* macroOp = dp.srcElement->elementOp;
+    if (hasMatchingMacroFence(op2BufSync[macroOp], dp.dstPipe, dp.srcPipe)) {
+        return;
+    }
+    unsigned srcIdx = dp.srcElement->GetIndex();
+    unsigned dstIdx = dp.dstElement->GetIndex();
+    int fenceId = resolveNonConflictingVirtualBufId(baseLogicId, dp, splitState);
+    splitState.multiPhaseBoundIds.insert(fenceId);
+    splitState.logicIdPipes[fenceId].insert(static_cast<int>(dp.srcPipe));
+    splitState.logicIdPipes[fenceId].insert(static_cast<int>(dp.dstPipe));
+    addSyncIfAbsent(op2BufSync[macroOp].beforeFence, BufSyncType::GET_BUF, dp.dstPipe, fenceId, dstIdx, srcIdx);
+    addSyncIfAbsent(op2BufSync[macroOp].afterFence, BufSyncType::GET_BUF, dp.srcPipe, fenceId, srcIdx, dstIdx);
+}
+
+void BufidSyncAnalysis::insertSyncOperations()
+{
+    VirtualBufIdSplitState splitState(virtualBufIds_, op2BufSync_, collectMultiPhaseOperations(syncIR_));
+    for (const auto& vbid : virtualBufIds_) {
+        splitState.nextLogicId = std::max(splitState.nextLogicId, vbid.logicId + 1);
+    }
+
+    for (auto& dp : depPairs_) {
+        int baseLogicId = findBestVirtualBufId(dp);
+        if (baseLogicId < 0) {
+            continue;
+        }
+        if (isIntraMacroPhasePair(dp.srcElement, dp.dstElement)) {
+            insertIntraMacroHandoffFence(baseLogicId, dp, splitState, op2BufSync_);
+            continue;
+        }
+
+        Operation* srcOp = dp.srcElement->elementOp;
+        Operation* dstOp = dp.dstElement->elementOp;
+        unsigned srcIdx = dp.srcElement->GetIndex();
+        unsigned dstIdx = dp.dstElement->GetIndex();
+        int bestLogicId = resolveNonConflictingVirtualBufId(baseLogicId, dp, splitState);
+        if (splitState.multiPhaseOps.contains(srcOp) || splitState.multiPhaseOps.contains(dstOp)) {
+            splitState.multiPhaseBoundIds.insert(bestLogicId);
+        }
+        splitState.logicIdPipes[bestLogicId].insert(static_cast<int>(dp.srcPipe));
+        splitState.logicIdPipes[bestLogicId].insert(static_cast<int>(dp.dstPipe));
+
+        addSyncIfAbsent(op2BufSync_[srcOp].pipeBefore, BufSyncType::GET_BUF, dp.srcPipe, bestLogicId, srcIdx, dstIdx);
+        addSyncIfAbsent(op2BufSync_[srcOp].pipeAfter, BufSyncType::RLS_BUF, dp.srcPipe, bestLogicId, srcIdx, dstIdx);
+        addSyncIfAbsent(op2BufSync_[dstOp].pipeBefore, BufSyncType::GET_BUF, dp.dstPipe, bestLogicId, dstIdx, srcIdx);
+        addSyncIfAbsent(op2BufSync_[dstOp].pipeAfter, BufSyncType::RLS_BUF, dp.dstPipe, bestLogicId, dstIdx, srcIdx);
+    }
+    virtualBufIds_.append(splitState.clonedVirtualBufIds.begin(), splitState.clonedVirtualBufIds.end());
+
+    if (debugEnabled_) {
+        printOp2BufSync(llvm::outs(), op2BufSync_, func_);
+    }
+}
+
+DenseMap<int, DenseSet<int>> BufidSyncAnalysis::computeLogicIdToPipeInts() const
+{
+    DenseMap<int, DenseSet<int>> logicIdToPipeInts;
+    for (const auto& entry : op2BufSync_) {
+        recordPipeSetForBuild(entry.second, logicIdToPipeInts);
+    }
+    return logicIdToPipeInts;
 }
 
 DenseMap<int, SmallVector<int>>
@@ -683,68 +1007,87 @@ BufidSyncAnalysis::computeCrossPipeSignatureGroups(
 }
 
 void BufidSyncAnalysis::mergeSignatureGroups(
-    const DenseMap<int, SmallVector<int>> &sigGroups,
-    DenseMap<int, int> &mergeMap) const {
-  for (auto &[sigPipe, ids] : sigGroups) {
-    if (ids.size() <= 1) {
-      continue;
+    const DenseMap<int, SmallVector<int>>& sigGroups, DenseMap<int, int>& mergeMap) const
+{
+    SmallVector<int> sortedSigPipes;
+    sortedSigPipes.reserve(sigGroups.size());
+    for (const auto& entry : sigGroups) {
+        sortedSigPipes.push_back(entry.first);
     }
-    int survivor = *std::min_element(ids.begin(), ids.end());
-    for (int id : ids) {
-      if (id != survivor && !mergeMap.contains(id)) {
-        mergeMap[id] = survivor;
-      }
+    llvm::sort(sortedSigPipes);
+    for (int sigPipe : sortedSigPipes) {
+        const SmallVector<int>& ids = sigGroups.find(sigPipe)->second;
+        if (ids.size() <= 1) {
+            continue;
+        }
+        int survivor = *std::min_element(ids.begin(), ids.end());
+        for (int id : ids) {
+            if (id == survivor || mergeMap.contains(id)) {
+                continue;
+            }
+            if (canMergeBufSyncLogicIds(op2BufSync_, mergeMap, id, survivor)) {
+                mergeMap[id] = survivor;
+            }
+        }
     }
-  }
 }
 
 void BufidSyncAnalysis::accumulateMergesForOp(
-    const DenseMap<int, SmallVector<int>> &pipeIntToLogicIds,
-    const DenseMap<int, DenseSet<int>> &logicIdToPipeInts,
-    DenseMap<int, int> &mergeMap) const {
-  for (auto &[pipeInt, logicIds] : pipeIntToLogicIds) {
-    if (logicIds.size() <= 1) {
-      continue;
+    const DenseMap<int, SmallVector<int>>& pipeIntToLogicIds, const DenseMap<int, DenseSet<int>>& logicIdToPipeInts,
+    DenseMap<int, int>& mergeMap) const
+{
+    SmallVector<int> sortedPipes;
+    sortedPipes.reserve(pipeIntToLogicIds.size());
+    for (const auto& entry : pipeIntToLogicIds) {
+        sortedPipes.push_back(entry.first);
     }
-    DenseMap<int, SmallVector<int>> sigGroups =
-        computeCrossPipeSignatureGroups(pipeInt, logicIds, logicIdToPipeInts);
-    mergeSignatureGroups(sigGroups, mergeMap);
-  }
+    llvm::sort(sortedPipes);
+    for (int pipeInt : sortedPipes) {
+        const SmallVector<int>& logicIds = pipeIntToLogicIds.find(pipeInt)->second;
+        if (logicIds.size() <= 1) {
+            continue;
+        }
+        DenseMap<int, SmallVector<int>> sigGroups =
+            computeCrossPipeSignatureGroups(pipeInt, logicIds, logicIdToPipeInts);
+        mergeSignatureGroups(sigGroups, mergeMap);
+    }
 }
 
 DenseMap<int, int> BufidSyncAnalysis::computeSamePipeMergeMap(
-    const DenseMap<int, DenseSet<int>> &logicIdToPipeInts) const {
-  DenseMap<int, int> mergeMap;
-  for (auto &[op, build] : op2BufSync_) {
-    DenseMap<int, SmallVector<int>> pipeIntToLogicIds;
-    DenseSet<std::pair<int, int>> seen;
-    for (auto &s : build.pipeBefore) {
-      auto key = std::make_pair(static_cast<int>(s.pipe), s.logicId);
-      if (seen.insert(key).second) {
-        pipeIntToLogicIds[static_cast<int>(s.pipe)].push_back(s.logicId);
-      }
+    const DenseMap<int, DenseSet<int>>& logicIdToPipeInts) const
+{
+    DenseMap<int, int> mergeMap;
+    SmallVector<Operation*> orderedOps = collectDeterministicSyncOps(func_, op2BufSync_);
+    for (Operation* op : orderedOps) {
+        const BufSyncPipeBuild& build = op2BufSync_.find(op)->second;
+        DenseMap<int, SmallVector<int>> pipeIntToLogicIds;
+        DenseSet<std::pair<int, int>> seen;
+        for (const auto* syncs : {&build.pipeBefore, &build.pipeAfter}) {
+            for (const auto& sync : *syncs) {
+                auto key = std::make_pair(static_cast<int>(sync.pipe), sync.logicId);
+                if (seen.insert(key).second) {
+                    pipeIntToLogicIds[static_cast<int>(sync.pipe)].push_back(sync.logicId);
+                }
+            }
+        }
+        accumulateMergesForOp(pipeIntToLogicIds, logicIdToPipeInts, mergeMap);
     }
-    for (auto &s : build.pipeAfter) {
-      auto key = std::make_pair(static_cast<int>(s.pipe), s.logicId);
-      if (seen.insert(key).second) {
-        pipeIntToLogicIds[static_cast<int>(s.pipe)].push_back(s.logicId);
-      }
-    }
-    accumulateMergesForOp(pipeIntToLogicIds, logicIdToPipeInts, mergeMap);
-  }
-  return mergeMap;
+    return mergeMap;
 }
 
-void BufidSyncAnalysis::rebuildOp2BufSyncWithMerge(
-    const DenseMap<int, int> &mergeMap) {
-  DenseMap<Operation *, BufSyncPipeBuild> newOp2BufSync;
-  for (auto &[op, build] : op2BufSync_) {
-    BufSyncPipeBuild newBuild;
-    remapSyncList(build.pipeBefore, mergeMap, newBuild.pipeBefore);
-    remapSyncList(build.pipeAfter, mergeMap, newBuild.pipeAfter);
-    newOp2BufSync[op] = std::move(newBuild);
-  }
-  op2BufSync_ = std::move(newOp2BufSync);
+void BufidSyncAnalysis::rebuildOp2BufSyncWithMerge(const DenseMap<int, int>& mergeMap)
+{
+    DenseMap<Operation*, BufSyncPipeBuild> newOp2BufSync;
+    for (const auto& entry : op2BufSync_) {
+        const BufSyncPipeBuild& build = entry.second;
+        BufSyncPipeBuild newBuild;
+        remapSyncList(build.pipeBefore, mergeMap, newBuild.pipeBefore);
+        remapSyncList(build.pipeAfter, mergeMap, newBuild.pipeAfter);
+        remapSyncList(build.beforeFence, mergeMap, newBuild.beforeFence);
+        remapSyncList(build.afterFence, mergeMap, newBuild.afterFence);
+        newOp2BufSync[entry.first] = std::move(newBuild);
+    }
+    op2BufSync_ = std::move(newOp2BufSync);
 }
 
 void BufidSyncAnalysis::optimizeSamePipeMerge() {
@@ -791,10 +1134,9 @@ void BufidSyncAnalysis::mergeGetRls()
         merger.cancelGetRlsInBlock(block);
     }
 
-    SmallVector<Operation *> emptyOps;
-    for (auto &[op, build] : op2BufSync_) {
-        const bool empty = build.pipeBefore.empty() && build.pipeAfter.empty();
-        if (empty) {
+    SmallVector<Operation*> emptyOps;
+    for (auto& [op, build] : op2BufSync_) {
+        if (build.empty()) {
             emptyOps.push_back(op);
         }
     }

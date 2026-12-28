@@ -7,7 +7,6 @@
 // See LICENSE in the root of the software repository for the full text of the License.
 
 #include <algorithm>
-#include <tuple>
 
 #include "PTO/IR/PTO.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -20,24 +19,91 @@
 using namespace mlir;
 using namespace mlir::pto;
 
-std::optional<pto::SyncOpType>
-BufidSyncCodegen::mapPipelineToSyncOpType(PipelineType pipe) const {
-  switch (pipe) {
-  case PipelineType::PIPE_MTE2:
-    return pto::SyncOpType::TLOAD;
-  case PipelineType::PIPE_MTE3:
-    return pto::SyncOpType::TSTORE_VEC;
-  case PipelineType::PIPE_FIX:
-    return pto::SyncOpType::TSTORE_ACC;
-  case PipelineType::PIPE_MTE1:
-    return pto::SyncOpType::TMOV_M2L;
-  case PipelineType::PIPE_V:
-    return pto::SyncOpType::TVEC;
-  case PipelineType::PIPE_M:
-    return pto::SyncOpType::TMATMUL;
-  default:
-    return std::nullopt;
-  }
+namespace {
+
+std::optional<pto::SyncOpType> lookupPipelineSyncOpType(PipelineType pipe)
+{
+    switch (pipe) {
+        case PipelineType::PIPE_MTE2:
+            return pto::SyncOpType::TLOAD;
+        case PipelineType::PIPE_MTE3:
+            return pto::SyncOpType::TSTORE_VEC;
+        case PipelineType::PIPE_FIX:
+            return pto::SyncOpType::TSTORE_ACC;
+        case PipelineType::PIPE_MTE1:
+            return pto::SyncOpType::TMOV_M2L;
+        case PipelineType::PIPE_V:
+            return pto::SyncOpType::TVEC;
+        case PipelineType::PIPE_M:
+            return pto::SyncOpType::TMATMUL;
+        default:
+            return std::nullopt;
+    }
+}
+
+LogicalResult emitSingleFencePair(
+    Operation* op, IRRewriter& rewriter, const DenseMap<int, int>& logicToPhysical, const BufSyncOperation& fence,
+    Operation*& afterCursor)
+{
+    auto syncOpType = lookupPipelineSyncOpType(fence.pipe);
+    if (!syncOpType) {
+        op->emitError("bufid_sync cannot encode fence for unsupported pipe ") << static_cast<int>(fence.pipe);
+        return failure();
+    }
+    uint32_t physicalId = static_cast<uint32_t>(logicToPhysical.lookup(fence.logicId));
+    auto opTypeAttr = pto::PipeEventTypeAttr::get(rewriter.getContext(), *syncOpType);
+    if (!afterCursor) {
+        rewriter.setInsertionPoint(op);
+        rewriter.create<pto::GetBufOp>(op->getLoc(), opTypeAttr, physicalId, 0);
+        rewriter.create<pto::RlsBufOp>(op->getLoc(), opTypeAttr, physicalId, 0);
+        return success();
+    }
+    rewriter.setInsertionPointAfter(afterCursor);
+    afterCursor = rewriter.create<pto::GetBufOp>(op->getLoc(), opTypeAttr, physicalId, 0).getOperation();
+    rewriter.setInsertionPointAfter(afterCursor);
+    afterCursor = rewriter.create<pto::RlsBufOp>(op->getLoc(), opTypeAttr, physicalId, 0).getOperation();
+    return success();
+}
+
+LogicalResult emitFencePairsBefore(
+    Operation* op, IRRewriter& rewriter, const DenseMap<int, int>& logicToPhysical, ArrayRef<BufSyncOperation> fences)
+{
+    Operation* noCursor = nullptr;
+    for (const auto& fence : fences) {
+        if (failed(emitSingleFencePair(op, rewriter, logicToPhysical, fence, noCursor))) {
+            return failure();
+        }
+    }
+    return success();
+}
+
+LogicalResult emitFencePairsAfter(
+    Operation* op, IRRewriter& rewriter, const DenseMap<int, int>& logicToPhysical, size_t emittedAfterCount,
+    ArrayRef<BufSyncOperation> fences)
+{
+    if (fences.empty()) {
+        return success();
+    }
+    if (op->hasTrait<OpTrait::IsTerminator>()) {
+        return emitFencePairsBefore(op, rewriter, logicToPhysical, fences);
+    }
+    Operation* cursor = op;
+    for (size_t idx = 0; idx < emittedAfterCount && cursor->getNextNode(); ++idx) {
+        cursor = cursor->getNextNode();
+    }
+    for (const auto& fence : fences) {
+        if (failed(emitSingleFencePair(op, rewriter, logicToPhysical, fence, cursor))) {
+            return failure();
+        }
+    }
+    return success();
+}
+
+} // namespace
+
+std::optional<pto::SyncOpType> BufidSyncCodegen::mapPipelineToSyncOpType(PipelineType pipe) const
+{
+    return lookupPipelineSyncOpType(pipe);
 }
 
 pto::PipeEventTypeAttr
@@ -88,44 +154,38 @@ LogicalResult BufidSyncCodegen::emitRlsBufs(Operation *op, IRRewriter &rewriter,
   return success();
 }
 
-LogicalResult BufidSyncCodegen::run() {
-  MLIRContext *ctx = func_->getContext();
-  IRRewriter rewriter(ctx);
+LogicalResult BufidSyncCodegen::run()
+{
+    MLIRContext* ctx = func_->getContext();
+    IRRewriter rewriter(ctx);
+    const DenseMap<int, int>& logicToPhysical = idAlloc_.getLogicToPhysical();
 
-  WalkResult walkResult = func_->walk<WalkOrder::PreOrder>([this, &rewriter](Operation *op) {
-    auto it = op2BufSync_.find(op);
-    if (it == op2BufSync_.end()) {
-      return WalkResult::advance();
-    }
+    WalkResult walkResult = func_->walk<WalkOrder::PreOrder>([this, &rewriter, &logicToPhysical](Operation* op) {
+        auto it = op2BufSync_.find(op);
+        if (it == op2BufSync_.end()) {
+            return WalkResult::advance();
+        }
 
-    auto &build = it->second;
-    SmallVector<BufSyncOperation> pipeBefore(build.pipeBefore.begin(),
-                                             build.pipeBefore.end());
-    SmallVector<BufSyncOperation> pipeAfter(build.pipeAfter.begin(),
-                                            build.pipeAfter.end());
-    auto physicalIdFor = [this](const BufSyncOperation &sync) {
-      return idAlloc_.getLogicToPhysical().lookup(sync.logicId);
-    };
-    std::sort(pipeBefore.begin(), pipeBefore.end(),
-              [&physicalIdFor](const BufSyncOperation &a, const BufSyncOperation &b) {
-                return std::make_tuple(physicalIdFor(a),
-                                       static_cast<int>(a.pipe), a.logicId) <
-                       std::make_tuple(physicalIdFor(b),
-                                       static_cast<int>(b.pipe), b.logicId);
-              });
-    std::sort(pipeAfter.begin(), pipeAfter.end(),
-              [&physicalIdFor](const BufSyncOperation &a, const BufSyncOperation &b) {
-                return std::make_tuple(physicalIdFor(a),
-                                       static_cast<int>(a.pipe), a.logicId) >
-                       std::make_tuple(physicalIdFor(b),
-                                       static_cast<int>(b.pipe), b.logicId);
-              });
+        const auto& build = it->second;
+        SmallVector<BufSyncOperation> beforeFence(build.beforeFence.begin(), build.beforeFence.end());
+        SmallVector<BufSyncOperation> pipeBefore(build.pipeBefore.begin(), build.pipeBefore.end());
+        SmallVector<BufSyncOperation> pipeAfter(build.pipeAfter.begin(), build.pipeAfter.end());
+        SmallVector<BufSyncOperation> afterFence(build.afterFence.begin(), build.afterFence.end());
+        sortBufSyncListByKey(logicToPhysical, beforeFence);
+        sortBufSyncListByKey(logicToPhysical, pipeBefore);
+        sortBufSyncListByKey(logicToPhysical, pipeAfter, true);
+        sortBufSyncListByKey(logicToPhysical, afterFence);
 
-    if (failed(emitGetBufs(op, rewriter, pipeBefore)) ||
-        failed(emitRlsBufs(op, rewriter, pipeAfter))) {
-      return WalkResult::interrupt();
-    }
-    return WalkResult::advance();
-  });
-  return failure(walkResult.wasInterrupted());
+        if (failed(emitFencePairsBefore(op, rewriter, logicToPhysical, beforeFence))) {
+            return WalkResult::interrupt();
+        }
+        if (failed(emitGetBufs(op, rewriter, pipeBefore)) || failed(emitRlsBufs(op, rewriter, pipeAfter))) {
+            return WalkResult::interrupt();
+        }
+        if (failed(emitFencePairsAfter(op, rewriter, logicToPhysical, pipeAfter.size(), afterFence))) {
+            return WalkResult::interrupt();
+        }
+        return WalkResult::advance();
+    });
+    return failure(walkResult.wasInterrupted());
 }

@@ -872,50 +872,49 @@ private:
         }
     }
 
-    LogicalResult allocateAndEmitBuffers()
+    LogicalResult runUnifiedBufIdAllocator(BufidSyncIdAlloc& idAlloc)
     {
-        auto& op2BufSync = bufAnalysis.getOp2BufSync();
-        BufidSyncIdAlloc idAlloc(bufAnalysis.getVirtualBufIds(), op2BufSync, syncIR, bufidCapacity, false);
-
-        idAlloc.computeLifeIntervals();
+        std::string allocErr;
+        if (!idAlloc.computeLifeIntervals(&allocErr)) {
+            func.emitError() << "unified allocator: failed life-interval construction: " << allocErr;
+            return failure();
+        }
         idAlloc.linearScanAllocate();
         idAlloc.compactPhysicalIds();
         if (idAlloc.needsReuse()) {
-            idAlloc.reuseIds();
+            if (!idAlloc.reuseIds(&allocErr)) {
+                func.emitError() << "unified allocator: failed buffer-id reuse: " << allocErr;
+                return failure();
+            }
             idAlloc.compactPhysicalIds();
         }
-
-        // RE-CHECKED, because `reuseIds` is not guaranteed to converge: it leaves its
-        // `while (maxPhysicalIdUsed_ >= physicalBufIdCount_)` loop with the condition
-        // still true when no signature group holds two logic ids to merge.
-        // `BufidSyncCodegen` then casts the
-        // physical id to uint32_t with no range test, and an id past the pool aliases a
-        // different buffer's token -- corrupting an ordering that has nothing to do with
-        // this one. No oracle gate catches it either: the buf-id range check lives in the
-        // IRSyncRecord overload of `checkDeviceIdLegality`, which only PTOCheckSyncIds
-        // runs, while this pass calls the SyncOpRecord overload that has no buf-id branch.
+        // Re-check capacity after reuseIds, because reuse stops when no signature
+        // group has two non-conflicting logic ids to merge.
         if (idAlloc.needsReuse()) {
             func.emitError() << "unified allocator: buffer-id demand exceeds the pool of " << bufidCapacity
                              << " and id reuse did not resolve it, so a physical id would fall outside "
                                 "the pool and alias another buffer's token";
             return failure();
         }
+        return success();
+    }
+
+    LogicalResult allocateAndEmitBuffers()
+    {
+        auto& op2BufSync = bufAnalysis.getOp2BufSync();
+        BufidSyncIdAlloc idAlloc(bufAnalysis.getVirtualBufIds(), op2BufSync, syncIR, bufidCapacity, false);
+        if (failed(runUnifiedBufIdAllocator(idAlloc))) {
+            return failure();
+        }
 
         bufAnalysis.setLogicToPhysicalId(idAlloc.getLogicToPhysical());
         bufAnalysis.mergeGetRls();
 
-        // VALIDATED AFTER THE MERGE, which is the order the production pass uses and the
-        // opposite of what this did before. `mergeGetRls` cancels an rls/get pair on one
-        // (logicId, pipe), turning two point-holds of a physical id into a single hold
-        // spanning both sites -- precisely the property being validated. Validating first
-        // inspects a structure that is not the one emitted. The validator reads
-        // `op2BufSync_` by reference, so after the merge it sees what codegen will see.
-        //
-        // A violation is a get_buf on an id already held, waiting for a release issued
-        // later in program order. That hangs, so it fails the pass rather than being
-        // reported.
+        // Validate physical-id nesting after mergeGetRls so the validator sees the
+        // exact merged hold spans that BufidSyncCodegen emits.
         std::string nestErr;
-        const bool nestOk = idAlloc.validateNoSamePhysicalIdNesting(&nestErr);
+        const bool nestOk =
+            validateEmittedPhysicalIdNesting(func, op2BufSync, idAlloc.getLogicToPhysical(), &nestErr);
         if (!nestOk) {
             func.emitError() << "unified allocator: buffer-id token nesting is invalid: " << nestErr;
             return failure();

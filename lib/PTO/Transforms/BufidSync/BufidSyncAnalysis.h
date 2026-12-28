@@ -26,51 +26,58 @@ namespace mlir {
 namespace pto {
 
 struct TileInfo {
-  const BaseMemInfo *memInfo;
-  pto::AddressSpace scope;
-  uint64_t baseAddr;
-  uint64_t size;
-  Value tileValue;
-  Value rootBuffer;
+    const BaseMemInfo* memInfo;
+    pto::AddressSpace scope;
+    uint64_t baseAddr;
+    uint64_t size;
+    Value tileValue;
+    Value rootBuffer;
 };
 
 struct DepPair {
-  CompoundInstanceElement *srcElement;
-  CompoundInstanceElement *dstElement;
-  SmallVector<const BaseMemInfo *> depTiles;
-  PipelineType srcPipe;
-  PipelineType dstPipe;
+    CompoundInstanceElement* srcElement;
+    CompoundInstanceElement* dstElement;
+    SmallVector<const BaseMemInfo*> depTiles;
+    PipelineType srcPipe;
+    PipelineType dstPipe;
 };
 
 struct VirtualBufId {
-  int logicId;
-  SmallVector<TileInfo> tiles;
-  pto::AddressSpace scope;
+    int logicId;
+    SmallVector<TileInfo> tiles;
+    pto::AddressSpace scope;
 };
 
 enum class BufSyncType {
-  GET_BUF,
-  RLS_BUF
+    GET_BUF,
+    RLS_BUF
 };
 
 struct BufSyncOperation {
-  BufSyncType type;
-  PipelineType pipe;
-  int logicId;
-  unsigned syncIRIndex;
-  unsigned depSyncIRIndex;
+    BufSyncType type;
+    PipelineType pipe;
+    int logicId;
+    unsigned syncIRIndex;
+    unsigned depSyncIRIndex;
 };
 
 struct BufSyncPipeBuild {
-  SmallVector<BufSyncOperation> pipeBefore;
-  SmallVector<BufSyncOperation> pipeAfter;
+    SmallVector<BufSyncOperation> pipeBefore;
+    SmallVector<BufSyncOperation> pipeAfter;
+    SmallVector<BufSyncOperation> beforeFence;
+    SmallVector<BufSyncOperation> afterFence;
+
+    bool empty() const
+    {
+        return pipeBefore.empty() && pipeAfter.empty() && beforeFence.empty() && afterFence.empty();
+    }
 };
 
 struct BufIdInterval {
-  int logicId;
-  unsigned startPos;
-  unsigned endPos;
-  SmallVector<PipelineType> pipes;
+    int logicId = -1;
+    unsigned startPos = 0;
+    unsigned endPos = 0;
+    SmallVector<PipelineType> pipes;
 };
 
 inline void printTileValue(llvm::raw_ostream& os, Value val)
@@ -314,82 +321,82 @@ inline void printLogicToPhysical(llvm::raw_ostream &os,
 // optimizeSamePipeMerge()/reuseIds() helper: copy `in` into `out`, remapping
 // each logicId through mergeMap and dropping duplicates by (pipe, remapped
 // logicId). Shared by BufidSyncAnalysis and BufidSyncIdAlloc.
-void remapSyncList(const SmallVector<BufSyncOperation> &in,
-                   const DenseMap<int, int> &mergeMap,
-                   SmallVector<BufSyncOperation> &out);
+void remapSyncList(
+    const SmallVector<BufSyncOperation>& in, const DenseMap<int, int>& mergeMap, SmallVector<BufSyncOperation>& out);
+
+void sortBufSyncListByKey(
+    const DenseMap<int, int>& logicToPhysical, SmallVector<BufSyncOperation>& syncs, bool descending = false);
+
+bool canMergeBufSyncLogicIds(
+    const DenseMap<Operation*, BufSyncPipeBuild>& op2BufSync, const DenseMap<int, int>& mergeMap, int candidateId,
+    int survivorId);
 
 class BufidSyncAnalysis {
 public:
-  BufidSyncAnalysis(SyncIRs &syncIR, MemoryDependentAnalyzer &memAnalyzer,
-                    func::FuncOp func, bool debugEnabled = false)
-      : syncIR_(syncIR), memAnalyzer_(memAnalyzer), func_(func),
-        debugEnabled_(debugEnabled) {}
+    BufidSyncAnalysis(
+        SyncIRs& syncIR, MemoryDependentAnalyzer& memAnalyzer, func::FuncOp func, bool debugEnabled = false)
+        : syncIR_(syncIR), memAnalyzer_(memAnalyzer), func_(func), debugEnabled_(debugEnabled)
+    {}
 
-  void collectDependencies();
-  void classifyTiles();
-  void allocateVirtualBufIds();
-  void insertSyncOperations();
-  void optimizeSamePipeMerge();
-  void mergeGetRls();
+    void collectDependencies();
+    void classifyTiles();
+    void allocateVirtualBufIds();
+    void insertSyncOperations();
+    void optimizeSamePipeMerge();
+    void mergeGetRls();
 
-  const SmallVector<DepPair> &getDepPairs() const { return depPairs_; }
-  const SmallVector<VirtualBufId> &getVirtualBufIds() const { return virtualBufIds_; }
-  SmallVector<VirtualBufId> &getVirtualBufIds() { return virtualBufIds_; }
-  const DenseMap<Operation *, BufSyncPipeBuild> &getOp2BufSync() const { return op2BufSync_; }
-  DenseMap<Operation *, BufSyncPipeBuild> &getOp2BufSync() { return op2BufSync_; }
-  const DenseMap<int, int> &getLogicToPhysicalId() const { return logicToPhysicalId_; }
-  void setLogicToPhysicalId(const DenseMap<int, int> &mapping) { logicToPhysicalId_ = mapping; }
+    const SmallVector<DepPair>& getDepPairs() const { return depPairs_; }
+    const SmallVector<VirtualBufId>& getVirtualBufIds() const { return virtualBufIds_; }
+    SmallVector<VirtualBufId>& getVirtualBufIds() { return virtualBufIds_; }
+    const DenseMap<Operation*, BufSyncPipeBuild>& getOp2BufSync() const { return op2BufSync_; }
+    DenseMap<Operation*, BufSyncPipeBuild>& getOp2BufSync() { return op2BufSync_; }
+    const DenseMap<int, int>& getLogicToPhysicalId() const { return logicToPhysicalId_; }
+    void setLogicToPhysicalId(const DenseMap<int, int>& mapping) { logicToPhysicalId_ = mapping; }
 
 private:
-  bool isGMDependency(const SmallVector<const BaseMemInfo *> &tiles) const;
-  bool isSamePipe(const CompoundInstanceElement *a,
-                  const CompoundInstanceElement *b) const;
-  void collectTilesFromDepPairs();
-  // collectDependencies() helper: probe one ordered compound pair and build the
-  // resulting DepPair, or std::nullopt when there is no local dependency.
-  std::optional<DepPair> tryBuildDepPair(CompoundInstanceElement *src,
-                                         CompoundInstanceElement *dst) const;
-  // collectTilesFromDepPairs() helpers: gather raw tiles from depPairs_, then
-  // drop duplicates that share (scope, baseAddr, size) and alias/root buffer.
-  void collectRawTiles();
-  DenseSet<unsigned> computeRemovedTileIndices() const;
-  void dedupTiles();
-  // optimizeSamePipeMerge() helpers.
-  DenseMap<int, DenseSet<int>> computeLogicIdToPipeInts() const;
-  DenseMap<int, int>
-  computeSamePipeMergeMap(const DenseMap<int, DenseSet<int>> &logicIdToPipeInts) const;
-  void accumulateMergesForOp(
-      const DenseMap<int, SmallVector<int>> &pipeIntToLogicIds,
-      const DenseMap<int, DenseSet<int>> &logicIdToPipeInts,
-      DenseMap<int, int> &mergeMap) const;
-  // accumulateMergesForOp() helpers: group a pipe's logic ids by their single
-  // cross-pipe signature, then merge same-signature groups into one survivor.
-  DenseMap<int, SmallVector<int>> computeCrossPipeSignatureGroups(
-      int pipeInt, const SmallVector<int> &logicIds,
-      const DenseMap<int, DenseSet<int>> &logicIdToPipeInts) const;
-  void mergeSignatureGroups(const DenseMap<int, SmallVector<int>> &sigGroups,
-                            DenseMap<int, int> &mergeMap) const;
-  void rebuildOp2BufSyncWithMerge(const DenseMap<int, int> &mergeMap);
-  int findBestVirtualBufId(const BaseMemInfo *tile) const;
-  int findBestVirtualBufId(const DepPair &depPair) const;
-  bool virtualBufIdContainsTile(const VirtualBufId &vbid,
-                                const BaseMemInfo *tile) const;
+    bool isGMDependency(const SmallVector<const BaseMemInfo*>& tiles) const;
+    bool isSamePipe(const CompoundInstanceElement* a, const CompoundInstanceElement* b) const;
+    void collectTilesFromDepPairs();
+    // collectDependencies() helper: probe one ordered compound pair and build the
+    // resulting DepPair, or std::nullopt when there is no local dependency.
+    std::optional<DepPair> tryBuildDepPair(CompoundInstanceElement* src, CompoundInstanceElement* dst) const;
+    // collectTilesFromDepPairs() helpers: gather raw tiles from depPairs_, then
+    // drop duplicates that share (scope, baseAddr, size) and alias/root buffer.
+    void collectRawTiles();
+    DenseSet<unsigned> computeRemovedTileIndices() const;
+    void dedupTiles();
+    // optimizeSamePipeMerge() helpers.
+    DenseMap<int, DenseSet<int>> computeLogicIdToPipeInts() const;
+    DenseMap<int, int> computeSamePipeMergeMap(const DenseMap<int, DenseSet<int>>& logicIdToPipeInts) const;
+    void accumulateMergesForOp(
+        const DenseMap<int, SmallVector<int>>& pipeIntToLogicIds, const DenseMap<int, DenseSet<int>>& logicIdToPipeInts,
+        DenseMap<int, int>& mergeMap) const;
+    // accumulateMergesForOp() helpers: group a pipe's logic ids by their single
+    // cross-pipe signature, then merge same-signature groups into one survivor.
+    DenseMap<int, SmallVector<int>> computeCrossPipeSignatureGroups(
+        int pipeInt, const SmallVector<int>& logicIds, const DenseMap<int, DenseSet<int>>& logicIdToPipeInts) const;
+    void mergeSignatureGroups(const DenseMap<int, SmallVector<int>>& sigGroups, DenseMap<int, int>& mergeMap) const;
+    void rebuildOp2BufSyncWithMerge(const DenseMap<int, int>& mergeMap);
+    int findBestVirtualBufId(const BaseMemInfo* tile) const;
+    int findBestVirtualBufId(const DepPair& depPair) const;
+    bool virtualBufIdContainsTile(const VirtualBufId& vbid, const BaseMemInfo* tile) const;
 
-    void bronKerbosch(const SmallVector<unsigned>& R, SmallVector<unsigned> P, SmallVector<unsigned> X,
-                      const SmallVector<SmallVector<bool>>& adjMatrix,
-                      SmallVector<SmallVector<unsigned>>& maximalCliques, unsigned& stepsLeft, bool& aborted);
+    void bronKerbosch(
+        const SmallVector<unsigned>& R, SmallVector<unsigned> P, SmallVector<unsigned> X,
+        const SmallVector<SmallVector<bool>>& adjMatrix, SmallVector<SmallVector<unsigned>>& maximalCliques,
+        unsigned& stepsLeft, bool& aborted);
 
-  SyncIRs &syncIR_;
-  MemoryDependentAnalyzer &memAnalyzer_;
-  func::FuncOp func_;
-  bool debugEnabled_;
+    SyncIRs& syncIR_;
+    MemoryDependentAnalyzer& memAnalyzer_;
+    func::FuncOp func_;
+    bool debugEnabled_;
 
-  SmallVector<DepPair> depPairs_;
-  SmallVector<TileInfo> allTiles_;
-  SmallVector<SmallVector<unsigned>> tileGroups_;
-  SmallVector<VirtualBufId> virtualBufIds_;
-  DenseMap<Operation *, BufSyncPipeBuild> op2BufSync_;
-  DenseMap<int, int> logicToPhysicalId_;
+    SmallVector<DepPair> depPairs_;
+    SmallVector<TileInfo> allTiles_;
+    SmallVector<SmallVector<unsigned>> tileGroups_;
+    SmallVector<VirtualBufId> virtualBufIds_;
+    DenseMap<Operation*, BufSyncPipeBuild> op2BufSync_;
+    DenseMap<int, int> logicToPhysicalId_;
 };
 
 } // namespace pto

@@ -12,7 +12,6 @@
 #include "BufidSyncIdAlloc.h"
 #include "../InsertSync/SyncHelperCall.h"
 #include "PTO/IR/PTO.h"
-#include "PTO/Support/CodeConstants.h"
 #include "PTO/Transforms/InsertSync/MemoryDependentAnalyzer.h"
 #include "PTO/Transforms/InsertSync/PTOIRTranslator.h"
 #include "PTO/Transforms/InsertSync/SyncCommon.h"
@@ -172,17 +171,26 @@ static void appendBufidExitBarriers(func::FuncOp func, const SyncIRs& syncIR)
     }
 }
 
-// Linear-scan physical id allocation with reuse. Returns failure if the
-// function still needs more than the available physical buf ids after reuse.
-static LogicalResult allocatePhysicalBufIds(BufidSyncIdAlloc &idAlloc) {
-  idAlloc.computeLifeIntervals();
-  idAlloc.linearScanAllocate();
-  idAlloc.compactPhysicalIds();
-  if (idAlloc.needsReuse()) {
-    idAlloc.reuseIds();
+// Linear-scan physical id allocation with reuse. Returns failure if an
+// internal sync plan invariant is broken or more than 32 physical ids remain.
+static LogicalResult allocatePhysicalBufIds(func::FuncOp func, BufidSyncIdAlloc& idAlloc)
+{
+    std::string allocError;
+    if (!idAlloc.computeLifeIntervals(&allocError)) {
+        return func.emitError("bufid_sync failed life-interval construction: ") << allocError;
+    }
+    idAlloc.linearScanAllocate();
     idAlloc.compactPhysicalIds();
-  }
-  return failure(idAlloc.needsReuse());
+    if (idAlloc.needsReuse()) {
+        if (!idAlloc.reuseIds(&allocError)) {
+            return func.emitError("bufid_sync failed id reuse: ") << allocError;
+        }
+        idAlloc.compactPhysicalIds();
+    }
+    if (idAlloc.needsReuse()) {
+        return func.emitError("bufid_sync requires more than 32 physical buf ids after reuse");
+    }
+    return success();
 }
 
 struct PTOBufidSyncPass
@@ -253,27 +261,28 @@ void PTOBufidSyncPass::runOnOperation()
     appendBufidExitBarriers(func, syncIR);
 }
 
-LogicalResult PTOBufidSyncPass::allocateAndEmit(func::FuncOp func,
-                                                BufidSyncAnalysis &analysis,
-                                                SyncIRs &syncIR) {
-  BufidSyncIdAlloc idAlloc(analysis.getVirtualBufIds(), analysis.getOp2BufSync(),
-                           syncIR, mlir::pto::kValue32, enableBufidSyncDebug);
-  if (failed(allocatePhysicalBufIds(idAlloc))) {
-    return func.emitError("bufid_sync requires more than 32 physical buf ids "
-                          "after reuse");
-  }
+LogicalResult PTOBufidSyncPass::allocateAndEmit(func::FuncOp func, BufidSyncAnalysis& analysis, SyncIRs& syncIR)
+{
+    constexpr unsigned kMaxPhysicalBufIdCount = 32;
+    BufidSyncIdAlloc idAlloc(
+        analysis.getVirtualBufIds(), analysis.getOp2BufSync(), syncIR, kMaxPhysicalBufIdCount, enableBufidSyncDebug);
+    if (failed(allocatePhysicalBufIds(func, idAlloc))) {
+        return failure();
+    }
 
-  analysis.setLogicToPhysicalId(idAlloc.getLogicToPhysical());
-  analysis.mergeGetRls();
+    const auto& logicToPhysical = idAlloc.getLogicToPhysical();
+    analysis.setLogicToPhysicalId(logicToPhysical);
+    analysis.mergeGetRls();
 
-  std::string validationError;
-  if (!idAlloc.validateNoSamePhysicalIdNesting(&validationError)) {
-    return func.emitError("bufid_sync produced invalid physical bufid nesting: ")
-           << validationError;
-  }
+    std::string validationError;
+    const auto& op2BufSync = analysis.getOp2BufSync();
+    const bool validNesting = validateEmittedPhysicalIdNesting(func, op2BufSync, logicToPhysical, &validationError);
+    if (!validNesting) {
+        return func.emitError("bufid_sync produced invalid physical bufid nesting: ") << validationError;
+    }
 
-  BufidSyncCodegen codegen(func, analysis.getOp2BufSync(), idAlloc);
-  return codegen.run();
+    BufidSyncCodegen codegen(func, analysis.getOp2BufSync(), idAlloc);
+    return codegen.run();
 }
 
 std::unique_ptr<Pass> createPTOBufidSyncPass(const PTOBufidSyncOptions& options, bool inspectHelperBodies)

@@ -1,0 +1,244 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Regression for #1889: synchronous multi-phase communication macros
+// (pto.comm.tget / tput / tgather) synchronize their internal MTE2 <-> MTE3
+// staging handoff inside pto-isa and must never acquire the same physical
+// mode-0 buffer ID on both MTE2 and MTE3 around one macro call.
+
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-bufid_sync --check-sync-interference --emit-pto-ir %s -o - 2>&1 | FileCheck %s --check-prefixes=G2,IR
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-bufid_sync --check-sync-interference %s -o - | FileCheck %s --check-prefix=CPP
+
+!dyn_stage = !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=64, v_row=?, v_col=?, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+!fix_stage = !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=64, v_row=16, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+
+// G2-DAG: [sync-gate:g2] func=single_get view=ir records={{[0-9]+}} errors=0 warnings=0 OK
+// G2-DAG: [sync-gate:g2] func=single_put view=ir records={{[0-9]+}} errors=0 warnings=0 OK
+// G2-DAG: [sync-gate:g2] func=vec_tget_vec view=ir records={{[0-9]+}} errors=0 warnings=0 OK
+// G2-DAG: [sync-gate:g2] func=chained_tgets_then_read view=ir records={{[0-9]+}} errors=0 warnings=0 OK
+// G2-DAG: [sync-gate:g2] func=loop_tget_then_read view=ir records={{[0-9]+}} errors=0 warnings=0 OK
+// G2-DAG: [sync-gate:g2] func=collective_tgather_then_read view=ir records={{[0-9]+}} errors=0 warnings=0 OK
+// G2-DAG: [sync-gate:g2] func=treduce_mixed_gm_raw_ub_war view=ir records={{[0-9]+}} errors=0 warnings=0 OK
+
+module attributes {pto.target_arch = "a5"} {
+  // IR-LABEL: func.func @single_get(
+  // IR-NOT: pto.get_buf
+  // IR: pto.comm.tget(
+  // IR-NOT: pto.rls_buf
+  // IR: return
+  // CPP-LABEL: void single_get(
+  // CPP-NOT: get_buf(
+  // CPP: pto::comm::TGET(
+  // CPP-NOT: rls_buf(
+  // CPP: ptoas_auto_sync_tail(
+  func.func @single_get(%src: !pto.ptr<f16>, %dst: !pto.ptr<f16>) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %addr = arith.constant 0 : i64
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %m = arith.constant 16 : index
+    %n = arith.constant 64 : index
+    %a = pto.make_tensor_view %src, shape = [%m, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %b = pto.make_tensor_view %dst, shape = [%m, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %x = pto.partition_view %a, offsets = [%zero, %zero], sizes = [%m, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<16x64xf16>
+    %y = pto.partition_view %b, offsets = [%zero, %zero], sizes = [%m, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<16x64xf16>
+    %stage = pto.alloc_tile addr = %addr valid_row = %m valid_col = %n : !dyn_stage
+    pto.fence.barrier_all #pto.fence_scope<gm>
+    pto.comm.tget(%y, %x, buf(%stage) : !pto.partition_tensor_view<16x64xf16>, !pto.partition_tensor_view<16x64xf16>, !dyn_stage)
+    pto.fence.barrier_all #pto.fence_scope<gm>
+    return
+  }
+
+  // IR-LABEL: func.func @single_put(
+  // IR-NOT: pto.get_buf
+  // IR: pto.comm.tput(
+  // IR-NOT: pto.rls_buf
+  // IR: return
+  // CPP-LABEL: void single_put(
+  // CPP-NOT: get_buf(
+  // CPP: pto::comm::TPUT
+  // CPP-NOT: rls_buf(
+  // CPP: ptoas_auto_sync_tail(
+  func.func @single_put(%src: !pto.ptr<f16>, %dst: !pto.ptr<f16>) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %addr = arith.constant 0 : i64
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %m = arith.constant 16 : index
+    %n = arith.constant 64 : index
+    %a = pto.make_tensor_view %src, shape = [%m, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %b = pto.make_tensor_view %dst, shape = [%m, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %x = pto.partition_view %a, offsets = [%zero, %zero], sizes = [%m, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<16x64xf16>
+    %y = pto.partition_view %b, offsets = [%zero, %zero], sizes = [%m, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<16x64xf16>
+    %stage = pto.alloc_tile addr = %addr valid_row = %m valid_col = %n : !dyn_stage
+    pto.fence.barrier_all #pto.fence_scope<gm>
+    pto.comm.tput(%y, %x, buf(%stage) : !pto.partition_tensor_view<16x64xf16>, !pto.partition_tensor_view<16x64xf16>, !dyn_stage) {atomicType = #pto<atomic_type atomic_none>}
+    pto.fence.barrier_all #pto.fence_scope<gm>
+    return
+  }
+
+  // External PIPE_V write before TGET and PIPE_V read after TGET: MTE2 and MTE3
+  // phases on TGET must receive distinct physical buffer IDs.
+  // IR-LABEL: func.func @vec_tget_vec(
+  // IR: pto.texpands
+  // IR: pto.get_buf[#pto.pipe_event_type<TLOAD>, [[ID0:[0-9]+]], 0]
+  // IR-NEXT: pto.get_buf[#pto.pipe_event_type<TSTORE_VEC>, [[ID1:[0-9]+]], 0]
+  // IR-NEXT: pto.comm.tget(
+  // IR-NEXT: pto.rls_buf[#pto.pipe_event_type<TLOAD>, [[ID0]], 0]
+  // IR-NEXT: pto.rls_buf[#pto.pipe_event_type<TSTORE_VEC>, [[ID1]], 0]
+  // IR: pto.tadd
+  func.func @vec_tget_vec(%src: !pto.ptr<f16>, %dst: !pto.ptr<f16>) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %addr0 = arith.constant 0 : i64
+    %addr1 = arith.constant 4096 : i64
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %m = arith.constant 16 : index
+    %n = arith.constant 64 : index
+    %zero_f16 = arith.constant 0.0 : f16
+    %a = pto.make_tensor_view %src, shape = [%m, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %b = pto.make_tensor_view %dst, shape = [%m, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %x = pto.partition_view %a, offsets = [%zero, %zero], sizes = [%m, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<16x64xf16>
+    %y = pto.partition_view %b, offsets = [%zero, %zero], sizes = [%m, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<16x64xf16>
+    %stage = pto.alloc_tile addr = %addr0 : !fix_stage
+    %out = pto.alloc_tile addr = %addr1 : !fix_stage
+    pto.texpands ins(%zero_f16 : f16) outs(%stage : !fix_stage)
+    pto.comm.tget(%y, %x, buf(%stage) : !pto.partition_tensor_view<16x64xf16>, !pto.partition_tensor_view<16x64xf16>, !fix_stage)
+    pto.tadd ins(%stage, %stage : !fix_stage, !fix_stage) outs(%out : !fix_stage)
+    pto.tstore ins(%out : !fix_stage) outs(%y : !pto.partition_tensor_view<16x64xf16>)
+    return
+  }
+
+  // Consecutive transfers sharing one staging buffer followed immediately by a
+  // vector read must never nest the same physical buffer ID on any TGET.
+  // IR-LABEL: func.func @chained_tgets_then_read(
+  // IR: pto.get_buf[#pto.pipe_event_type<TLOAD>, [[C0:[0-9]+]], 0]
+  // IR-NEXT: pto.get_buf[#pto.pipe_event_type<TLOAD>, [[C1:[0-9]+]], 0]
+  // IR-NEXT: pto.get_buf[#pto.pipe_event_type<TSTORE_VEC>, [[C2:[0-9]+]], 0]
+  // IR-NEXT: pto.comm.tget(
+  // IR-NEXT: pto.rls_buf[#pto.pipe_event_type<TLOAD>, [[C0]], 0]
+  // IR-NEXT: pto.rls_buf[#pto.pipe_event_type<TLOAD>, [[C1]], 0]
+  // IR-NEXT: pto.rls_buf[#pto.pipe_event_type<TSTORE_VEC>, [[C2]], 0]
+  // IR-NEXT: pto.get_buf[#pto.pipe_event_type<TSTORE_VEC>, [[C0]], 0]
+  // IR-NEXT: pto.get_buf[#pto.pipe_event_type<TLOAD>, [[C1]], 0]
+  // IR-NEXT: pto.get_buf[#pto.pipe_event_type<TLOAD>, [[C2]], 0]
+  // IR-NEXT: pto.comm.tget(
+  // IR-NEXT: pto.rls_buf[#pto.pipe_event_type<TSTORE_VEC>, [[C0]], 0]
+  // IR-NEXT: pto.rls_buf[#pto.pipe_event_type<TLOAD>, [[C1]], 0]
+  // IR-NEXT: pto.rls_buf[#pto.pipe_event_type<TLOAD>, [[C2]], 0]
+  // IR-NEXT: pto.get_buf[#pto.pipe_event_type<TVEC>, [[C1]], 0]
+  // IR-NEXT: pto.get_buf[#pto.pipe_event_type<TVEC>, [[C3:[0-9]+]], 0]
+  // IR-NEXT: pto.tadd
+  func.func @chained_tgets_then_read(%src: !pto.ptr<f16>, %dst: !pto.ptr<f16>) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %addr0 = arith.constant 0 : i64
+    %addr1 = arith.constant 4096 : i64
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %m = arith.constant 16 : index
+    %n = arith.constant 64 : index
+    %a = pto.make_tensor_view %src, shape = [%m, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %b = pto.make_tensor_view %dst, shape = [%m, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %x = pto.partition_view %a, offsets = [%zero, %zero], sizes = [%m, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<16x64xf16>
+    %y = pto.partition_view %b, offsets = [%zero, %zero], sizes = [%m, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<16x64xf16>
+    %stage = pto.alloc_tile addr = %addr0 : !fix_stage
+    %out = pto.alloc_tile addr = %addr1 : !fix_stage
+    pto.comm.tget(%y, %x, buf(%stage) : !pto.partition_tensor_view<16x64xf16>, !pto.partition_tensor_view<16x64xf16>, !fix_stage)
+    pto.comm.tget(%y, %x, buf(%stage) : !pto.partition_tensor_view<16x64xf16>, !pto.partition_tensor_view<16x64xf16>, !fix_stage)
+    pto.tadd ins(%stage, %stage : !fix_stage, !fix_stage) outs(%out : !fix_stage)
+    pto.tstore ins(%out : !fix_stage) outs(%y : !pto.partition_tensor_view<16x64xf16>)
+    return
+  }
+
+  // Loop-carried TGET followed by an immediate vector read of the staging tile.
+  // IR-LABEL: func.func @loop_tget_then_read(
+  // IR: scf.for
+  // IR: pto.get_buf[#pto.pipe_event_type<TLOAD>, [[FID:[0-9]+]], 0]
+  // IR-NEXT: pto.rls_buf[#pto.pipe_event_type<TLOAD>, [[FID]], 0]
+  // IR-NEXT: pto.get_buf[#pto.pipe_event_type<TLOAD>, [[LID:[0-9]+]], 0]
+  // IR-NEXT: pto.comm.tget(
+  // IR-NEXT: pto.rls_buf[#pto.pipe_event_type<TLOAD>, [[LID]], 0]
+  // IR-NEXT: pto.get_buf[#pto.pipe_event_type<TSTORE_VEC>, [[FID]], 0]
+  // IR-NEXT: pto.rls_buf[#pto.pipe_event_type<TSTORE_VEC>, [[FID]], 0]
+  // IR-NEXT: pto.get_buf[#pto.pipe_event_type<TVEC>, [[LID]], 0]
+  // IR-NEXT: pto.get_buf[#pto.pipe_event_type<TVEC>, {{[0-9]+}}, 0]
+  // IR-NEXT: pto.tadd
+  func.func @loop_tget_then_read(%src: !pto.ptr<f16>, %dst: !pto.ptr<f16>) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %addr0 = arith.constant 0 : i64
+    %addr1 = arith.constant 4096 : i64
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %four = arith.constant 4 : index
+    %m = arith.constant 16 : index
+    %n = arith.constant 64 : index
+    %a = pto.make_tensor_view %src, shape = [%m, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %b = pto.make_tensor_view %dst, shape = [%m, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %stage = pto.alloc_tile addr = %addr0 : !fix_stage
+    %out = pto.alloc_tile addr = %addr1 : !fix_stage
+    scf.for %i = %zero to %four step %one {
+      %x = pto.partition_view %a, offsets = [%zero, %zero], sizes = [%m, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<16x64xf16>
+      %y = pto.partition_view %b, offsets = [%zero, %zero], sizes = [%m, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<16x64xf16>
+      pto.comm.tget(%y, %x, buf(%stage) : !pto.partition_tensor_view<16x64xf16>, !pto.partition_tensor_view<16x64xf16>, !fix_stage)
+      pto.tadd ins(%stage, %stage : !fix_stage, !fix_stage) outs(%out : !fix_stage)
+      pto.tstore ins(%out : !fix_stage) outs(%y : !pto.partition_tensor_view<16x64xf16>)
+    }
+    return
+  }
+
+  // Collective comm macro (pto.comm.tgather) uses the same MTE2 -> MTE3 staging model.
+  // IR-LABEL: func.func @collective_tgather_then_read(
+  // IR: pto.get_buf[#pto.pipe_event_type<TLOAD>, [[GID:[0-9]+]], 0]
+  // IR-NEXT: pto.comm.tgather(
+  // IR-NEXT: pto.rls_buf[#pto.pipe_event_type<TLOAD>, [[GID]], 0]
+  // IR-NEXT: pto.get_buf[#pto.pipe_event_type<TVEC>, [[GID]], 0]
+  // IR-NEXT: pto.get_buf[#pto.pipe_event_type<TVEC>, {{[0-9]+}}, 0]
+  // IR-NEXT: pto.tadd
+  func.func @collective_tgather_then_read(%peer_ptr: !pto.ptr<f16>, %dst: !pto.ptr<f16>) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %addr0 = arith.constant 0 : i64
+    %addr1 = arith.constant 4096 : i64
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %m = arith.constant 16 : index
+    %n = arith.constant 64 : index
+    %peer_view = pto.make_tensor_view %peer_ptr, shape = [%m, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %dst_view = pto.make_tensor_view %dst, shape = [%m, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %peer = pto.partition_view %peer_view, offsets = [%zero, %zero], sizes = [%m, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<16x64xf16>
+    %y = pto.partition_view %dst_view, offsets = [%zero, %zero], sizes = [%m, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<16x64xf16>
+    %stage = pto.alloc_tile addr = %addr0 : !fix_stage
+    %out = pto.alloc_tile addr = %addr1 : !fix_stage
+    pto.comm.tgather(%y, recv(%stage), group(%peer) : !pto.partition_tensor_view<16x64xf16>, !fix_stage, !pto.partition_tensor_view<16x64xf16>) {root = 0 : i32}
+    pto.tadd ins(%stage, %stage : !fix_stage, !fix_stage) outs(%out : !fix_stage)
+    pto.tstore ins(%out : !fix_stage) outs(%y : !pto.partition_tensor_view<16x64xf16>)
+    return
+  }
+
+  // Co-existing GM RAW (%y written by treduce MTE3 phase, read by tload MTE2)
+  // must not short-circuit and drop the UB WAR on %acc (read by treduce MTE3
+  // phase, overwritten by tload MTE2). Single-rank TREDUCE has no PIPE_V phase.
+  // IR-LABEL: func.func @treduce_mixed_gm_raw_ub_war(
+  // IR-NOT: pto.get_buf[#pto.pipe_event_type<TVEC>
+  // IR: pto.get_buf[#pto.pipe_event_type<TSTORE_VEC>, [[RID:[0-9]+]], 0]
+  // IR-NEXT: pto.comm.treduce
+  // IR-NEXT: pto.rls_buf[#pto.pipe_event_type<TSTORE_VEC>, [[RID]], 0]
+  // IR-NEXT: pto.get_buf[#pto.pipe_event_type<TLOAD>, [[RID]], 0]
+  // IR-NEXT: pto.tload
+  // IR-NEXT: pto.rls_buf[#pto.pipe_event_type<TLOAD>, [[RID]], 0]
+  func.func @treduce_mixed_gm_raw_ub_war(%peer_ptr: !pto.ptr<f16>, %dst: !pto.ptr<f16>) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %addr0 = arith.constant 0 : i64
+    %addr1 = arith.constant 4096 : i64
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %m = arith.constant 16 : index
+    %n = arith.constant 64 : index
+    %peer_view = pto.make_tensor_view %peer_ptr, shape = [%m, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %dst_view = pto.make_tensor_view %dst, shape = [%m, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %peer = pto.partition_view %peer_view, offsets = [%zero, %zero], sizes = [%m, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<16x64xf16>
+    %y = pto.partition_view %dst_view, offsets = [%zero, %zero], sizes = [%m, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<16x64xf16>
+    %recv = pto.alloc_tile addr = %addr0 : !fix_stage
+    %acc = pto.alloc_tile addr = %addr1 : !fix_stage
+    pto.comm.treduce(%y, %acc, recv(%recv), group(%peer) : !pto.partition_tensor_view<16x64xf16>, !fix_stage, !fix_stage, !pto.partition_tensor_view<16x64xf16>) {reduceOp = #pto<reduce_op sum>, root = 0 : i32}
+    pto.tload ins(%y : !pto.partition_tensor_view<16x64xf16>) outs(%acc : !fix_stage)
+    return
+  }
+}

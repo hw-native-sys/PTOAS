@@ -13,56 +13,58 @@
 #include <string>
 #include "BufidSyncAnalysis.h"
 
-
 namespace mlir {
 namespace pto {
 
 class BufidSyncIdAlloc {
 public:
-  BufidSyncIdAlloc(SmallVector<VirtualBufId> &virtualBufIds,
-                   DenseMap<Operation *, BufSyncPipeBuild> &op2BufSync,
-                   const SyncIRs &syncIR, unsigned physicalBufIdCount,
-                   bool debugEnabled = false)
-      : virtualBufIds_(virtualBufIds), op2BufSync_(op2BufSync),
-        syncIR_(syncIR), physicalBufIdCount_(physicalBufIdCount),
-        debugEnabled_(debugEnabled) {}
+    BufidSyncIdAlloc(
+        SmallVector<VirtualBufId>& virtualBufIds, DenseMap<Operation*, BufSyncPipeBuild>& op2BufSync,
+        const SyncIRs& syncIR, unsigned physicalBufIdCount, bool debugEnabled = false)
+        : virtualBufIds_(virtualBufIds),
+          op2BufSync_(op2BufSync),
+          syncIR_(syncIR),
+          physicalBufIdCount_(physicalBufIdCount),
+          debugEnabled_(debugEnabled)
+    {}
 
-  void computeLifeIntervals();
-  void linearScanAllocate();
-  bool needsReuse() const { return maxPhysicalIdUsed_ >= static_cast<int>(physicalBufIdCount_); }
-  void reuseIds();
-  void compactPhysicalIds();
-  bool validateNoSamePhysicalIdNesting(std::string *error = nullptr) const;
+    bool computeLifeIntervals(std::string* error = nullptr);
+    void linearScanAllocate();
+    bool needsReuse() const { return maxPhysicalIdUsed_ >= static_cast<int>(physicalBufIdCount_); }
+    bool reuseIds(std::string* error = nullptr);
+    void compactPhysicalIds();
 
-  const DenseMap<int, int> &getLogicToPhysical() const { return logicToPhysical_; }
+    const DenseMap<int, int>& getLogicToPhysical() const { return logicToPhysical_; }
 
 private:
-  void collectPipeSignature(int logicId, SmallVector<PipelineType> &pipes) const;
-  unsigned getOutermostLoopBegin(Operation *op) const;
-  unsigned getOutermostLoopEnd(Operation *op) const;
+    void collectPipeSignature(int logicId, SmallVector<PipelineType>& pipes) const;
+    unsigned getOutermostLoopBegin(Operation* op) const;
+    unsigned getOutermostLoopEnd(Operation* op) const;
 
-  // reuseIds() helpers. A single reuse iteration (reuseIdsStep) selects the
-  // best signature group, merges half of its logic ids onto donors, and
-  // recompacts; it returns false when no further reuse is possible.
-  bool reuseIdsStep(int iteration);
-  void collectLogicIdPipes(
-      DenseMap<int, SmallVector<PipelineType>> &logicIdPipes,
-      DenseMap<int, unsigned> &logicIdFirstPos) const;
-  std::string
-  selectBestSigGroup(const std::map<std::string, SmallVector<int>> &sigGroups) const;
-  bool isConsecutiveOnPipe(const SmallVector<int> &ids, PipelineType pipe) const;
-  void applyMerges(const DenseMap<int, int> &mergeMap);
+    // reuseIds() helpers. A single reuse iteration (reuseIdsStep) selects a
+    // non-conflicting signature group, merges logic ids onto donors, and
+    // recompacts; it returns false when no further reuse is possible.
+    bool reuseIdsStep(int iteration, std::string* error);
+    void collectLogicIdPipes(
+        DenseMap<int, SmallVector<PipelineType>>& logicIdPipes, DenseMap<int, unsigned>& logicIdFirstPos) const;
+    SmallVector<std::string> rankReusableSigGroups(const std::map<std::string, SmallVector<int>>& sigGroups) const;
+    bool isConsecutiveOnPipe(const SmallVector<int>& ids, PipelineType pipe) const;
+    bool applyMerges(const DenseMap<int, int>& mergeMap, std::string* error);
 
-  SmallVector<VirtualBufId> &virtualBufIds_;
-  DenseMap<Operation *, BufSyncPipeBuild> &op2BufSync_;
-  const SyncIRs &syncIR_;
-  unsigned physicalBufIdCount_;
-  bool debugEnabled_;
+    SmallVector<VirtualBufId>& virtualBufIds_;
+    DenseMap<Operation*, BufSyncPipeBuild>& op2BufSync_;
+    const SyncIRs& syncIR_;
+    unsigned physicalBufIdCount_;
+    bool debugEnabled_;
 
-  SmallVector<BufIdInterval> intervals_;
-  DenseMap<int, int> logicToPhysical_;
-  int maxPhysicalIdUsed_ = -1;
+    SmallVector<BufIdInterval> intervals_;
+    DenseMap<int, int> logicToPhysical_;
+    int maxPhysicalIdUsed_ = -1;
 };
+
+bool validateEmittedPhysicalIdNesting(
+    func::FuncOp func, const DenseMap<Operation*, BufSyncPipeBuild>& op2BufSync,
+    const DenseMap<int, int>& logicToPhysical, std::string* error = nullptr);
 
 } // namespace pto
 } // namespace mlir

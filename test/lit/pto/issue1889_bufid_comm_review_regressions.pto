@@ -1,0 +1,359 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Regression tests for #1889 review findings:
+// 1. Unused virtual buf IDs in dual-buffer comm macros must be filtered before
+//    life-interval sorting/allocation (no uninitialized BufIdInterval read).
+// 2. TREDUCE external acc hazards (V->MTE2 WAR, V->MTE2 WAW, single-rank
+//    MTE2->V RAW, MTE3->MTE2 WAR, and loop-carried multi-rank TREDUCE).
+// 3. Multi-region scf.if nesting validation and >32-ID reuse fallback across
+//    conflicting multi-phase macro pairs.
+
+// RUN: split-file %s %t
+// RUN: pto-test-opt --pto-bufid-sync='enable-bufid-sync-debug=true' %t/dual_buf.pto | FileCheck %s --check-prefix=DUAL
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-bufid_sync --check-sync-interference --emit-pto-ir %t/treduce_acc.pto -o - 2>&1 | FileCheck %s --check-prefixes=TRED-G2,TRED-IR
+// RUN: ptoas --pto-arch=a3 --pto-level=level3 --enable-insert-sync %t/treduce_acc.pto -o - | FileCheck %s --check-prefix=TRED-A3
+// RUN: ptoas --pto-arch=a5 --enable-bufid_sync --check-sync-interference --emit-pto-ir %t/reuse_and_if.pto -o - 2>&1 | FileCheck %s --check-prefixes=REUSE-G2,REUSE-IR
+
+// DUAL: [bufid_sync] VirtualBufId count: 2
+// DUAL: [bufid_sync] LifeIntervals count: 2
+// DUAL-NEXT: logicId=0 [0,3]
+// DUAL-NEXT: logicId=2 [0,3]
+// DUAL-NOT: logicId=1
+
+// TRED-G2-DAG: [sync-gate:g2] func=tadd_before_treduce_war view=ir records={{[0-9]+}} errors=0 warnings=0 OK
+// TRED-G2-DAG: [sync-gate:g2] func=texpands_before_treduce_waw view=ir records={{[0-9]+}} errors=0 warnings=0 OK
+// TRED-G2-DAG: [sync-gate:g2] func=single_rank_treduce_before_tadd_raw view=ir records={{[0-9]+}} errors=0 warnings=0 OK
+// TRED-G2-DAG: [sync-gate:g2] func=loop_multirank_treduce view=ir records={{[0-9]+}} errors=0 warnings=0 OK
+
+// TRED-IR-LABEL: func.func @tadd_before_treduce_war(
+// TRED-IR: pto.texpands
+// TRED-IR: pto.get_buf[#pto.pipe_event_type<TVEC>, [[WAR_ID:[0-9]+]], 0]
+// TRED-IR: pto.tadd
+// TRED-IR: pto.rls_buf[#pto.pipe_event_type<TVEC>, [[WAR_ID]], 0]
+// TRED-IR: pto.get_buf[#pto.pipe_event_type<TLOAD>, [[WAR_ID]], 0]
+// TRED-IR-NEXT: pto.get_buf[#pto.pipe_event_type<TSTORE_VEC>, [[WAR_M3:[0-9]+]], 0]
+// TRED-IR-NEXT: pto.comm.treduce
+// TRED-IR-NEXT: pto.rls_buf[#pto.pipe_event_type<TLOAD>, [[WAR_ID]], 0]
+// TRED-IR-NEXT: pto.rls_buf[#pto.pipe_event_type<TSTORE_VEC>, [[WAR_M3]], 0]
+
+// TRED-IR-LABEL: func.func @texpands_before_treduce_waw(
+// TRED-IR: pto.get_buf[#pto.pipe_event_type<TVEC>, [[WAW_ID:[0-9]+]], 0]
+// TRED-IR-NEXT: pto.get_buf[#pto.pipe_event_type<TVEC>, [[WAW_M3:[0-9]+]], 0]
+// TRED-IR-NEXT: pto.texpands
+// TRED-IR-NEXT: pto.rls_buf[#pto.pipe_event_type<TVEC>, [[WAW_ID]], 0]
+// TRED-IR-NEXT: pto.rls_buf[#pto.pipe_event_type<TVEC>, [[WAW_M3]], 0]
+// TRED-IR-NEXT: pto.get_buf[#pto.pipe_event_type<TLOAD>, [[WAW_ID]], 0]
+// TRED-IR-NEXT: pto.get_buf[#pto.pipe_event_type<TSTORE_VEC>, [[WAW_M3]], 0]
+// TRED-IR-NEXT: pto.comm.treduce
+// TRED-IR-NEXT: pto.rls_buf[#pto.pipe_event_type<TLOAD>, [[WAW_ID]], 0]
+// TRED-IR-NEXT: pto.rls_buf[#pto.pipe_event_type<TSTORE_VEC>, [[WAW_M3]], 0]
+
+// TRED-IR-LABEL: func.func @single_rank_treduce_before_tadd_raw(
+// TRED-IR-NOT: pto.get_buf[#pto.pipe_event_type<TVEC>
+// TRED-IR: pto.get_buf[#pto.pipe_event_type<TLOAD>, [[RAW_ID:[0-9]+]], 0]
+// TRED-IR-NEXT: pto.comm.treduce
+// TRED-IR-NEXT: pto.rls_buf[#pto.pipe_event_type<TLOAD>, [[RAW_ID]], 0]
+// TRED-IR-NEXT: pto.get_buf[#pto.pipe_event_type<TVEC>, [[RAW_ID]], 0]
+// TRED-IR: pto.tadd
+
+// TRED-IR-LABEL: func.func @loop_multirank_treduce(
+// TRED-IR: scf.for
+// TRED-IR: pto.get_buf[#pto.pipe_event_type<TLOAD>, [[MR0:[0-9]+]], 0]
+// TRED-IR-NEXT: pto.rls_buf[#pto.pipe_event_type<TLOAD>, [[MR0]], 0]
+// TRED-IR: pto.comm.treduce
+// TRED-IR: pto.get_buf[#pto.pipe_event_type<TSTORE_VEC>
+// TRED-IR-NEXT: pto.rls_buf[#pto.pipe_event_type<TSTORE_VEC>
+
+// TRED-A3-LABEL: AICORE void tadd_before_treduce_war(
+// TRED-A3: TADD(
+// TRED-A3: set_flag(PIPE_V, PIPE_MTE2,
+// TRED-A3: wait_flag(PIPE_V, PIPE_MTE2,
+// TRED-A3: pto::comm::TREDUCE(
+
+// TRED-A3-LABEL: AICORE void single_rank_treduce_before_tadd_raw(
+// TRED-A3: pto::comm::TREDUCE(
+// TRED-A3: set_flag(PIPE_MTE2, PIPE_V,
+// TRED-A3: wait_flag(PIPE_MTE2, PIPE_V,
+// TRED-A3: TADD(
+
+// REUSE-G2-DAG: [sync-gate:g2] func=scf_if_tget_branches view=ir records={{[0-9]+}} errors=0 warnings=0 OK
+// REUSE-G2-DAG: [sync-gate:g2] func=reuse_over_32_with_macro_conflict view=ir records={{[0-9]+}} errors=0 warnings=0 OK
+
+// REUSE-IR-LABEL: func.func @scf_if_tget_branches(
+// REUSE-IR: scf.if
+// REUSE-IR: pto.comm.tget
+// REUSE-IR: } else {
+// REUSE-IR: pto.comm.tget
+
+// REUSE-IR-LABEL: func.func @reuse_over_32_with_macro_conflict(
+// REUSE-IR: pto.comm.tget
+
+//--- dual_buf.pto
+!fix_stage = !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=64, v_row=16, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+module attributes {pto.target_arch = "a5"} {
+  func.func @dual_buffer_chained_tgets(%src: !pto.ptr<f16>, %dst: !pto.ptr<f16>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a0 = arith.constant 0 : i64
+    %a1 = arith.constant 4096 : i64
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %m = arith.constant 16 : index
+    %n = arith.constant 64 : index
+    %sv = pto.make_tensor_view %src, shape = [%m, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %dv = pto.make_tensor_view %dst, shape = [%m, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %x = pto.partition_view %sv, offsets = [%zero, %zero], sizes = [%m, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<16x64xf16>
+    %y = pto.partition_view %dv, offsets = [%zero, %zero], sizes = [%m, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<16x64xf16>
+    %ping = pto.alloc_tile addr = %a0 : !fix_stage
+    %pong = pto.alloc_tile addr = %a1 : !fix_stage
+    pto.comm.tget(%y, %x, buf(%ping, %pong) : !pto.partition_tensor_view<16x64xf16>, !pto.partition_tensor_view<16x64xf16>, !fix_stage, !fix_stage)
+    pto.comm.tget(%y, %x, buf(%ping, %pong) : !pto.partition_tensor_view<16x64xf16>, !pto.partition_tensor_view<16x64xf16>, !fix_stage, !fix_stage)
+    return
+  }
+}
+
+//--- treduce_acc.pto
+!fix_stage = !pto.tile_buf<loc=vec, dtype=f16, rows=16, cols=64, v_row=16, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+module {
+  func.func @tadd_before_treduce_war(%peer_ptr: !pto.ptr<f16>, %dst: !pto.ptr<f16>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a0 = arith.constant 0 : i64
+    %a1 = arith.constant 4096 : i64
+    %a2 = arith.constant 8192 : i64
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %m = arith.constant 16 : index
+    %n = arith.constant 64 : index
+    %init = arith.constant 1.0 : f16
+    %pv = pto.make_tensor_view %peer_ptr, shape = [%m, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %dv = pto.make_tensor_view %dst, shape = [%m, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %peer = pto.partition_view %pv, offsets = [%zero, %zero], sizes = [%m, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<16x64xf16>
+    %y = pto.partition_view %dv, offsets = [%zero, %zero], sizes = [%m, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<16x64xf16>
+    %acc = pto.alloc_tile addr = %a0 : !fix_stage
+    %recv = pto.alloc_tile addr = %a1 : !fix_stage
+    %out = pto.alloc_tile addr = %a2 : !fix_stage
+    pto.texpands ins(%init : f16) outs(%acc : !fix_stage)
+    pto.tadd ins(%acc, %acc : !fix_stage, !fix_stage) outs(%out : !fix_stage)
+    pto.comm.treduce(%y, %acc, recv(%recv), group(%peer) : !pto.partition_tensor_view<16x64xf16>, !fix_stage, !fix_stage, !pto.partition_tensor_view<16x64xf16>) {reduceOp = #pto<reduce_op sum>, root = 0 : i32}
+    pto.tstore ins(%out : !fix_stage) outs(%y : !pto.partition_tensor_view<16x64xf16>)
+    return
+  }
+
+  func.func @texpands_before_treduce_waw(%peer_ptr: !pto.ptr<f16>, %dst: !pto.ptr<f16>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a0 = arith.constant 0 : i64
+    %a1 = arith.constant 4096 : i64
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %m = arith.constant 16 : index
+    %n = arith.constant 64 : index
+    %init = arith.constant 1.0 : f16
+    %pv = pto.make_tensor_view %peer_ptr, shape = [%m, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %dv = pto.make_tensor_view %dst, shape = [%m, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %peer = pto.partition_view %pv, offsets = [%zero, %zero], sizes = [%m, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<16x64xf16>
+    %y = pto.partition_view %dv, offsets = [%zero, %zero], sizes = [%m, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<16x64xf16>
+    %acc = pto.alloc_tile addr = %a0 : !fix_stage
+    %recv = pto.alloc_tile addr = %a1 : !fix_stage
+    pto.texpands ins(%init : f16) outs(%acc : !fix_stage)
+    pto.comm.treduce(%y, %acc, recv(%recv), group(%peer) : !pto.partition_tensor_view<16x64xf16>, !fix_stage, !fix_stage, !pto.partition_tensor_view<16x64xf16>) {reduceOp = #pto<reduce_op sum>, root = 0 : i32}
+    return
+  }
+
+  func.func @single_rank_treduce_before_tadd_raw(%peer_ptr: !pto.ptr<f16>, %dst: !pto.ptr<f16>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a0 = arith.constant 0 : i64
+    %a1 = arith.constant 4096 : i64
+    %a2 = arith.constant 8192 : i64
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %m = arith.constant 16 : index
+    %n = arith.constant 64 : index
+    %pv = pto.make_tensor_view %peer_ptr, shape = [%m, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %dv = pto.make_tensor_view %dst, shape = [%m, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %peer = pto.partition_view %pv, offsets = [%zero, %zero], sizes = [%m, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<16x64xf16>
+    %y = pto.partition_view %dv, offsets = [%zero, %zero], sizes = [%m, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<16x64xf16>
+    %acc = pto.alloc_tile addr = %a0 : !fix_stage
+    %recv = pto.alloc_tile addr = %a1 : !fix_stage
+    %out = pto.alloc_tile addr = %a2 : !fix_stage
+    pto.comm.treduce(%y, %acc, recv(%recv), group(%peer) : !pto.partition_tensor_view<16x64xf16>, !fix_stage, !fix_stage, !pto.partition_tensor_view<16x64xf16>) {reduceOp = #pto<reduce_op sum>, root = 0 : i32}
+    pto.tadd ins(%acc, %acc : !fix_stage, !fix_stage) outs(%out : !fix_stage)
+    pto.tstore ins(%out : !fix_stage) outs(%y : !pto.partition_tensor_view<16x64xf16>)
+    return
+  }
+
+  func.func @loop_multirank_treduce(%p0_ptr: !pto.ptr<f16>, %p1_ptr: !pto.ptr<f16>, %dst: !pto.ptr<f16>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a0 = arith.constant 0 : i64
+    %a1 = arith.constant 4096 : i64
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %four = arith.constant 4 : index
+    %m = arith.constant 16 : index
+    %n = arith.constant 64 : index
+    %pv0 = pto.make_tensor_view %p0_ptr, shape = [%m, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %pv1 = pto.make_tensor_view %p1_ptr, shape = [%m, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %dv = pto.make_tensor_view %dst, shape = [%m, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %acc = pto.alloc_tile addr = %a0 : !fix_stage
+    %recv = pto.alloc_tile addr = %a1 : !fix_stage
+    scf.for %i = %zero to %four step %one {
+      %p0 = pto.partition_view %pv0, offsets = [%zero, %zero], sizes = [%m, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<16x64xf16>
+      %p1 = pto.partition_view %pv1, offsets = [%zero, %zero], sizes = [%m, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<16x64xf16>
+      %y = pto.partition_view %dv, offsets = [%zero, %zero], sizes = [%m, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<16x64xf16>
+      pto.comm.treduce(%y, %acc, recv(%recv), group(%p0, %p1) : !pto.partition_tensor_view<16x64xf16>, !fix_stage, !fix_stage, !pto.partition_tensor_view<16x64xf16>, !pto.partition_tensor_view<16x64xf16>) {reduceOp = #pto<reduce_op sum>, root = 0 : i32}
+    }
+    return
+  }
+}
+
+//--- reuse_and_if.pto
+!small_ub = !pto.tile_buf<loc=vec, dtype=f16, rows=1, cols=32, v_row=1, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+module attributes {pto.target_arch = "a5"} {
+  func.func @scf_if_tget_branches(%cond: i1, %src: !pto.ptr<f16>, %dst: !pto.ptr<f16>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a0 = arith.constant 0 : i64
+    %a1 = arith.constant 512 : i64
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %n = arith.constant 32 : index
+    %sv = pto.make_tensor_view %src, shape = [%one, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %dv = pto.make_tensor_view %dst, shape = [%one, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %x = pto.partition_view %sv, offsets = [%zero, %zero], sizes = [%one, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<1x32xf16>
+    %y = pto.partition_view %dv, offsets = [%zero, %zero], sizes = [%one, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<1x32xf16>
+    %stage = pto.alloc_tile : !small_ub
+    %out = pto.alloc_tile : !small_ub
+    scf.if %cond {
+      pto.comm.tget(%y, %x, buf(%stage) : !pto.partition_tensor_view<1x32xf16>, !pto.partition_tensor_view<1x32xf16>, !small_ub)
+      pto.tadd ins(%stage, %stage : !small_ub, !small_ub) outs(%out : !small_ub)
+      pto.tstore ins(%out : !small_ub) outs(%y : !pto.partition_tensor_view<1x32xf16>)
+    } else {
+      pto.comm.tget(%y, %x, buf(%stage) : !pto.partition_tensor_view<1x32xf16>, !pto.partition_tensor_view<1x32xf16>, !small_ub)
+      pto.tadd ins(%stage, %stage : !small_ub, !small_ub) outs(%out : !small_ub)
+      pto.tstore ins(%out : !small_ub) outs(%y : !pto.partition_tensor_view<1x32xf16>)
+    }
+    return
+  }
+
+  // >32 overlapping 2-pipe live intervals inside a loop force reuseIds() while
+  // chained TGETs forbid merging conflicting {MTE2, MTE3} IDs on the same TGET.
+  func.func @reuse_over_32_with_macro_conflict(%src: !pto.ptr<f16>, %dst: !pto.ptr<f16>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %two = arith.constant 2 : index
+    %n = arith.constant 32 : index
+    %sv = pto.make_tensor_view %src, shape = [%one, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %dv = pto.make_tensor_view %dst, shape = [%one, %n], strides = [%n, %one] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf16>
+    %t0 = pto.alloc_tile : !small_ub
+    %t1 = pto.alloc_tile : !small_ub
+    %t2 = pto.alloc_tile : !small_ub
+    %t3 = pto.alloc_tile : !small_ub
+    %t4 = pto.alloc_tile : !small_ub
+    %t5 = pto.alloc_tile : !small_ub
+    %t6 = pto.alloc_tile : !small_ub
+    %t7 = pto.alloc_tile : !small_ub
+    %t8 = pto.alloc_tile : !small_ub
+    %t9 = pto.alloc_tile : !small_ub
+    %t10 = pto.alloc_tile : !small_ub
+    %t11 = pto.alloc_tile : !small_ub
+    %t12 = pto.alloc_tile : !small_ub
+    %t13 = pto.alloc_tile : !small_ub
+    %t14 = pto.alloc_tile : !small_ub
+    %t15 = pto.alloc_tile : !small_ub
+    %t16 = pto.alloc_tile : !small_ub
+    %t17 = pto.alloc_tile : !small_ub
+    %t18 = pto.alloc_tile : !small_ub
+    %t19 = pto.alloc_tile : !small_ub
+    %t20 = pto.alloc_tile : !small_ub
+    %t21 = pto.alloc_tile : !small_ub
+    %t22 = pto.alloc_tile : !small_ub
+    %t23 = pto.alloc_tile : !small_ub
+    %t24 = pto.alloc_tile : !small_ub
+    %t25 = pto.alloc_tile : !small_ub
+    %t26 = pto.alloc_tile : !small_ub
+    %t27 = pto.alloc_tile : !small_ub
+    %t28 = pto.alloc_tile : !small_ub
+    %t29 = pto.alloc_tile : !small_ub
+    %t30 = pto.alloc_tile : !small_ub
+    %t31 = pto.alloc_tile : !small_ub
+    %t32 = pto.alloc_tile : !small_ub
+    %t33 = pto.alloc_tile : !small_ub
+    scf.for %iv = %zero to %two step %one {
+      %x = pto.partition_view %sv, offsets = [%zero, %zero], sizes = [%one, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<1x32xf16>
+      %y = pto.partition_view %dv, offsets = [%zero, %zero], sizes = [%one, %n] : !pto.tensor_view<?x?xf16> -> !pto.partition_tensor_view<1x32xf16>
+      pto.comm.tget(%y, %x, buf(%t0) : !pto.partition_tensor_view<1x32xf16>, !pto.partition_tensor_view<1x32xf16>, !small_ub)
+      pto.comm.tget(%y, %x, buf(%t0) : !pto.partition_tensor_view<1x32xf16>, !pto.partition_tensor_view<1x32xf16>, !small_ub)
+      pto.tadd ins(%t0, %t0 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t2 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t3 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t4 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t5 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t6 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t7 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t8 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t9 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t10 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t11 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t12 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t13 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t14 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t15 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t16 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t17 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t18 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t19 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t20 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t21 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t22 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t23 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t24 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t25 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t26 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t27 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t28 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t29 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t30 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t31 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t32 : !small_ub)
+      pto.tload ins(%x : !pto.partition_tensor_view<1x32xf16>) outs(%t33 : !small_ub)
+      pto.tadd ins(%t1, %t2 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t3 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t4 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t5 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t6 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t7 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t8 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t9 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t10 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t11 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t12 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t13 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t14 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t15 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t16 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t17 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t18 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t19 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t20 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t21 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t22 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t23 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t24 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t25 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t26 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t27 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t28 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t29 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t30 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t31 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t32 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tadd ins(%t1, %t33 : !small_ub, !small_ub) outs(%t1 : !small_ub)
+      pto.tstore ins(%t1 : !small_ub) outs(%y : !pto.partition_tensor_view<1x32xf16>)
+    }
+    return
+  }
+}

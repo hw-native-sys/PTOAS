@@ -101,6 +101,30 @@ std::optional<SyncMacroModel> getP2PCommSyncMacroModel(Operation *op) {
   return model;
 }
 
+static std::optional<unsigned> buildTReducePhases(pto::TReduceOp treduce, SyncMacroModel& model)
+{
+    if (!treduce.getDst() || !treduce.getAcc() || !treduce.getRecvPing()) {
+        return std::nullopt;
+    }
+    // TREDUCE loads root data into acc on MTE2 in both single- and multi-rank
+    // modes; multi-rank additionally stages peer tiles through recvPing/recvPong
+    // and reduces into acc on PIPE_V before MTE3 store.
+    constexpr size_t kSingleRankGroupSize = 1;
+    constexpr unsigned kSingleBufEventLanes = 2U;
+    constexpr unsigned kPingPongEventLanes = 3U;
+    SmallVector<Value> recvStaging = getPingPongValues(treduce.getRecvPing(), treduce.getRecvPong());
+    SmallVector<Value> mte2Defs{treduce.getAcc()};
+    mte2Defs.append(recvStaging.begin(), recvStaging.end());
+    addPhase(model, PipelineType::PIPE_MTE2, mte2Defs, treduce.getGroup());
+    if (treduce.getGroup().size() > kSingleRankGroupSize) {
+        SmallVector<Value> reduceUses{treduce.getAcc()};
+        reduceUses.append(recvStaging.begin(), recvStaging.end());
+        addPhase(model, PipelineType::PIPE_V, ValueRange{treduce.getAcc()}, reduceUses);
+    }
+    addPhase(model, PipelineType::PIPE_MTE3, ValueRange{treduce.getDst()}, ValueRange{treduce.getAcc()});
+    return treduce.getRecvPong() ? kPingPongEventLanes : kSingleBufEventLanes;
+}
+
 // Models one collective communication op that stages through MTE2 (read) and
 // MTE3 (write). Returns the event lane count the model needs, or std::nullopt
 // when `op` is not a modeled collective op.
@@ -139,21 +163,9 @@ static std::optional<unsigned> buildCollectiveCommPhases(Operation *op,
              staging);
     return tbroadcast.getPong() ? 2U : 1U;
   }
-  if (auto treduce = dyn_cast<pto::TReduceOp>(op)) {
-    // TREDUCE_IMPL reads group sources through MTE2, reduces into acc on the
-    // vector pipe, and stores the final result into dst through MTE3, using
-    // recvPing/recvPong as receive staging tiles.
-    SmallVector<Value> recvStaging =
-        getPingPongValues(treduce.getRecvPing(), treduce.getRecvPong());
-    SmallVector<Value> reduceUses{treduce.getAcc()};
-    reduceUses.append(recvStaging.begin(), recvStaging.end());
-    addPhase(model, PipelineType::PIPE_MTE2, recvStaging, treduce.getGroup());
-    addPhase(model, PipelineType::PIPE_V, ValueRange{treduce.getAcc()},
-             reduceUses);
-    addPhase(model, PipelineType::PIPE_MTE3, ValueRange{treduce.getDst()},
-             ValueRange{treduce.getAcc()});
-    return treduce.getRecvPong() ? 3U : 2U;
-  }
+    if (auto treduce = dyn_cast<pto::TReduceOp>(op)) {
+        return buildTReducePhases(treduce, model);
+    }
   return std::nullopt;
 }
 
