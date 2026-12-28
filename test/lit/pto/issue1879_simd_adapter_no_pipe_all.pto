@@ -1,0 +1,396 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Regression for #1879: verified UB-only SIMD adapters whose nested VF call
+// accesses only UB pointers projected from effect-annotated formal arguments
+// (plus plain scalars) must retain normal PIPE_V dependency tracking without
+// conservative MX PIPE_ALL fences in EVENT, UNIFIED, and BUFID sync modes.
+
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync --check-sync-interference --emit-pto-ir %s -o - 2>&1 | FileCheck %s --check-prefixes=G2,EVENT
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-unified-sync --check-sync-interference --emit-pto-ir %s -o - 2>&1 | FileCheck %s --check-prefixes=G2,EVENT
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-bufid_sync --check-sync-interference --emit-pto-ir %s -o - 2>&1 | FileCheck %s --check-prefixes=G2,BUF
+
+!ub = !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=64, v_row=1, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+!mla_tile = !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=64, v_row=16, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+!a_mx = !pto.tile_buf<left, 32x128xf8E4M3FN, blayout=col_major, slayout=row_major>
+!b_mx = !pto.tile_buf<right, 128x32xf8E4M3FN, slayout=col_major>
+!acc_mx = !pto.tile_buf<acc, 32x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!as_mx = !pto.tile_buf<scaling, 32x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!bs_mx = !pto.tile_buf<scaling, 4x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+
+// G2-DAG: [sync-gate:g2] func=single_ub view=ir records={{[0-9]+}} errors=0 warnings=0 OK
+// G2-DAG: [sync-gate:g2] func=single_ub_defined_vf view=ir records={{[0-9]+}} errors=0 warnings=0 OK
+// G2-DAG: [sync-gate:g2] func=flashmla_softmax_loop view=ir records={{[0-9]+}} errors=0 warnings=0 OK
+// G2-DAG: [sync-gate:g2] func=mixed_mx_with_ub_adapter view=ir records={{[0-9]+}} errors=0 warnings=0 OK
+// G2-DAG: [sync-gate:g2] func=negative_untracked_scratch view=ir records={{[0-9]+}} errors=0 warnings=0 OK
+// G2-DAG: [sync-gate:g2] func=negative_nonzero_addptr view=ir records={{[0-9]+}} errors=0 warnings=0 OK
+// G2-DAG: [sync-gate:g2] func=negative_defined_nested_local_alloc view=ir records={{[0-9]+}} errors=0 warnings=0 OK
+// G2-DAG: [sync-gate:g2] func=negative_memref_formal view=ir records={{[0-9]+}} errors=0 warnings=0 OK
+// G2-DAG: [sync-gate:g2] func=negative_zero_ub_arg view=ir records={{[0-9]+}} errors=0 warnings=0 OK
+// G2-DAG: [sync-gate:g2] func=negative_subview_projection view=ir records={{[0-9]+}} errors=0 warnings=0 OK
+// G2-DAG: [sync-gate:g2] func=negative_castptr view=ir records={{[0-9]+}} errors=0 warnings=0 OK
+// G2-DAG: [sync-gate:g2] func=negative_nested_region view=ir records={{[0-9]+}} errors=0 warnings=0 OK
+// G2-DAG: [sync-gate:g2] func=negative_mutual_recursion view=ir records={{[0-9]+}} errors=0 warnings=0 OK
+
+module attributes {pto.target_arch = "a5"} {
+  func.func private @external_vf(!pto.ptr<f32, ub>)
+  func.func private @defined_vf(%p: !pto.ptr<f32, ub>) {
+    return
+  }
+  func.func private @defined_vf_with_local_alloc(%p: !pto.ptr<f32, ub>) {
+    %zero = arith.constant 0 : i64
+    %untracked = pto.alloc_tile addr = %zero : !ub
+    return
+  }
+  func.func private @__pypto_vf__mla_vector_11(!pto.ptr<f32, ub>, !pto.ptr<f32, ub>, !pto.ptr<f32, ub>, !pto.ptr<f32, ub>, !pto.ptr<f32, ub>, f32)
+  func.func private @__pypto_vf__mla_vector_12(!pto.ptr<f32, ub>, !pto.ptr<f32, ub>)
+
+  func.func private @adapter(%x: !ub) attributes {pto.ptodsl.subkernel_helper = "simd", pto.tileop.effects = ["write"]} {
+    %ptr = pto.tile_buf_addr %x : !ub -> !pto.ptr<f32, ub>
+    func.call @external_vf(%ptr) : (!pto.ptr<f32, ub>) -> ()
+    return
+  }
+
+  func.func private @adapter_defined(%x: !ub) attributes {pto.ptodsl.subkernel_helper = "simd", pto.tileop.effects = ["write"]} {
+    %ptr = pto.tile_buf_addr %x : !ub -> !pto.ptr<f32, ub>
+    func.call @defined_vf(%ptr) : (!pto.ptr<f32, ub>) -> ()
+    return
+  }
+
+  func.func private @__pypto_vf__mla_vector_11_tile_adapter(
+      %scores: !mla_tile, %max_prev: !mla_tile, %max_next: !mla_tile,
+      %sum_prev: !mla_tile, %probs: !mla_tile, %scale: f32)
+      attributes {pto.ptodsl.subkernel_helper = "simd",
+                  pto.tileop.effects = ["read", "read", "write", "readwrite", "write", "none"]} {
+    %p0 = pto.tile_buf_addr %scores : !mla_tile -> !pto.ptr<f32, ub>
+    %p1 = pto.tile_buf_addr %max_prev : !mla_tile -> !pto.ptr<f32, ub>
+    %p2 = pto.tile_buf_addr %max_next : !mla_tile -> !pto.ptr<f32, ub>
+    %p3 = pto.tile_buf_addr %sum_prev : !mla_tile -> !pto.ptr<f32, ub>
+    %p4 = pto.tile_buf_addr %probs : !mla_tile -> !pto.ptr<f32, ub>
+    func.call @__pypto_vf__mla_vector_11(%p0, %p1, %p2, %p3, %p4, %scale)
+      : (!pto.ptr<f32, ub>, !pto.ptr<f32, ub>, !pto.ptr<f32, ub>, !pto.ptr<f32, ub>, !pto.ptr<f32, ub>, f32) -> ()
+    return
+  }
+
+  func.func private @__pypto_vf__mla_vector_12_tile_adapter(%probs: !mla_tile, %out: !mla_tile)
+      attributes {pto.ptodsl.subkernel_helper = "simd",
+                  pto.tileop.effects = ["read", "write"]} {
+    %p0 = pto.tile_buf_addr %probs : !mla_tile -> !pto.ptr<f32, ub>
+    %p1 = pto.tile_buf_addr %out : !mla_tile -> !pto.ptr<f32, ub>
+    func.call @__pypto_vf__mla_vector_12(%p0, %p1) : (!pto.ptr<f32, ub>, !pto.ptr<f32, ub>) -> ()
+    return
+  }
+
+  func.func private @untracked_scratch_adapter(%x: !ub)
+      attributes {pto.ptodsl.subkernel_helper = "simd", pto.tileop.effects = ["read"]} {
+    %zero = arith.constant 0 : i64
+    %scratch = pto.alloc_tile addr = %zero : !ub
+    %ptr = pto.tile_buf_addr %scratch : !ub -> !pto.ptr<f32, ub>
+    func.call @external_vf(%ptr) : (!pto.ptr<f32, ub>) -> ()
+    return
+  }
+
+  func.func private @nonzero_addptr_adapter(%x: !ub)
+      attributes {pto.ptodsl.subkernel_helper = "simd", pto.tileop.effects = ["read"]} {
+    %off = arith.constant 64 : index
+    %base = pto.tile_buf_addr %x : !ub -> !pto.ptr<f32, ub>
+    %shifted = pto.addptr %base, %off : !pto.ptr<f32, ub>, index -> !pto.ptr<f32, ub>
+    func.call @external_vf(%shifted) : (!pto.ptr<f32, ub>) -> ()
+    return
+  }
+
+  func.func private @defined_nested_local_alloc_adapter(%x: !ub)
+      attributes {pto.ptodsl.subkernel_helper = "simd", pto.tileop.effects = ["write"]} {
+    %ptr = pto.tile_buf_addr %x : !ub -> !pto.ptr<f32, ub>
+    func.call @defined_vf_with_local_alloc(%ptr) : (!pto.ptr<f32, ub>) -> ()
+    return
+  }
+
+  // EVENT-LABEL: func.func @single_ub()
+  // EVENT-NOT: pto.barrier
+  // EVENT: call @adapter(
+  // EVENT-NEXT: return
+  // BUF-LABEL: func.func @single_ub()
+  // BUF-NOT: pto.barrier <PIPE_ALL>
+  // BUF: call @adapter(
+  // BUF-NEXT: pto.barrier <PIPE_ALL> {pto.auto_sync_tail_barrier
+  func.func @single_ub() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %zero = arith.constant 0 : i64
+    %tile = pto.alloc_tile addr = %zero : !ub
+    func.call @adapter(%tile) : (!ub) -> ()
+    return
+  }
+
+  // EVENT-LABEL: func.func @single_ub_defined_vf()
+  // EVENT-NOT: pto.barrier
+  // EVENT: call @adapter_defined(
+  // EVENT-NEXT: return
+  func.func @single_ub_defined_vf() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %zero = arith.constant 0 : i64
+    %tile = pto.alloc_tile addr = %zero : !ub
+    func.call @adapter_defined(%tile) : (!ub) -> ()
+    return
+  }
+
+  // FlashMLA-style multi-adapter loop: MTE2 -> PIPE_V -> PIPE_V -> MTE3 must
+  // use fine-grained pipe synchronization without any PIPE_ALL inside the loop.
+  // EVENT-LABEL: func.func @flashmla_softmax_loop(
+  // EVENT: scf.for
+  // EVENT-NOT: pto.barrier <PIPE_ALL>
+  // EVENT: pto.tload
+  // EVENT: pto.set_flag[<PIPE_MTE2>, <PIPE_V>
+  // EVENT: pto.wait_flag[<PIPE_MTE2>, <PIPE_V>
+  // EVENT-NEXT: call @__pypto_vf__mla_vector_11_tile_adapter(
+  // EVENT-NEXT: pto.set_flag[<PIPE_V>, <PIPE_MTE2>
+  // EVENT-NEXT: pto.wait_flag[<PIPE_MTE3>, <PIPE_V>
+  // EVENT-NEXT: call @__pypto_vf__mla_vector_12_tile_adapter(
+  // EVENT-NEXT: pto.set_flag[<PIPE_V>, <PIPE_MTE3>
+  // EVENT-NEXT: pto.wait_flag[<PIPE_V>, <PIPE_MTE3>
+  // EVENT-NEXT: pto.tstore
+  // BUF-LABEL: func.func @flashmla_softmax_loop(
+  // BUF: scf.for
+  // BUF-NOT: pto.barrier <PIPE_ALL>
+  // BUF: pto.get_buf[#pto.pipe_event_type<TLOAD>
+  // BUF-NEXT: pto.tload
+  // BUF-NOT: pto.barrier <PIPE_ALL>
+  // BUF: pto.get_buf[#pto.pipe_event_type<TVEC>
+  // BUF-NOT: pto.barrier <PIPE_ALL>
+  // BUF: call @__pypto_vf__mla_vector_11_tile_adapter(
+  // BUF-NOT: pto.barrier <PIPE_ALL>
+  // BUF: call @__pypto_vf__mla_vector_12_tile_adapter(
+  // BUF-NOT: pto.barrier <PIPE_ALL>
+  // BUF: pto.get_buf[#pto.pipe_event_type<TSTORE_VEC>
+  // BUF-NEXT: pto.tstore
+  // BUF-NEXT: pto.rls_buf[#pto.pipe_event_type<TSTORE_VEC>
+  // BUF-NEXT: }
+  // BUF-NEXT: pto.barrier <PIPE_ALL> {pto.auto_sync_tail_barrier
+  func.func @flashmla_softmax_loop(%src_ptr: !pto.ptr<f32>, %dst_ptr: !pto.ptr<f32>, %scale: f32)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a0 = arith.constant 0 : i64
+    %a1 = arith.constant 4096 : i64
+    %a2 = arith.constant 8192 : i64
+    %a3 = arith.constant 12288 : i64
+    %a4 = arith.constant 16384 : i64
+    %a5 = arith.constant 20480 : i64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c4 = arith.constant 4 : index
+    %c16 = arith.constant 16 : index
+    %c64 = arith.constant 64 : index
+    %src_view = pto.make_tensor_view %src_ptr, shape = [%c16, %c64], strides = [%c64, %c1] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf32>
+    %dst_view = pto.make_tensor_view %dst_ptr, shape = [%c16, %c64], strides = [%c64, %c1] {layout = #pto.layout<nd>} : !pto.tensor_view<?x?xf32>
+    %scores = pto.alloc_tile addr = %a0 : !mla_tile
+    %max_prev = pto.alloc_tile addr = %a1 : !mla_tile
+    %max_next = pto.alloc_tile addr = %a2 : !mla_tile
+    %sum_state = pto.alloc_tile addr = %a3 : !mla_tile
+    %probs = pto.alloc_tile addr = %a4 : !mla_tile
+    %out = pto.alloc_tile addr = %a5 : !mla_tile
+    scf.for %i = %c0 to %c4 step %c1 {
+      %in_part = pto.partition_view %src_view, offsets = [%c0, %c0], sizes = [%c16, %c64] : !pto.tensor_view<?x?xf32> -> !pto.partition_tensor_view<16x64xf32>
+      %out_part = pto.partition_view %dst_view, offsets = [%c0, %c0], sizes = [%c16, %c64] : !pto.tensor_view<?x?xf32> -> !pto.partition_tensor_view<16x64xf32>
+      pto.tload ins(%in_part : !pto.partition_tensor_view<16x64xf32>) outs(%scores : !mla_tile)
+      func.call @__pypto_vf__mla_vector_11_tile_adapter(%scores, %max_prev, %max_next, %sum_state, %probs, %scale)
+        : (!mla_tile, !mla_tile, !mla_tile, !mla_tile, !mla_tile, f32) -> ()
+      func.call @__pypto_vf__mla_vector_12_tile_adapter(%probs, %out) : (!mla_tile, !mla_tile) -> ()
+      pto.tstore ins(%out : !mla_tile) outs(%out_part : !pto.partition_tensor_view<16x64xf32>)
+    }
+    return
+  }
+
+  // Even when an MX op coexists in the same function, a verified UB-only SIMD
+  // adapter must not be treated as an opaque MX scale access.
+  // EVENT-LABEL: func.func @mixed_mx_with_ub_adapter()
+  // EVENT-NOT: pto.barrier <PIPE_ALL>
+  // EVENT: call @adapter(
+  // EVENT-NEXT: pto.tmatmul.mx
+  func.func @mixed_mx_with_ub_adapter() {
+    %zero = arith.constant 0 : i64
+    %payload = arith.constant 4096 : i64
+    %scale_addr = arith.constant 256 : i64
+    %ub_tile = pto.alloc_tile addr = %zero : !ub
+    %a = pto.alloc_tile addr = %zero : !a_mx
+    %b = pto.alloc_tile addr = %payload : !b_mx
+    %as = pto.alloc_tile addr = %zero : !as_mx
+    %bs = pto.alloc_tile addr = %scale_addr : !bs_mx
+    %c = pto.alloc_tile addr = %zero : !acc_mx
+    func.call @adapter(%ub_tile) : (!ub) -> ()
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !a_mx, !as_mx, !b_mx, !bs_mx) outs(%c : !acc_mx)
+    return
+  }
+
+  // Negative check: an adapter passing an untracked locally allocated pointer
+  // to an external VF stays conservative and keeps its MX PIPE_ALL fences.
+  // EVENT-LABEL: func.func @negative_untracked_scratch()
+  // EVENT: pto.barrier <PIPE_ALL>
+  // EVENT-NEXT: call @untracked_scratch_adapter(
+  // EVENT-NEXT: pto.barrier <PIPE_ALL>
+  func.func @negative_untracked_scratch() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %zero = arith.constant 0 : i64
+    %tile = pto.alloc_tile addr = %zero : !ub
+    func.call @untracked_scratch_adapter(%tile) : (!ub) -> ()
+    return
+  }
+
+  // Negative check: non-zero pto.addptr could escape the tracked formal tile's
+  // [base, base + size) range, so conservative PIPE_ALL fencing is preserved.
+  // EVENT-LABEL: func.func @negative_nonzero_addptr()
+  // EVENT: pto.barrier <PIPE_ALL>
+  // EVENT-NEXT: call @nonzero_addptr_adapter(
+  // EVENT-NEXT: pto.barrier <PIPE_ALL>
+  func.func @negative_nonzero_addptr() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %zero = arith.constant 0 : i64
+    %tile = pto.alloc_tile addr = %zero : !ub
+    func.call @nonzero_addptr_adapter(%tile) : (!ub) -> ()
+    return
+  }
+
+  // Negative check: a defined nested callee that materializes its own local UB
+  // tile could touch an untracked fixed UB address, so PIPE_ALL is preserved.
+  // EVENT-LABEL: func.func @negative_defined_nested_local_alloc()
+  // EVENT: pto.barrier <PIPE_ALL>
+  // EVENT-NEXT: call @defined_nested_local_alloc_adapter(
+  // EVENT-NEXT: pto.barrier <PIPE_ALL>
+  func.func @negative_defined_nested_local_alloc() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %zero = arith.constant 0 : i64
+    %tile = pto.alloc_tile addr = %zero : !ub
+    func.call @defined_nested_local_alloc_adapter(%tile) : (!ub) -> ()
+    return
+  }
+
+  func.func private @external_scalar_vf(i64)
+  func.func private @rec_vf_a(%p: !pto.ptr<f32, ub>) {
+    func.call @rec_vf_b(%p) : (!pto.ptr<f32, ub>) -> ()
+    return
+  }
+  func.func private @rec_vf_b(%p: !pto.ptr<f32, ub>) {
+    func.call @rec_vf_a(%p) : (!pto.ptr<f32, ub>) -> ()
+    return
+  }
+
+  func.func private @memref_formal_adapter(%m: memref<64xf32, #pto.address_space<vec>>)
+      attributes {pto.ptodsl.subkernel_helper = "simd", pto.tileop.effects = ["write"]} {
+    %c0 = arith.constant 0 : i64
+    func.call @external_scalar_vf(%c0) : (i64) -> ()
+    return
+  }
+
+  func.func private @zero_ub_arg_adapter(%s: i64)
+      attributes {pto.ptodsl.subkernel_helper = "simd", pto.tileop.effects = ["none"]} {
+    func.call @external_scalar_vf(%s) : (i64) -> ()
+    return
+  }
+
+  func.func private @subview_projection_adapter(%x: !ub)
+      attributes {pto.ptodsl.subkernel_helper = "simd", pto.tileop.effects = ["write"]} {
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c32 = arith.constant 32 : index
+    %sub = pto.subview %x[%c0, %c32] sizes [1, 32]
+      : !ub -> !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=32, v_row=1, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+    %ptr = pto.tile_buf_addr %sub
+      : !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=32, v_row=1, v_col=32, blayout=row_major, slayout=none_box, fractal=512, pad=0> -> !pto.ptr<f32, ub>
+    func.call @external_vf(%ptr) : (!pto.ptr<f32, ub>) -> ()
+    return
+  }
+
+  func.func private @castptr_adapter(%x: !ub)
+      attributes {pto.ptodsl.subkernel_helper = "simd", pto.tileop.effects = ["write"]} {
+    %c4096 = arith.constant 4096 : i64
+    %forged = pto.castptr %c4096 : i64 -> !pto.ptr<f32, ub>
+    func.call @external_vf(%forged) : (!pto.ptr<f32, ub>) -> ()
+    return
+  }
+
+  func.func private @nested_region_adapter(%x: !ub, %cond: i1)
+      attributes {pto.ptodsl.subkernel_helper = "simd", pto.tileop.effects = ["write", "none"]} {
+    %ptr = pto.tile_buf_addr %x : !ub -> !pto.ptr<f32, ub>
+    scf.if %cond {
+      func.call @external_vf(%ptr) : (!pto.ptr<f32, ub>) -> ()
+    }
+    return
+  }
+
+  func.func private @mutual_recursion_adapter(%x: !ub)
+      attributes {pto.ptodsl.subkernel_helper = "simd", pto.tileop.effects = ["write"]} {
+    %ptr = pto.tile_buf_addr %x : !ub -> !pto.ptr<f32, ub>
+    func.call @rec_vf_a(%ptr) : (!pto.ptr<f32, ub>) -> ()
+    return
+  }
+
+  // EVENT-LABEL: func.func @negative_memref_formal(
+  // EVENT: pto.barrier <PIPE_ALL>
+  // EVENT-NEXT: call @memref_formal_adapter(
+  // EVENT-NEXT: pto.barrier <PIPE_ALL>
+  // BUF-LABEL: func.func @negative_memref_formal(
+  // BUF: pto.barrier <PIPE_ALL>
+  // BUF-NEXT: call @memref_formal_adapter(
+  // BUF-NEXT: pto.barrier <PIPE_ALL>
+  func.func @negative_memref_formal(%m: memref<64xf32, #pto.address_space<vec>>)
+      attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    func.call @memref_formal_adapter(%m) : (memref<64xf32, #pto.address_space<vec>>) -> ()
+    return
+  }
+
+  // EVENT-LABEL: func.func @negative_zero_ub_arg()
+  // EVENT: pto.barrier <PIPE_ALL>
+  // EVENT-NEXT: call @zero_ub_arg_adapter(
+  // EVENT-NEXT: pto.barrier <PIPE_ALL>
+  // BUF-LABEL: func.func @negative_zero_ub_arg()
+  // BUF: pto.barrier <PIPE_ALL>
+  // BUF-NEXT: call @zero_ub_arg_adapter(
+  // BUF-NEXT: pto.barrier <PIPE_ALL>
+  func.func @negative_zero_ub_arg() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %zero = arith.constant 0 : i64
+    func.call @zero_ub_arg_adapter(%zero) : (i64) -> ()
+    return
+  }
+
+  // EVENT-LABEL: func.func @negative_subview_projection()
+  // EVENT: pto.barrier <PIPE_ALL>
+  // EVENT-NEXT: call @subview_projection_adapter(
+  // EVENT-NEXT: pto.barrier <PIPE_ALL>
+  func.func @negative_subview_projection() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %zero = arith.constant 0 : i64
+    %tile = pto.alloc_tile addr = %zero : !ub
+    func.call @subview_projection_adapter(%tile) : (!ub) -> ()
+    return
+  }
+
+  // EVENT-LABEL: func.func @negative_castptr()
+  // EVENT: pto.barrier <PIPE_ALL>
+  // EVENT-NEXT: call @castptr_adapter(
+  // EVENT-NEXT: pto.barrier <PIPE_ALL>
+  func.func @negative_castptr() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %zero = arith.constant 0 : i64
+    %tile = pto.alloc_tile addr = %zero : !ub
+    func.call @castptr_adapter(%tile) : (!ub) -> ()
+    return
+  }
+
+  // EVENT-LABEL: func.func @negative_nested_region(
+  // EVENT: pto.barrier <PIPE_ALL>
+  // EVENT-NEXT: call @nested_region_adapter(
+  // EVENT-NEXT: pto.barrier <PIPE_ALL>
+  func.func @negative_nested_region(%cond: i1) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %zero = arith.constant 0 : i64
+    %tile = pto.alloc_tile addr = %zero : !ub
+    func.call @nested_region_adapter(%tile, %cond) : (!ub, i1) -> ()
+    return
+  }
+
+  // EVENT-LABEL: func.func @negative_mutual_recursion()
+  // EVENT: pto.barrier <PIPE_ALL>
+  // EVENT-NEXT: call @mutual_recursion_adapter(
+  // EVENT-NEXT: pto.barrier <PIPE_ALL>
+  func.func @negative_mutual_recursion() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %zero = arith.constant 0 : i64
+    %tile = pto.alloc_tile addr = %zero : !ub
+    func.call @mutual_recursion_adapter(%tile) : (!ub) -> ()
+    return
+  }
+}

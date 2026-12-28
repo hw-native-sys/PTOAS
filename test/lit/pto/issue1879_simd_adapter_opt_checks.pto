@@ -1,0 +1,83 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// Regression for #1879 review findings on direct pass invocations:
+// 1. pto.tassign inside a SIMD adapter must stay conservatively fenced.
+// 2. PTOPlanMxScale must not treat verified UB-only SIMD adapters as opaque
+//    scale readers while still fencing unverified adapters.
+
+// RUN: split-file %s %t
+// RUN: pto-test-opt --pto-insert-sync %t/tassign.pto | FileCheck %s --check-prefix=TASSIGN
+// RUN: ptoas --pto-arch=a5 --enable-insert-sync --emit-pto-ir %t/plan_mx.pto -o - | FileCheck %s --check-prefix=PLAN
+
+// TASSIGN-LABEL: func.func @negative_tassign_rebind(
+// TASSIGN: pto.barrier <PIPE_ALL>
+// TASSIGN-NEXT: call @tassign_rebind_adapter(
+// TASSIGN-NEXT: pto.barrier <PIPE_ALL>
+
+// PLAN-LABEL: func.func @auto_plan_mx_with_ub_adapter()
+// PLAN-NOT: pto.barrier <PIPE_ALL>
+// PLAN: call @verified_ub_adapter(
+// PLAN-NOT: pto.barrier <PIPE_ALL>
+// PLAN: pto.tmatmul.mx
+
+//--- tassign.pto
+!ub = !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=64, v_row=1, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+!table = !pto.tile_buf<mat, 17x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!compact = !pto.tile_buf<scaling, 17x4x!pto.f8E8M0, slayout=row_major, fractal=32, compact=1>
+module attributes {pto.target_arch = "a5"} {
+  func.func private @external_vf(!pto.ptr<f32, ub>)
+
+  func.func private @tassign_rebind_adapter(%x: !ub)
+      attributes {pto.ptodsl.subkernel_helper = "simd", pto.tileop.effects = ["write"]} {
+    %c4096 = arith.constant 4096 : i64
+    %rebound = pto.tassign %x, %c4096 : !ub -> !ub
+    %ptr = pto.tile_buf_addr %rebound : !ub -> !pto.ptr<f32, ub>
+    func.call @external_vf(%ptr) : (!pto.ptr<f32, ub>) -> ()
+    return
+  }
+
+  func.func @negative_tassign_rebind(%tbl: !table) {
+    %zero = arith.constant 0 : i64
+    %scale = pto.alloc_tile addr = %zero : !compact
+    %tile = pto.alloc_tile addr = %zero : !ub
+    pto.tmov ins(%tbl : !table) outs(%scale : !compact)
+    func.call @tassign_rebind_adapter(%tile) : (!ub) -> ()
+    return
+  }
+}
+
+//--- plan_mx.pto
+!ub = !pto.tile_buf<loc=vec, dtype=f32, rows=1, cols=64, v_row=1, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+!a_mx = !pto.tile_buf<left, 32x128xf8E4M3FN, blayout=col_major, slayout=row_major>
+!b_mx = !pto.tile_buf<right, 128x32xf8E4M3FN, slayout=col_major>
+!acc_mx = !pto.tile_buf<acc, 32x32xf32, blayout=col_major, slayout=row_major, fractal=1024>
+!as_mx = !pto.tile_buf<scaling, 32x4x!pto.f8E8M0, slayout=row_major, fractal=32>
+!bs_mx = !pto.tile_buf<scaling, 4x32x!pto.f8E8M0, blayout=col_major, slayout=col_major, fractal=32>
+module attributes {pto.target_arch = "a5"} {
+  func.func private @external_vf(!pto.ptr<f32, ub>)
+
+  func.func private @verified_ub_adapter(%x: !ub)
+      attributes {pto.ptodsl.subkernel_helper = "simd", pto.tileop.effects = ["write"]} {
+    %ptr = pto.tile_buf_addr %x : !ub -> !pto.ptr<f32, ub>
+    func.call @external_vf(%ptr) : (!pto.ptr<f32, ub>) -> ()
+    return
+  }
+
+  func.func @auto_plan_mx_with_ub_adapter() {
+    %ub_tile = pto.alloc_tile : !ub
+    %a = pto.alloc_tile : !a_mx
+    %b = pto.alloc_tile : !b_mx
+    %as = pto.alloc_tile : !as_mx
+    %bs = pto.alloc_tile : !bs_mx
+    %c = pto.alloc_tile : !acc_mx
+    func.call @verified_ub_adapter(%ub_tile) : (!ub) -> ()
+    pto.tmatmul.mx ins(%a, %as, %b, %bs : !a_mx, !as_mx, !b_mx, !bs_mx) outs(%c : !acc_mx)
+    return
+  }
+}
