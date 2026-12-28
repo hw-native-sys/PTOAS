@@ -1,0 +1,187 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=tcore %s -o - | FileCheck %s
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %s -o %t.pto
+// RUN: ptoas --pto-arch=tcore %t.pto -o - | FileCheck %s
+!Parent = !pto.tcore.tile_buf<local, 3x32xi32>
+!Part = !pto.tcore.tile_buf<local, 1x32xi32>
+!Writer = !pto.tcore.writer<!Parent>
+!Write = !pto.tcore.write_view<!Parent, !Part>
+!Assembled = !pto.tcore.partition_tensor_view<3x32xi32>
+!Index = !pto.tcore.tile_buf<local, 1x9xi32>
+!Matrix = !pto.tcore.tile_buf<local, 9x9xi32>
+!IndexGm = !pto.tcore.partition_tensor_view<1x9xi32>
+!MatrixGm = !pto.tcore.partition_tensor_view<9x9xi32>
+
+module attributes {pto.target_arch = "tcore"} {
+  func.func @sequence_i32(%gd: !pto.tcore.partition_tensor_view<1x9xi32>) {
+    %start = arith.constant -5 : i32
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 2x11xi32, valid=1x9, blayout=row_major>
+    pto.tcore.tci ins(%start : i32) outs(%d : !pto.tcore.tile_buf<local, 2x11xi32, valid=1x9, blayout=row_major>)
+    pto.tcore.tstore ins(%d : !pto.tcore.tile_buf<local, 2x11xi32, valid=1x9, blayout=row_major>) outs(%gd : !pto.tcore.partition_tensor_view<1x9xi32>)
+    return
+  }
+  func.func @sequence_i16(%gd: !pto.tcore.partition_tensor_view<1x9xi16>, %start: i16) {
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 2x11xi16, valid=1x9, blayout=row_major>
+    pto.tcore.tci ins(%start : i16) outs(%d : !pto.tcore.tile_buf<local, 2x11xi16, valid=1x9, blayout=row_major>) {descending = true}
+    pto.tcore.tstore ins(%d : !pto.tcore.tile_buf<local, 2x11xi16, valid=1x9, blayout=row_major>) outs(%gd : !pto.tcore.partition_tensor_view<1x9xi16>)
+    return
+  }
+  func.func @sequence_ui32(%gd: !pto.tcore.partition_tensor_view<1x9xui32>, %start: ui32) {
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 2x11xui32, valid=1x9, blayout=row_major>
+    pto.tcore.tci ins(%start : ui32) outs(%d : !pto.tcore.tile_buf<local, 2x11xui32, valid=1x9, blayout=row_major>) {descending = true}
+    pto.tcore.tstore ins(%d : !pto.tcore.tile_buf<local, 2x11xui32, valid=1x9, blayout=row_major>) outs(%gd : !pto.tcore.partition_tensor_view<1x9xui32>)
+    return
+  }
+  func.func @sequence_ui16(%gd: !pto.tcore.partition_tensor_view<1x9xui16>, %start: ui16) {
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 2x11xui16, valid=1x9, blayout=row_major>
+    pto.tcore.tci ins(%start : ui16) outs(%d : !pto.tcore.tile_buf<local, 2x11xui16, valid=1x9, blayout=row_major>) {descending = false}
+    pto.tcore.tstore ins(%d : !pto.tcore.tile_buf<local, 2x11xui16, valid=1x9, blayout=row_major>) outs(%gd : !pto.tcore.partition_tensor_view<1x9xui16>)
+    return
+  }
+  func.func @sequence_i32_desc(%gm: !pto.tcore.partition_tensor_view<1x256xi32>, %start: i32) {
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 1x256xi32>
+    pto.tcore.tci ins(%start : i32) outs(%dst : !pto.tcore.tile_buf<local, 1x256xi32>) {descending = true}
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 1x256xi32>) outs(%gm : !pto.tcore.partition_tensor_view<1x256xi32>)
+    return
+  }
+  func.func @sequence_i16_asc(%gm: !pto.tcore.partition_tensor_view<1x64xi16>) {
+    %start = arith.constant -3 : i16
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 1x64xi16>
+    pto.tcore.tci ins(%start : i16) outs(%dst : !pto.tcore.tile_buf<local, 1x64xi16>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 1x64xi16>) outs(%gm : !pto.tcore.partition_tensor_view<1x64xi16>)
+    return
+  }
+  func.func @sequence_ui32_asc(%gm: !pto.tcore.partition_tensor_view<1x256xui32>, %start: ui32) {
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 1x256xui32>
+    pto.tcore.tci ins(%start : ui32) outs(%dst : !pto.tcore.tile_buf<local, 1x256xui32>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 1x256xui32>) outs(%gm : !pto.tcore.partition_tensor_view<1x256xui32>)
+    return
+  }
+  func.func @sequence_ui16_full(%gm: !pto.tcore.partition_tensor_view<1x32768xui16>, %start: ui16) {
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 1x32768xui16>
+    pto.tcore.tci ins(%start : ui16) outs(%dst : !pto.tcore.tile_buf<local, 1x32768xui16>) {descending = true}
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 1x32768xui16>) outs(%gm : !pto.tcore.partition_tensor_view<1x32768xui16>)
+    return
+  }
+  func.func @sequence_i64(%out: !pto.tcore.partition_tensor_view<1x9xi64>) {
+    %start = arith.constant -9223372036854775808 : i64
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 1x9xi64>
+    pto.tcore.tci ins(%start : i64) outs(%dst : !pto.tcore.tile_buf<local, 1x9xi64>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 1x9xi64>) outs(%out : !pto.tcore.partition_tensor_view<1x9xi64>)
+    return
+  }
+
+  func.func @sequence_ui64(%out: !pto.tcore.partition_tensor_view<1x9xui64>, %start: ui64) {
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 1x9xui64>
+    pto.tcore.tci ins(%start : ui64) outs(%dst : !pto.tcore.tile_buf<local, 1x9xui64>) {descending = true}
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 1x9xui64>) outs(%out : !pto.tcore.partition_tensor_view<1x9xui64>)
+    return
+  }
+
+
+  func.func @sequence_fragments(%assembled: !Assembled, %doubled: !Assembled) {
+    %zero = arith.constant 0 : i64
+    %one = arith.constant 1 : i64
+    %two = arith.constant 2 : i64
+    %a = arith.constant -2 : i32
+    %b = arith.constant 41 : i32
+    %c = arith.constant -19 : i32
+    %writer = pto.tcore.tile_writer : !Writer
+    %last_row = pto.tcore.writer_first %writer[%two] : !Writer -> !Write
+    pto.tcore.tci ins(%c : i32) outs(%last_row : !Write)
+    %first_row = pto.tcore.writer_middle %writer[%zero] : !Writer -> !Write
+    pto.tcore.tci ins(%a : i32) outs(%first_row : !Write)
+    %middle_row = pto.tcore.writer_last %writer[%one] : !Writer -> !Write
+    pto.tcore.tci ins(%b : i32) outs(%middle_row : !Write) {descending = true}
+    %parent = pto.tcore.writer_finish %writer : !Writer -> !Parent
+    %sum = pto.tcore.alloc_tile : !Parent
+    pto.tcore.tadd ins(%parent, %parent : !Parent, !Parent) outs(%sum : !Parent)
+    pto.tcore.tstore ins(%parent : !Parent) outs(%assembled : !Assembled)
+    pto.tcore.tstore ins(%sum : !Parent) outs(%doubled : !Assembled)
+    return
+  }
+  func.func @sequence_indexed(%in: !MatrixGm, %picked: !IndexGm, %placed: !MatrixGm) {
+    %start = arith.constant 8 : i32
+    %indices = pto.tcore.alloc_tile : !Index
+    %src = pto.tcore.alloc_tile : !Matrix
+    %row = pto.tcore.alloc_tile : !Index
+    %out = pto.tcore.alloc_tile : !Matrix
+    pto.tcore.tci ins(%start : i32) outs(%indices : !Index) {descending = true}
+    pto.tcore.tload ins(%in : !MatrixGm) outs(%src : !Matrix)
+    pto.tcore.tgather ins(%src, %indices : !Matrix, !Index) outs(%row : !Index)
+    pto.tcore.tscatter ins(%row, %indices : !Index, !Index) outs(%out : !Matrix)
+    pto.tcore.tstore ins(%row : !Index) outs(%picked : !IndexGm)
+    pto.tcore.tstore ins(%out : !Matrix) outs(%placed : !MatrixGm)
+    return
+  }
+}
+
+// CHECK-LABEL: extern "C" void sequence_i32(int32_t*
+// CHECK: pto::Tile<pto::TileType::Vec, int32_t, 2, 11, pto::BLayout::RowMajor, 1, 9, {{.*}}> [[D:v[0-9]+]];
+// CHECK: TCI<ptoas_tcore::TileTemplateArg<pto::Tile<pto::TileType::Vec, int32_t, {{.*}}>>, int32_t, 0>([[D]], {{v[0-9]+}});
+// CHECK: TSTORE({{v[0-9]+}}, [[D]]);
+
+// CHECK-LABEL: extern "C" void sequence_i16(int16_t*
+// CHECK: pto::Tile<pto::TileType::Vec, int16_t, 2, 11, pto::BLayout::RowMajor, 1, 9, {{.*}}> [[D:v[0-9]+]];
+// CHECK: TCI<ptoas_tcore::TileTemplateArg<pto::Tile<pto::TileType::Vec, int16_t, {{.*}}>>, int16_t, 1>([[D]], {{v[0-9]+}});
+// CHECK: TSTORE({{v[0-9]+}}, [[D]]);
+
+// CHECK-LABEL: extern "C" void sequence_ui32(uint32_t*
+// CHECK: pto::Tile<pto::TileType::Vec, uint32_t, 2, 11, pto::BLayout::RowMajor, 1, 9, {{.*}}> [[D:v[0-9]+]];
+// CHECK: TCI<ptoas_tcore::TileTemplateArg<pto::Tile<pto::TileType::Vec, uint32_t, {{.*}}>>, uint32_t, 1>([[D]], {{v[0-9]+}});
+// CHECK: TSTORE({{v[0-9]+}}, [[D]]);
+
+// CHECK-LABEL: extern "C" void sequence_ui16(uint16_t*
+// CHECK: pto::Tile<pto::TileType::Vec, uint16_t, 2, 11, pto::BLayout::RowMajor, 1, 9, {{.*}}> [[D:v[0-9]+]];
+// CHECK: TCI<ptoas_tcore::TileTemplateArg<pto::Tile<pto::TileType::Vec, uint16_t, {{.*}}>>, uint16_t, 0>([[D]], {{v[0-9]+}});
+// CHECK: TSTORE({{v[0-9]+}}, [[D]]);
+
+// CHECK-LABEL: extern "C" void sequence_i32_desc(
+// CHECK: TCI<ptoas_tcore::TileTemplateArg<pto::Tile<pto::TileType::Vec, int32_t, 1, 256, {{.*}}>>, int32_t, 1>(
+// CHECK: TSTORE(
+
+// CHECK-LABEL: extern "C" void sequence_i16_asc(
+// CHECK: TCI<ptoas_tcore::TileTemplateArg<pto::Tile<pto::TileType::Vec, int16_t, 1, 64, {{.*}}>>, int16_t, 0>(
+// CHECK: TSTORE(
+
+// CHECK-LABEL: extern "C" void sequence_ui32_asc(
+// CHECK: TCI<ptoas_tcore::TileTemplateArg<pto::Tile<pto::TileType::Vec, uint32_t, 1, 256, {{.*}}>>, uint32_t, 0>(
+// CHECK: TSTORE(
+
+// CHECK-LABEL: extern "C" void sequence_ui16_full(
+// CHECK: TCI<ptoas_tcore::TileTemplateArg<pto::Tile<pto::TileType::Vec, uint16_t, 1, 32768, {{.*}}>>, uint16_t, 1>(
+// CHECK: TSTORE(
+
+// CHECK-LABEL: extern "C" void sequence_i64(
+// CHECK: 9223372036854775808ULL
+// CHECK: static_cast<int64_t>(
+// CHECK: TCI<{{.*}}, int64_t, 0>(
+// CHECK: TSTORE(
+
+// CHECK-LABEL: extern "C" void sequence_ui64(
+// CHECK: TCI<{{.*}}, uint64_t, 1>(
+// CHECK: TSTORE(
+
+// CHECK-LABEL: extern "C" void sequence_fragments(
+// CHECK: = ptoas_tcore::first<
+// CHECK: TCI<ptoas_tcore::TileTemplateArg<decltype(
+// CHECK: = ptoas_tcore::middle<
+// CHECK: TCI<
+// CHECK: = ptoas_tcore::last<
+// CHECK: TCI<
+// CHECK: = ptoas_tcore::finish(
+// CHECK: TADD(
+// CHECK-COUNT-2: TSTORE(
+
+// CHECK-LABEL: extern "C" void sequence_indexed(
+// CHECK: TCI<
+// CHECK: TGATHER(
+// CHECK: TSCATTER(
+// CHECK-COUNT-2: TSTORE(

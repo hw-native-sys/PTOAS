@@ -1,0 +1,1163 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=tcore %s -o - | FileCheck %s
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %s -o %t.pto && FileCheck %s --check-prefix=IR < %t.pto
+// RUN: ptoas --pto-arch=tcore %t.pto -o - | FileCheck %s
+
+// The separate 1x7 GM view identifies indexed bases in the descriptor checks.
+!G1x7xf32 = !pto.tcore.partition_tensor_view<1x7xf32>
+!T16x8xf32_row_major_V2x5 = !pto.tcore.tile_buf<local, 16x8xf32, valid=2x5>
+!G2x5xf32 = !pto.tcore.partition_tensor_view<2x5xf32>
+!T3x6xi32_row_major_V2x5 = !pto.tcore.tile_buf<local, 3x6xi32, valid=2x5>
+!G2x5xi32 = !pto.tcore.partition_tensor_view<2x5xi32>
+!G1x7xf64 = !pto.tcore.partition_tensor_view<1x7xf64>
+!T16x8xf64_row_major_V2x5 = !pto.tcore.tile_buf<local, 16x8xf64, valid=2x5>
+!G2x5xf64 = !pto.tcore.partition_tensor_view<2x5xf64>
+!T3x6xi64_row_major_V2x5 = !pto.tcore.tile_buf<local, 3x6xi64, valid=2x5>
+!G2x5xi64 = !pto.tcore.partition_tensor_view<2x5xi64>
+!G1x7xf16 = !pto.tcore.partition_tensor_view<1x7xf16>
+!T16x8xf16_row_major_V2x5 = !pto.tcore.tile_buf<local, 16x8xf16, valid=2x5>
+!G2x5xf16 = !pto.tcore.partition_tensor_view<2x5xf16>
+!G1x7xbf16 = !pto.tcore.partition_tensor_view<1x7xbf16>
+!T16x8xbf16_row_major_V2x5 = !pto.tcore.tile_buf<local, 16x8xbf16, valid=2x5>
+!G2x5xbf16 = !pto.tcore.partition_tensor_view<2x5xbf16>
+!G1x7xi8 = !pto.tcore.partition_tensor_view<1x7xi8>
+!T16x8xi8_row_major_V2x5 = !pto.tcore.tile_buf<local, 16x8xi8, valid=2x5>
+!G2x5xi8 = !pto.tcore.partition_tensor_view<2x5xi8>
+!T3x6xui32_row_major_V2x5 = !pto.tcore.tile_buf<local, 3x6xui32, valid=2x5>
+!G2x5xui32 = !pto.tcore.partition_tensor_view<2x5xui32>
+!G1x7xui8 = !pto.tcore.partition_tensor_view<1x7xui8>
+!T16x8xui8_row_major_V2x5 = !pto.tcore.tile_buf<local, 16x8xui8, valid=2x5>
+!G2x5xui8 = !pto.tcore.partition_tensor_view<2x5xui8>
+!T3x6xui64_row_major_V2x5 = !pto.tcore.tile_buf<local, 3x6xui64, valid=2x5>
+!G2x5xui64 = !pto.tcore.partition_tensor_view<2x5xui64>
+!G1x7xi16 = !pto.tcore.partition_tensor_view<1x7xi16>
+!T16x8xi16_row_major_V2x5 = !pto.tcore.tile_buf<local, 16x8xi16, valid=2x5>
+!G2x5xi16 = !pto.tcore.partition_tensor_view<2x5xi16>
+!G1x7xui16 = !pto.tcore.partition_tensor_view<1x7xui16>
+!T16x8xui16_row_major_V2x5 = !pto.tcore.tile_buf<local, 16x8xui16, valid=2x5>
+!G2x5xui16 = !pto.tcore.partition_tensor_view<2x5xui16>
+!G1x7xi32 = !pto.tcore.partition_tensor_view<1x7xi32>
+!T16x8xi32_row_major_V2x5 = !pto.tcore.tile_buf<local, 16x8xi32, valid=2x5>
+!G1x7xui32 = !pto.tcore.partition_tensor_view<1x7xui32>
+!T16x8xui32_row_major_V2x5 = !pto.tcore.tile_buf<local, 16x8xui32, valid=2x5>
+!G1x7xi64 = !pto.tcore.partition_tensor_view<1x7xi64>
+!T16x8xi64_row_major_V2x5 = !pto.tcore.tile_buf<local, 16x8xi64, valid=2x5>
+!G1x7xui64 = !pto.tcore.partition_tensor_view<1x7xui64>
+!T16x8xui64_row_major_V2x5 = !pto.tcore.tile_buf<local, 16x8xui64, valid=2x5>
+!G1x7xf8e4m3fn = !pto.tcore.partition_tensor_view<1x7xf8E4M3FN>
+!T16x8xf8e4m3fn_row_major_V2x5 = !pto.tcore.tile_buf<local, 16x8xf8E4M3FN, valid=2x5>
+!G2x5xf8e4m3fn = !pto.tcore.partition_tensor_view<2x5xf8E4M3FN>
+!G1x7xf8e5m2 = !pto.tcore.partition_tensor_view<1x7xf8E5M2>
+!T16x8xf8e5m2_row_major_V2x5 = !pto.tcore.tile_buf<local, 16x8xf8E5M2, valid=2x5>
+!G2x5xf8e5m2 = !pto.tcore.partition_tensor_view<2x5xf8E5M2>
+!G1x7xhif8 = !pto.tcore.partition_tensor_view<1x7x!pto.tcore.hif8>
+!T16x8xhif8_row_major_V2x5 = !pto.tcore.tile_buf<local, 16x8x!pto.tcore.hif8, valid=2x5>
+!G2x5xhif8 = !pto.tcore.partition_tensor_view<2x5x!pto.tcore.hif8>
+!G1x7xf8e8m0 = !pto.tcore.partition_tensor_view<1x7x!pto.tcore.f8E8M0>
+!T16x8xf8e8m0_row_major_V2x5 = !pto.tcore.tile_buf<local, 16x8x!pto.tcore.f8E8M0, valid=2x5>
+!G2x5xf8e8m0 = !pto.tcore.partition_tensor_view<2x5x!pto.tcore.f8E8M0>
+!T4x8xf32_row_major_V2x5 = !pto.tcore.tile_buf<local, 4x8xf32, valid=2x5>
+!T4x10xui8_row_major_V2x5 = !pto.tcore.tile_buf<local, 4x10xui8, valid=2x5>
+!T4x8xi32_row_major_V2x5 = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5>
+!T16x8xi32_m16_V2x5 = !pto.tcore.tile_buf<local, 16x8xi32, valid=2x5, blayout=m16>
+!T16x8xf16_m16_V2x5 = !pto.tcore.tile_buf<local, 16x8xf16, valid=2x5, blayout=m16>
+!T16x8xbf16_m16_V2x5 = !pto.tcore.tile_buf<local, 16x8xbf16, valid=2x5, blayout=m16>
+!T32x8xi64_m32_V32x5 = !pto.tcore.tile_buf<local, 32x8xi64, valid=32x5, blayout=m32>
+!G32x5xi64 = !pto.tcore.partition_tensor_view<32x5xi64>
+!T32x8xf64_m32_V32x5 = !pto.tcore.tile_buf<local, 32x8xf64, valid=32x5, blayout=m32>
+!G32x5xf64 = !pto.tcore.partition_tensor_view<32x5xf64>
+!T4x8xui32_row_major_V2x5 = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5>
+!T16x8xui32_m16_V2x5 = !pto.tcore.tile_buf<local, 16x8xui32, valid=2x5, blayout=m16>
+!T32x8xui64_m32_V32x5 = !pto.tcore.tile_buf<local, 32x8xui64, valid=32x5, blayout=m32>
+!G32x5xui64 = !pto.tcore.partition_tensor_view<32x5xui64>
+!T4x8xi64_row_major_V2x5 = !pto.tcore.tile_buf<local, 4x8xi64, valid=2x5>
+!T4x8xui64_row_major_V2x5 = !pto.tcore.tile_buf<local, 4x8xui64, valid=2x5>
+!T32x8xui32_m32_V2x5 = !pto.tcore.tile_buf<local, 32x8xui32, valid=2x5, blayout=m32>
+
+!ScatterInput = !pto.tcore.tile_buf<local, 32x8xui64, valid=2x5, blayout=m32>
+!ScatterBits = !pto.tcore.tile_buf<local, 32x8xi64, valid=2x5, blayout=m32>
+!ScatterDataReader = !pto.tcore.reader<!ScatterInput>
+!ScatterIndexReader = !pto.tcore.reader<!ScatterBits>
+!ScatterReadData = !pto.tcore.read_view<!ScatterInput, !ScatterInput>
+!ScatterReadBits = !pto.tcore.read_view<!ScatterBits, !ScatterBits>
+!ScatterReadIndex = !pto.tcore.reinterpret_view<!ScatterReadBits, ui64>
+
+module attributes {pto.target_arch = "tcore"} {
+  // CHECK-LABEL: extern "C" void scatter_plain_f32(
+  // CHECK: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>{{.+}}> [[GM:v[0-9]+]] =
+  // CHECK: TLOAD([[SRC:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: MSCATTER([[GM]], [[SRC]], [[IDX]]);
+  // IR-LABEL: func.func @scatter_plain_f32(
+  // IR: pto.tcore.mscatter ins(
+  func.func @scatter_plain_f32(%base: !G1x7xf32, %srcGM: !G2x5xf32, %idxGM: !G2x5xi32) {
+    %src = pto.tcore.alloc_tile : !T16x8xf32_row_major_V2x5
+    pto.tcore.tload ins(%srcGM : !G2x5xf32) outs(%src : !T16x8xf32_row_major_V2x5)
+    %idx = pto.tcore.alloc_tile : !T3x6xi32_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi32) outs(%idx : !T3x6xi32_row_major_V2x5)
+    pto.tcore.mscatter ins(%src, %idx : !T16x8xf32_row_major_V2x5, !T3x6xi32_row_major_V2x5) outs(%base : !G1x7xf32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_plain_f64(
+  // CHECK: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>{{.+}}> [[GM:v[0-9]+]] =
+  // CHECK: TLOAD([[SRC:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: MSCATTER([[GM]], [[SRC]], [[IDX]]);
+  // IR-LABEL: func.func @scatter_plain_f64(
+  // IR: pto.tcore.mscatter ins(
+  func.func @scatter_plain_f64(%base: !G1x7xf64, %srcGM: !G2x5xf64, %idxGM: !G2x5xi64) {
+    %src = pto.tcore.alloc_tile : !T16x8xf64_row_major_V2x5
+    pto.tcore.tload ins(%srcGM : !G2x5xf64) outs(%src : !T16x8xf64_row_major_V2x5)
+    %idx = pto.tcore.alloc_tile : !T3x6xi64_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi64) outs(%idx : !T3x6xi64_row_major_V2x5)
+    pto.tcore.mscatter ins(%src, %idx : !T16x8xf64_row_major_V2x5, !T3x6xi64_row_major_V2x5) outs(%base : !G1x7xf64)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_plain_f16(
+  // CHECK: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>{{.+}}> [[GM:v[0-9]+]] =
+  // CHECK: TLOAD([[SRC:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: MSCATTER([[GM]], [[SRC]], [[IDX]]);
+  // IR-LABEL: func.func @scatter_plain_f16(
+  // IR: pto.tcore.mscatter ins(
+  func.func @scatter_plain_f16(%base: !G1x7xf16, %srcGM: !G2x5xf16, %idxGM: !G2x5xi32) {
+    %src = pto.tcore.alloc_tile : !T16x8xf16_row_major_V2x5
+    pto.tcore.tload ins(%srcGM : !G2x5xf16) outs(%src : !T16x8xf16_row_major_V2x5)
+    %idx = pto.tcore.alloc_tile : !T3x6xi32_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi32) outs(%idx : !T3x6xi32_row_major_V2x5)
+    pto.tcore.mscatter ins(%src, %idx : !T16x8xf16_row_major_V2x5, !T3x6xi32_row_major_V2x5) outs(%base : !G1x7xf16)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_plain_bf16(
+  // CHECK: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>{{.+}}> [[GM:v[0-9]+]] =
+  // CHECK: TLOAD([[SRC:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: MSCATTER([[GM]], [[SRC]], [[IDX]]);
+  // IR-LABEL: func.func @scatter_plain_bf16(
+  // IR: pto.tcore.mscatter ins(
+  func.func @scatter_plain_bf16(%base: !G1x7xbf16, %srcGM: !G2x5xbf16, %idxGM: !G2x5xi32) {
+    %src = pto.tcore.alloc_tile : !T16x8xbf16_row_major_V2x5
+    pto.tcore.tload ins(%srcGM : !G2x5xbf16) outs(%src : !T16x8xbf16_row_major_V2x5)
+    %idx = pto.tcore.alloc_tile : !T3x6xi32_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi32) outs(%idx : !T3x6xi32_row_major_V2x5)
+    pto.tcore.mscatter ins(%src, %idx : !T16x8xbf16_row_major_V2x5, !T3x6xi32_row_major_V2x5) outs(%base : !G1x7xbf16)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_plain_i8(
+  // CHECK: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>{{.+}}> [[GM:v[0-9]+]] =
+  // CHECK: TLOAD([[SRC:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: MSCATTER([[GM]], [[SRC]], [[IDX]]);
+  // IR-LABEL: func.func @scatter_plain_i8(
+  // IR: pto.tcore.mscatter ins(
+  func.func @scatter_plain_i8(%base: !G1x7xi8, %srcGM: !G2x5xi8, %idxGM: !G2x5xui32) {
+    %src = pto.tcore.alloc_tile : !T16x8xi8_row_major_V2x5
+    pto.tcore.tload ins(%srcGM : !G2x5xi8) outs(%src : !T16x8xi8_row_major_V2x5)
+    %idx = pto.tcore.alloc_tile : !T3x6xui32_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xui32) outs(%idx : !T3x6xui32_row_major_V2x5)
+    pto.tcore.mscatter ins(%src, %idx : !T16x8xi8_row_major_V2x5, !T3x6xui32_row_major_V2x5) outs(%base : !G1x7xi8)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_plain_ui8(
+  // CHECK: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>{{.+}}> [[GM:v[0-9]+]] =
+  // CHECK: TLOAD([[SRC:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: MSCATTER([[GM]], [[SRC]], [[IDX]]);
+  // IR-LABEL: func.func @scatter_plain_ui8(
+  // IR: pto.tcore.mscatter ins(
+  func.func @scatter_plain_ui8(%base: !G1x7xui8, %srcGM: !G2x5xui8, %idxGM: !G2x5xui64) {
+    %src = pto.tcore.alloc_tile : !T16x8xui8_row_major_V2x5
+    pto.tcore.tload ins(%srcGM : !G2x5xui8) outs(%src : !T16x8xui8_row_major_V2x5)
+    %idx = pto.tcore.alloc_tile : !T3x6xui64_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xui64) outs(%idx : !T3x6xui64_row_major_V2x5)
+    pto.tcore.mscatter ins(%src, %idx : !T16x8xui8_row_major_V2x5, !T3x6xui64_row_major_V2x5) outs(%base : !G1x7xui8)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_plain_i16(
+  // CHECK: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>{{.+}}> [[GM:v[0-9]+]] =
+  // CHECK: TLOAD([[SRC:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: MSCATTER([[GM]], [[SRC]], [[IDX]]);
+  // IR-LABEL: func.func @scatter_plain_i16(
+  // IR: pto.tcore.mscatter ins(
+  func.func @scatter_plain_i16(%base: !G1x7xi16, %srcGM: !G2x5xi16, %idxGM: !G2x5xi32) {
+    %src = pto.tcore.alloc_tile : !T16x8xi16_row_major_V2x5
+    pto.tcore.tload ins(%srcGM : !G2x5xi16) outs(%src : !T16x8xi16_row_major_V2x5)
+    %idx = pto.tcore.alloc_tile : !T3x6xi32_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi32) outs(%idx : !T3x6xi32_row_major_V2x5)
+    pto.tcore.mscatter ins(%src, %idx : !T16x8xi16_row_major_V2x5, !T3x6xi32_row_major_V2x5) outs(%base : !G1x7xi16)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_plain_ui16(
+  // CHECK: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>{{.+}}> [[GM:v[0-9]+]] =
+  // CHECK: TLOAD([[SRC:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: MSCATTER([[GM]], [[SRC]], [[IDX]]);
+  // IR-LABEL: func.func @scatter_plain_ui16(
+  // IR: pto.tcore.mscatter ins(
+  func.func @scatter_plain_ui16(%base: !G1x7xui16, %srcGM: !G2x5xui16, %idxGM: !G2x5xi32) {
+    %src = pto.tcore.alloc_tile : !T16x8xui16_row_major_V2x5
+    pto.tcore.tload ins(%srcGM : !G2x5xui16) outs(%src : !T16x8xui16_row_major_V2x5)
+    %idx = pto.tcore.alloc_tile : !T3x6xi32_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi32) outs(%idx : !T3x6xi32_row_major_V2x5)
+    pto.tcore.mscatter ins(%src, %idx : !T16x8xui16_row_major_V2x5, !T3x6xi32_row_major_V2x5) outs(%base : !G1x7xui16)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_plain_i32(
+  // CHECK: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>{{.+}}> [[GM:v[0-9]+]] =
+  // CHECK: TLOAD([[SRC:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: MSCATTER([[GM]], [[SRC]], [[IDX]]);
+  // IR-LABEL: func.func @scatter_plain_i32(
+  // IR: pto.tcore.mscatter ins(
+  func.func @scatter_plain_i32(%base: !G1x7xi32, %srcGM: !G2x5xi32, %idxGM: !G2x5xi32) {
+    %src = pto.tcore.alloc_tile : !T16x8xi32_row_major_V2x5
+    pto.tcore.tload ins(%srcGM : !G2x5xi32) outs(%src : !T16x8xi32_row_major_V2x5)
+    %idx = pto.tcore.alloc_tile : !T3x6xi32_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi32) outs(%idx : !T3x6xi32_row_major_V2x5)
+    pto.tcore.mscatter ins(%src, %idx : !T16x8xi32_row_major_V2x5, !T3x6xi32_row_major_V2x5) outs(%base : !G1x7xi32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_plain_ui32(
+  // CHECK: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>{{.+}}> [[GM:v[0-9]+]] =
+  // CHECK: TLOAD([[SRC:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: MSCATTER([[GM]], [[SRC]], [[IDX]]);
+  // IR-LABEL: func.func @scatter_plain_ui32(
+  // IR: pto.tcore.mscatter ins(
+  func.func @scatter_plain_ui32(%base: !G1x7xui32, %srcGM: !G2x5xui32, %idxGM: !G2x5xui32) {
+    %src = pto.tcore.alloc_tile : !T16x8xui32_row_major_V2x5
+    pto.tcore.tload ins(%srcGM : !G2x5xui32) outs(%src : !T16x8xui32_row_major_V2x5)
+    %idx = pto.tcore.alloc_tile : !T3x6xui32_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xui32) outs(%idx : !T3x6xui32_row_major_V2x5)
+    pto.tcore.mscatter ins(%src, %idx : !T16x8xui32_row_major_V2x5, !T3x6xui32_row_major_V2x5) outs(%base : !G1x7xui32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_plain_i64(
+  // CHECK: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>{{.+}}> [[GM:v[0-9]+]] =
+  // CHECK: TLOAD([[SRC:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: MSCATTER([[GM]], [[SRC]], [[IDX]]);
+  // IR-LABEL: func.func @scatter_plain_i64(
+  // IR: pto.tcore.mscatter ins(
+  func.func @scatter_plain_i64(%base: !G1x7xi64, %srcGM: !G2x5xi64, %idxGM: !G2x5xi64) {
+    %src = pto.tcore.alloc_tile : !T16x8xi64_row_major_V2x5
+    pto.tcore.tload ins(%srcGM : !G2x5xi64) outs(%src : !T16x8xi64_row_major_V2x5)
+    %idx = pto.tcore.alloc_tile : !T3x6xi64_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi64) outs(%idx : !T3x6xi64_row_major_V2x5)
+    pto.tcore.mscatter ins(%src, %idx : !T16x8xi64_row_major_V2x5, !T3x6xi64_row_major_V2x5) outs(%base : !G1x7xi64)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_plain_ui64(
+  // CHECK: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>{{.+}}> [[GM:v[0-9]+]] =
+  // CHECK: TLOAD([[SRC:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: MSCATTER([[GM]], [[SRC]], [[IDX]]);
+  // IR-LABEL: func.func @scatter_plain_ui64(
+  // IR: pto.tcore.mscatter ins(
+  func.func @scatter_plain_ui64(%base: !G1x7xui64, %srcGM: !G2x5xui64, %idxGM: !G2x5xui64) {
+    %src = pto.tcore.alloc_tile : !T16x8xui64_row_major_V2x5
+    pto.tcore.tload ins(%srcGM : !G2x5xui64) outs(%src : !T16x8xui64_row_major_V2x5)
+    %idx = pto.tcore.alloc_tile : !T3x6xui64_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xui64) outs(%idx : !T3x6xui64_row_major_V2x5)
+    pto.tcore.mscatter ins(%src, %idx : !T16x8xui64_row_major_V2x5, !T3x6xui64_row_major_V2x5) outs(%base : !G1x7xui64)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_plain_f8e4m3fn(
+  // CHECK: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>{{.+}}> [[GM:v[0-9]+]] =
+  // CHECK: TLOAD([[SRC:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: MSCATTER([[GM]], [[SRC]], [[IDX]]);
+  // IR-LABEL: func.func @scatter_plain_f8e4m3fn(
+  // IR: pto.tcore.mscatter ins(
+  func.func @scatter_plain_f8e4m3fn(%base: !G1x7xf8e4m3fn, %srcGM: !G2x5xf8e4m3fn, %idxGM: !G2x5xi32) {
+    %src = pto.tcore.alloc_tile : !T16x8xf8e4m3fn_row_major_V2x5
+    pto.tcore.tload ins(%srcGM : !G2x5xf8e4m3fn) outs(%src : !T16x8xf8e4m3fn_row_major_V2x5)
+    %idx = pto.tcore.alloc_tile : !T3x6xi32_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi32) outs(%idx : !T3x6xi32_row_major_V2x5)
+    pto.tcore.mscatter ins(%src, %idx : !T16x8xf8e4m3fn_row_major_V2x5, !T3x6xi32_row_major_V2x5) outs(%base : !G1x7xf8e4m3fn)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_plain_f8e5m2(
+  // CHECK: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>{{.+}}> [[GM:v[0-9]+]] =
+  // CHECK: TLOAD([[SRC:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: MSCATTER([[GM]], [[SRC]], [[IDX]]);
+  // IR-LABEL: func.func @scatter_plain_f8e5m2(
+  // IR: pto.tcore.mscatter ins(
+  func.func @scatter_plain_f8e5m2(%base: !G1x7xf8e5m2, %srcGM: !G2x5xf8e5m2, %idxGM: !G2x5xui32) {
+    %src = pto.tcore.alloc_tile : !T16x8xf8e5m2_row_major_V2x5
+    pto.tcore.tload ins(%srcGM : !G2x5xf8e5m2) outs(%src : !T16x8xf8e5m2_row_major_V2x5)
+    %idx = pto.tcore.alloc_tile : !T3x6xui32_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xui32) outs(%idx : !T3x6xui32_row_major_V2x5)
+    pto.tcore.mscatter ins(%src, %idx : !T16x8xf8e5m2_row_major_V2x5, !T3x6xui32_row_major_V2x5) outs(%base : !G1x7xf8e5m2)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_plain_hif8(
+  // CHECK: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>{{.+}}> [[GM:v[0-9]+]] =
+  // CHECK: TLOAD([[SRC:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: MSCATTER([[GM]], [[SRC]], [[IDX]]);
+  // IR-LABEL: func.func @scatter_plain_hif8(
+  // IR: pto.tcore.mscatter ins(
+  func.func @scatter_plain_hif8(%base: !G1x7xhif8, %srcGM: !G2x5xhif8, %idxGM: !G2x5xi32) {
+    %src = pto.tcore.alloc_tile : !T16x8xhif8_row_major_V2x5
+    pto.tcore.tload ins(%srcGM : !G2x5xhif8) outs(%src : !T16x8xhif8_row_major_V2x5)
+    %idx = pto.tcore.alloc_tile : !T3x6xi32_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi32) outs(%idx : !T3x6xi32_row_major_V2x5)
+    pto.tcore.mscatter ins(%src, %idx : !T16x8xhif8_row_major_V2x5, !T3x6xi32_row_major_V2x5) outs(%base : !G1x7xhif8)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_plain_f8e8m0(
+  // CHECK: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>{{.+}}> [[GM:v[0-9]+]] =
+  // CHECK: TLOAD([[SRC:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: MSCATTER([[GM]], [[SRC]], [[IDX]]);
+  // IR-LABEL: func.func @scatter_plain_f8e8m0(
+  // IR: pto.tcore.mscatter ins(
+  func.func @scatter_plain_f8e8m0(%base: !G1x7xf8e8m0, %srcGM: !G2x5xf8e8m0, %idxGM: !G2x5xui64) {
+    %src = pto.tcore.alloc_tile : !T16x8xf8e8m0_row_major_V2x5
+    pto.tcore.tload ins(%srcGM : !G2x5xf8e8m0) outs(%src : !T16x8xf8e8m0_row_major_V2x5)
+    %idx = pto.tcore.alloc_tile : !T3x6xui64_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xui64) outs(%idx : !T3x6xui64_row_major_V2x5)
+    pto.tcore.mscatter ins(%src, %idx : !T16x8xf8e8m0_row_major_V2x5, !T3x6xui64_row_major_V2x5) outs(%base : !G1x7xf8e8m0)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_mask_f32(
+  // CHECK: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>{{.+}}> [[GM:v[0-9]+]] =
+  // CHECK: TLOAD([[SRC:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[MASK:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: MSCATTER_MASK([[GM]], [[SRC]], [[IDX]], [[MASK]]);
+  // IR-LABEL: func.func @scatter_mask_f32(
+  // IR: pto.tcore.mscatter.mask ins(
+  func.func @scatter_mask_f32(%base: !G1x7xf32, %srcGM: !G2x5xf32, %idxGM: !G2x5xi64, %maskGM: !G2x5xui8) {
+    %src = pto.tcore.alloc_tile : !T4x8xf32_row_major_V2x5
+    pto.tcore.tload ins(%srcGM : !G2x5xf32) outs(%src : !T4x8xf32_row_major_V2x5)
+    %idx = pto.tcore.alloc_tile : !T3x6xi64_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi64) outs(%idx : !T3x6xi64_row_major_V2x5)
+    %mask = pto.tcore.alloc_tile : !T4x10xui8_row_major_V2x5
+    pto.tcore.tload ins(%maskGM : !G2x5xui8) outs(%mask : !T4x10xui8_row_major_V2x5)
+    pto.tcore.mscatter.mask ins(%src, %idx, %mask : !T4x8xf32_row_major_V2x5, !T3x6xi64_row_major_V2x5, !T4x10xui8_row_major_V2x5) outs(%base : !G1x7xf32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_self_i32(
+  // CHECK: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>{{.+}}> [[GM:v[0-9]+]] =
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: MSCATTER([[GM]], [[IDX]], [[IDX]]);
+  // IR-LABEL: func.func @scatter_self_i32(
+  // IR: pto.tcore.mscatter ins(
+  func.func @scatter_self_i32(%base: !G1x7xi32, %idxGM: !G2x5xi32) {
+    %idx = pto.tcore.alloc_tile : !T4x8xi32_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi32) outs(%idx : !T4x8xi32_row_major_V2x5)
+    pto.tcore.mscatter ins(%idx, %idx : !T4x8xi32_row_major_V2x5, !T4x8xi32_row_major_V2x5) outs(%base : !G1x7xi32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_add_f16(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK-NOT: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[VALUE:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 2u;
+  // CHECK-NEXT: MSCATTER_ADD([[ADDR]], [[IDX]], [[VALUE]], [[COLS]], [[ROWS]]);
+  // IR-LABEL: func.func @scatter_add_f16(
+  // IR: pto.tcore.mscatter.add ins(
+  func.func @scatter_add_f16(%base: !G1x7xf16, %idxGM: !G2x5xi32, %valueGM: !G2x5xf16) {
+    %idx = pto.tcore.alloc_tile : !T16x8xi32_m16_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi32) outs(%idx : !T16x8xi32_m16_V2x5)
+    %value = pto.tcore.alloc_tile : !T16x8xf16_m16_V2x5
+    pto.tcore.tload ins(%valueGM : !G2x5xf16) outs(%value : !T16x8xf16_m16_V2x5)
+    pto.tcore.mscatter.add ins(%idx, %value : !T16x8xi32_m16_V2x5, !T16x8xf16_m16_V2x5) outs(%base : !G1x7xf16)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_add_bf16(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK-NOT: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[VALUE:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 2u;
+  // CHECK-NEXT: MSCATTER_ADD([[ADDR]], [[IDX]], [[VALUE]], [[COLS]], [[ROWS]]);
+  // IR-LABEL: func.func @scatter_add_bf16(
+  // IR: pto.tcore.mscatter.add ins(
+  func.func @scatter_add_bf16(%base: !G1x7xbf16, %idxGM: !G2x5xi32, %valueGM: !G2x5xbf16) {
+    %idx = pto.tcore.alloc_tile : !T16x8xi32_m16_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi32) outs(%idx : !T16x8xi32_m16_V2x5)
+    %value = pto.tcore.alloc_tile : !T16x8xbf16_m16_V2x5
+    pto.tcore.tload ins(%valueGM : !G2x5xbf16) outs(%value : !T16x8xbf16_m16_V2x5)
+    pto.tcore.mscatter.add ins(%idx, %value : !T16x8xi32_m16_V2x5, !T16x8xbf16_m16_V2x5) outs(%base : !G1x7xbf16)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_add_f32(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>{{.+}}> [[GM:v[0-9]+]] =
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[VALUE:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: MSCATTER([[GM]], [[VALUE]], [[IDX]]);
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 2u;
+  // CHECK-NEXT: MSCATTER_ADD([[ADDR]], [[IDX]], [[VALUE]], [[COLS]], [[ROWS]]);
+  // IR-LABEL: func.func @scatter_add_f32(
+  // IR: pto.tcore.mscatter ins(
+  // IR: pto.tcore.mscatter.add ins(
+  func.func @scatter_add_f32(%base: !G1x7xf32, %idxGM: !G2x5xi32, %valueGM: !G2x5xf32) {
+    %idx = pto.tcore.alloc_tile : !T4x8xi32_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi32) outs(%idx : !T4x8xi32_row_major_V2x5)
+    %value = pto.tcore.alloc_tile : !T4x8xf32_row_major_V2x5
+    pto.tcore.tload ins(%valueGM : !G2x5xf32) outs(%value : !T4x8xf32_row_major_V2x5)
+    pto.tcore.mscatter ins(%value, %idx : !T4x8xf32_row_major_V2x5, !T4x8xi32_row_major_V2x5) outs(%base : !G1x7xf32)
+    pto.tcore.mscatter.add ins(%idx, %value : !T4x8xi32_row_major_V2x5, !T4x8xf32_row_major_V2x5) outs(%base : !G1x7xf32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_add_f64(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK-NOT: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[VALUE:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 32u;
+  // CHECK-NEXT: MSCATTER_ADD([[ADDR]], [[IDX]], [[VALUE]], [[COLS]], [[ROWS]]);
+  // IR-LABEL: func.func @scatter_add_f64(
+  // IR: pto.tcore.mscatter.add ins(
+  func.func @scatter_add_f64(%base: !G1x7xf64, %idxGM: !G32x5xi64, %valueGM: !G32x5xf64) {
+    %idx = pto.tcore.alloc_tile : !T32x8xi64_m32_V32x5
+    pto.tcore.tload ins(%idxGM : !G32x5xi64) outs(%idx : !T32x8xi64_m32_V32x5)
+    %value = pto.tcore.alloc_tile : !T32x8xf64_m32_V32x5
+    pto.tcore.tload ins(%valueGM : !G32x5xf64) outs(%value : !T32x8xf64_m32_V32x5)
+    pto.tcore.mscatter.add ins(%idx, %value : !T32x8xi64_m32_V32x5, !T32x8xf64_m32_V32x5) outs(%base : !G1x7xf64)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_add_i32(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK-NOT: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[VALUE:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 2u;
+  // CHECK-NEXT: MSCATTER_ADD([[ADDR]], [[IDX]], [[VALUE]], [[COLS]], [[ROWS]]);
+  // IR-LABEL: func.func @scatter_add_i32(
+  // IR: pto.tcore.mscatter.add ins(
+  func.func @scatter_add_i32(%base: !G1x7xi32, %idxGM: !G2x5xui32, %valueGM: !G2x5xi32) {
+    %idx = pto.tcore.alloc_tile : !T4x8xui32_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xui32) outs(%idx : !T4x8xui32_row_major_V2x5)
+    %value = pto.tcore.alloc_tile : !T4x8xi32_row_major_V2x5
+    pto.tcore.tload ins(%valueGM : !G2x5xi32) outs(%value : !T4x8xi32_row_major_V2x5)
+    pto.tcore.mscatter.add ins(%idx, %value : !T4x8xui32_row_major_V2x5, !T4x8xi32_row_major_V2x5) outs(%base : !G1x7xi32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_add_ui32(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK-NOT: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[VALUE:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 2u;
+  // CHECK-NEXT: MSCATTER_ADD([[ADDR]], [[IDX]], [[VALUE]], [[COLS]], [[ROWS]]);
+  // IR-LABEL: func.func @scatter_add_ui32(
+  // IR: pto.tcore.mscatter.add ins(
+  func.func @scatter_add_ui32(%base: !G1x7xui32, %idxGM: !G2x5xi32, %valueGM: !G2x5xui32) {
+    %idx = pto.tcore.alloc_tile : !T16x8xi32_m16_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi32) outs(%idx : !T16x8xi32_m16_V2x5)
+    %value = pto.tcore.alloc_tile : !T16x8xui32_m16_V2x5
+    pto.tcore.tload ins(%valueGM : !G2x5xui32) outs(%value : !T16x8xui32_m16_V2x5)
+    pto.tcore.mscatter.add ins(%idx, %value : !T16x8xi32_m16_V2x5, !T16x8xui32_m16_V2x5) outs(%base : !G1x7xui32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_add_ui64(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK-NOT: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[VALUE:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 32u;
+  // CHECK-NEXT: MSCATTER_ADD([[ADDR]], [[IDX]], [[VALUE]], [[COLS]], [[ROWS]]);
+  // IR-LABEL: func.func @scatter_add_ui64(
+  // IR: pto.tcore.mscatter.add ins(
+  func.func @scatter_add_ui64(%base: !G1x7xui64, %idxGM: !G32x5xui64, %valueGM: !G32x5xui64) {
+    %idx = pto.tcore.alloc_tile : !T32x8xui64_m32_V32x5
+    pto.tcore.tload ins(%idxGM : !G32x5xui64) outs(%idx : !T32x8xui64_m32_V32x5)
+    %value = pto.tcore.alloc_tile : !T32x8xui64_m32_V32x5
+    pto.tcore.tload ins(%valueGM : !G32x5xui64) outs(%value : !T32x8xui64_m32_V32x5)
+    pto.tcore.mscatter.add ins(%idx, %value : !T32x8xui64_m32_V32x5, !T32x8xui64_m32_V32x5) outs(%base : !G1x7xui64)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_min_i32(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK-NOT: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[VALUE:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 2u;
+  // CHECK-NEXT: MSCATTER_MIN([[ADDR]], [[IDX]], [[VALUE]], [[COLS]], [[ROWS]]);
+  // IR-LABEL: func.func @scatter_min_i32(
+  // IR: pto.tcore.mscatter.min ins(
+  func.func @scatter_min_i32(%base: !G1x7xi32, %idxGM: !G2x5xi32, %valueGM: !G2x5xi32) {
+    %idx = pto.tcore.alloc_tile : !T4x8xi32_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi32) outs(%idx : !T4x8xi32_row_major_V2x5)
+    %value = pto.tcore.alloc_tile : !T4x8xi32_row_major_V2x5
+    pto.tcore.tload ins(%valueGM : !G2x5xi32) outs(%value : !T4x8xi32_row_major_V2x5)
+    pto.tcore.mscatter.min ins(%idx, %value : !T4x8xi32_row_major_V2x5, !T4x8xi32_row_major_V2x5) outs(%base : !G1x7xi32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_min_i64(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK-NOT: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[VALUE:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 2u;
+  // CHECK-NEXT: MSCATTER_MIN([[ADDR]], [[IDX]], [[VALUE]], [[COLS]], [[ROWS]]);
+  // IR-LABEL: func.func @scatter_min_i64(
+  // IR: pto.tcore.mscatter.min ins(
+  func.func @scatter_min_i64(%base: !G1x7xi64, %idxGM: !G2x5xi64, %valueGM: !G2x5xi64) {
+    %idx = pto.tcore.alloc_tile : !T4x8xi64_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi64) outs(%idx : !T4x8xi64_row_major_V2x5)
+    %value = pto.tcore.alloc_tile : !T4x8xi64_row_major_V2x5
+    pto.tcore.tload ins(%valueGM : !G2x5xi64) outs(%value : !T4x8xi64_row_major_V2x5)
+    pto.tcore.mscatter.min ins(%idx, %value : !T4x8xi64_row_major_V2x5, !T4x8xi64_row_major_V2x5) outs(%base : !G1x7xi64)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_min_ui32(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK-NOT: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[VALUE:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 2u;
+  // CHECK-NEXT: MSCATTER_MIN([[ADDR]], [[IDX]], [[VALUE]], [[COLS]], [[ROWS]]);
+  // IR-LABEL: func.func @scatter_min_ui32(
+  // IR: pto.tcore.mscatter.min ins(
+  func.func @scatter_min_ui32(%base: !G1x7xui32, %idxGM: !G2x5xi32, %valueGM: !G2x5xui32) {
+    %idx = pto.tcore.alloc_tile : !T16x8xi32_m16_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi32) outs(%idx : !T16x8xi32_m16_V2x5)
+    %value = pto.tcore.alloc_tile : !T16x8xui32_m16_V2x5
+    pto.tcore.tload ins(%valueGM : !G2x5xui32) outs(%value : !T16x8xui32_m16_V2x5)
+    pto.tcore.mscatter.min ins(%idx, %value : !T16x8xi32_m16_V2x5, !T16x8xui32_m16_V2x5) outs(%base : !G1x7xui32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_min_ui64(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK-NOT: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[VALUE:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 2u;
+  // CHECK-NEXT: MSCATTER_MIN([[ADDR]], [[IDX]], [[VALUE]], [[COLS]], [[ROWS]]);
+  // IR-LABEL: func.func @scatter_min_ui64(
+  // IR: pto.tcore.mscatter.min ins(
+  func.func @scatter_min_ui64(%base: !G1x7xui64, %idxGM: !G2x5xui32, %valueGM: !G2x5xui64) {
+    %idx = pto.tcore.alloc_tile : !T4x8xui32_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xui32) outs(%idx : !T4x8xui32_row_major_V2x5)
+    %value = pto.tcore.alloc_tile : !T4x8xui64_row_major_V2x5
+    pto.tcore.tload ins(%valueGM : !G2x5xui64) outs(%value : !T4x8xui64_row_major_V2x5)
+    pto.tcore.mscatter.min ins(%idx, %value : !T4x8xui32_row_major_V2x5, !T4x8xui64_row_major_V2x5) outs(%base : !G1x7xui64)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_max_i32(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK-NOT: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[VALUE:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 2u;
+  // CHECK-NEXT: MSCATTER_MAX([[ADDR]], [[IDX]], [[VALUE]], [[COLS]], [[ROWS]]);
+  // IR-LABEL: func.func @scatter_max_i32(
+  // IR: pto.tcore.mscatter.max ins(
+  func.func @scatter_max_i32(%base: !G1x7xi32, %idxGM: !G2x5xi32, %valueGM: !G2x5xi32) {
+    %idx = pto.tcore.alloc_tile : !T16x8xi32_m16_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi32) outs(%idx : !T16x8xi32_m16_V2x5)
+    %value = pto.tcore.alloc_tile : !T16x8xi32_m16_V2x5
+    pto.tcore.tload ins(%valueGM : !G2x5xi32) outs(%value : !T16x8xi32_m16_V2x5)
+    pto.tcore.mscatter.max ins(%idx, %value : !T16x8xi32_m16_V2x5, !T16x8xi32_m16_V2x5) outs(%base : !G1x7xi32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_max_i64(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK-NOT: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[VALUE:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 32u;
+  // CHECK-NEXT: MSCATTER_MAX([[ADDR]], [[IDX]], [[VALUE]], [[COLS]], [[ROWS]]);
+  // IR-LABEL: func.func @scatter_max_i64(
+  // IR: pto.tcore.mscatter.max ins(
+  func.func @scatter_max_i64(%base: !G1x7xi64, %idxGM: !G32x5xi64, %valueGM: !G32x5xi64) {
+    %idx = pto.tcore.alloc_tile : !T32x8xi64_m32_V32x5
+    pto.tcore.tload ins(%idxGM : !G32x5xi64) outs(%idx : !T32x8xi64_m32_V32x5)
+    %value = pto.tcore.alloc_tile : !T32x8xi64_m32_V32x5
+    pto.tcore.tload ins(%valueGM : !G32x5xi64) outs(%value : !T32x8xi64_m32_V32x5)
+    pto.tcore.mscatter.max ins(%idx, %value : !T32x8xi64_m32_V32x5, !T32x8xi64_m32_V32x5) outs(%base : !G1x7xi64)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_max_ui32(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK-NOT: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[VALUE:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 2u;
+  // CHECK-NEXT: MSCATTER_MAX([[ADDR]], [[IDX]], [[VALUE]], [[COLS]], [[ROWS]]);
+  // IR-LABEL: func.func @scatter_max_ui32(
+  // IR: pto.tcore.mscatter.max ins(
+  func.func @scatter_max_ui32(%base: !G1x7xui32, %idxGM: !G2x5xi32, %valueGM: !G2x5xui32) {
+    %idx = pto.tcore.alloc_tile : !T4x8xi32_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi32) outs(%idx : !T4x8xi32_row_major_V2x5)
+    %value = pto.tcore.alloc_tile : !T4x8xui32_row_major_V2x5
+    pto.tcore.tload ins(%valueGM : !G2x5xui32) outs(%value : !T4x8xui32_row_major_V2x5)
+    pto.tcore.mscatter.max ins(%idx, %value : !T4x8xi32_row_major_V2x5, !T4x8xui32_row_major_V2x5) outs(%base : !G1x7xui32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_max_ui64(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK-NOT: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[VALUE:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 2u;
+  // CHECK-NEXT: MSCATTER_MAX([[ADDR]], [[IDX]], [[VALUE]], [[COLS]], [[ROWS]]);
+  // IR-LABEL: func.func @scatter_max_ui64(
+  // IR: pto.tcore.mscatter.max ins(
+  func.func @scatter_max_ui64(%base: !G1x7xui64, %idxGM: !G2x5xi32, %valueGM: !G2x5xui64) {
+    %idx = pto.tcore.alloc_tile : !T4x8xi32_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi32) outs(%idx : !T4x8xi32_row_major_V2x5)
+    %value = pto.tcore.alloc_tile : !T4x8xui64_row_major_V2x5
+    pto.tcore.tload ins(%valueGM : !G2x5xui64) outs(%value : !T4x8xui64_row_major_V2x5)
+    pto.tcore.mscatter.max ins(%idx, %value : !T4x8xi32_row_major_V2x5, !T4x8xui64_row_major_V2x5) outs(%base : !G1x7xui64)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_and_ui32(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK-NOT: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[VALUE:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 2u;
+  // CHECK-NEXT: MSCATTER_AND([[ADDR]], [[IDX]], [[VALUE]], [[COLS]], [[ROWS]]);
+  // IR-LABEL: func.func @scatter_and_ui32(
+  // IR: pto.tcore.mscatter.and ins(
+  func.func @scatter_and_ui32(%base: !G1x7xui32, %idxGM: !G2x5xi32, %valueGM: !G2x5xui32) {
+    %idx = pto.tcore.alloc_tile : !T4x8xi32_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi32) outs(%idx : !T4x8xi32_row_major_V2x5)
+    %value = pto.tcore.alloc_tile : !T4x8xui32_row_major_V2x5
+    pto.tcore.tload ins(%valueGM : !G2x5xui32) outs(%value : !T4x8xui32_row_major_V2x5)
+    pto.tcore.mscatter.and ins(%idx, %value : !T4x8xi32_row_major_V2x5, !T4x8xui32_row_major_V2x5) outs(%base : !G1x7xui32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_and_ui64(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK-NOT: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[VALUE:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 32u;
+  // CHECK-NEXT: MSCATTER_AND([[ADDR]], [[IDX]], [[VALUE]], [[COLS]], [[ROWS]]);
+  // IR-LABEL: func.func @scatter_and_ui64(
+  // IR: pto.tcore.mscatter.and ins(
+  func.func @scatter_and_ui64(%base: !G1x7xui64, %idxGM: !G32x5xui64, %valueGM: !G32x5xui64) {
+    %idx = pto.tcore.alloc_tile : !T32x8xui64_m32_V32x5
+    pto.tcore.tload ins(%idxGM : !G32x5xui64) outs(%idx : !T32x8xui64_m32_V32x5)
+    %value = pto.tcore.alloc_tile : !T32x8xui64_m32_V32x5
+    pto.tcore.tload ins(%valueGM : !G32x5xui64) outs(%value : !T32x8xui64_m32_V32x5)
+    pto.tcore.mscatter.and ins(%idx, %value : !T32x8xui64_m32_V32x5, !T32x8xui64_m32_V32x5) outs(%base : !G1x7xui64)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_or_ui32(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK-NOT: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[VALUE:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 2u;
+  // CHECK-NEXT: MSCATTER_OR([[ADDR]], [[IDX]], [[VALUE]], [[COLS]], [[ROWS]]);
+  // IR-LABEL: func.func @scatter_or_ui32(
+  // IR: pto.tcore.mscatter.or ins(
+  func.func @scatter_or_ui32(%base: !G1x7xui32, %idxGM: !G2x5xui32, %valueGM: !G2x5xui32) {
+    %idx = pto.tcore.alloc_tile : !T32x8xui32_m32_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xui32) outs(%idx : !T32x8xui32_m32_V2x5)
+    %value = pto.tcore.alloc_tile : !T32x8xui32_m32_V2x5
+    pto.tcore.tload ins(%valueGM : !G2x5xui32) outs(%value : !T32x8xui32_m32_V2x5)
+    pto.tcore.mscatter.or ins(%idx, %value : !T32x8xui32_m32_V2x5, !T32x8xui32_m32_V2x5) outs(%base : !G1x7xui32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_or_ui64(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK-NOT: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[VALUE:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 2u;
+  // CHECK-NEXT: MSCATTER_OR([[ADDR]], [[IDX]], [[VALUE]], [[COLS]], [[ROWS]]);
+  // IR-LABEL: func.func @scatter_or_ui64(
+  // IR: pto.tcore.mscatter.or ins(
+  func.func @scatter_or_ui64(%base: !G1x7xui64, %idxGM: !G2x5xi32, %valueGM: !G2x5xui64) {
+    %idx = pto.tcore.alloc_tile : !T4x8xi32_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi32) outs(%idx : !T4x8xi32_row_major_V2x5)
+    %value = pto.tcore.alloc_tile : !T4x8xui64_row_major_V2x5
+    pto.tcore.tload ins(%valueGM : !G2x5xui64) outs(%value : !T4x8xui64_row_major_V2x5)
+    pto.tcore.mscatter.or ins(%idx, %value : !T4x8xi32_row_major_V2x5, !T4x8xui64_row_major_V2x5) outs(%base : !G1x7xui64)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_xor_ui32(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK-NOT: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[VALUE:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 2u;
+  // CHECK-NEXT: MSCATTER_XOR([[ADDR]], [[IDX]], [[VALUE]], [[COLS]], [[ROWS]]);
+  // IR-LABEL: func.func @scatter_xor_ui32(
+  // IR: pto.tcore.mscatter.xor ins(
+  func.func @scatter_xor_ui32(%base: !G1x7xui32, %idxGM: !G2x5xi32, %valueGM: !G2x5xui32) {
+    %idx = pto.tcore.alloc_tile : !T16x8xi32_m16_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi32) outs(%idx : !T16x8xi32_m16_V2x5)
+    %value = pto.tcore.alloc_tile : !T16x8xui32_m16_V2x5
+    pto.tcore.tload ins(%valueGM : !G2x5xui32) outs(%value : !T16x8xui32_m16_V2x5)
+    pto.tcore.mscatter.xor ins(%idx, %value : !T16x8xi32_m16_V2x5, !T16x8xui32_m16_V2x5) outs(%base : !G1x7xui32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_xor_ui64(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK-NOT: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[VALUE:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 2u;
+  // CHECK-NEXT: MSCATTER_XOR([[ADDR]], [[IDX]], [[VALUE]], [[COLS]], [[ROWS]]);
+  // IR-LABEL: func.func @scatter_xor_ui64(
+  // IR: pto.tcore.mscatter.xor ins(
+  func.func @scatter_xor_ui64(%base: !G1x7xui64, %idxGM: !G2x5xi64, %valueGM: !G2x5xui64) {
+    %idx = pto.tcore.alloc_tile : !T4x8xi64_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi64) outs(%idx : !T4x8xi64_row_major_V2x5)
+    %value = pto.tcore.alloc_tile : !T4x8xui64_row_major_V2x5
+    pto.tcore.tload ins(%valueGM : !G2x5xui64) outs(%value : !T4x8xui64_row_major_V2x5)
+    pto.tcore.mscatter.xor ins(%idx, %value : !T4x8xi64_row_major_V2x5, !T4x8xui64_row_major_V2x5) outs(%base : !G1x7xui64)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_inc_ui32(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK-NOT: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[VALUE:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 2u;
+  // CHECK-NEXT: MSCATTER_INC([[ADDR]], [[IDX]], [[VALUE]], [[COLS]], [[ROWS]]);
+  // IR-LABEL: func.func @scatter_inc_ui32(
+  // IR: pto.tcore.mscatter.inc ins(
+  func.func @scatter_inc_ui32(%base: !G1x7xui32, %idxGM: !G2x5xi32, %valueGM: !G2x5xui32) {
+    %idx = pto.tcore.alloc_tile : !T4x8xi32_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi32) outs(%idx : !T4x8xi32_row_major_V2x5)
+    %value = pto.tcore.alloc_tile : !T4x8xui32_row_major_V2x5
+    pto.tcore.tload ins(%valueGM : !G2x5xui32) outs(%value : !T4x8xui32_row_major_V2x5)
+    pto.tcore.mscatter.inc ins(%idx, %value : !T4x8xi32_row_major_V2x5, !T4x8xui32_row_major_V2x5) outs(%base : !G1x7xui32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_dec_ui32(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK-NOT: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[VALUE:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 2u;
+  // CHECK-NEXT: MSCATTER_DEC([[ADDR]], [[IDX]], [[VALUE]], [[COLS]], [[ROWS]]);
+  // IR-LABEL: func.func @scatter_dec_ui32(
+  // IR: pto.tcore.mscatter.dec ins(
+  func.func @scatter_dec_ui32(%base: !G1x7xui32, %idxGM: !G2x5xi32, %valueGM: !G2x5xui32) {
+    %idx = pto.tcore.alloc_tile : !T4x8xi32_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi32) outs(%idx : !T4x8xi32_row_major_V2x5)
+    %value = pto.tcore.alloc_tile : !T4x8xui32_row_major_V2x5
+    pto.tcore.tload ins(%valueGM : !G2x5xui32) outs(%value : !T4x8xui32_row_major_V2x5)
+    pto.tcore.mscatter.dec ins(%idx, %value : !T4x8xi32_row_major_V2x5, !T4x8xui32_row_major_V2x5) outs(%base : !G1x7xui32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_self_add_ui32(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK-NOT: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 2u;
+  // CHECK-NEXT: MSCATTER_ADD([[ADDR]], [[IDX]], [[IDX]], [[COLS]], [[ROWS]]);
+  // IR-LABEL: func.func @scatter_self_add_ui32(
+  // IR: pto.tcore.mscatter.add ins(
+  func.func @scatter_self_add_ui32(%base: !G1x7xui32, %idxGM: !G2x5xui32) {
+    %idx = pto.tcore.alloc_tile : !T4x8xui32_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xui32) outs(%idx : !T4x8xui32_row_major_V2x5)
+    pto.tcore.mscatter.add ins(%idx, %idx : !T4x8xui32_row_major_V2x5, !T4x8xui32_row_major_V2x5) outs(%base : !G1x7xui32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_popc_i32(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK-NOT: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 2u;
+  // CHECK-NEXT: MSCATTER_POPC([[ADDR]], [[IDX]], [[COLS]], [[ROWS]]);
+  // IR-LABEL: func.func @scatter_popc_i32(
+  // IR: pto.tcore.mscatter.popc ins(
+  func.func @scatter_popc_i32(%base: !G1x7xui32, %idxGM: !G2x5xi32) {
+    %idx = pto.tcore.alloc_tile : !T4x8xi32_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi32) outs(%idx : !T4x8xi32_row_major_V2x5)
+    pto.tcore.mscatter.popc ins(%idx : !T4x8xi32_row_major_V2x5) outs(%base : !G1x7xui32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_popc_ui32(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK-NOT: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 2u;
+  // CHECK-NEXT: MSCATTER_POPC([[ADDR]], [[IDX]], [[COLS]], [[ROWS]]);
+  // IR-LABEL: func.func @scatter_popc_ui32(
+  // IR: pto.tcore.mscatter.popc ins(
+  func.func @scatter_popc_ui32(%base: !G1x7xui32, %idxGM: !G2x5xui32) {
+    %idx = pto.tcore.alloc_tile : !T16x8xui32_m16_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xui32) outs(%idx : !T16x8xui32_m16_V2x5)
+    pto.tcore.mscatter.popc ins(%idx : !T16x8xui32_m16_V2x5) outs(%base : !G1x7xui32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_popc_i64(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK-NOT: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 32u;
+  // CHECK-NEXT: MSCATTER_POPC([[ADDR]], [[IDX]], [[COLS]], [[ROWS]]);
+  // IR-LABEL: func.func @scatter_popc_i64(
+  // IR: pto.tcore.mscatter.popc ins(
+  func.func @scatter_popc_i64(%base: !G1x7xui32, %idxGM: !G32x5xi64) {
+    %idx = pto.tcore.alloc_tile : !T32x8xi64_m32_V32x5
+    pto.tcore.tload ins(%idxGM : !G32x5xi64) outs(%idx : !T32x8xi64_m32_V32x5)
+    pto.tcore.mscatter.popc ins(%idx : !T32x8xi64_m32_V32x5) outs(%base : !G1x7xui32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_popc_ui64(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK-NOT: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 2u;
+  // CHECK-NEXT: MSCATTER_POPC([[ADDR]], [[IDX]], [[COLS]], [[ROWS]]);
+  // IR-LABEL: func.func @scatter_popc_ui64(
+  // IR: pto.tcore.mscatter.popc ins(
+  func.func @scatter_popc_ui64(%base: !G1x7xui32, %idxGM: !G2x5xui64) {
+    %idx = pto.tcore.alloc_tile : !T4x8xui64_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xui64) outs(%idx : !T4x8xui64_row_major_V2x5)
+    pto.tcore.mscatter.popc ins(%idx : !T4x8xui64_row_major_V2x5) outs(%base : !G1x7xui32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_gather_same_base(
+  // CHECK-SAME: [[PTR:v[0-9]+]],
+  // CHECK-NOT: pto::GlobalTensor<{{.+}}pto::Shape<1, 1, 1, 1, 7>
+  // CHECK: TLOAD([[IDX:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[VALUE:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: uint64_t [[ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK-NEXT: uint32_t [[COLS:v[0-9]+]] = 5u;
+  // CHECK-NEXT: uint32_t [[ROWS:v[0-9]+]] = 2u;
+  // CHECK-NEXT: MSCATTER_ADD([[ADDR]], [[IDX]], [[VALUE]], [[COLS]], [[ROWS]]);
+  // CHECK: uint64_t [[GATHER_ADDR:v[0-9]+]] = reinterpret_cast<uint64_t>([[PTR]]);
+  // CHECK: MGATHER_ADD({{v[0-9]+}}, [[GATHER_ADDR]], [[IDX]], [[VALUE]], {{v[0-9]+}}, {{v[0-9]+}});
+  // IR-LABEL: func.func @scatter_gather_same_base(
+  // IR: pto.tcore.mscatter.add ins(
+  // IR: pto.tcore.mgather.add ins(
+  func.func @scatter_gather_same_base(%base: !G1x7xui32, %idxGM: !G2x5xi32, %valueGM: !G2x5xui32, %old: !G2x5xui32) {
+    %idx = pto.tcore.alloc_tile : !T4x8xi32_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi32) outs(%idx : !T4x8xi32_row_major_V2x5)
+    %value = pto.tcore.alloc_tile : !T4x8xui32_row_major_V2x5
+    pto.tcore.tload ins(%valueGM : !G2x5xui32) outs(%value : !T4x8xui32_row_major_V2x5)
+    %result = pto.tcore.alloc_tile : !T4x8xui32_row_major_V2x5
+    pto.tcore.mscatter.add ins(%idx, %value : !T4x8xi32_row_major_V2x5, !T4x8xui32_row_major_V2x5) outs(%base : !G1x7xui32)
+    pto.tcore.mgather.add ins(%base, %idx, %value : !G1x7xui32, !T4x8xi32_row_major_V2x5, !T4x8xui32_row_major_V2x5) outs(%result : !T4x8xui32_row_major_V2x5)
+    pto.tcore.tstore ins(%result : !T4x8xui32_row_major_V2x5) outs(%old : !G2x5xui32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_m32_fragments(
+  // CHECK: ptoas_tcore::read<
+  // CHECK: ptoas_tcore::read<
+  // CHECK: pto::reinterpret_tile<uint64_t>(
+  // CHECK: MSCATTER(
+  // IR-LABEL: func.func @scatter_m32_fragments(
+  // IR: pto.tcore.reinterpret_tile
+  // IR: pto.tcore.mscatter
+  func.func @scatter_m32_fragments(%base: !G1x7xui64, %srcGM: !G2x5xui64, %idxGM: !G2x5xi64) {
+    %zero = arith.constant 0 : i64
+    %src = pto.tcore.alloc_tile : !ScatterInput
+    %idx = pto.tcore.alloc_tile : !ScatterBits
+    pto.tcore.tload ins(%srcGM : !G2x5xui64) outs(%src : !ScatterInput)
+    pto.tcore.tload ins(%idxGM : !G2x5xi64) outs(%idx : !ScatterBits)
+    %sr = pto.tcore.tile_reader %src : !ScatterInput -> !ScatterDataReader
+    %dr = pto.tcore.tile_reader %idx : !ScatterBits -> !ScatterIndexReader
+    %s = pto.tcore.tile_read %sr[%zero] : !ScatterDataReader -> !ScatterReadData
+    %bits = pto.tcore.tile_read %dr[%zero] : !ScatterIndexReader -> !ScatterReadBits
+    %i = pto.tcore.reinterpret_tile %bits : !ScatterReadBits -> !ScatterReadIndex
+    pto.tcore.mscatter ins(%s, %i : !ScatterReadData, !ScatterReadIndex) outs(%base : !G1x7xui64)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_mask_m32_ui8(
+  // CHECK: MSCATTER_MASK(
+  // IR-LABEL: func.func @scatter_mask_m32_ui8(
+  // IR: pto.tcore.mscatter.mask
+  func.func @scatter_mask_m32_ui8(%base: !pto.tcore.partition_tensor_view<1x7xui8>, %sg: !pto.tcore.partition_tensor_view<2x5xui8>, %ig: !pto.tcore.partition_tensor_view<2x5xui32>, %mg: !pto.tcore.partition_tensor_view<2x5xui8>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x8xui8, valid=2x5, blayout=m32>
+    %idx = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x8xui32, valid=2x5, blayout=m32>
+    %m = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x8xui8, valid=2x5, blayout=m32>
+    pto.tcore.tload ins(%sg : !pto.tcore.partition_tensor_view<2x5xui8>) outs(%src : !pto.tcore.tile_buf<local, 32x8xui8, valid=2x5, blayout=m32>)
+    pto.tcore.tload ins(%ig : !pto.tcore.partition_tensor_view<2x5xui32>) outs(%idx : !pto.tcore.tile_buf<local, 32x8xui32, valid=2x5, blayout=m32>)
+    pto.tcore.tload ins(%mg : !pto.tcore.partition_tensor_view<2x5xui8>) outs(%m : !pto.tcore.tile_buf<local, 32x8xui8, valid=2x5, blayout=m32>)
+    pto.tcore.mscatter.mask ins(%src, %idx, %m : !pto.tcore.tile_buf<local, 32x8xui8, valid=2x5, blayout=m32>, !pto.tcore.tile_buf<local, 32x8xui32, valid=2x5, blayout=m32>, !pto.tcore.tile_buf<local, 32x8xui8, valid=2x5, blayout=m32>) outs(%base : !pto.tcore.partition_tensor_view<1x7xui8>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_mask_m32_e8m0(
+  // CHECK: MSCATTER_MASK(
+  // IR-LABEL: func.func @scatter_mask_m32_e8m0(
+  // IR: pto.tcore.mscatter.mask
+  func.func @scatter_mask_m32_e8m0(%base: !pto.tcore.partition_tensor_view<1x7x!pto.tcore.f8E8M0>, %sg: !pto.tcore.partition_tensor_view<2x5x!pto.tcore.f8E8M0>, %ig: !pto.tcore.partition_tensor_view<2x5xui64>, %mg: !pto.tcore.partition_tensor_view<2x5xui8>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x8x!pto.tcore.f8E8M0, valid=2x5, blayout=m32>
+    %idx = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x8xui64, valid=2x5, blayout=m32>
+    %m = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x8xui8, valid=2x5, blayout=m32>
+    pto.tcore.tload ins(%sg : !pto.tcore.partition_tensor_view<2x5x!pto.tcore.f8E8M0>) outs(%src : !pto.tcore.tile_buf<local, 32x8x!pto.tcore.f8E8M0, valid=2x5, blayout=m32>)
+    pto.tcore.tload ins(%ig : !pto.tcore.partition_tensor_view<2x5xui64>) outs(%idx : !pto.tcore.tile_buf<local, 32x8xui64, valid=2x5, blayout=m32>)
+    pto.tcore.tload ins(%mg : !pto.tcore.partition_tensor_view<2x5xui8>) outs(%m : !pto.tcore.tile_buf<local, 32x8xui8, valid=2x5, blayout=m32>)
+    pto.tcore.mscatter.mask ins(%src, %idx, %m : !pto.tcore.tile_buf<local, 32x8x!pto.tcore.f8E8M0, valid=2x5, blayout=m32>, !pto.tcore.tile_buf<local, 32x8xui64, valid=2x5, blayout=m32>, !pto.tcore.tile_buf<local, 32x8xui8, valid=2x5, blayout=m32>) outs(%base : !pto.tcore.partition_tensor_view<1x7x!pto.tcore.f8E8M0>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_mask_m32_f16(
+  // CHECK: MSCATTER_MASK(
+  // IR-LABEL: func.func @scatter_mask_m32_f16(
+  // IR: pto.tcore.mscatter.mask
+  func.func @scatter_mask_m32_f16(%base: !pto.tcore.partition_tensor_view<1x7xf16>, %sg: !pto.tcore.partition_tensor_view<2x5xf16>, %ig: !pto.tcore.partition_tensor_view<2x5xi32>, %mg: !pto.tcore.partition_tensor_view<2x5xui8>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x8xf16, valid=2x5, blayout=m32>
+    %idx = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x8xi32, valid=2x5, blayout=m32>
+    %m = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x8xui8, valid=2x5, blayout=m32>
+    pto.tcore.tload ins(%sg : !pto.tcore.partition_tensor_view<2x5xf16>) outs(%src : !pto.tcore.tile_buf<local, 32x8xf16, valid=2x5, blayout=m32>)
+    pto.tcore.tload ins(%ig : !pto.tcore.partition_tensor_view<2x5xi32>) outs(%idx : !pto.tcore.tile_buf<local, 32x8xi32, valid=2x5, blayout=m32>)
+    pto.tcore.tload ins(%mg : !pto.tcore.partition_tensor_view<2x5xui8>) outs(%m : !pto.tcore.tile_buf<local, 32x8xui8, valid=2x5, blayout=m32>)
+    pto.tcore.mscatter.mask ins(%src, %idx, %m : !pto.tcore.tile_buf<local, 32x8xf16, valid=2x5, blayout=m32>, !pto.tcore.tile_buf<local, 32x8xi32, valid=2x5, blayout=m32>, !pto.tcore.tile_buf<local, 32x8xui8, valid=2x5, blayout=m32>) outs(%base : !pto.tcore.partition_tensor_view<1x7xf16>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_mask_m32_bf16(
+  // CHECK: MSCATTER_MASK(
+  // IR-LABEL: func.func @scatter_mask_m32_bf16(
+  // IR: pto.tcore.mscatter.mask
+  func.func @scatter_mask_m32_bf16(%base: !pto.tcore.partition_tensor_view<1x7xbf16>, %sg: !pto.tcore.partition_tensor_view<2x5xbf16>, %ig: !pto.tcore.partition_tensor_view<2x5xui32>, %mg: !pto.tcore.partition_tensor_view<2x5xui8>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x8xbf16, valid=2x5, blayout=m32>
+    %idx = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x8xui32, valid=2x5, blayout=m32>
+    %m = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x8xui8, valid=2x5, blayout=m32>
+    pto.tcore.tload ins(%sg : !pto.tcore.partition_tensor_view<2x5xbf16>) outs(%src : !pto.tcore.tile_buf<local, 32x8xbf16, valid=2x5, blayout=m32>)
+    pto.tcore.tload ins(%ig : !pto.tcore.partition_tensor_view<2x5xui32>) outs(%idx : !pto.tcore.tile_buf<local, 32x8xui32, valid=2x5, blayout=m32>)
+    pto.tcore.tload ins(%mg : !pto.tcore.partition_tensor_view<2x5xui8>) outs(%m : !pto.tcore.tile_buf<local, 32x8xui8, valid=2x5, blayout=m32>)
+    pto.tcore.mscatter.mask ins(%src, %idx, %m : !pto.tcore.tile_buf<local, 32x8xbf16, valid=2x5, blayout=m32>, !pto.tcore.tile_buf<local, 32x8xui32, valid=2x5, blayout=m32>, !pto.tcore.tile_buf<local, 32x8xui8, valid=2x5, blayout=m32>) outs(%base : !pto.tcore.partition_tensor_view<1x7xbf16>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_mask_m32_i32(
+  // CHECK: MSCATTER_MASK(
+  // IR-LABEL: func.func @scatter_mask_m32_i32(
+  // IR: pto.tcore.mscatter.mask
+  func.func @scatter_mask_m32_i32(%base: !pto.tcore.partition_tensor_view<1x7xi32>, %sg: !pto.tcore.partition_tensor_view<2x5xi32>, %ig: !pto.tcore.partition_tensor_view<2x5xi32>, %mg: !pto.tcore.partition_tensor_view<2x5xui8>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x8xi32, valid=2x5, blayout=m32>
+    %idx = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x8xi32, valid=2x5, blayout=m32>
+    %m = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x8xui8, valid=2x5, blayout=m32>
+    pto.tcore.tload ins(%sg : !pto.tcore.partition_tensor_view<2x5xi32>) outs(%src : !pto.tcore.tile_buf<local, 32x8xi32, valid=2x5, blayout=m32>)
+    pto.tcore.tload ins(%ig : !pto.tcore.partition_tensor_view<2x5xi32>) outs(%idx : !pto.tcore.tile_buf<local, 32x8xi32, valid=2x5, blayout=m32>)
+    pto.tcore.tload ins(%mg : !pto.tcore.partition_tensor_view<2x5xui8>) outs(%m : !pto.tcore.tile_buf<local, 32x8xui8, valid=2x5, blayout=m32>)
+    pto.tcore.mscatter.mask ins(%src, %idx, %m : !pto.tcore.tile_buf<local, 32x8xi32, valid=2x5, blayout=m32>, !pto.tcore.tile_buf<local, 32x8xi32, valid=2x5, blayout=m32>, !pto.tcore.tile_buf<local, 32x8xui8, valid=2x5, blayout=m32>) outs(%base : !pto.tcore.partition_tensor_view<1x7xi32>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_mask_m32_ui64(
+  // CHECK: MSCATTER_MASK(
+  // IR-LABEL: func.func @scatter_mask_m32_ui64(
+  // IR: pto.tcore.mscatter.mask
+  func.func @scatter_mask_m32_ui64(%base: !pto.tcore.partition_tensor_view<1x7xui64>, %sg: !pto.tcore.partition_tensor_view<2x5xui64>, %ig: !pto.tcore.partition_tensor_view<2x5xui64>, %mg: !pto.tcore.partition_tensor_view<2x5xui8>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x8xui64, valid=2x5, blayout=m32>
+    %idx = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x8xui64, valid=2x5, blayout=m32>
+    %m = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x8xui8, valid=2x5, blayout=m32>
+    pto.tcore.tload ins(%sg : !pto.tcore.partition_tensor_view<2x5xui64>) outs(%src : !pto.tcore.tile_buf<local, 32x8xui64, valid=2x5, blayout=m32>)
+    pto.tcore.tload ins(%ig : !pto.tcore.partition_tensor_view<2x5xui64>) outs(%idx : !pto.tcore.tile_buf<local, 32x8xui64, valid=2x5, blayout=m32>)
+    pto.tcore.tload ins(%mg : !pto.tcore.partition_tensor_view<2x5xui8>) outs(%m : !pto.tcore.tile_buf<local, 32x8xui8, valid=2x5, blayout=m32>)
+    pto.tcore.mscatter.mask ins(%src, %idx, %m : !pto.tcore.tile_buf<local, 32x8xui64, valid=2x5, blayout=m32>, !pto.tcore.tile_buf<local, 32x8xui64, valid=2x5, blayout=m32>, !pto.tcore.tile_buf<local, 32x8xui8, valid=2x5, blayout=m32>) outs(%base : !pto.tcore.partition_tensor_view<1x7xui64>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_mask_m32_f64(
+  // CHECK: MSCATTER_MASK(
+  // IR-LABEL: func.func @scatter_mask_m32_f64(
+  // IR: pto.tcore.mscatter.mask
+  func.func @scatter_mask_m32_f64(%base: !pto.tcore.partition_tensor_view<1x7xf64>, %sg: !pto.tcore.partition_tensor_view<2x5xf64>, %ig: !pto.tcore.partition_tensor_view<2x5xi64>, %mg: !pto.tcore.partition_tensor_view<2x5xui8>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x8xf64, valid=2x5, blayout=m32>
+    %idx = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x8xi64, valid=2x5, blayout=m32>
+    %m = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x8xui8, valid=2x5, blayout=m32>
+    pto.tcore.tload ins(%sg : !pto.tcore.partition_tensor_view<2x5xf64>) outs(%src : !pto.tcore.tile_buf<local, 32x8xf64, valid=2x5, blayout=m32>)
+    pto.tcore.tload ins(%ig : !pto.tcore.partition_tensor_view<2x5xi64>) outs(%idx : !pto.tcore.tile_buf<local, 32x8xi64, valid=2x5, blayout=m32>)
+    pto.tcore.tload ins(%mg : !pto.tcore.partition_tensor_view<2x5xui8>) outs(%m : !pto.tcore.tile_buf<local, 32x8xui8, valid=2x5, blayout=m32>)
+    pto.tcore.mscatter.mask ins(%src, %idx, %m : !pto.tcore.tile_buf<local, 32x8xf64, valid=2x5, blayout=m32>, !pto.tcore.tile_buf<local, 32x8xi64, valid=2x5, blayout=m32>, !pto.tcore.tile_buf<local, 32x8xui8, valid=2x5, blayout=m32>) outs(%base : !pto.tcore.partition_tensor_view<1x7xf64>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_inc_m16(
+  // CHECK: MSCATTER_INC(
+  // IR-LABEL: func.func @scatter_inc_m16(
+  // IR: pto.tcore.mscatter.inc
+  func.func @scatter_inc_m16(%base: !G1x7xui32, %idxGM: !pto.tcore.partition_tensor_view<2x5xi32>, %valueGM: !G2x5xui32) {
+    %idx = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 16x8xi32, valid=2x5, blayout=m16>
+    %value = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 16x8xui32, valid=2x5, blayout=m16>
+    pto.tcore.tload ins(%idxGM : !pto.tcore.partition_tensor_view<2x5xi32>) outs(%idx : !pto.tcore.tile_buf<local, 16x8xi32, valid=2x5, blayout=m16>)
+    pto.tcore.tload ins(%valueGM : !G2x5xui32) outs(%value : !pto.tcore.tile_buf<local, 16x8xui32, valid=2x5, blayout=m16>)
+    pto.tcore.mscatter.inc ins(%idx, %value : !pto.tcore.tile_buf<local, 16x8xi32, valid=2x5, blayout=m16>, !pto.tcore.tile_buf<local, 16x8xui32, valid=2x5, blayout=m16>) outs(%base : !G1x7xui32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_inc_m32(
+  // CHECK: MSCATTER_INC(
+  // IR-LABEL: func.func @scatter_inc_m32(
+  // IR: pto.tcore.mscatter.inc
+  func.func @scatter_inc_m32(%base: !G1x7xui32, %idxGM: !pto.tcore.partition_tensor_view<2x5xi64>, %valueGM: !G2x5xui32) {
+    %idx = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x8xi64, valid=2x5, blayout=m32>
+    %value = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x8xui32, valid=2x5, blayout=m32>
+    pto.tcore.tload ins(%idxGM : !pto.tcore.partition_tensor_view<2x5xi64>) outs(%idx : !pto.tcore.tile_buf<local, 32x8xi64, valid=2x5, blayout=m32>)
+    pto.tcore.tload ins(%valueGM : !G2x5xui32) outs(%value : !pto.tcore.tile_buf<local, 32x8xui32, valid=2x5, blayout=m32>)
+    pto.tcore.mscatter.inc ins(%idx, %value : !pto.tcore.tile_buf<local, 32x8xi64, valid=2x5, blayout=m32>, !pto.tcore.tile_buf<local, 32x8xui32, valid=2x5, blayout=m32>) outs(%base : !G1x7xui32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_dec_m16(
+  // CHECK: MSCATTER_DEC(
+  // IR-LABEL: func.func @scatter_dec_m16(
+  // IR: pto.tcore.mscatter.dec
+  func.func @scatter_dec_m16(%base: !G1x7xui32, %idxGM: !pto.tcore.partition_tensor_view<2x5xui32>, %valueGM: !G2x5xui32) {
+    %idx = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 16x8xui32, valid=2x5, blayout=m16>
+    %value = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 16x8xui32, valid=2x5, blayout=m16>
+    pto.tcore.tload ins(%idxGM : !pto.tcore.partition_tensor_view<2x5xui32>) outs(%idx : !pto.tcore.tile_buf<local, 16x8xui32, valid=2x5, blayout=m16>)
+    pto.tcore.tload ins(%valueGM : !G2x5xui32) outs(%value : !pto.tcore.tile_buf<local, 16x8xui32, valid=2x5, blayout=m16>)
+    pto.tcore.mscatter.dec ins(%idx, %value : !pto.tcore.tile_buf<local, 16x8xui32, valid=2x5, blayout=m16>, !pto.tcore.tile_buf<local, 16x8xui32, valid=2x5, blayout=m16>) outs(%base : !G1x7xui32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_dec_m32(
+  // CHECK: MSCATTER_DEC(
+  // IR-LABEL: func.func @scatter_dec_m32(
+  // IR: pto.tcore.mscatter.dec
+  func.func @scatter_dec_m32(%base: !G1x7xui32, %idxGM: !pto.tcore.partition_tensor_view<2x5xui64>, %valueGM: !G2x5xui32) {
+    %idx = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x8xui64, valid=2x5, blayout=m32>
+    %value = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x8xui32, valid=2x5, blayout=m32>
+    pto.tcore.tload ins(%idxGM : !pto.tcore.partition_tensor_view<2x5xui64>) outs(%idx : !pto.tcore.tile_buf<local, 32x8xui64, valid=2x5, blayout=m32>)
+    pto.tcore.tload ins(%valueGM : !G2x5xui32) outs(%value : !pto.tcore.tile_buf<local, 32x8xui32, valid=2x5, blayout=m32>)
+    pto.tcore.mscatter.dec ins(%idx, %value : !pto.tcore.tile_buf<local, 32x8xui64, valid=2x5, blayout=m32>, !pto.tcore.tile_buf<local, 32x8xui32, valid=2x5, blayout=m32>) outs(%base : !G1x7xui32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_popc_fragment(
+  // CHECK: ptoas_tcore::read<
+  // CHECK: MSCATTER_POPC(
+  // IR-LABEL: func.func @scatter_popc_fragment(
+  // IR: pto.tcore.mscatter.popc
+  func.func @scatter_popc_fragment(%base: !G1x7xui32, %ig: !G2x5xi32) {
+    %zero = arith.constant 0 : i64
+    %idx = pto.tcore.alloc_tile : !T16x8xi32_m16_V2x5
+    pto.tcore.tload ins(%ig : !G2x5xi32) outs(%idx : !T16x8xi32_m16_V2x5)
+    %reader = pto.tcore.tile_reader %idx : !T16x8xi32_m16_V2x5 -> !pto.tcore.reader<!T16x8xi32_m16_V2x5>
+    %view = pto.tcore.tile_read %reader[%zero] : !pto.tcore.reader<!T16x8xi32_m16_V2x5>
+      -> !pto.tcore.read_view<!T16x8xi32_m16_V2x5, !T16x8xi32_m16_V2x5>
+    pto.tcore.mscatter.popc ins(%view : !pto.tcore.read_view<!T16x8xi32_m16_V2x5, !T16x8xi32_m16_V2x5>) outs(%base : !G1x7xui32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void scatter_rounded_f32(
+  // CHECK: MSCATTER_ADD(
+  // IR-LABEL: func.func @scatter_rounded_f32(
+  // IR: pto.tcore.mscatter.add
+  func.func @scatter_rounded_f32(%base: !G1x7xf32, %idxGM: !G2x5xi32, %valueGM: !G2x5xf32) {
+    %idx = pto.tcore.alloc_tile : !T4x8xi32_row_major_V2x5
+    pto.tcore.tload ins(%idxGM : !G2x5xi32) outs(%idx : !T4x8xi32_row_major_V2x5)
+    %value = pto.tcore.alloc_tile : !T4x8xf32_row_major_V2x5
+    pto.tcore.tload ins(%valueGM : !G2x5xf32) outs(%value : !T4x8xf32_row_major_V2x5)
+    pto.tcore.mscatter.add ins(%idx, %value : !T4x8xi32_row_major_V2x5, !T4x8xf32_row_major_V2x5) outs(%base : !G1x7xf32)
+    return
+  }
+}

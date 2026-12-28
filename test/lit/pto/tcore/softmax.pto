@@ -1,0 +1,83 @@
+// RUN: ptoas --pto-arch=tcore %s -o - | FileCheck %s
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %s -o %t.pto
+// RUN: ptoas --pto-arch=tcore %t.pto -o - | FileCheck %s
+!X_softmax = !pto.tcore.tile_buf<local, 16x128xf32, blayout=row_major>
+!R_softmax = !pto.tcore.tile_buf<local, 16x1xf32, blayout=row_major>
+!X_softmax_tail = !pto.tcore.tile_buf<local, 7x13xf32, blayout=row_major>
+!R_softmax_tail = !pto.tcore.tile_buf<local, 7x1xf32, blayout=row_major>
+!X_softmax_cube = !pto.tcore.tile_buf<local, 16x16xf32, blayout=m16>
+!R_softmax_cube = !pto.tcore.tile_buf<local, 16x16xf32, valid=16x1, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @softmax(%gx: !pto.tcore.partition_tensor_view<16x128xf32>, %gy: !pto.tcore.partition_tensor_view<16x128xf32>) {
+    %x = pto.tcore.alloc_tile : !X_softmax
+    %max = pto.tcore.alloc_tile : !R_softmax
+    %y = pto.tcore.alloc_tile : !X_softmax
+    %e = pto.tcore.alloc_tile : !X_softmax
+    %sum = pto.tcore.alloc_tile : !R_softmax
+    %out = pto.tcore.alloc_tile : !X_softmax
+    pto.tcore.tload ins(%gx : !pto.tcore.partition_tensor_view<16x128xf32>) outs(%x : !X_softmax)
+    pto.tcore.trowmax ins(%x : !X_softmax) outs(%max : !R_softmax)
+    pto.tcore.trowexpandsub ins(%x, %max : !X_softmax, !R_softmax) outs(%y : !X_softmax)
+    pto.tcore.texp ins(%y : !X_softmax) outs(%e : !X_softmax)
+    pto.tcore.trowsum ins(%e : !X_softmax) outs(%sum : !R_softmax)
+    pto.tcore.trowexpanddiv ins(%e, %sum : !X_softmax, !R_softmax) outs(%out : !X_softmax)
+    pto.tcore.tstore ins(%out : !X_softmax) outs(%gy : !pto.tcore.partition_tensor_view<16x128xf32>)
+    return
+  }
+  func.func @softmax_tail(%gx: !pto.tcore.partition_tensor_view<7x13xf32>, %gy: !pto.tcore.partition_tensor_view<7x13xf32>) {
+    %x = pto.tcore.alloc_tile : !X_softmax_tail
+    %max = pto.tcore.alloc_tile : !R_softmax_tail
+    %y = pto.tcore.alloc_tile : !X_softmax_tail
+    %e = pto.tcore.alloc_tile : !X_softmax_tail
+    %sum = pto.tcore.alloc_tile : !R_softmax_tail
+    %out = pto.tcore.alloc_tile : !X_softmax_tail
+    pto.tcore.tload ins(%gx : !pto.tcore.partition_tensor_view<7x13xf32>) outs(%x : !X_softmax_tail)
+    pto.tcore.trowmax ins(%x : !X_softmax_tail) outs(%max : !R_softmax_tail)
+    pto.tcore.trowexpandsub ins(%x, %max : !X_softmax_tail, !R_softmax_tail) outs(%y : !X_softmax_tail)
+    pto.tcore.texp ins(%y : !X_softmax_tail) outs(%e : !X_softmax_tail)
+    pto.tcore.trowsum ins(%e : !X_softmax_tail) outs(%sum : !R_softmax_tail)
+    pto.tcore.trowexpanddiv ins(%e, %sum : !X_softmax_tail, !R_softmax_tail) outs(%out : !X_softmax_tail)
+    pto.tcore.tstore ins(%out : !X_softmax_tail) outs(%gy : !pto.tcore.partition_tensor_view<7x13xf32>)
+    return
+  }
+  func.func @softmax_cube(%gx: !pto.tcore.partition_tensor_view<16x16xf32>, %gy: !pto.tcore.partition_tensor_view<16x16xf32>) {
+    %x = pto.tcore.alloc_tile : !X_softmax_cube
+    %max = pto.tcore.alloc_tile : !R_softmax_cube
+    %y = pto.tcore.alloc_tile : !X_softmax_cube
+    %e = pto.tcore.alloc_tile : !X_softmax_cube
+    %sum = pto.tcore.alloc_tile : !R_softmax_cube
+    %out = pto.tcore.alloc_tile : !X_softmax_cube
+    pto.tcore.tload ins(%gx : !pto.tcore.partition_tensor_view<16x16xf32>) outs(%x : !X_softmax_cube)
+    pto.tcore.trowmax ins(%x : !X_softmax_cube) outs(%max : !R_softmax_cube)
+    pto.tcore.trowexpandsub ins(%x, %max : !X_softmax_cube, !R_softmax_cube) outs(%y : !X_softmax_cube)
+    pto.tcore.texp ins(%y : !X_softmax_cube) outs(%e : !X_softmax_cube)
+    pto.tcore.trowsum ins(%e : !X_softmax_cube) outs(%sum : !R_softmax_cube)
+    pto.tcore.trowexpanddiv ins(%e, %sum : !X_softmax_cube, !R_softmax_cube) outs(%out : !X_softmax_cube)
+    pto.tcore.tstore ins(%out : !X_softmax_cube) outs(%gy : !pto.tcore.partition_tensor_view<16x16xf32>)
+    return
+  }
+}
+// CHECK-LABEL: extern "C" void softmax(
+// CHECK: TLOAD(
+// CHECK: TROWMAX(
+// CHECK: TROWEXPANDSUB(
+// CHECK: TEXP(
+// CHECK: TROWSUM(
+// CHECK: TROWEXPANDDIV(
+// CHECK: TSTORE(
+// CHECK-LABEL: extern "C" void softmax_tail(
+// CHECK: TLOAD(
+// CHECK: TROWMAX(
+// CHECK: TROWEXPANDSUB(
+// CHECK: TEXP(
+// CHECK: TROWSUM(
+// CHECK: TROWEXPANDDIV(
+// CHECK: TSTORE(
+// CHECK-LABEL: extern "C" void softmax_cube(
+// CHECK: TLOAD(
+// CHECK: TROWMAX(
+// CHECK: TROWEXPANDSUB(
+// CHECK: TEXP(
+// CHECK: TROWSUM(
+// CHECK: TROWEXPANDDIV(
+// CHECK: TSTORE(

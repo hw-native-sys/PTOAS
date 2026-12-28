@@ -1,0 +1,558 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/whole-mask.pto -o - 2>&1 | FileCheck %t/whole-mask.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/geometry.pto -o - 2>&1 | FileCheck %t/geometry.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/whole-size.pto -o - 2>&1 | FileCheck %t/whole-size.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/removed-tload.slot.pto -o - 2>&1 | FileCheck %t/removed-tload.slot.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/removed-tmatmul.slot.pto -o - 2>&1 | FileCheck %t/removed-tmatmul.slot.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/overlap.pto -o - 2>&1 | FileCheck %t/overlap.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/participant-hole.pto -o - 2>&1 | FileCheck %t/participant-hole.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/dynamic-underfill.pto -o - 2>&1 | FileCheck %t/dynamic-underfill.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/dynamic-overlap.pto -o - 2>&1 | FileCheck %t/dynamic-overlap.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/missing-first.pto -o - 2>&1 | FileCheck %t/missing-first.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/offset-count.pto -o - 2>&1 | FileCheck %t/offset-count.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/offset-negative.pto -o - 2>&1 | FileCheck %t/offset-negative.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/offset-too-large.pto -o - 2>&1 | FileCheck %t/offset-too-large.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/invalid-stage.pto -o - 2>&1 | FileCheck %t/invalid-stage.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/zero-writer.pto -o - 2>&1 | FileCheck %t/zero-writer.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/writer-mask-change.pto -o - 2>&1 | FileCheck %t/writer-mask-change.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shared-to-cube-writer.pto -o - 2>&1 | FileCheck %t/shared-to-cube-writer.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shared-cube-rcp.pto -o - 2>&1 | FileCheck %t/shared-cube-rcp.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shared-nd-writer-geometry.pto -o - 2>&1 | FileCheck %t/shared-nd-writer-geometry.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shared-move-missing-mask.pto -o - 2>&1 | FileCheck %t/shared-move-missing-mask.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/core4-local-writer.pto -o - 2>&1 | FileCheck %t/core4-local-writer.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/core4-wrong-parent.pto -o - 2>&1 | FileCheck %t/core4-wrong-parent.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/core4-stage-count.pto -o - 2>&1 | FileCheck %t/core4-stage-count.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/core4-unknown-attribute.pto -o - 2>&1 | FileCheck %t/core4-unknown-attribute.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/core4-after-finish.pto -o - 2>&1 | FileCheck %t/core4-after-finish.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/unpublished-reader.pto -o - 2>&1 | FileCheck %t/unpublished-reader.pto
+
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/four-way-load.pto -o - 2>&1 | FileCheck %t/four-way-load.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/four-way-publish.pto -o - 2>&1 | FileCheck %t/four-way-publish.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/four-way-extract.pto -o - 2>&1 | FileCheck %t/four-way-extract.pto
+//--- whole-mask.pto
+!C = !pto.tcore.tile_buf<local, 32x4xf32, blayout=m32>
+!Whole = !pto.tcore.tile_buf<shared, 32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %src = pto.tcore.alloc_tile : !C
+    %shared = pto.tcore.alloc_tile : !Whole
+    pto.tcore.tmov ins(%src : !C) outs(%shared : !Whole) {pe_mask = 15 : i32}
+    return
+  }
+}
+// CHECK: whole Shared TMOV requires an explicit single producer PE or zero mask
+
+//--- geometry.pto
+!C = !pto.tcore.tile_buf<local, 32x4xf32, blayout=m32>
+!Bad = !pto.tcore.tile_buf<shared, 127x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %src = pto.tcore.alloc_tile : !C
+    %shared = pto.tcore.alloc_tile : !Bad
+    pto.tcore.tmov ins(%src : !C) outs(%shared : !Bad) {pe_mask = 8 : i32}
+    return
+  }
+}
+// CHECK: matching geometry for Shared transfer
+
+//--- whole-size.pto
+!C = !pto.tcore.tile_buf<local, 32x4xf32, blayout=m32>
+!S = !pto.tcore.tile_buf<shared, 128x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %src = pto.tcore.alloc_tile : !C
+    %shared = pto.tcore.alloc_tile : !S
+    pto.tcore.tmov ins(%src : !C) outs(%shared : !S) {pe_mask = 8 : i32}
+    return
+  }
+}
+// CHECK: matching geometry for Shared transfer
+
+//--- removed-tload.slot.pto
+module attributes {pto.target_arch = "tcore"} {
+  func.func @retired() {
+    pto.tcore.tload.slot
+    return
+  }
+}
+// CHECK: custom op 'pto.tcore.tload.slot' is unknown
+
+//--- removed-tmatmul.slot.pto
+module attributes {pto.target_arch = "tcore"} {
+  func.func @retired() {
+    pto.tcore.tmatmul.slot
+    return
+  }
+}
+// CHECK: custom op 'pto.tcore.tmatmul.slot' is unknown
+
+//--- overlap.pto
+!C = !pto.tcore.tile_buf<local, 32x4xf32, blayout=m32>
+!P = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 128x4xf32>
+!W = !pto.tcore.writer<!S>
+!V = !pto.tcore.write_view<!S, !P>
+!GM = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%in: !GM) {
+    %src = pto.tcore.alloc_tile : !C
+    pto.tcore.tload ins(%in : !GM) outs(%src : !C)
+    %writer = pto.tcore.tile_writer : !W
+    %out = pto.tcore.writer_core4 %writer {stages = ["single", "single", "single", "single"], cell_offsets = array<i64: 0,4,4,12>} : !W -> !V
+    pto.tcore.tmov ins(%src : !C) outs(%out : !V) {pe_mask = 15 : i32}
+    %result = pto.tcore.writer_finish %writer : !W -> !S
+    return
+  }
+}
+// CHECK: overlapping Core4 writer CELL ranges
+
+//--- participant-hole.pto
+!C = !pto.tcore.tile_buf<local, 32x4xf32, blayout=m32>
+!P = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 128x4xf32>
+!W = !pto.tcore.writer<!S>
+!V = !pto.tcore.write_view<!S, !P>
+!GM = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%in: !GM) {
+    %src = pto.tcore.alloc_tile : !C
+    pto.tcore.tload ins(%in : !GM) outs(%src : !C)
+    %writer = pto.tcore.tile_writer : !W
+    %out = pto.tcore.writer_core4 %writer {stages = ["single", "single", "single", "single"], cell_offsets = array<i64: 0,4,8,12>} : !W -> !V
+    pto.tcore.tmov ins(%src : !C) outs(%out : !V) {pe_mask = 14 : i32}
+    %result = pto.tcore.writer_finish %writer : !W -> !S
+    return
+  }
+}
+// CHECK: incomplete Core4 Shared generation at finish
+
+//--- missing-first.pto
+!C = !pto.tcore.tile_buf<local, 32x4xf32, blayout=m32>
+!P = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 128x4xf32>
+!W = !pto.tcore.writer<!S>
+!V = !pto.tcore.write_view<!S, !P>
+!GM = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%in: !GM) {
+    %src = pto.tcore.alloc_tile : !C
+    pto.tcore.tload ins(%in : !GM) outs(%src : !C)
+    %writer = pto.tcore.tile_writer : !W
+    %out = pto.tcore.writer_core4 %writer {stages = ["middle", "middle", "middle", "last"], cell_offsets = array<i64: 0,4,8,12>} : !W -> !V
+    pto.tcore.tmov ins(%src : !C) outs(%out : !V) {pe_mask = 15 : i32}
+    %result = pto.tcore.writer_finish %writer : !W -> !S
+    return
+  }
+}
+// CHECK: incomplete Core4 Shared generation
+
+//--- offset-count.pto
+!C = !pto.tcore.tile_buf<local, 32x4xf32, blayout=m32>
+!P = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 128x4xf32>
+!W = !pto.tcore.writer<!S>
+!V = !pto.tcore.write_view<!S, !P>
+!GM = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%in: !GM) {
+    %src = pto.tcore.alloc_tile : !C
+    pto.tcore.tload ins(%in : !GM) outs(%src : !C)
+    %writer = pto.tcore.tile_writer : !W
+    %out = pto.tcore.writer_core4 %writer {stages = ["single", "single", "single", "single"], cell_offsets = array<i64: 0,4,8>} : !W -> !V
+    pto.tcore.tmov ins(%src : !C) outs(%out : !V) {pe_mask = 15 : i32}
+    %result = pto.tcore.writer_finish %writer : !W -> !S
+    return
+  }
+}
+// CHECK: one stage and CELL offset for each of four PEs
+
+//--- offset-negative.pto
+!C = !pto.tcore.tile_buf<local, 32x4xf32, blayout=m32>
+!P = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 128x4xf32>
+!W = !pto.tcore.writer<!S>
+!V = !pto.tcore.write_view<!S, !P>
+!GM = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%in: !GM) {
+    %src = pto.tcore.alloc_tile : !C
+    pto.tcore.tload ins(%in : !GM) outs(%src : !C)
+    %writer = pto.tcore.tile_writer : !W
+    %out = pto.tcore.writer_core4 %writer {stages = ["single", "single", "single", "single"], cell_offsets = array<i64: -1,4,8,12>} : !W -> !V
+    pto.tcore.tmov ins(%src : !C) outs(%out : !V) {pe_mask = 15 : i32}
+    %result = pto.tcore.writer_finish %writer : !W -> !S
+    return
+  }
+}
+// CHECK: per-PE fragment exceeds the Shared parent
+
+//--- offset-too-large.pto
+!C = !pto.tcore.tile_buf<local, 32x4xf32, blayout=m32>
+!P = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 128x4xf32>
+!W = !pto.tcore.writer<!S>
+!V = !pto.tcore.write_view<!S, !P>
+!GM = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%in: !GM) {
+    %src = pto.tcore.alloc_tile : !C
+    pto.tcore.tload ins(%in : !GM) outs(%src : !C)
+    %writer = pto.tcore.tile_writer : !W
+    %out = pto.tcore.writer_core4 %writer {stages = ["single", "single", "single", "single"], cell_offsets = array<i64: 0,4,8,13>} : !W -> !V
+    pto.tcore.tmov ins(%src : !C) outs(%out : !V) {pe_mask = 15 : i32}
+    %result = pto.tcore.writer_finish %writer : !W -> !S
+    return
+  }
+}
+// CHECK: per-PE fragment exceeds the Shared parent
+
+//--- invalid-stage.pto
+!C = !pto.tcore.tile_buf<local, 32x4xf32, blayout=m32>
+!P = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 128x4xf32>
+!W = !pto.tcore.writer<!S>
+!V = !pto.tcore.write_view<!S, !P>
+!GM = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%in: !GM) {
+    %src = pto.tcore.alloc_tile : !C
+    pto.tcore.tload ins(%in : !GM) outs(%src : !C)
+    %writer = pto.tcore.tile_writer : !W
+    %out = pto.tcore.writer_core4 %writer {stages = ["first", "closed", "middle", "last"], cell_offsets = array<i64: 0,4,8,12>} : !W -> !V
+    pto.tcore.tmov ins(%src : !C) outs(%out : !V) {pe_mask = 15 : i32}
+    %result = pto.tcore.writer_finish %writer : !W -> !S
+    return
+  }
+}
+// CHECK: stages must be first, middle, last or single
+
+//--- zero-writer.pto
+!C = !pto.tcore.tile_buf<local, 32x4xf32, blayout=m32>
+!P = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 128x4xf32>
+!W = !pto.tcore.writer<!S>
+!V = !pto.tcore.write_view<!S, !P>
+!GM = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%in: !GM) {
+    %src = pto.tcore.alloc_tile : !C
+    pto.tcore.tload ins(%in : !GM) outs(%src : !C)
+    %writer = pto.tcore.tile_writer : !W
+    %out = pto.tcore.writer_core4 %writer {stages = ["single", "single", "single", "single"], cell_offsets = array<i64: 0,4,8,12>} : !W -> !V
+    pto.tcore.tmov ins(%src : !C) outs(%out : !V) {pe_mask = 0 : i32}
+    %result = pto.tcore.writer_finish %writer : !W -> !S
+    return
+  }
+}
+// CHECK: Core4 writer requires a stable active mask
+
+//--- dynamic-underfill.pto
+!C = !pto.tcore.tile_buf<local, 32x4xf32, blayout=m32>
+!P = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 512x4xf32>
+!W = !pto.tcore.writer<!S>
+!V = !pto.tcore.write_view<!S, !P>
+!GM = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%in: !GM, %offset: i64) {
+    %src = pto.tcore.alloc_tile : !C
+    pto.tcore.tload ins(%in : !GM) outs(%src : !C)
+    %writer = pto.tcore.tile_writer : !W
+    %out = pto.tcore.writer_core4 %writer {stages = ["first", "first", "first", "first"], cell_offsets = array<i64: 0,4,8,12>} : !W -> !V
+    pto.tcore.tmov ins(%src : !C) outs(%out : !V) {pe_mask = 15 : i32}
+    %tail = pto.tcore.writer_last %writer[%offset] : !W -> !V
+    pto.tcore.tmov ins(%src : !C) outs(%tail : !V) {pe_mask = 15 : i32}
+    %result = pto.tcore.writer_finish %writer : !W -> !S
+    return
+  }
+}
+// CHECK: incomplete Core4 Shared generation at finish
+
+//--- dynamic-overlap.pto
+!C = !pto.tcore.tile_buf<local, 32x4xf32, blayout=m32>
+!P = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 384x4xf32>
+!W = !pto.tcore.writer<!S>
+!V = !pto.tcore.write_view<!S, !P>
+!GM = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%in: !GM, %offset: i64) {
+    %src = pto.tcore.alloc_tile : !C
+    pto.tcore.tload ins(%in : !GM) outs(%src : !C)
+    %writer = pto.tcore.tile_writer : !W
+    %out = pto.tcore.writer_core4 %writer {stages = ["first", "first", "first", "first"], cell_offsets = array<i64: 0,4,8,12>} : !W -> !V
+    pto.tcore.tmov ins(%src : !C) outs(%out : !V) {pe_mask = 15 : i32}
+    %mid = pto.tcore.writer_middle %writer[%offset] : !W -> !V
+    pto.tcore.tmov ins(%src : !C) outs(%mid : !V) {pe_mask = 15 : i32}
+    %tail = pto.tcore.writer_last %writer[%offset] : !W -> !V
+    pto.tcore.tmov ins(%src : !C) outs(%tail : !V) {pe_mask = 15 : i32}
+    %result = pto.tcore.writer_finish %writer : !W -> !S
+    return
+  }
+}
+// CHECK: reused dynamic CELL offset overlaps
+
+//--- writer-mask-change.pto
+!C = !pto.tcore.tile_buf<local, 32x4xf32, blayout=m32>
+!P = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 64x4xf32>
+!W = !pto.tcore.writer<!S>
+!V = !pto.tcore.write_view<!S, !P>
+!G = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%in: !G) {
+    %zero = arith.constant 0 : i64
+    %four = arith.constant 4 : i64
+    %src = pto.tcore.alloc_tile : !C
+    pto.tcore.tload ins(%in : !G) outs(%src : !C)
+    %writer = pto.tcore.tile_writer : !W
+    %head = pto.tcore.writer_first %writer[%zero] : !W -> !V
+    pto.tcore.tmov ins(%src : !C) outs(%head : !V) {pe_mask = 8 : i32}
+    %tail = pto.tcore.writer_last %writer[%four] : !W -> !V
+    pto.tcore.tmov ins(%src : !C) outs(%tail : !V) {pe_mask = 4 : i32}
+    %result = pto.tcore.writer_finish %writer : !W -> !S
+    return
+  }
+}
+// CHECK: Shared writer mask must be constant throughout the generation
+
+//--- shared-to-cube-writer.pto
+// CHECK: Shared-to-cube TMOV requires a complete local destination tile
+!S = !pto.tcore.tile_buf<shared, 32x4xf32>
+!C = !pto.tcore.tile_buf<local, 32x4xf32, blayout=m32>
+!G = !pto.tcore.partition_tensor_view<32x4xf32>
+!W = !pto.tcore.writer<!C>
+!V = !pto.tcore.write_view<!C, !C>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%input: !G) {
+    %zero = arith.constant 0 : i64
+    %src = pto.tcore.alloc_tile : !S
+    pto.tcore.tload ins(%input : !G) outs(%src : !S) {pe_mask = 8 : i32}
+    %writer = pto.tcore.tile_writer : !W
+    %part = pto.tcore.writer_single %writer[%zero] : !W -> !V
+    pto.tcore.tmov ins(%src : !S) outs(%part : !V) {pe_mask = 8 : i32}
+    %result = pto.tcore.writer_finish %writer : !W -> !C
+    return
+  }
+}
+
+//--- shared-cube-rcp.pto
+// CHECK: matching geometry for Shared transfer
+!L = !pto.tcore.tile_buf<local, 16x16x!pto.tcore.rcpE6M2, blayout=m16>
+!S = !pto.tcore.tile_buf<shared, 16x16x!pto.tcore.rcpE6M2>
+!G = !pto.tcore.partition_tensor_view<16x16x!pto.tcore.rcpE6M2>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%input: !G) {
+    %src = pto.tcore.alloc_tile : !L
+    %dst = pto.tcore.alloc_tile : !S
+    pto.tcore.tload ins(%input : !G) outs(%src : !L)
+    pto.tcore.tmov ins(%src : !L) outs(%dst : !S) {pe_mask = 8 : i32}
+    return
+  }
+}
+
+//--- shared-nd-writer-geometry.pto
+// CHECK: matching geometry for Shared transfer
+!L = !pto.tcore.tile_buf<local, 4x8xf32>
+!S = !pto.tcore.tile_buf<shared, 16x8xf32>
+!W = !pto.tcore.writer<!S>
+!V = !pto.tcore.write_view<!S, !L>
+!G = !pto.tcore.partition_tensor_view<4x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%input: !G) {
+    %src = pto.tcore.alloc_tile : !L
+    pto.tcore.tload ins(%input : !G) outs(%src : !L)
+    %writer = pto.tcore.tile_writer : !W
+    %part = pto.tcore.writer_core4 %writer {stages = ["single", "single", "single", "single"], cell_offsets = array<i64: 0, 1, 2, 3>} : !W -> !V
+    pto.tcore.tmov ins(%src : !L) outs(%part : !V) {pe_mask = 15 : i32}
+    %result = pto.tcore.writer_finish %writer : !W -> !S
+    return
+  }
+}
+
+//--- shared-move-missing-mask.pto
+// CHECK: whole Shared TMOV requires an explicit single producer PE or zero mask
+!L = !pto.tcore.tile_buf<local, 4x8xf32>
+!S = !pto.tcore.tile_buf<shared, 4x8xf32>
+!G = !pto.tcore.partition_tensor_view<4x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%input: !G) {
+    %src = pto.tcore.alloc_tile : !L
+    %dst = pto.tcore.alloc_tile : !S
+    pto.tcore.tload ins(%input : !G) outs(%src : !L)
+    pto.tcore.tmov ins(%src : !L) outs(%dst : !S)
+    return
+  }
+}
+
+//--- core4-local-writer.pto
+!C = !pto.tcore.tile_buf<local, 32x4xf32, blayout=m32>
+!P = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<local, 128x4xf32>
+!W = !pto.tcore.writer<!S>
+!V = !pto.tcore.write_view<!S, !P>
+!GM = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%in: !GM) {
+    %src = pto.tcore.alloc_tile : !C
+    pto.tcore.tload ins(%in : !GM) outs(%src : !C)
+    %writer = pto.tcore.tile_writer : !W
+    %out = pto.tcore.writer_core4 %writer {stages = ["single", "single", "single", "single"], cell_offsets = array<i64: 0,4,8,12>} : !W -> !V
+    pto.tcore.tmov ins(%src : !C) outs(%out : !V) {pe_mask = 15 : i32}
+    %result = pto.tcore.writer_finish %writer : !W -> !S
+    return
+  }
+}
+// CHECK: requires a Shared writer and a write view of the same parent
+
+
+//--- core4-wrong-parent.pto
+!C = !pto.tcore.tile_buf<local, 32x4xf32, blayout=m32>
+!P = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 128x4xf32>
+!W = !pto.tcore.writer<!S>
+!V = !pto.tcore.write_view<!pto.tcore.tile_buf<shared, 160x4xf32>, !P>
+!GM = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%in: !GM) {
+    %src = pto.tcore.alloc_tile : !C
+    pto.tcore.tload ins(%in : !GM) outs(%src : !C)
+    %writer = pto.tcore.tile_writer : !W
+    %out = pto.tcore.writer_core4 %writer {stages = ["single", "single", "single", "single"], cell_offsets = array<i64: 0,4,8,12>} : !W -> !V
+    pto.tcore.tmov ins(%src : !C) outs(%out : !V) {pe_mask = 15 : i32}
+    %result = pto.tcore.writer_finish %writer : !W -> !S
+    return
+  }
+}
+// CHECK: requires a Shared writer and a write view of the same parent
+
+
+//--- core4-stage-count.pto
+!C = !pto.tcore.tile_buf<local, 32x4xf32, blayout=m32>
+!P = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 128x4xf32>
+!W = !pto.tcore.writer<!S>
+!V = !pto.tcore.write_view<!S, !P>
+!GM = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%in: !GM) {
+    %src = pto.tcore.alloc_tile : !C
+    pto.tcore.tload ins(%in : !GM) outs(%src : !C)
+    %writer = pto.tcore.tile_writer : !W
+    %out = pto.tcore.writer_core4 %writer {stages = ["single", "single", "single"], cell_offsets = array<i64: 0,4,8,12>} : !W -> !V
+    pto.tcore.tmov ins(%src : !C) outs(%out : !V) {pe_mask = 15 : i32}
+    %result = pto.tcore.writer_finish %writer : !W -> !S
+    return
+  }
+}
+// CHECK: one stage and CELL offset for each of four PEs
+
+
+//--- core4-unknown-attribute.pto
+!C = !pto.tcore.tile_buf<local, 32x4xf32, blayout=m32>
+!P = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 128x4xf32>
+!W = !pto.tcore.writer<!S>
+!V = !pto.tcore.write_view<!S, !P>
+!GM = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%in: !GM) {
+    %src = pto.tcore.alloc_tile : !C
+    pto.tcore.tload ins(%in : !GM) outs(%src : !C)
+    %writer = pto.tcore.tile_writer : !W
+    %out = pto.tcore.writer_core4 %writer {stages = ["single", "single", "single", "single"], cell_offsets = array<i64: 0,4,8,12>, unexpected} : !W -> !V
+    pto.tcore.tmov ins(%src : !C) outs(%out : !V) {pe_mask = 15 : i32}
+    %result = pto.tcore.writer_finish %writer : !W -> !S
+    return
+  }
+}
+// CHECK: unsupported TCore operation attribute: unexpected
+
+
+//--- core4-after-finish.pto
+!C = !pto.tcore.tile_buf<local, 32x4xf32, blayout=m32>
+!P = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 128x4xf32>
+!W = !pto.tcore.writer<!S>
+!V = !pto.tcore.write_view<!S, !P>
+!GM = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%in: !GM) {
+    %src = pto.tcore.alloc_tile : !C
+    pto.tcore.tload ins(%in : !GM) outs(%src : !C)
+    %writer = pto.tcore.tile_writer : !W
+    %out = pto.tcore.writer_core4 %writer {stages = ["single", "single", "single", "single"], cell_offsets = array<i64: 0,4,8,12>} : !W -> !V
+    pto.tcore.tmov ins(%src : !C) outs(%out : !V) {pe_mask = 15 : i32}
+    %result = pto.tcore.writer_finish %writer : !W -> !S
+    %zero = arith.constant 0 : i64
+    %late = pto.tcore.writer_single %writer[%zero] : !W -> !V
+    pto.tcore.tmov ins(%src : !C) outs(%late : !V) {pe_mask = 15 : i32}
+    return
+  }
+}
+// CHECK: writer descriptor used after finish
+
+
+//--- unpublished-reader.pto
+// CHECK: reads an unpublished TCore shared tile
+!T = !pto.tcore.tile_buf<shared, 1x32xi32>
+!P = !pto.tcore.tile_buf<local, 1x32xi32>
+!R = !pto.tcore.reader<!T>
+!V = !pto.tcore.read_view<!T, !P>
+!G = !pto.tcore.partition_tensor_view<1x32xi32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %zero = arith.constant 0 : i64
+    %tile = pto.tcore.alloc_tile : !T
+    %r = pto.tcore.tile_reader %tile : !T -> !R
+    %v = pto.tcore.tile_read %r[%zero] : !R -> !V
+    pto.tcore.tstore ins(%v : !V) outs(%gm : !G) {pe_mask = 8 : i32}
+    return
+  }
+}
+
+//--- four-way-load.pto
+// CHECK: whole Shared TLOAD requires an explicit single producer PE
+!S = !pto.tcore.tile_buf<shared, 16x8xf32>
+!G = !pto.tcore.partition_tensor_view<4x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%g: !G) {
+    %s = pto.tcore.alloc_tile : !S
+    pto.tcore.tload ins(%g : !G) outs(%s : !S) {pe_mask = 15 : i32}
+    return
+  }
+}
+
+//--- four-way-publish.pto
+// CHECK: matching geometry for Shared transfer
+!S = !pto.tcore.tile_buf<shared, 16x8xf32>
+!L = !pto.tcore.tile_buf<local, 4x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %s = pto.tcore.alloc_tile : !S
+    %l = pto.tcore.alloc_tile : !L
+    pto.tcore.tmov ins(%l : !L) outs(%s : !S) {pe_mask = 15 : i32}
+    return
+  }
+}
+
+//--- four-way-extract.pto
+// CHECK: matching geometry for Shared transfer
+!S = !pto.tcore.tile_buf<shared, 16x8xf32>
+!L = !pto.tcore.tile_buf<local, 4x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %s = pto.tcore.alloc_tile : !S
+    %l = pto.tcore.alloc_tile : !L
+    pto.tcore.tmov ins(%s : !S) outs(%l : !L) {pe_mask = 15 : i32}
+    return
+  }
+}

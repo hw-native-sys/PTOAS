@@ -1,0 +1,1692 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/permute-null-overwrite.pto -o - 2>&1 | FileCheck %t/permute-null-overwrite.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/pack-shape.pto -o - 2>&1 | FileCheck %t/pack-shape.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/pack-alias.pto -o - 2>&1 | FileCheck %t/pack-alias.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/pack-byte-selection.pto -o - 2>&1 | FileCheck %t/pack-byte-selection.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/pack-prefix.pto -o - 2>&1 | FileCheck %t/pack-prefix.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/pack-unsigned.pto -o - 2>&1 | FileCheck %t/pack-unsigned.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/pack-word-count.pto -o - 2>&1 | FileCheck %t/pack-word-count.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/pack-control-type.pto -o - 2>&1 | FileCheck %t/pack-control-type.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/unpack-selection.pto -o - 2>&1 | FileCheck %t/unpack-selection.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/unpack-reserved.pto -o - 2>&1 | FileCheck %t/unpack-reserved.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/permute-indices.pto -o - 2>&1 | FileCheck %t/permute-indices.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/permute-dtype.pto -o - 2>&1 | FileCheck %t/permute-dtype.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shuf-control-tile.pto -o - 2>&1 | FileCheck %t/shuf-control-tile.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shuf-reserved.pto -o - 2>&1 | FileCheck %t/shuf-reserved.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shuf-segment.pto -o - 2>&1 | FileCheck %t/shuf-segment.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/gpr-shape.pto -o - 2>&1 | FileCheck %t/gpr-shape.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/gpr-type.pto -o - 2>&1 | FileCheck %t/gpr-type.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/uninitialized.pto -o - 2>&1 | FileCheck %t/uninitialized.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/unpack-unaligned-constant.pto -o - 2>&1 | FileCheck %t/unpack-unaligned-constant.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/permute-indices-alias-a.pto -o - 2>&1 | FileCheck %t/permute-indices-alias-a.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/permute-indices-alias-b.pto -o - 2>&1 | FileCheck %t/permute-indices-alias-b.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/permute-data-cols.pto -o - 2>&1 | FileCheck %t/permute-data-cols.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/permute-control-rows.pto -o - 2>&1 | FileCheck %t/permute-control-rows.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/permute-control-cells.pto -o - 2>&1 | FileCheck %t/permute-control-cells.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shuf-data-cols.pto -o - 2>&1 | FileCheck %t/shuf-data-cols.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shuf-control-rows.pto -o - 2>&1 | FileCheck %t/shuf-control-rows.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shuf-control-cells.pto -o - 2>&1 | FileCheck %t/shuf-control-cells.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/permute-undefined-tail.pto -o - 2>&1 | FileCheck %t/permute-undefined-tail.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/pack-layout-mismatch.pto -o - 2>&1 | FileCheck %t/pack-layout-mismatch.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/pack-rows-mismatch.pto -o - 2>&1 | FileCheck %t/pack-rows-mismatch.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/pack-shared-input.pto -o - 2>&1 | FileCheck %t/pack-shared-input.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/pack-odd-word-count.pto -o - 2>&1 | FileCheck %t/pack-odd-word-count.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/pack-row-major-output.pto -o - 2>&1 | FileCheck %t/pack-row-major-output.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/pack-n8-output.pto -o - 2>&1 | FileCheck %t/pack-n8-output.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/pack-shared-output.pto -o - 2>&1 | FileCheck %t/pack-shared-output.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/pack-packed-source.pto -o - 2>&1 | FileCheck %t/pack-packed-source.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/pack-m16-64.pto -o - 2>&1 | FileCheck %t/pack-m16-64.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/pack-left-zero.pto -o - 2>&1 | FileCheck %t/pack-left-zero.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/pack-right-zero.pto -o - 2>&1 | FileCheck %t/pack-right-zero.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/pack-five-bytes.pto -o - 2>&1 | FileCheck %t/pack-five-bytes.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/pack-reserved-bits.pto -o - 2>&1 | FileCheck %t/pack-reserved-bits.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/pack-right-prefix.pto -o - 2>&1 | FileCheck %t/pack-right-prefix.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/pack-uninitialized-left.pto -o - 2>&1 | FileCheck %t/pack-uninitialized-left.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/pack-uninitialized-right.pto -o - 2>&1 | FileCheck %t/pack-uninitialized-right.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/pack-unknown-attribute.pto -o - 2>&1 | FileCheck %t/pack-unknown-attribute.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/unpack-count-zero.pto -o - 2>&1 | FileCheck %t/unpack-count-zero.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/unpack-alias.pto -o - 2>&1 | FileCheck %t/unpack-alias.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/unpack-row-major.pto -o - 2>&1 | FileCheck %t/unpack-row-major.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/unpack-shared-dst.pto -o - 2>&1 | FileCheck %t/unpack-shared-dst.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/unpack-bad-layout.pto -o - 2>&1 | FileCheck %t/unpack-bad-layout.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/unpack-odd-words.pto -o - 2>&1 | FileCheck %t/unpack-odd-words.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/unpack-output-columns.pto -o - 2>&1 | FileCheck %t/unpack-output-columns.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/unpack-output-dtype.pto -o - 2>&1 | FileCheck %t/unpack-output-dtype.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/unpack-packed-source.pto -o - 2>&1 | FileCheck %t/unpack-packed-source.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/unpack-m16-64.pto -o - 2>&1 | FileCheck %t/unpack-m16-64.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/unpack-control-type.pto -o - 2>&1 | FileCheck %t/unpack-control-type.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/unpack-unknown-attribute.pto -o - 2>&1 | FileCheck %t/unpack-unknown-attribute.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/pack-shared-fragment.pto -o - 2>&1 | FileCheck %t/pack-shared-fragment.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/unpack-shared-fragment.pto -o - 2>&1 | FileCheck %t/unpack-shared-fragment.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/permute-index-dtype.pto -o - 2>&1 | FileCheck %t/permute-index-dtype.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/permute-layout-mismatch.pto -o - 2>&1 | FileCheck %t/permute-layout-mismatch.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/permute-alias-dst-a.pto -o - 2>&1 | FileCheck %t/permute-alias-dst-a.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/permute-alias-dst-b.pto -o - 2>&1 | FileCheck %t/permute-alias-dst-b.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/permute-alias-dst-indices.pto -o - 2>&1 | FileCheck %t/permute-alias-dst-indices.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shuf-segment-invalid.pto -o - 2>&1 | FileCheck %t/shuf-segment-invalid.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shuf-boundary-invalid.pto -o - 2>&1 | FileCheck %t/shuf-boundary-invalid.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shuf-reserved-upper.pto -o - 2>&1 | FileCheck %t/shuf-reserved-upper.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shuf-dynamic-i64.pto -o - 2>&1 | FileCheck %t/shuf-dynamic-i64.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shuf-control-ui32.pto -o - 2>&1 | FileCheck %t/shuf-control-ui32.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shuf-control-columns.pto -o - 2>&1 | FileCheck %t/shuf-control-columns.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shuf-layout-mismatch.pto -o - 2>&1 | FileCheck %t/shuf-layout-mismatch.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shuf-dst-is-src.pto -o - 2>&1 | FileCheck %t/shuf-dst-is-src.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shuf-dst-is-control.pto -o - 2>&1 | FileCheck %t/shuf-dst-is-control.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/permute-dst-row-major.pto -o - 2>&1 | FileCheck %t/permute-dst-row-major.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/permute-dst-n8.pto -o - 2>&1 | FileCheck %t/permute-dst-n8.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/permute-dst-shared.pto -o - 2>&1 | FileCheck %t/permute-dst-shared.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/permute-uninitialized-a.pto -o - 2>&1 | FileCheck %t/permute-uninitialized-a.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/permute-uninitialized-b.pto -o - 2>&1 | FileCheck %t/permute-uninitialized-b.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/permute-uninitialized-i.pto -o - 2>&1 | FileCheck %t/permute-uninitialized-i.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/permute-unknown-attribute.pto -o - 2>&1 | FileCheck %t/permute-unknown-attribute.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shuf-dst-row-major.pto -o - 2>&1 | FileCheck %t/shuf-dst-row-major.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shuf-dst-n8.pto -o - 2>&1 | FileCheck %t/shuf-dst-n8.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shuf-dst-shared.pto -o - 2>&1 | FileCheck %t/shuf-dst-shared.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shuf-uninitialized-a.pto -o - 2>&1 | FileCheck %t/shuf-uninitialized-a.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shuf-uninitialized-i.pto -o - 2>&1 | FileCheck %t/shuf-uninitialized-i.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shuf-unknown-attribute.pto -o - 2>&1 | FileCheck %t/shuf-unknown-attribute.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/gpr-row-major.pto -o - 2>&1 | FileCheck %t/gpr-row-major.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/gpr-n8.pto -o - 2>&1 | FileCheck %t/gpr-n8.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/gpr-shared.pto -o - 2>&1 | FileCheck %t/gpr-shared.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/gpr-signed.pto -o - 2>&1 | FileCheck %t/gpr-signed.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/gpr-ui16.pto -o - 2>&1 | FileCheck %t/gpr-ui16.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/gpr-m32-geometry.pto -o - 2>&1 | FileCheck %t/gpr-m32-geometry.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/gpr-m16-too-tall.pto -o - 2>&1 | FileCheck %t/gpr-m16-too-tall.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/gpr-dynamic-i64.pto -o - 2>&1 | FileCheck %t/gpr-dynamic-i64.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/gpr-unknown-attribute.pto -o - 2>&1 | FileCheck %t/gpr-unknown-attribute.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/gpr-shared-fragment.pto -o - 2>&1 | FileCheck %t/gpr-shared-fragment.pto
+
+//--- pack-shape.pto
+!Dst = !pto.tcore.tile_buf<local, 16x8xui16, valid=3x4, blayout=m16>
+!a = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+!b = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !a
+    %b = pto.tcore.alloc_tile : !b
+    %control = arith.constant 257 : i64
+    %dst = pto.tcore.alloc_tile : !Dst
+    pto.tcore.tpack ins(%a, %b, %control : !a, !b, i64) outs(%dst : !Dst)
+    return
+  }
+}
+// CHECK: valid column count matching the source raw-word shape
+
+//--- pack-alias.pto
+!Dst = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+!a = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+!b = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !a
+    %b = pto.tcore.alloc_tile : !b
+    %control = arith.constant 257 : i64
+    %dst = pto.tcore.alloc_tile : !Dst
+    pto.tcore.tpack ins(%dst, %b, %control : !Dst, !b, i64) outs(%dst : !Dst)
+    return
+  }
+}
+// CHECK: destination must not alias an input tile
+
+//--- pack-byte-selection.pto
+!Dst = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+!a = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+!b = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !a
+    %b = pto.tcore.alloc_tile : !b
+    %ctrl = arith.constant 516 : i64
+    %dst = pto.tcore.alloc_tile : !Dst
+    pto.tcore.tpack ins(%a, %b, %ctrl : !a, !b, i64) outs(%dst : !Dst)
+    return
+  }
+}
+// CHECK: invalid TPACK byte selection
+
+//--- pack-prefix.pto
+!Dst = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x2, blayout=m16>
+!a = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x5, blayout=m16>
+!b = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x5, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !a
+    %b = pto.tcore.alloc_tile : !b
+    %ctrl = arith.constant 258 : i64
+    %dst = pto.tcore.alloc_tile : !Dst
+    pto.tcore.tpack ins(%a, %b, %ctrl : !a, !b, i64) outs(%dst : !Dst)
+    return
+  }
+}
+// CHECK: TPACK prefix extends
+
+//--- pack-unsigned.pto
+!Dst = !pto.tcore.tile_buf<local, 16x8xi32, valid=3x4, blayout=m16>
+!a = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+!b = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !a
+    %b = pto.tcore.alloc_tile : !b
+    %control = arith.constant 257 : i64
+    %dst = pto.tcore.alloc_tile : !Dst
+    pto.tcore.tpack ins(%a, %b, %control : !a, !b, i64) outs(%dst : !Dst)
+    return
+  }
+}
+// CHECK: requires non-packed sources
+
+//--- pack-word-count.pto
+!Dst = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+!a = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+!b = !pto.tcore.tile_buf<local, 16x8xui16, valid=3x4, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !a
+    %b = pto.tcore.alloc_tile : !b
+    %control = arith.constant 257 : i64
+    %dst = pto.tcore.alloc_tile : !Dst
+    pto.tcore.tpack ins(%a, %b, %control : !a, !b, i64) outs(%dst : !Dst)
+    return
+  }
+}
+// CHECK: matching raw-word counts
+
+//--- pack-control-type.pto
+!Dst = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+!a = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+!b = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%ctrl: ui32) {
+    %a = pto.tcore.alloc_tile : !a
+    %b = pto.tcore.alloc_tile : !b
+    %dst = pto.tcore.alloc_tile : !Dst
+    pto.tcore.tpack ins(%a, %b, %ctrl : !a, !b, ui32) outs(%dst : !Dst)
+    return
+  }
+}
+// CHECK: requires a ui64 control
+
+//--- unpack-selection.pto
+!Dst = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+!a = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !a
+    %ctrl = arith.constant 515 : i64
+    %dst = pto.tcore.alloc_tile : !Dst
+    pto.tcore.tunpack ins(%a, %ctrl : !a, i64) outs(%dst : !Dst)
+    return
+  }
+}
+// CHECK: invalid TUNPACK byte selection
+
+//--- unpack-reserved.pto
+!Dst = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+!a = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !a
+    %ctrl = arith.constant 4294967552 : i64
+    %dst = pto.tcore.alloc_tile : !Dst
+    pto.tcore.tunpack ins(%a, %ctrl : !a, i64) outs(%dst : !Dst)
+    return
+  }
+}
+// CHECK: invalid TUNPACK byte selection
+
+//--- permute-indices.pto
+!Dst = !pto.tcore.tile_buf<local, 16x8xui16, valid=3x4, blayout=m16>
+!a = !pto.tcore.tile_buf<local, 16x8xui16, valid=3x4, blayout=m16>
+!b = !pto.tcore.tile_buf<local, 16x8xui16, valid=3x4, blayout=m16>
+!idx = !pto.tcore.tile_buf<local, 16x16xui8, valid=3x4, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !a
+    %b = pto.tcore.alloc_tile : !b
+    %idx = pto.tcore.alloc_tile : !idx
+    %dst = pto.tcore.alloc_tile : !Dst
+    pto.tcore.tpermute ins(%a, %b, %idx : !a, !b, !idx) outs(%dst : !Dst)
+    return
+  }
+}
+// CHECK: requires one ui8 index per destination byte
+
+//--- permute-dtype.pto
+!Dst = !pto.tcore.tile_buf<local, 16x8xui16, valid=3x4, blayout=m16>
+!a = !pto.tcore.tile_buf<local, 16x8xui16, valid=3x4, blayout=m16>
+!b = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+!idx = !pto.tcore.tile_buf<local, 16x16xui8, valid=3x8, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !a
+    %b = pto.tcore.alloc_tile : !b
+    %idx = pto.tcore.alloc_tile : !idx
+    %dst = pto.tcore.alloc_tile : !Dst
+    pto.tcore.tpermute ins(%a, %b, %idx : !a, !b, !idx) outs(%dst : !Dst)
+    return
+  }
+}
+// CHECK: requires matching data dtypes
+
+//--- shuf-control-tile.pto
+!Dst = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+!a = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+!ctrls = !pto.tcore.tile_buf<local, 16x16xui16, valid=3x4, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !a
+    %ctrls = pto.tcore.alloc_tile : !ctrls
+    %control = arith.constant 257 : i64
+    %dst = pto.tcore.alloc_tile : !Dst
+    pto.tcore.tshuf ins(%a, %ctrls, %control : !a, !ctrls, i64) outs(%dst : !Dst)
+    return
+  }
+}
+// CHECK: requires one ui32 shuffle control per source raw word
+
+//--- shuf-reserved.pto
+!Dst = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+!a = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+!ctrls = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !a
+    %ctrls = pto.tcore.alloc_tile : !ctrls
+    %ctrl = arith.constant 4 : i64
+    %dst = pto.tcore.alloc_tile : !Dst
+    pto.tcore.tshuf ins(%a, %ctrls, %ctrl : !a, !ctrls, i64) outs(%dst : !Dst)
+    return
+  }
+}
+// CHECK: invalid TSHUF control word
+
+//--- shuf-segment.pto
+!Dst = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+!a = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+!ctrls = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !a
+    %ctrls = pto.tcore.alloc_tile : !ctrls
+    %ctrl = arith.constant 1024 : i64
+    %dst = pto.tcore.alloc_tile : !Dst
+    pto.tcore.tshuf ins(%a, %ctrls, %ctrl : !a, !ctrls, i64) outs(%dst : !Dst)
+    return
+  }
+}
+// CHECK: TSHUF segment exceeds the CELL rows
+
+//--- gpr-shape.pto
+!Dst = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %g0 = arith.constant 0 : i64
+    %g1 = arith.constant 1 : i64
+    %g2 = arith.constant 2 : i64
+    %g3 = arith.constant 3 : i64
+    %dst = pto.tcore.alloc_tile : !Dst
+    pto.tcore.tgpr2t ins(%g0, %g1, %g2, %g3 : i64, i64, i64, i64) outs(%dst : !Dst)
+    return
+  }
+}
+// CHECK: requires a ui8 destination with m16
+
+//--- gpr-type.pto
+!Dst = !pto.tcore.tile_buf<local, 16x8xui8, valid=16x8, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%g0: ui32, %g1: ui32, %g2: ui32, %g3: ui32) {
+    %dst = pto.tcore.alloc_tile : !Dst
+    pto.tcore.tgpr2t ins(%g0, %g1, %g2, %g3 : ui32, ui32, ui32, ui32) outs(%dst : !Dst)
+    return
+  }
+}
+// CHECK: requires ui64 GPR arguments or i64 constants
+
+//--- uninitialized.pto
+!Dst = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+!a = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x4, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !a
+    %control = arith.constant 257 : i64
+    %dst = pto.tcore.alloc_tile : !Dst
+    pto.tcore.tunpack ins(%a, %control : !a, i64) outs(%dst : !Dst)
+    return
+  }
+}
+// CHECK: reads an uninitialized TCore tile
+
+//--- unpack-unaligned-constant.pto
+!Src = !pto.tcore.tile_buf<local, 32x1xui16, valid=32x1, blayout=m32>
+!Dst = !pto.tcore.tile_buf<local, 32x1xui32, valid=32x1, blayout=m32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %src = pto.tcore.alloc_tile : !Src
+    %dst = pto.tcore.alloc_tile : !Dst
+    %ctrl = arith.constant 258 : i64
+    pto.tcore.tunpack ins(%src, %ctrl : !Src, i64) outs(%dst : !Dst)
+    return
+  }
+}
+// CHECK: TUNPACK selection extends beyond the valid source bytes
+
+//--- permute-indices-alias-a.pto
+!T = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !T
+    %b = pto.tcore.alloc_tile : !T
+    %dst = pto.tcore.alloc_tile : !T
+    pto.tcore.tpermute ins(%a, %b, %a : !T, !T, !T) outs(%dst : !T)
+    return
+  }
+}
+// CHECK: indices must not alias either data source
+
+//--- permute-indices-alias-b.pto
+!T = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !T
+    %b = pto.tcore.alloc_tile : !T
+    %dst = pto.tcore.alloc_tile : !T
+    pto.tcore.tpermute ins(%a, %b, %b : !T, !T, !T) outs(%dst : !T)
+    return
+  }
+}
+// CHECK: indices must not alias either data source
+
+//--- permute-data-cols.pto
+!Dst = !pto.tcore.tile_buf<local, 16x8xui16, valid=3x4, blayout=m16>
+!Src = !pto.tcore.tile_buf<local, 16x7xui16, valid=3x4, blayout=m16>
+!Control = !pto.tcore.tile_buf<local, 16x16xui8, valid=3x8, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %src = pto.tcore.alloc_tile : !Src
+    %ctrl = pto.tcore.alloc_tile : !Control
+    %dst = pto.tcore.alloc_tile : !Dst
+    pto.tcore.tpermute ins(%src, %src, %ctrl : !Src, !Src, !Control) outs(%dst : !Dst)
+    return
+  }
+}
+// CHECK: identical declared and valid shapes
+
+//--- permute-control-rows.pto
+!Dst = !pto.tcore.tile_buf<local, 16x8xui16, valid=3x4, blayout=m16>
+!Src = !pto.tcore.tile_buf<local, 16x8xui16, valid=3x4, blayout=m16>
+!Control = !pto.tcore.tile_buf<local, 8x16xui8, valid=3x8, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %src = pto.tcore.alloc_tile : !Src
+    %ctrl = pto.tcore.alloc_tile : !Control
+    %dst = pto.tcore.alloc_tile : !Dst
+    pto.tcore.tpermute ins(%src, %src, %ctrl : !Src, !Src, !Control) outs(%dst : !Dst)
+    return
+  }
+}
+// CHECK: same declared rows and CELL count
+
+//--- permute-control-cells.pto
+!Dst = !pto.tcore.tile_buf<local, 16x8xui16, valid=3x4, blayout=m16>
+!Src = !pto.tcore.tile_buf<local, 16x8xui16, valid=3x4, blayout=m16>
+!Control = !pto.tcore.tile_buf<local, 16x32xui8, valid=3x8, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %src = pto.tcore.alloc_tile : !Src
+    %ctrl = pto.tcore.alloc_tile : !Control
+    %dst = pto.tcore.alloc_tile : !Dst
+    pto.tcore.tpermute ins(%src, %src, %ctrl : !Src, !Src, !Control) outs(%dst : !Dst)
+    return
+  }
+}
+// CHECK: same declared rows and CELL count
+
+//--- shuf-data-cols.pto
+!Dst = !pto.tcore.tile_buf<local, 32x8xui16, valid=3x2, blayout=m32>
+!Src = !pto.tcore.tile_buf<local, 32x16xui16, valid=3x2, blayout=m32>
+!Control = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x1, blayout=m32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %src = pto.tcore.alloc_tile : !Src
+    %ctrl = pto.tcore.alloc_tile : !Control
+    %dst = pto.tcore.alloc_tile : !Dst
+    %mode = arith.constant 0 : i64
+    pto.tcore.tshuf ins(%src, %ctrl, %mode : !Src, !Control, i64) outs(%dst : !Dst)
+    return
+  }
+}
+// CHECK: identical declared and valid shapes
+
+//--- shuf-control-rows.pto
+!Dst = !pto.tcore.tile_buf<local, 32x8xui16, valid=3x2, blayout=m32>
+!Src = !pto.tcore.tile_buf<local, 32x8xui16, valid=3x2, blayout=m32>
+!Control = !pto.tcore.tile_buf<local, 16x4xui32, valid=3x1, blayout=m32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %src = pto.tcore.alloc_tile : !Src
+    %ctrl = pto.tcore.alloc_tile : !Control
+    %dst = pto.tcore.alloc_tile : !Dst
+    %mode = arith.constant 0 : i64
+    pto.tcore.tshuf ins(%src, %ctrl, %mode : !Src, !Control, i64) outs(%dst : !Dst)
+    return
+  }
+}
+// CHECK: same declared rows and CELL count
+
+//--- shuf-control-cells.pto
+!Dst = !pto.tcore.tile_buf<local, 32x8xui16, valid=3x2, blayout=m32>
+!Src = !pto.tcore.tile_buf<local, 32x8xui16, valid=3x2, blayout=m32>
+!Control = !pto.tcore.tile_buf<local, 32x8xui32, valid=3x1, blayout=m32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %src = pto.tcore.alloc_tile : !Src
+    %ctrl = pto.tcore.alloc_tile : !Control
+    %dst = pto.tcore.alloc_tile : !Dst
+    %mode = arith.constant 0 : i64
+    pto.tcore.tshuf ins(%src, %ctrl, %mode : !Src, !Control, i64) outs(%dst : !Dst)
+    return
+  }
+}
+// CHECK: same declared rows and CELL count
+
+//--- permute-undefined-tail.pto
+!T = !pto.tcore.tile_buf<local, 1x4xui8, valid=1x1, blayout=m32>
+!G = !pto.tcore.partition_tensor_view<1x1xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @probe(%g: !G) {
+    %a = pto.tcore.alloc_tile : !T
+    %b = pto.tcore.alloc_tile : !T
+    %idx = pto.tcore.alloc_tile : !T
+    %d = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%g : !G) outs(%b : !T)
+    pto.tcore.tload ins(%g : !G) outs(%b : !T) {pad = #pto.tcore<null>}
+    pto.tcore.tmov ins(%b : !T) outs(%a : !T)
+    pto.tcore.tload ins(%g : !G) outs(%idx : !T)
+    pto.tcore.tpermute ins(%a, %b, %idx : !T, !T, !T) outs(%d : !T)
+    return
+  }
+}
+// CHECK: can select an undefined source CELL tail; initialize both sources with defined padding
+
+//--- pack-layout-mismatch.pto
+// CHECK: requires local tiles with matching layouts and valid rows
+!A = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 32x8xui8, valid=3x8, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 16x2xui32, valid=3x2, blayout=m16>
+!G = !pto.tcore.partition_tensor_view<3x8xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %word = arith.constant 257 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tpack ins(%a, %b, %word : !A, !B, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- pack-rows-mismatch.pto
+// CHECK: requires local tiles with matching layouts and valid rows
+!A = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 16x8xui8, valid=4x8, blayout=m16>
+!D = !pto.tcore.tile_buf<local, 16x2xui32, valid=3x2, blayout=m16>
+!G = !pto.tcore.partition_tensor_view<3x8xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %word = arith.constant 257 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tpack ins(%a, %b, %word : !A, !B, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- pack-shared-input.pto
+// CHECK: requires local tiles with matching layouts and valid rows
+!A = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+!B = !pto.tcore.tile_buf<shared, 3x8xui8>
+!D = !pto.tcore.tile_buf<local, 16x2xui32, valid=3x2, blayout=m16>
+!G = !pto.tcore.partition_tensor_view<3x8xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %word = arith.constant 257 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tpack ins(%a, %b, %word : !A, !B, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- pack-odd-word-count.pto
+// CHECK: ui64 pack destination requires an even source raw-word count
+!A = !pto.tcore.tile_buf<local, 32x3xui32, valid=3x3, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 32x3xui32, valid=3x3, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x2xui64, valid=3x2, blayout=m32>
+!G = !pto.tcore.partition_tensor_view<3x8xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %word = arith.constant 257 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tpack ins(%a, %b, %word : !A, !B, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- pack-row-major-output.pto
+// CHECK: requires a local m16 or m32 tile
+!A = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+!D = !pto.tcore.tile_buf<local, 3x2xui32>
+!G = !pto.tcore.partition_tensor_view<3x8xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %word = arith.constant 257 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tpack ins(%a, %b, %word : !A, !B, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- pack-n8-output.pto
+// CHECK: requires a local m16 or m32 tile
+!A = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+!D = !pto.tcore.tile_buf<local, 3x2xui32, blayout=n8>
+!G = !pto.tcore.partition_tensor_view<3x8xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %word = arith.constant 257 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tpack ins(%a, %b, %word : !A, !B, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- pack-shared-output.pto
+// CHECK: requires a local m16 or m32 tile
+!A = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+!D = !pto.tcore.tile_buf<shared, 3x2xui32>
+!G = !pto.tcore.partition_tensor_view<3x8xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %word = arith.constant 257 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tpack ins(%a, %b, %word : !A, !B, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- pack-packed-source.pto
+// CHECK: requires non-packed sources and an unsigned pack destination, with 64-bit elements only on m32
+!A = !pto.tcore.tile_buf<local, 16x16x!pto.tcore.f4E2M1x2, valid=3x16, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+!D = !pto.tcore.tile_buf<local, 16x2xui32, valid=3x2, blayout=m16>
+!G = !pto.tcore.partition_tensor_view<3x8xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %word = arith.constant 257 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tpack ins(%a, %b, %word : !A, !B, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- pack-m16-64.pto
+// CHECK: 64-bit TCore tiles cannot use m16 layout
+!A = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+!D = !pto.tcore.tile_buf<local, 16x1xui64, valid=3x1, blayout=m16>
+!G = !pto.tcore.partition_tensor_view<3x8xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %word = arith.constant 257 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tpack ins(%a, %b, %word : !A, !B, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- pack-left-zero.pto
+// CHECK: invalid TPACK byte selection
+!A = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+!D = !pto.tcore.tile_buf<local, 16x2xui32, valid=3x2, blayout=m16>
+!G = !pto.tcore.partition_tensor_view<3x8xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %word = arith.constant 256 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tpack ins(%a, %b, %word : !A, !B, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- pack-right-zero.pto
+// CHECK: invalid TPACK byte selection
+!A = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+!D = !pto.tcore.tile_buf<local, 16x2xui32, valid=3x2, blayout=m16>
+!G = !pto.tcore.partition_tensor_view<3x8xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %word = arith.constant 1 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tpack ins(%a, %b, %word : !A, !B, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- pack-five-bytes.pto
+// CHECK: invalid TPACK byte selection
+!A = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+!D = !pto.tcore.tile_buf<local, 16x2xui32, valid=3x2, blayout=m16>
+!G = !pto.tcore.partition_tensor_view<3x8xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %word = arith.constant 770 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tpack ins(%a, %b, %word : !A, !B, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- pack-reserved-bits.pto
+// CHECK: invalid TPACK byte selection
+!A = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+!D = !pto.tcore.tile_buf<local, 16x2xui32, valid=3x2, blayout=m16>
+!G = !pto.tcore.partition_tensor_view<3x8xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %word = arith.constant 4294967553 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tpack ins(%a, %b, %word : !A, !B, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- pack-right-prefix.pto
+// CHECK: TPACK prefix extends beyond the valid source bytes
+!A = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x5, blayout=m16>
+!D = !pto.tcore.tile_buf<local, 16x2xui32, valid=3x2, blayout=m16>
+!G = !pto.tcore.partition_tensor_view<3x8xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %word = arith.constant 513 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tpack ins(%a, %b, %word : !A, !B, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- pack-uninitialized-left.pto
+// CHECK: reads an uninitialized TCore tile
+!A = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+!D = !pto.tcore.tile_buf<local, 16x2xui32, valid=3x2, blayout=m16>
+!G = !pto.tcore.partition_tensor_view<3x8xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %word = arith.constant 257 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tload ins(%gm : !G) outs(%b : !B)
+    pto.tcore.tpack ins(%a, %b, %word : !A, !B, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- pack-uninitialized-right.pto
+// CHECK: reads an uninitialized TCore tile
+!A = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+!D = !pto.tcore.tile_buf<local, 16x2xui32, valid=3x2, blayout=m16>
+!G = !pto.tcore.partition_tensor_view<3x8xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %word = arith.constant 257 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tload ins(%gm : !G) outs(%a : !A)
+    pto.tcore.tpack ins(%a, %b, %word : !A, !B, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- pack-unknown-attribute.pto
+// CHECK: unsupported TCore operation attribute: unexpected
+!A = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 16x8xui8, valid=3x8, blayout=m16>
+!D = !pto.tcore.tile_buf<local, 16x2xui32, valid=3x2, blayout=m16>
+!G = !pto.tcore.partition_tensor_view<3x8xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %word = arith.constant 257 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tload ins(%gm : !G) outs(%a : !A)
+    pto.tcore.tload ins(%gm : !G) outs(%b : !B)
+    pto.tcore.tpack ins(%a, %b, %word : !A, !B, i64) outs(%d : !D) {unexpected}
+    return
+  }
+}
+
+//--- unpack-count-zero.pto
+// CHECK: invalid TUNPACK byte selection
+!A = !pto.tcore.tile_buf<local, 32x2xui32, valid=3x2, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x2xui32, valid=3x2, blayout=m32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !pto.tcore.partition_tensor_view<3x2xui32>) {
+    %word = arith.constant 1 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tunpack ins(%a, %word : !A, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- unpack-alias.pto
+// CHECK: destination must not alias an input tile
+!A = !pto.tcore.tile_buf<local, 32x2xui32, valid=3x2, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x2xui32, valid=3x2, blayout=m32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !pto.tcore.partition_tensor_view<3x2xui32>) {
+    %word = arith.constant 257 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tunpack ins(%a, %word : !A, i64) outs(%a : !D)
+    return
+  }
+}
+
+//--- unpack-row-major.pto
+// CHECK: requires a local m16 or m32 tile
+!A = !pto.tcore.tile_buf<local, 32x2xui32, valid=3x2, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 3x2xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !pto.tcore.partition_tensor_view<3x2xui32>) {
+    %word = arith.constant 257 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tunpack ins(%a, %word : !A, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- unpack-shared-dst.pto
+// CHECK: requires a local m16 or m32 tile
+!A = !pto.tcore.tile_buf<local, 32x2xui32, valid=3x2, blayout=m32>
+!D = !pto.tcore.tile_buf<shared, 3x2xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !pto.tcore.partition_tensor_view<3x2xui32>) {
+    %word = arith.constant 257 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tunpack ins(%a, %word : !A, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- unpack-bad-layout.pto
+// CHECK: requires local tiles with matching layouts and valid rows
+!A = !pto.tcore.tile_buf<local, 16x2xui32, valid=3x2, blayout=m16>
+!D = !pto.tcore.tile_buf<local, 32x2xui32, valid=3x2, blayout=m32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !pto.tcore.partition_tensor_view<3x2xui32>) {
+    %word = arith.constant 257 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tunpack ins(%a, %word : !A, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- unpack-odd-words.pto
+// CHECK: ui64 pack destination requires an even source raw-word count
+!A = !pto.tcore.tile_buf<local, 32x3xui32, valid=3x3, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x2xui64, valid=3x2, blayout=m32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !pto.tcore.partition_tensor_view<3x2xui32>) {
+    %word = arith.constant 257 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tunpack ins(%a, %word : !A, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- unpack-output-columns.pto
+// CHECK: requires a destination valid column count matching the source raw-word shape
+!A = !pto.tcore.tile_buf<local, 32x2xui32, valid=3x2, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x3xui32, valid=3x3, blayout=m32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !pto.tcore.partition_tensor_view<3x2xui32>) {
+    %word = arith.constant 257 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tunpack ins(%a, %word : !A, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- unpack-output-dtype.pto
+// CHECK: requires non-packed sources and an unsigned pack destination
+!A = !pto.tcore.tile_buf<local, 32x2xui32, valid=3x2, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x2xi32, valid=3x2, blayout=m32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !pto.tcore.partition_tensor_view<3x2xui32>) {
+    %word = arith.constant 257 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tunpack ins(%a, %word : !A, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- unpack-packed-source.pto
+// CHECK: requires non-packed sources and an unsigned pack destination
+!A = !pto.tcore.tile_buf<local, 32x16x!pto.tcore.f4E2M1x2, valid=3x16, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x2xui32, valid=3x2, blayout=m32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !pto.tcore.partition_tensor_view<3x2xui32>) {
+    %word = arith.constant 257 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tunpack ins(%a, %word : !A, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- unpack-m16-64.pto
+// CHECK: 64-bit TCore tiles cannot use m16 layout
+!A = !pto.tcore.tile_buf<local, 16x1xui64, valid=3x1, blayout=m16>
+!D = !pto.tcore.tile_buf<local, 32x2xui32, valid=3x2, blayout=m32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !pto.tcore.partition_tensor_view<3x2xui32>) {
+    %word = arith.constant 257 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tunpack ins(%a, %word : !A, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- unpack-control-type.pto
+// CHECK: requires a ui64 control argument or i64 constant
+!A = !pto.tcore.tile_buf<local, 32x2xui32, valid=3x2, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x2xui32, valid=3x2, blayout=m32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !pto.tcore.partition_tensor_view<3x2xui32>, %word: ui32) {
+    %a = pto.tcore.alloc_tile : !A
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tunpack ins(%a, %word : !A, ui32) outs(%d : !D)
+    return
+  }
+}
+
+//--- unpack-unknown-attribute.pto
+// CHECK: unsupported TCore operation attribute: unexpected
+!A = !pto.tcore.tile_buf<local, 32x2xui32, valid=3x2, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x2xui32, valid=3x2, blayout=m32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !pto.tcore.partition_tensor_view<3x2xui32>) {
+    %word = arith.constant 257 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tload ins(%gm : !pto.tcore.partition_tensor_view<3x2xui32>) outs(%a : !A)
+    pto.tcore.tunpack ins(%a, %word : !A, i64) outs(%d : !D) {unexpected}
+    return
+  }
+}
+
+//--- pack-shared-fragment.pto
+// CHECK: fragment layout and element type must match its parent
+!P = !pto.tcore.tile_buf<shared, 2x32xui32>
+!T = !pto.tcore.tile_buf<local, 16x2xui32, valid=2x2, blayout=m16>
+!R = !pto.tcore.reader<!P>
+!V = !pto.tcore.read_view<!P, !T>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %zero = arith.constant 0 : i64
+    %word = arith.constant 257 : i64
+    %p = pto.tcore.alloc_tile : !P
+    %r = pto.tcore.tile_reader %p : !P -> !R
+    %src = pto.tcore.tile_read %r[%zero] : !R -> !V
+    %b = pto.tcore.alloc_tile : !T
+    %dst = pto.tcore.alloc_tile : !T
+    pto.tcore.tpack ins(%src, %b, %word : !V, !T, i64) outs(%dst : !T)
+    return
+  }
+}
+
+//--- unpack-shared-fragment.pto
+// CHECK: fragment layout and element type must match its parent
+!P = !pto.tcore.tile_buf<shared, 2x32xui32>
+!T = !pto.tcore.tile_buf<local, 16x2xui32, valid=2x2, blayout=m16>
+!R = !pto.tcore.reader<!P>
+!V = !pto.tcore.read_view<!P, !T>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %zero = arith.constant 0 : i64
+    %word = arith.constant 257 : i64
+    %p = pto.tcore.alloc_tile : !P
+    %r = pto.tcore.tile_reader %p : !P -> !R
+    %src = pto.tcore.tile_read %r[%zero] : !R -> !V
+    %b = pto.tcore.alloc_tile : !T
+    %dst = pto.tcore.alloc_tile : !T
+    pto.tcore.tunpack ins(%src, %word : !V, i64) outs(%dst : !T)
+    return
+  }
+}
+
+//--- permute-index-dtype.pto
+// CHECK: requires one ui8 index per destination byte
+!A = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!I = !pto.tcore.tile_buf<local, 32x16xi8, valid=3x16, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!G = !pto.tcore.partition_tensor_view<3x4xui32>
+!IG = !pto.tcore.partition_tensor_view<3x16xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %ig: !IG) {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %i = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tpermute ins(%a, %b, %i : !A, !B, !I) outs(%d : !D)
+    return
+  }
+}
+
+//--- permute-layout-mismatch.pto
+// CHECK: requires local tiles with matching layouts and valid rows
+!A = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 16x4xui32, valid=3x4, blayout=m16>
+!I = !pto.tcore.tile_buf<local, 32x16xui8, valid=3x16, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!G = !pto.tcore.partition_tensor_view<3x4xui32>
+!IG = !pto.tcore.partition_tensor_view<3x16xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %ig: !IG) {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %i = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tpermute ins(%a, %b, %i : !A, !B, !I) outs(%d : !D)
+    return
+  }
+}
+
+//--- permute-alias-dst-a.pto
+// CHECK: destination must not alias an input tile
+!A = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!I = !pto.tcore.tile_buf<local, 32x16xui8, valid=3x16, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!G = !pto.tcore.partition_tensor_view<3x4xui32>
+!IG = !pto.tcore.partition_tensor_view<3x16xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %ig: !IG) {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %i = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tpermute ins(%a, %b, %i : !A, !B, !I) outs(%a : !D)
+    return
+  }
+}
+
+//--- permute-alias-dst-b.pto
+// CHECK: destination must not alias an input tile
+!A = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!I = !pto.tcore.tile_buf<local, 32x16xui8, valid=3x16, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!G = !pto.tcore.partition_tensor_view<3x4xui32>
+!IG = !pto.tcore.partition_tensor_view<3x16xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %ig: !IG) {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %i = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tpermute ins(%a, %b, %i : !A, !B, !I) outs(%b : !D)
+    return
+  }
+}
+
+//--- permute-alias-dst-indices.pto
+// CHECK: destination must not alias an input tile
+!A = !pto.tcore.tile_buf<local, 32x16xui8, valid=3x16, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 32x16xui8, valid=3x16, blayout=m32>
+!I = !pto.tcore.tile_buf<local, 32x16xui8, valid=3x16, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x16xui8, valid=3x16, blayout=m32>
+!G = !pto.tcore.partition_tensor_view<3x4xui32>
+!IG = !pto.tcore.partition_tensor_view<3x16xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %ig: !IG) {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %i = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tpermute ins(%a, %b, %i : !A, !B, !I) outs(%i : !D)
+    return
+  }
+}
+
+//--- shuf-segment-invalid.pto
+// CHECK: invalid TSHUF control word
+!A = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!I = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!G = !pto.tcore.partition_tensor_view<3x4xui32>
+!IG = !pto.tcore.partition_tensor_view<3x16xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %ig: !IG) {
+    %word = arith.constant 1280 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %i = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tshuf ins(%a, %i, %word : !A, !I, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- shuf-boundary-invalid.pto
+// CHECK: invalid TSHUF control word
+!A = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!I = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!G = !pto.tcore.partition_tensor_view<3x4xui32>
+!IG = !pto.tcore.partition_tensor_view<3x16xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %ig: !IG) {
+    %word = arith.constant 131072 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %i = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tshuf ins(%a, %i, %word : !A, !I, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- shuf-reserved-upper.pto
+// CHECK: invalid TSHUF control word
+!A = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!I = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!G = !pto.tcore.partition_tensor_view<3x4xui32>
+!IG = !pto.tcore.partition_tensor_view<3x16xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %ig: !IG) {
+    %word = arith.constant 4294967296 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %i = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tshuf ins(%a, %i, %word : !A, !I, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- shuf-dynamic-i64.pto
+// CHECK: requires a ui64 control argument or i64 constant
+!A = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!I = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!G = !pto.tcore.partition_tensor_view<3x4xui32>
+!IG = !pto.tcore.partition_tensor_view<3x16xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %ig: !IG, %word: i64) {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %i = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tshuf ins(%a, %i, %word : !A, !I, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- shuf-control-ui32.pto
+// CHECK: requires a ui64 control argument or i64 constant
+!A = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!I = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!G = !pto.tcore.partition_tensor_view<3x4xui32>
+!IG = !pto.tcore.partition_tensor_view<3x16xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %ig: !IG, %word: ui32) {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %i = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tshuf ins(%a, %i, %word : !A, !I, ui32) outs(%d : !D)
+    return
+  }
+}
+
+//--- shuf-control-columns.pto
+// CHECK: requires one ui32 shuffle control per source raw word
+!A = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!I = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x3, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!G = !pto.tcore.partition_tensor_view<3x4xui32>
+!IG = !pto.tcore.partition_tensor_view<3x16xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %ig: !IG) {
+    %word = arith.constant 0 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %i = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tshuf ins(%a, %i, %word : !A, !I, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- shuf-layout-mismatch.pto
+// CHECK: requires local tiles with matching layouts and valid rows
+!A = !pto.tcore.tile_buf<local, 16x4xui32, valid=3x4, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!I = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!G = !pto.tcore.partition_tensor_view<3x4xui32>
+!IG = !pto.tcore.partition_tensor_view<3x16xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %ig: !IG) {
+    %word = arith.constant 0 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %i = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tshuf ins(%a, %i, %word : !A, !I, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- shuf-dst-is-src.pto
+// CHECK: destination must not alias an input tile
+!A = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!I = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!G = !pto.tcore.partition_tensor_view<3x4xui32>
+!IG = !pto.tcore.partition_tensor_view<3x16xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %ig: !IG) {
+    %word = arith.constant 0 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %i = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tshuf ins(%a, %i, %word : !A, !I, i64) outs(%a : !D)
+    return
+  }
+}
+
+//--- shuf-dst-is-control.pto
+// CHECK: destination must not alias an input tile
+!A = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!I = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!G = !pto.tcore.partition_tensor_view<3x4xui32>
+!IG = !pto.tcore.partition_tensor_view<3x16xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %ig: !IG) {
+    %word = arith.constant 0 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %i = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tshuf ins(%a, %i, %word : !A, !I, i64) outs(%i : !D)
+    return
+  }
+}
+
+//--- permute-dst-row-major.pto
+// CHECK: requires a local m16 or m32 tile
+!A = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!I = !pto.tcore.tile_buf<local, 32x16xui8, valid=3x16, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 3x4xui32, blayout=row_major>
+!G = !pto.tcore.partition_tensor_view<3x4xui32>
+!IG = !pto.tcore.partition_tensor_view<3x16xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %ig: !IG) {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %i = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tpermute ins(%a, %b, %i : !A, !B, !I) outs(%d : !D)
+    return
+  }
+}
+
+//--- permute-dst-n8.pto
+// CHECK: requires a local m16 or m32 tile
+!A = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!I = !pto.tcore.tile_buf<local, 32x16xui8, valid=3x16, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 3x4xui32, blayout=n8>
+!G = !pto.tcore.partition_tensor_view<3x4xui32>
+!IG = !pto.tcore.partition_tensor_view<3x16xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %ig: !IG) {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %i = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tpermute ins(%a, %b, %i : !A, !B, !I) outs(%d : !D)
+    return
+  }
+}
+
+//--- permute-dst-shared.pto
+// CHECK: requires a local m16 or m32 tile
+!A = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!I = !pto.tcore.tile_buf<local, 32x16xui8, valid=3x16, blayout=m32>
+!D = !pto.tcore.tile_buf<shared, 3x4xui32>
+!G = !pto.tcore.partition_tensor_view<3x4xui32>
+!IG = !pto.tcore.partition_tensor_view<3x16xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %ig: !IG) {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %i = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tpermute ins(%a, %b, %i : !A, !B, !I) outs(%d : !D)
+    return
+  }
+}
+
+//--- permute-uninitialized-a.pto
+// CHECK: reads an uninitialized TCore tile
+!A = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!I = !pto.tcore.tile_buf<local, 32x16xui8, valid=3x16, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!G = !pto.tcore.partition_tensor_view<3x4xui32>
+!IG = !pto.tcore.partition_tensor_view<3x16xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %ig: !IG) {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %i = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tload ins(%gm : !G) outs(%b : !B)
+    pto.tcore.tload ins(%ig : !IG) outs(%i : !I)
+    pto.tcore.tpermute ins(%a, %b, %i : !A, !B, !I) outs(%d : !D)
+    return
+  }
+}
+
+//--- permute-uninitialized-b.pto
+// CHECK: reads an uninitialized TCore tile
+!A = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!I = !pto.tcore.tile_buf<local, 32x16xui8, valid=3x16, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!G = !pto.tcore.partition_tensor_view<3x4xui32>
+!IG = !pto.tcore.partition_tensor_view<3x16xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %ig: !IG) {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %i = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tload ins(%gm : !G) outs(%a : !A)
+    pto.tcore.tload ins(%ig : !IG) outs(%i : !I)
+    pto.tcore.tpermute ins(%a, %b, %i : !A, !B, !I) outs(%d : !D)
+    return
+  }
+}
+
+//--- permute-uninitialized-i.pto
+// CHECK: reads an uninitialized TCore tile
+!A = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!I = !pto.tcore.tile_buf<local, 32x16xui8, valid=3x16, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!G = !pto.tcore.partition_tensor_view<3x4xui32>
+!IG = !pto.tcore.partition_tensor_view<3x16xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %ig: !IG) {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %i = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tload ins(%gm : !G) outs(%a : !A)
+    pto.tcore.tload ins(%gm : !G) outs(%b : !B)
+    pto.tcore.tpermute ins(%a, %b, %i : !A, !B, !I) outs(%d : !D)
+    return
+  }
+}
+
+//--- permute-unknown-attribute.pto
+// CHECK: unsupported TCore operation attribute: unexpected
+!A = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!I = !pto.tcore.tile_buf<local, 32x16xui8, valid=3x16, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!G = !pto.tcore.partition_tensor_view<3x4xui32>
+!IG = !pto.tcore.partition_tensor_view<3x16xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %ig: !IG) {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %i = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tload ins(%gm : !G) outs(%a : !A)
+    pto.tcore.tload ins(%gm : !G) outs(%b : !B)
+    pto.tcore.tload ins(%ig : !IG) outs(%i : !I)
+    pto.tcore.tpermute ins(%a, %b, %i : !A, !B, !I) outs(%d : !D) {unexpected}
+    return
+  }
+}
+
+//--- shuf-dst-row-major.pto
+// CHECK: requires a local m16 or m32 tile
+!A = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!I = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 3x4xui32, blayout=row_major>
+!G = !pto.tcore.partition_tensor_view<3x4xui32>
+!IG = !pto.tcore.partition_tensor_view<3x16xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %ig: !IG) {
+    %word = arith.constant 0 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %i = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tshuf ins(%a, %i, %word : !A, !I, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- shuf-dst-n8.pto
+// CHECK: requires a local m16 or m32 tile
+!A = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!I = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 3x4xui32, blayout=n8>
+!G = !pto.tcore.partition_tensor_view<3x4xui32>
+!IG = !pto.tcore.partition_tensor_view<3x16xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %ig: !IG) {
+    %word = arith.constant 0 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %i = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tshuf ins(%a, %i, %word : !A, !I, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- shuf-dst-shared.pto
+// CHECK: requires a local m16 or m32 tile
+!A = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!I = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!D = !pto.tcore.tile_buf<shared, 3x4xui32>
+!G = !pto.tcore.partition_tensor_view<3x4xui32>
+!IG = !pto.tcore.partition_tensor_view<3x16xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %ig: !IG) {
+    %word = arith.constant 0 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %i = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tshuf ins(%a, %i, %word : !A, !I, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- shuf-uninitialized-a.pto
+// CHECK: reads an uninitialized TCore tile
+!A = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!I = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!G = !pto.tcore.partition_tensor_view<3x4xui32>
+!IG = !pto.tcore.partition_tensor_view<3x16xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %ig: !IG) {
+    %word = arith.constant 0 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %i = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tload ins(%gm : !G) outs(%i : !I)
+    pto.tcore.tshuf ins(%a, %i, %word : !A, !I, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- shuf-uninitialized-i.pto
+// CHECK: reads an uninitialized TCore tile
+!A = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!I = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!G = !pto.tcore.partition_tensor_view<3x4xui32>
+!IG = !pto.tcore.partition_tensor_view<3x16xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %ig: !IG) {
+    %word = arith.constant 0 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %i = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tload ins(%gm : !G) outs(%a : !A)
+    pto.tcore.tshuf ins(%a, %i, %word : !A, !I, i64) outs(%d : !D)
+    return
+  }
+}
+
+//--- shuf-unknown-attribute.pto
+// CHECK: unsupported TCore operation attribute: unexpected
+!A = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!I = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 32x4xui32, valid=3x4, blayout=m32>
+!G = !pto.tcore.partition_tensor_view<3x4xui32>
+!IG = !pto.tcore.partition_tensor_view<3x16xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %ig: !IG) {
+    %word = arith.constant 0 : i64
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %i = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tload ins(%gm : !G) outs(%a : !A)
+    pto.tcore.tload ins(%gm : !G) outs(%i : !I)
+    pto.tcore.tshuf ins(%a, %i, %word : !A, !I, i64) outs(%d : !D) {unexpected}
+    return
+  }
+}
+
+//--- gpr-row-major.pto
+// CHECK: requires a local m16 or m32 tile
+!D = !pto.tcore.tile_buf<local, 16x8xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%arg: ui64) {
+    %dst = pto.tcore.alloc_tile : !D
+    pto.tcore.tgpr2t ins(%arg, %arg, %arg, %arg : ui64, ui64, ui64, ui64) outs(%dst : !D)
+    return
+  }
+}
+
+//--- gpr-n8.pto
+// CHECK: requires a local m16 or m32 tile
+!D = !pto.tcore.tile_buf<local, 16x8xui8, blayout=n8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%arg: ui64) {
+    %dst = pto.tcore.alloc_tile : !D
+    pto.tcore.tgpr2t ins(%arg, %arg, %arg, %arg : ui64, ui64, ui64, ui64) outs(%dst : !D)
+    return
+  }
+}
+
+//--- gpr-shared.pto
+// CHECK: requires a local m16 or m32 tile
+!D = !pto.tcore.tile_buf<shared, 16x8xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%arg: ui64) {
+    %dst = pto.tcore.alloc_tile : !D
+    pto.tcore.tgpr2t ins(%arg, %arg, %arg, %arg : ui64, ui64, ui64, ui64) outs(%dst : !D)
+    return
+  }
+}
+
+//--- gpr-signed.pto
+// CHECK: requires a ui8 destination with m16 valid=16x8 or m32 valid=32x4
+!D = !pto.tcore.tile_buf<local, 16x8xi8, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%arg: ui64) {
+    %dst = pto.tcore.alloc_tile : !D
+    pto.tcore.tgpr2t ins(%arg, %arg, %arg, %arg : ui64, ui64, ui64, ui64) outs(%dst : !D)
+    return
+  }
+}
+
+//--- gpr-ui16.pto
+// CHECK: requires a ui8 destination with m16 valid=16x8 or m32 valid=32x4
+!D = !pto.tcore.tile_buf<local, 32x4xui16, blayout=m32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%arg: ui64) {
+    %dst = pto.tcore.alloc_tile : !D
+    pto.tcore.tgpr2t ins(%arg, %arg, %arg, %arg : ui64, ui64, ui64, ui64) outs(%dst : !D)
+    return
+  }
+}
+
+//--- gpr-m32-geometry.pto
+// CHECK: requires a ui8 destination with m16 valid=16x8 or m32 valid=32x4
+!D = !pto.tcore.tile_buf<local, 16x8xui8, blayout=m32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%arg: ui64) {
+    %dst = pto.tcore.alloc_tile : !D
+    pto.tcore.tgpr2t ins(%arg, %arg, %arg, %arg : ui64, ui64, ui64, ui64) outs(%dst : !D)
+    return
+  }
+}
+
+//--- gpr-m16-too-tall.pto
+// CHECK: matrix M layout rows must not exceed 16
+!D = !pto.tcore.tile_buf<local, 32x4xui8, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%arg: ui64) {
+    %dst = pto.tcore.alloc_tile : !D
+    pto.tcore.tgpr2t ins(%arg, %arg, %arg, %arg : ui64, ui64, ui64, ui64) outs(%dst : !D)
+    return
+  }
+}
+
+//--- gpr-dynamic-i64.pto
+// CHECK: requires ui64 GPR arguments or i64 constants
+!D = !pto.tcore.tile_buf<local, 16x8xui8, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%arg: i64) {
+    %dst = pto.tcore.alloc_tile : !D
+    pto.tcore.tgpr2t ins(%arg, %arg, %arg, %arg : i64, i64, i64, i64) outs(%dst : !D)
+    return
+  }
+}
+
+//--- gpr-unknown-attribute.pto
+// CHECK: unsupported TCore operation attribute: unexpected
+!D = !pto.tcore.tile_buf<local, 16x8xui8, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%arg: ui64) {
+    %dst = pto.tcore.alloc_tile : !D
+    pto.tcore.tgpr2t ins(%arg, %arg, %arg, %arg : ui64, ui64, ui64, ui64) outs(%dst : !D) {unexpected}
+    return
+  }
+}
+
+//--- permute-null-overwrite.pto
+!T = !pto.tcore.tile_buf<local, 1x4xui8, valid=1x1, blayout=m32>
+!G = !pto.tcore.partition_tensor_view<1x1xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @probe(%g: !G) {
+    %a = pto.tcore.alloc_tile : !T
+    %b = pto.tcore.alloc_tile : !T
+    %idx = pto.tcore.alloc_tile : !T
+    %d = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%g : !G) outs(%b : !T)
+    pto.tcore.tload ins(%g : !G) outs(%b : !T) {pad = #pto.tcore<null>}
+    pto.tcore.tload ins(%g : !G) outs(%a : !T)
+    pto.tcore.tload ins(%g : !G) outs(%idx : !T)
+    pto.tcore.tpermute ins(%a, %b, %idx : !T, !T, !T) outs(%d : !T)
+    return
+  }
+}
+// CHECK: can select an undefined source CELL tail; initialize both sources with defined padding
+
+//--- gpr-shared-fragment.pto
+// CHECK: fragment layout and element type must match its parent
+!P = !pto.tcore.tile_buf<shared, 16x8xui8>
+!T = !pto.tcore.tile_buf<local, 16x8xui8, blayout=m16>
+!W = !pto.tcore.writer<!P>
+!V = !pto.tcore.write_view<!P, !T>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%arg: ui64) {
+    %zero = arith.constant 0 : i64
+    %w = pto.tcore.tile_writer : !W
+    %d = pto.tcore.writer_single %w[%zero] : !W -> !V
+    pto.tcore.tgpr2t ins(%arg, %arg, %arg, %arg : ui64, ui64, ui64, ui64) outs(%d : !V)
+    return
+  }
+}

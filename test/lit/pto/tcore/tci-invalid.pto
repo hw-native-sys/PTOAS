@@ -1,0 +1,179 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/dtype.pto -o - 2>&1 | FileCheck %t/dtype.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/layout.pto -o - 2>&1 | FileCheck %t/layout.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/rows.pto -o - 2>&1 | FileCheck %t/rows.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/tmp.pto -o - 2>&1 | FileCheck %t/tmp.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/direction.pto -o - 2>&1 | FileCheck %t/direction.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/scalar-argument.pto -o - 2>&1 | FileCheck %t/scalar-argument.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/constant-f32.pto -o - 2>&1 | FileCheck %t/constant-f32.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/constant-index.pto -o - 2>&1 | FileCheck %t/constant-index.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shared.pto -o - 2>&1 | FileCheck %t/shared.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/n8.pto -o - 2>&1 | FileCheck %t/n8.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/dtype-i8.pto -o - 2>&1 | FileCheck %t/dtype-i8.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shared-fragment.pto -o - 2>&1 | FileCheck %t/shared-fragment.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/invalid-col-major.pto -o - 2>&1 | FileCheck %t/invalid-col-major.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/capacity-ui16.pto -o - 2>&1 | FileCheck %t/capacity-ui16.pto
+
+//--- dtype.pto
+!T = !pto.tcore.tile_buf<local, 1x9xi32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%start: i16) {
+    %dst = pto.tcore.alloc_tile : !T
+    pto.tcore.tci ins(%start : i16) outs(%dst : !T)
+    return
+  }
+}
+// CHECK: requires matching start and destination dtypes
+
+//--- layout.pto
+!T = !pto.tcore.tile_buf<local, 1x9xi32, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%start: i32) {
+    %dst = pto.tcore.alloc_tile : !T
+    pto.tcore.tci ins(%start : i32) outs(%dst : !T)
+    return
+  }
+}
+// CHECK: requires a local row_major destination
+
+//--- rows.pto
+!T = !pto.tcore.tile_buf<local, 2x9xi32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%start: i32) {
+    %dst = pto.tcore.alloc_tile : !T
+    pto.tcore.tci ins(%start : i32) outs(%dst : !T)
+    return
+  }
+}
+// CHECK: requires a local row_major destination with one valid row
+
+//--- tmp.pto
+!T = !pto.tcore.tile_buf<local, 1x9xi32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%start: i32) {
+    %dst = pto.tcore.alloc_tile : !T
+    pto.tcore.tci ins(%start : i32) outs(%dst : !T) {tmp}
+    return
+  }
+}
+// CHECK: unsupported TCore operation attribute: tmp
+
+//--- direction.pto
+!T = !pto.tcore.tile_buf<local, 1x9xi32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%start: i32) {
+    %dst = pto.tcore.alloc_tile : !T
+    pto.tcore.tci ins(%start : i32) outs(%dst : !T) {descending = 2 : i32}
+    return
+  }
+}
+// CHECK: descending
+
+//--- scalar-argument.pto
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%start: f32) {
+    return
+  }
+}
+// CHECK: TCore entry arguments must be GM views or i16/i32/i64/ui16/ui32/ui64 scalars
+
+//--- constant-f32.pto
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %value = arith.constant 1.0 : f32
+    return
+  }
+}
+// CHECK: TCore supports only i16/i32/i64 scalar constants
+
+//--- constant-index.pto
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %value = arith.constant 1 : index
+    return
+  }
+}
+// CHECK: TCore supports only i16/i32/i64 scalar constants
+
+//--- shared.pto
+// CHECK: requires a local row_major destination with one valid row
+!T = !pto.tcore.tile_buf<shared, 1x9xi32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %start = arith.constant 0 : i32
+    %dst = pto.tcore.alloc_tile : !T
+    pto.tcore.tci ins(%start : i32) outs(%dst : !T)
+    return
+  }
+}
+
+//--- n8.pto
+// CHECK: requires a local row_major destination with one valid row
+!T = !pto.tcore.tile_buf<local, 1x9xi32, blayout=n8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %start = arith.constant 0 : i32
+    %dst = pto.tcore.alloc_tile : !T
+    pto.tcore.tci ins(%start : i32) outs(%dst : !T)
+    return
+  }
+}
+
+//--- dtype-i8.pto
+// CHECK: requires matching start and destination dtypes (i16, i32, i64, ui16, ui32 or ui64)
+!T = !pto.tcore.tile_buf<local, 1x9xi8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %start = arith.constant 0 : i8
+    %dst = pto.tcore.alloc_tile : !T
+    pto.tcore.tci ins(%start : i8) outs(%dst : !T)
+    return
+  }
+}
+
+//--- shared-fragment.pto
+// CHECK: requires a Local fragment parent
+!S = !pto.tcore.tile_buf<shared, 1x32xi32>
+!P = !pto.tcore.tile_buf<local, 1x32xi32>
+!W = !pto.tcore.writer<!S>
+!V = !pto.tcore.write_view<!S, !P>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%start: i32) {
+    %zero = arith.constant 0 : i64
+    %w = pto.tcore.tile_writer : !W
+    %dst = pto.tcore.writer_single %w[%zero] : !W -> !V
+    pto.tcore.tci ins(%start : i32) outs(%dst : !V)
+    return
+  }
+}
+
+//--- invalid-col-major.pto
+// CHECK: expected TCore layout row_major, m16, m32 or n8
+!T = !pto.tcore.tile_buf<local, 1x9xi32, blayout=col_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %start = arith.constant 0 : i32
+    %dst = pto.tcore.alloc_tile : !T
+    pto.tcore.tci ins(%start : i32) outs(%dst : !T)
+    return
+  }
+}
+
+//--- capacity-ui16.pto
+// CHECK: TCore local tile physical capacity exceeds 64 KiB
+!T = !pto.tcore.tile_buf<local, 1x32769xui16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%start: ui16) {
+    %dst = pto.tcore.alloc_tile : !T
+    pto.tcore.tci ins(%start : ui16) outs(%dst : !T)
+    return
+  }
+}

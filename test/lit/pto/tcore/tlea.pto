@@ -1,0 +1,72 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=tcore %s -o - | FileCheck %s
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %s -o %t.pto
+// RUN: ptoas --pto-arch=tcore %t.pto -o - | FileCheck %s
+
+module attributes {pto.target_arch = "tcore"} {
+  // CHECK-LABEL: extern "C" void lea_signed_64(
+  // CHECK: pto::Tile<pto::TileType::Vec, int32_t, 4, 10, pto::BLayout::RowMajor, 3, 7, {{.*}}> [[S:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, int64_t, 4, 10, pto::BLayout::RowMajor, 3, 7, {{.*}}> [[D:v[0-9]+]];
+  // CHECK: TLEA([[D]], [[S]], {{v[0-9]+}});
+  // CHECK: TSTORE({{v[0-9]+}}, [[D]]);
+  func.func @lea_signed_64(%input: !pto.tcore.partition_tensor_view<3x7xi32>, %output: !pto.tcore.partition_tensor_view<3x7xi64>) {
+    %bits = arith.constant 64 : i32
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 4x10xi32, valid=3x7>
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 4x10xi64, valid=3x7>
+    pto.tcore.tload ins(%input : !pto.tcore.partition_tensor_view<3x7xi32>) outs(%src : !pto.tcore.tile_buf<local, 4x10xi32, valid=3x7>)
+    pto.tcore.tlea ins(%src, %bits : !pto.tcore.tile_buf<local, 4x10xi32, valid=3x7>, i32) outs(%dst : !pto.tcore.tile_buf<local, 4x10xi64, valid=3x7>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 4x10xi64, valid=3x7>) outs(%output : !pto.tcore.partition_tensor_view<3x7xi64>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void lea_unsigned_8(
+  // CHECK: pto::Tile<pto::TileType::Vec, uint64_t, 4, 10, pto::BLayout::RowMajor, 3, 7, {{.*}}> [[S:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, uint64_t, 4, 10, pto::BLayout::RowMajor, 3, 7, {{.*}}> [[D:v[0-9]+]];
+  // CHECK: TLEA([[D]], [[S]], {{v[0-9]+}});
+  // CHECK: TSTORE({{v[0-9]+}}, [[D]]);
+  func.func @lea_unsigned_8(%input: !pto.tcore.partition_tensor_view<3x7xui64>, %output: !pto.tcore.partition_tensor_view<3x7xui64>) {
+    %bits = arith.constant 8 : i32
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 4x10xui64, valid=3x7>
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 4x10xui64, valid=3x7>
+    pto.tcore.tload ins(%input : !pto.tcore.partition_tensor_view<3x7xui64>) outs(%src : !pto.tcore.tile_buf<local, 4x10xui64, valid=3x7>)
+    pto.tcore.tlea ins(%src, %bits : !pto.tcore.tile_buf<local, 4x10xui64, valid=3x7>, i32) outs(%dst : !pto.tcore.tile_buf<local, 4x10xui64, valid=3x7>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 4x10xui64, valid=3x7>) outs(%output : !pto.tcore.partition_tensor_view<3x7xui64>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void lea_unsigned_m32(
+  // CHECK: pto::Tile<pto::TileType::Vec, uint32_t, 32, 12, pto::BLayout::CubeM32, 5, 9, {{.*}}> [[S:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, uint64_t, 32, 12, pto::BLayout::CubeM32, 5, 9, {{.*}}> [[D:v[0-9]+]];
+  // CHECK: TLEA([[D]], [[S]], {{v[0-9]+}});
+  // CHECK: TSTORE({{v[0-9]+}}, [[D]]);
+  func.func @lea_unsigned_m32(%input: !pto.tcore.partition_tensor_view<5x9xui32>, %output: !pto.tcore.partition_tensor_view<5x9xui64>) {
+    %bits = arith.constant 64 : i32
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x12xui32, valid=5x9, blayout=m32>
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x12xui64, valid=5x9, blayout=m32>
+    pto.tcore.tload ins(%input : !pto.tcore.partition_tensor_view<5x9xui32>) outs(%src : !pto.tcore.tile_buf<local, 32x12xui32, valid=5x9, blayout=m32>)
+    pto.tcore.tlea ins(%src, %bits : !pto.tcore.tile_buf<local, 32x12xui32, valid=5x9, blayout=m32>, i32) outs(%dst : !pto.tcore.tile_buf<local, 32x12xui64, valid=5x9, blayout=m32>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 32x12xui64, valid=5x9, blayout=m32>) outs(%output : !pto.tcore.partition_tensor_view<5x9xui64>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void lea_dynamic(
+  // CHECK: pto::Tile<pto::TileType::Vec, uint32_t, 4, 10, pto::BLayout::RowMajor, 3, 7, {{.*}}> [[S:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, uint64_t, 4, 10, pto::BLayout::RowMajor, 3, 7, {{.*}}> [[D:v[0-9]+]];
+  // CHECK: TLEA([[D]], [[S]], {{v[0-9]+}});
+  // CHECK: TSTORE({{v[0-9]+}}, [[D]]);
+  func.func @lea_dynamic(%input: !pto.tcore.partition_tensor_view<3x7xui32>, %output: !pto.tcore.partition_tensor_view<3x7xui64>, %bits: i32) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 4x10xui32, valid=3x7>
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 4x10xui64, valid=3x7>
+    pto.tcore.tload ins(%input : !pto.tcore.partition_tensor_view<3x7xui32>) outs(%src : !pto.tcore.tile_buf<local, 4x10xui32, valid=3x7>)
+    pto.tcore.tlea ins(%src, %bits : !pto.tcore.tile_buf<local, 4x10xui32, valid=3x7>, i32) outs(%dst : !pto.tcore.tile_buf<local, 4x10xui64, valid=3x7>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 4x10xui64, valid=3x7>) outs(%output : !pto.tcore.partition_tensor_view<3x7xui64>)
+    return
+  }
+}

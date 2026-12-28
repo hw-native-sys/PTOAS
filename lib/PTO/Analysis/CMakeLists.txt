@@ -55,4 +55,4 @@ target_include_directories(PTOAnalysis INTERFACE
   $<INSTALL_INTERFACE:include>
 )
 
-add_subdirectory(Linx)
+add_subdirectory(TCore)

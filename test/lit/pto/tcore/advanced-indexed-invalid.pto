@@ -1,0 +1,138 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/reversed.pto -o - 2>&1 | FileCheck %t/reversed.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/narrow-bound.pto -o - 2>&1 | FileCheck %t/narrow-bound.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/range-argument.pto -o - 2>&1 | FileCheck %t/range-argument.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/atomic-pad.pto -o - 2>&1 | FileCheck %t/atomic-pad.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/range-type.pto -o - 2>&1 | FileCheck %t/range-type.pto
+
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/reader-alias.pto -o - 2>&1 | FileCheck %t/reader-alias.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/packed-pair.pto -o - 2>&1 | FileCheck %t/packed-pair.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/predicate-layout.pto -o - 2>&1 | FileCheck %t/predicate-layout.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/unsigned-bound.pto -o - 2>&1 | FileCheck %t/unsigned-bound.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/range-attribute.pto -o - 2>&1 | FileCheck %t/range-attribute.pto
+
+//--- reversed.pto
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %min = arith.constant 0 : i64
+    %max = arith.constant -1 : i64
+    %r = pto.tcore.indexed_byte_range %min, %max
+    return
+  }
+}
+// CHECK: requires minimum byte displacement <= maximum byte displacement
+
+//--- narrow-bound.pto
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%lo: i32, %hi: i64) {
+    %r = pto.tcore.indexed_byte_range %lo, %hi
+    return
+  }
+}
+// CHECK: use of value '%lo' expects different type than prior uses
+
+//--- range-argument.pto
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%r: !pto.tcore.indexed_byte_range) {
+
+    return
+  }
+}
+// CHECK: TCore entry arguments must be GM views
+
+//--- atomic-pad.pto
+!G = !pto.tcore.partition_tensor_view<2x3xui32>
+!T = !pto.tcore.tile_buf<local, 2x3xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%idx : !T)
+    pto.tcore.mscatter.popc ins(%idx : !T) outs(%gm : !G) {pad = #pto.tcore<zero>}
+    return
+  }
+}
+// CHECK: unsupported TCore operation attribute: pad
+
+//--- range-type.pto
+!G = !pto.tcore.partition_tensor_view<2x3xui32>
+!T = !pto.tcore.tile_buf<local, 2x3xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %r: i64) {
+    %idx = pto.tcore.alloc_tile : !T
+    pto.tcore.mscatter.popc ins(%idx : !T) range(%r) outs(%gm : !G)
+    return
+  }
+}
+// CHECK: use of value '%r' expects different type than prior uses
+
+//--- reader-alias.pto
+!T = !pto.tcore.tile_buf<local, 1x4xui32>
+!G = !pto.tcore.partition_tensor_view<1x4xui32>
+!R = !pto.tcore.reader<!T>
+!V = !pto.tcore.read_view<!T, !T>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %zero = arith.constant 0 : i64
+    %t = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%t : !T)
+    %r = pto.tcore.tile_reader %t : !T -> !R
+    %v = pto.tcore.tile_read %r[%zero] : !R -> !V
+    pto.tcore.mgather.add ins(%gm, %v, %v : !G, !V, !V) outs(%t : !T)
+    return
+  }
+}
+// CHECK: destination must not alias an input tile
+
+//--- packed-pair.pto
+!T = !pto.tcore.tile_buf<local, 1x8x!pto.tcore.f4E2M1x2>
+!G = !pto.tcore.partition_tensor_view<1x8x!pto.tcore.f4E2M1x2>
+!I = !pto.tcore.tile_buf<local, 1x8xi32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %t = pto.tcore.alloc_tile : !T
+    %i = pto.tcore.alloc_tile : !I
+    pto.tcore.mscatter ins(%t, %i : !T, !I) outs(%gm : !G)
+    return
+  }
+}
+// CHECK: requires matching valid tile shapes for offsets, masks and payload lanes
+
+//--- predicate-layout.pto
+!T = !pto.tcore.tile_buf<local, 1x4xui32>
+!P = !pto.tcore.predicate_ref<!T>
+!G = !pto.tcore.partition_tensor_view<1x4xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %p: !P) {
+    %t = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%t : !T)
+    pto.tcore.mscatter.mask ins(%t, %t, %p : !T, !T, !P) outs(%gm : !G)
+    return
+  }
+}
+// CHECK: requires a ui8 mask or a CUBE predicate
+
+//--- unsigned-bound.pto
+// CHECK: expects different type than prior uses: 'i64' vs 'ui64'
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%lo: ui64, %hi: i64) {
+    %r = pto.tcore.indexed_byte_range %lo, %hi
+    return
+  }
+}
+
+//--- range-attribute.pto
+// CHECK: unsupported TCore operation attribute: unexpected
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%lo: i64, %hi: i64) {
+    %r = pto.tcore.indexed_byte_range %lo, %hi {unexpected}
+    return
+  }
+}

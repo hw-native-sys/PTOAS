@@ -1,0 +1,107 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/gather.pto -o - 2>&1 | FileCheck %t/gather.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/scatter.pto -o - 2>&1 | FileCheck %t/scatter.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/atomic.pto -o - 2>&1 | FileCheck %t/atomic.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/popc.pto -o - 2>&1 | FileCheck %t/popc.pto
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %t/limit.pto -o %t/limit-roundtrip.pto
+// RUN: ptoas --pto-arch=tcore %t/limit-roundtrip.pto -o - | FileCheck %t/limit.pto
+
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/index-lb2.pto -o - 2>&1 | FileCheck %t/index-lb2.pto
+
+//--- gather.pto
+!T = !pto.tcore.tile_buf<local, 1x65536xui32>
+!I = !pto.tcore.partition_tensor_view<1x65536xui32>
+!G = !pto.tcore.partition_tensor_view<1024x1024xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @indexed(%g: !G, %i: !I) {
+    %idx = pto.tcore.alloc_tile : !T
+    %dst = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%i : !I) outs(%idx : !T)
+    pto.tcore.mgather ins(%g, %idx : !G, !T) outs(%dst : !T)
+    return
+  }
+}
+// CHECK: TCore local tile physical capacity exceeds 64 KiB
+
+//--- scatter.pto
+!T = !pto.tcore.tile_buf<local, 65536x1xui32>
+!I = !pto.tcore.partition_tensor_view<65536x1xui32>
+!G = !pto.tcore.partition_tensor_view<1024x1024xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @indexed(%g: !G, %i: !I) {
+    %idx = pto.tcore.alloc_tile : !T
+    %dst = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%i : !I) outs(%idx : !T)
+    pto.tcore.mscatter ins(%idx, %idx : !T, !T) outs(%g : !G)
+    return
+  }
+}
+// CHECK: TCore local tile physical capacity exceeds 64 KiB
+
+//--- atomic.pto
+!T = !pto.tcore.tile_buf<local, 1x65536xui32>
+!I = !pto.tcore.partition_tensor_view<1x65536xui32>
+!G = !pto.tcore.partition_tensor_view<1024x1024xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @indexed(%g: !G, %i: !I) {
+    %idx = pto.tcore.alloc_tile : !T
+    %dst = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%i : !I) outs(%idx : !T)
+    pto.tcore.mgather.add ins(%g, %idx, %idx : !G, !T, !T) outs(%dst : !T)
+    return
+  }
+}
+// CHECK: TCore local tile physical capacity exceeds 64 KiB
+
+//--- popc.pto
+!T = !pto.tcore.tile_buf<local, 65536x1xui32>
+!I = !pto.tcore.partition_tensor_view<65536x1xui32>
+!G = !pto.tcore.partition_tensor_view<1024x1024xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @indexed(%g: !G, %i: !I) {
+    %idx = pto.tcore.alloc_tile : !T
+    %dst = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%i : !I) outs(%idx : !T)
+    pto.tcore.mscatter.popc ins(%idx : !T) outs(%g : !G)
+    return
+  }
+}
+// CHECK: TCore local tile physical capacity exceeds 64 KiB
+
+//--- limit.pto
+!T = !pto.tcore.tile_buf<local, 1x16384xui32>
+!I = !pto.tcore.partition_tensor_view<1x16384xui32>
+!G = !pto.tcore.partition_tensor_view<1024x1024xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @indexed(%g: !G, %i: !I) {
+    %idx = pto.tcore.alloc_tile : !T
+    %dst = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%i : !I) outs(%idx : !T)
+    pto.tcore.mgather ins(%g, %idx : !G, !T) outs(%dst : !T)
+    return
+  }
+}
+// CHECK: MGATHER(
+
+//--- index-lb2.pto
+!T = !pto.tcore.tile_buf<local, 1x65536xui32, valid=1x1>
+!I = !pto.tcore.partition_tensor_view<1x1xui32>
+!G = !pto.tcore.partition_tensor_view<1024x1024xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @indexed(%g: !G, %i: !I) {
+    %idx = pto.tcore.alloc_tile : !T
+    %dst = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%i : !I) outs(%idx : !T)
+    pto.tcore.mgather ins(%g, %idx : !G, !T) outs(%dst : !T)
+    return
+  }
+}
+// CHECK: TCore local tile physical capacity exceeds 64 KiB

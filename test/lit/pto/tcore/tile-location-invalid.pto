@@ -1,0 +1,8 @@
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %s -o - 2>&1 | FileCheck %s
+module attributes {pto.target_arch = "tcore"} {
+  func.func @invalid() {
+    %a = pto.tcore.alloc_tile : !pto.tcore.tile_buf<vec, 16x128xf32>
+    return
+  }
+}
+// CHECK: expected TCore tile location local or shared

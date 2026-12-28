@@ -1,0 +1,143 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: ptoas --pto-arch=tcore %t/matching.pto -o - | FileCheck %s
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %t/matching.pto -o %t/round-trip.pto
+// RUN: ptoas --pto-arch=tcore %t/round-trip.pto -o - | FileCheck %s
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/add-rows.pto -o - 2>&1 | FileCheck %s --check-prefix=BAD
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/exp-cols.pto -o - 2>&1 | FileCheck %s --check-prefix=BAD
+// CHECK: TADD(
+// CHECK: TEXP(
+// CHECK: TSTORE(
+// RUN: sed 's/%again\[%zero, %oneA, %cols\]/%again[%zero, %oneA, %other]/' %t/matching.pto > %t/unproven.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/unproven.pto -o - 2>&1 | FileCheck %s --check-prefix=UNPROVEN
+// RUN: ptoas --pto-arch=tcore %t/rows.pto -o - | FileCheck %s --check-prefix=ROWS
+// RUN: sed -e 's/trowsum/trowmax/' -e 's/trowexpanddiv/trowexpandsub/' %t/rows.pto > %t/max.pto
+// RUN: ptoas --pto-arch=tcore %t/max.pto -o - | FileCheck %s --check-prefix=ROWS
+// RUN: sed 's/%outReader\[%z, %rows, %cols\]/%outReader[%z, %other, %cols]/' %t/rows.pto > %t/bad-rows.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/bad-rows.pto -o - 2>&1 | FileCheck %s --check-prefix=UNPROVEN
+// ROWS: TROW{{SUM|MAX}}(
+// ROWS: TROWEXPAND{{DIV|SUB}}(
+// ROWS: TSTORE(
+// BAD: requires matching effective fragment dimensions
+// UNPROVEN: reads outside the defined Local fragment footprint
+
+//--- matching.pto
+!T = !pto.tcore.tile_buf<local, 2x32xf32>
+!G = !pto.tcore.partition_tensor_view<2x32xf32>
+!Reader = !pto.tcore.reader<!T>
+!Read = !pto.tcore.read_view<!T, !T>
+!Writer = !pto.tcore.writer<!T>
+!Write = !pto.tcore.write_view<!T, !T>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @kernel(%gm: !G, %rows: i64, %cols: i64, %other: i64) {
+    %zero = arith.constant 0 : i64
+    %source = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%source : !T)
+    %reader = pto.tcore.tile_reader %source : !T -> !Reader
+    %lhs = pto.tcore.tile_read %reader[%zero, %rows, %cols] : !Reader -> !Read
+    %writer = pto.tcore.tile_writer : !Writer
+    %dst = pto.tcore.writer_single %writer[%zero, %rows, %cols] : !Writer -> !Write
+    pto.tcore.tadd ins(%lhs, %lhs : !Read, !Read) outs(%dst : !Write)
+    %oneA = arith.constant 1 : i64
+    %oneB = arith.constant 1 : i64
+    %sub = pto.tcore.tile_read %reader[%zero, %oneA, %cols] : !Reader -> !Read
+    %second = pto.tcore.tile_writer : !Writer
+    %exp = pto.tcore.writer_single %second[%zero, %oneB, %cols] : !Writer -> !Write
+    pto.tcore.texp ins(%sub : !Read) outs(%exp : !Write)
+    %expResult = pto.tcore.writer_finish %second : !Writer -> !T
+    %again = pto.tcore.tile_reader %expResult : !T -> !Reader
+    %result = pto.tcore.tile_read %again[%zero, %oneA, %cols] : !Reader -> !Read
+    pto.tcore.tstore ins(%result : !Read) outs(%gm : !G)
+    %finished = pto.tcore.writer_finish %writer : !Writer -> !T
+    return
+  }
+}
+
+//--- rows.pto
+!T = !pto.tcore.tile_buf<local, 2x32xf32>
+!R = !pto.tcore.tile_buf<local, 2x1xf32>
+!G = !pto.tcore.partition_tensor_view<2x32xf32>
+!Reader = !pto.tcore.reader<!T>
+!Read = !pto.tcore.read_view<!T, !T>
+!Writer = !pto.tcore.writer<!T>
+!Write = !pto.tcore.write_view<!T, !T>
+!RowReader = !pto.tcore.reader<!R>
+!RowRead = !pto.tcore.read_view<!R, !R>
+!RowWriter = !pto.tcore.writer<!R>
+!RowWrite = !pto.tcore.write_view<!R, !R>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @rows(%gm: !G, %rows: i64, %cols: i64, %other: i64) {
+    %z = arith.constant 0 : i64
+    %one = arith.constant 1 : i64
+    %source = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%source : !T)
+    %reader = pto.tcore.tile_reader %source : !T -> !Reader
+    %input = pto.tcore.tile_read %reader[%z, %rows, %cols] : !Reader -> !Read
+    %rowWriter = pto.tcore.tile_writer : !RowWriter
+    %rowPart = pto.tcore.writer_single %rowWriter[%z, %rows, %one] : !RowWriter -> !RowWrite
+    pto.tcore.trowsum ins(%input : !Read) outs(%rowPart : !RowWrite)
+    %row = pto.tcore.writer_finish %rowWriter : !RowWriter -> !R
+    %reduced = pto.tcore.tile_reader %row : !R -> !RowReader
+    %rowView = pto.tcore.tile_read %reduced[%z, %rows, %one] : !RowReader -> !RowRead
+    %writer = pto.tcore.tile_writer : !Writer
+    %part = pto.tcore.writer_single %writer[%z, %rows, %cols] : !Writer -> !Write
+    pto.tcore.trowexpanddiv ins(%input, %rowView : !Read, !RowRead) outs(%part : !Write)
+    %out = pto.tcore.writer_finish %writer : !Writer -> !T
+    %outReader = pto.tcore.tile_reader %out : !T -> !Reader
+    %outView = pto.tcore.tile_read %outReader[%z, %rows, %cols] : !Reader -> !Read
+    pto.tcore.tstore ins(%outView : !Read) outs(%gm : !G)
+    return
+  }
+}
+
+//--- add-rows.pto
+!T = !pto.tcore.tile_buf<local, 2x32xf32>
+!G = !pto.tcore.partition_tensor_view<2x32xf32>
+!Reader = !pto.tcore.reader<!T>
+!Read = !pto.tcore.read_view<!T, !T>
+!Writer = !pto.tcore.writer<!T>
+!Write = !pto.tcore.write_view<!T, !T>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @kernel(%gm: !G, %rows: i64, %cols: i64, %other: i64) {
+    %zero = arith.constant 0 : i64
+    %source = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%source : !T)
+    %reader = pto.tcore.tile_reader %source : !T -> !Reader
+    %lhs = pto.tcore.tile_read %reader[%zero, %rows, %cols] : !Reader -> !Read
+    %rhs = pto.tcore.tile_read %reader[%zero, %other, %cols] : !Reader -> !Read
+    %writer = pto.tcore.tile_writer : !Writer
+    %dst = pto.tcore.writer_single %writer[%zero, %rows, %cols] : !Writer -> !Write
+    pto.tcore.tadd ins(%lhs, %rhs : !Read, !Read) outs(%dst : !Write)
+    %finished = pto.tcore.writer_finish %writer : !Writer -> !T
+    return
+  }
+}
+
+//--- exp-cols.pto
+!T = !pto.tcore.tile_buf<local, 2x32xf32>
+!G = !pto.tcore.partition_tensor_view<2x32xf32>
+!Reader = !pto.tcore.reader<!T>
+!Read = !pto.tcore.read_view<!T, !T>
+!Writer = !pto.tcore.writer<!T>
+!Write = !pto.tcore.write_view<!T, !T>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @kernel(%gm: !G, %rows: i64, %cols: i64, %other: i64) {
+    %zero = arith.constant 0 : i64
+    %source = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%source : !T)
+    %reader = pto.tcore.tile_reader %source : !T -> !Reader
+    %lhs = pto.tcore.tile_read %reader[%zero, %rows, %cols] : !Reader -> !Read
+    %writer = pto.tcore.tile_writer : !Writer
+    %dst = pto.tcore.writer_single %writer[%zero, %rows, %other] : !Writer -> !Write
+    pto.tcore.texp ins(%lhs : !Read) outs(%dst : !Write)
+    %finished = pto.tcore.writer_finish %writer : !Writer -> !T
+    return
+  }
+}

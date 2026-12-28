@@ -1,0 +1,64 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %s -o %t.pto
+// RUN: FileCheck %s --check-prefix=IR < %t.pto
+// RUN: ptoas --pto-arch=tcore %t.pto -o - | FileCheck %s --check-prefix=CPP
+module attributes {pto.target_arch = "tcore"} {
+  func.func @capacity_boundary() {
+    %row = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 1x16384xf32>
+    %column = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 16384x1xf32>
+    %square = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 128x128xf32>
+    %fp4m16 = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 16x8192x!pto.tcore.f4E2M1x2, blayout=m16>
+    %fp4n8 = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 256x512x!pto.tcore.f4E1M2x2, blayout=n8>
+    %f64m32 = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x256xf64, blayout=m32>
+    %shared = pto.tcore.alloc_tile : !pto.tcore.tile_buf<shared, 256x256xf32>
+    return
+  }
+  func.func @hw_dtype_mappings() {
+    %fp8 = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 1x32x!pto.tcore.f8E6M2>
+    %rcp = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 1x32x!pto.tcore.rcpE6M2>
+    return
+  }
+  func.func @alloc_edges() {
+    %min_f32 = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 1x1xf32>
+    %min_fp4 = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 1x1x!pto.tcore.f4E2M1x2>
+    %odd_fp4 = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 16384x7x!pto.tcore.f4E2M1x2>
+    %sub = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 16x8xf32, valid=7x5, blayout=m16>
+    %norm = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 16x8xf32, valid=16x8, blayout=row_major>
+    return
+  }
+}
+// IR: 1x16384xf32
+// IR: 16384x1xf32
+// IR: 128x128xf32
+// IR: 16x8192x!pto.tcore.f4E2M1x2
+// IR: 256x512x!pto.tcore.f4E1M2x2
+// IR: 32x256xf64
+// IR: 256x256xf32
+// IR-LABEL: func.func @hw_dtype_mappings
+// IR: !pto.tcore.f8E6M2
+// IR: !pto.tcore.rcpE6M2
+// IR-LABEL: func.func @alloc_edges
+// IR: pto.tcore.alloc_tile : <local, 1x1xf32>
+// IR: pto.tcore.alloc_tile : <local, 1x1x!pto.tcore.f4E2M1x2>
+// IR: pto.tcore.alloc_tile : <local, 16384x7x!pto.tcore.f4E2M1x2>
+// IR: pto.tcore.alloc_tile : <local, 16x8xf32, valid=7x5, blayout=m16>
+// IR: pto.tcore.alloc_tile : <local, 16x8xf32>{{[[:space:]]*$}}
+// CPP-LABEL: void capacity_boundary(
+// CPP: pto::Tile<pto::TileType::Vec, float, 1, 16384,
+// CPP: pto::Tile<pto::TileType::Vec, float, 128, 128,
+// CPP: pto::SharedTile<pto::Tile<pto::TileType::Vec, float, 256, 256,
+// CPP-LABEL: void hw_dtype_mappings(
+// CPP: pto::Tile<pto::TileType::Vec, __fp8_e6m2, 1, 32,
+// CPP: pto::Tile<pto::TileType::Vec, __fp8_rcpe6m2, 1, 32,
+// CPP-LABEL: void alloc_edges(
+// CPP: pto::Tile<pto::TileType::Vec, float, 1, 1, pto::BLayout::RowMajor, 1, 1,
+// CPP: pto::Tile<pto::TileType::Vec, __fp4_e2m1x2, 1, 1, pto::BLayout::RowMajor, 1, 1,
+// CPP: pto::Tile<pto::TileType::Vec, __fp4_e2m1x2, 16384, 7, pto::BLayout::RowMajor, 16384, 7,
+// CPP: pto::Tile<pto::TileType::Vec, float, 16, 8, pto::BLayout::CubeM16, 7, 5,

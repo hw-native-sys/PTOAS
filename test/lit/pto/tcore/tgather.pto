@@ -1,0 +1,268 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=tcore %s -o - | FileCheck %s
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %s -o %t.pto
+// RUN: ptoas --pto-arch=tcore %t.pto -o - | FileCheck %s
+
+!Data = !pto.tcore.tile_buf<local, 2x5xf32>
+!Index = !pto.tcore.tile_buf<local, 6x3xi16>
+!M16 = !pto.tcore.tile_buf<local, 16x8xf32, valid=6x3, blayout=m16>
+!M32 = !pto.tcore.tile_buf<local, 32x8xf32, valid=6x3, blayout=m32>
+!DataGM = !pto.tcore.partition_tensor_view<2x5xf32>
+!IndexGM = !pto.tcore.partition_tensor_view<6x3xi16>
+!OutputGM = !pto.tcore.partition_tensor_view<6x3xf32>
+
+!Source = !pto.tcore.tile_buf<local, 4x32xi32, valid=4x12>
+!SrcPart = !pto.tcore.tile_buf<local, 2x32xi32, valid=2x12>
+!Indices = !pto.tcore.tile_buf<local, 4x16xi64, valid=4x8>
+!IdxPart = !pto.tcore.tile_buf<local, 2x16xi64, valid=2x8>
+!Dest = !pto.tcore.tile_buf<local, 4x32xi32, valid=4x8>
+!DstPart = !pto.tcore.tile_buf<local, 2x32xi32, valid=2x8>
+!SR = !pto.tcore.reader<!Source>
+!IR = !pto.tcore.reader<!Indices>
+!DW = !pto.tcore.writer<!Dest>
+!ReadSource = !pto.tcore.read_view<!Source, !SrcPart>
+!ReadIndices = !pto.tcore.read_view<!Indices, !IdxPart>
+!WriteDest = !pto.tcore.write_view<!Dest, !DstPart>
+!Input = !pto.tcore.partition_tensor_view<4x12xi32>
+!FragmentIndexGM = !pto.tcore.partition_tensor_view<4x8xi64>
+!Output = !pto.tcore.partition_tensor_view<4x8xi32>
+
+module attributes {pto.target_arch = "tcore"} {
+  // CHECK-LABEL: extern "C" void gather_m16(
+  // CHECK: pto::BLayout::CubeM16, 6, 3, {{.*}}> [[D:v[0-9]+]];
+  // CHECK: TGATHER([[D]],
+  // CHECK: TSTORE({{v[0-9]+}}, [[D]]);
+  func.func @gather_m16(%data: !DataGM, %index: !IndexGM, %out: !OutputGM) {
+    %src = pto.tcore.alloc_tile : !Data
+    %idx = pto.tcore.alloc_tile : !Index
+    %dst = pto.tcore.alloc_tile : !M16
+    pto.tcore.tload ins(%data : !DataGM) outs(%src : !Data)
+    pto.tcore.tload ins(%index : !IndexGM) outs(%idx : !Index)
+    pto.tcore.tgather ins(%src, %idx : !Data, !Index) outs(%dst : !M16)
+    pto.tcore.tstore ins(%dst : !M16) outs(%out : !OutputGM)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void gather_m32(
+  // CHECK: pto::BLayout::CubeM32, 6, 3, {{.*}}> [[D:v[0-9]+]];
+  // CHECK: TGATHER([[D]],
+  // CHECK: TSTORE({{v[0-9]+}}, [[D]]);
+  func.func @gather_m32(%data: !DataGM, %index: !IndexGM, %out: !OutputGM) {
+    %src = pto.tcore.alloc_tile : !Data
+    %idx = pto.tcore.alloc_tile : !Index
+    %dst = pto.tcore.alloc_tile : !M32
+    pto.tcore.tload ins(%data : !DataGM) outs(%src : !Data)
+    pto.tcore.tload ins(%index : !IndexGM) outs(%idx : !Index)
+    pto.tcore.tgather ins(%src, %idx : !Data, !Index) outs(%dst : !M32)
+    pto.tcore.tstore ins(%dst : !M32) outs(%out : !OutputGM)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void gather_i8(
+  // CHECK: pto::Tile<pto::TileType::Vec, int8_t, 3, 7, pto::BLayout::RowMajor, 2, 5, {{.*}}> [[S:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, uint16_t, 6, 3, {{.*}}> [[I:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, int8_t, 7, 8, pto::BLayout::RowMajor, 6, 3, {{.*}}> [[D:v[0-9]+]];
+  // CHECK: TGATHER([[D]], [[S]], [[I]]);
+  // CHECK: TSTORE({{v[0-9]+}}, [[D]]);
+  func.func @gather_i8(%input: !pto.tcore.partition_tensor_view<2x5xi8>, %indices: !pto.tcore.partition_tensor_view<6x3xui16>, %output: !pto.tcore.partition_tensor_view<6x3xi8>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 3x7xi8, valid=2x5>
+    %idx = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 6x3xui16>
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 7x8xi8, valid=6x3>
+    pto.tcore.tload ins(%input : !pto.tcore.partition_tensor_view<2x5xi8>) outs(%src : !pto.tcore.tile_buf<local, 3x7xi8, valid=2x5>)
+    pto.tcore.tload ins(%indices : !pto.tcore.partition_tensor_view<6x3xui16>) outs(%idx : !pto.tcore.tile_buf<local, 6x3xui16>)
+    pto.tcore.tgather ins(%src, %idx : !pto.tcore.tile_buf<local, 3x7xi8, valid=2x5>, !pto.tcore.tile_buf<local, 6x3xui16>) outs(%dst : !pto.tcore.tile_buf<local, 7x8xi8, valid=6x3>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 7x8xi8, valid=6x3>) outs(%output : !pto.tcore.partition_tensor_view<6x3xi8>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void gather_u8(
+  // CHECK: pto::Tile<pto::TileType::Vec, uint8_t, 3, 7, pto::BLayout::RowMajor, 2, 5, {{.*}}> [[S:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, int32_t, 6, 3, {{.*}}> [[I:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, uint8_t, 7, 8, pto::BLayout::RowMajor, 6, 3, {{.*}}> [[D:v[0-9]+]];
+  // CHECK: TGATHER([[D]], [[S]], [[I]]);
+  // CHECK: TSTORE({{v[0-9]+}}, [[D]]);
+  func.func @gather_u8(%input: !pto.tcore.partition_tensor_view<2x5xui8>, %indices: !pto.tcore.partition_tensor_view<6x3xi32>, %output: !pto.tcore.partition_tensor_view<6x3xui8>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 3x7xui8, valid=2x5>
+    %idx = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 6x3xi32>
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 7x8xui8, valid=6x3>
+    pto.tcore.tload ins(%input : !pto.tcore.partition_tensor_view<2x5xui8>) outs(%src : !pto.tcore.tile_buf<local, 3x7xui8, valid=2x5>)
+    pto.tcore.tload ins(%indices : !pto.tcore.partition_tensor_view<6x3xi32>) outs(%idx : !pto.tcore.tile_buf<local, 6x3xi32>)
+    pto.tcore.tgather ins(%src, %idx : !pto.tcore.tile_buf<local, 3x7xui8, valid=2x5>, !pto.tcore.tile_buf<local, 6x3xi32>) outs(%dst : !pto.tcore.tile_buf<local, 7x8xui8, valid=6x3>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 7x8xui8, valid=6x3>) outs(%output : !pto.tcore.partition_tensor_view<6x3xui8>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void gather_e8m0(
+  // CHECK: pto::Tile<pto::TileType::Vec, __fp8_e8m0, 3, 7, pto::BLayout::RowMajor, 2, 5, {{.*}}> [[S:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, uint32_t, 6, 3, {{.*}}> [[I:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, __fp8_e8m0, 7, 8, pto::BLayout::RowMajor, 6, 3, {{.*}}> [[D:v[0-9]+]];
+  // CHECK: TGATHER([[D]], [[S]], [[I]]);
+  // CHECK: TSTORE({{v[0-9]+}}, [[D]]);
+  func.func @gather_e8m0(%input: !pto.tcore.partition_tensor_view<2x5x!pto.tcore.f8E8M0>, %indices: !pto.tcore.partition_tensor_view<6x3xui32>, %output: !pto.tcore.partition_tensor_view<6x3x!pto.tcore.f8E8M0>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 3x7x!pto.tcore.f8E8M0, valid=2x5>
+    %idx = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 6x3xui32>
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 7x8x!pto.tcore.f8E8M0, valid=6x3>
+    pto.tcore.tload ins(%input : !pto.tcore.partition_tensor_view<2x5x!pto.tcore.f8E8M0>) outs(%src : !pto.tcore.tile_buf<local, 3x7x!pto.tcore.f8E8M0, valid=2x5>)
+    pto.tcore.tload ins(%indices : !pto.tcore.partition_tensor_view<6x3xui32>) outs(%idx : !pto.tcore.tile_buf<local, 6x3xui32>)
+    pto.tcore.tgather ins(%src, %idx : !pto.tcore.tile_buf<local, 3x7x!pto.tcore.f8E8M0, valid=2x5>, !pto.tcore.tile_buf<local, 6x3xui32>) outs(%dst : !pto.tcore.tile_buf<local, 7x8x!pto.tcore.f8E8M0, valid=6x3>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 7x8x!pto.tcore.f8E8M0, valid=6x3>) outs(%output : !pto.tcore.partition_tensor_view<6x3x!pto.tcore.f8E8M0>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void gather_e4m3(
+  // CHECK: pto::Tile<pto::TileType::Vec, __fp8_e4m3, 3, 7, pto::BLayout::RowMajor, 2, 5, {{.*}}> [[S:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, int64_t, 6, 3, {{.*}}> [[I:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, __fp8_e4m3, 7, 8, pto::BLayout::RowMajor, 6, 3, {{.*}}> [[D:v[0-9]+]];
+  // CHECK: TGATHER([[D]], [[S]], [[I]]);
+  // CHECK: TSTORE({{v[0-9]+}}, [[D]]);
+  func.func @gather_e4m3(%input: !pto.tcore.partition_tensor_view<2x5xf8E4M3FN>, %indices: !pto.tcore.partition_tensor_view<6x3xi64>, %output: !pto.tcore.partition_tensor_view<6x3xf8E4M3FN>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 3x7xf8E4M3FN, valid=2x5>
+    %idx = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 6x3xi64>
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 7x8xf8E4M3FN, valid=6x3>
+    pto.tcore.tload ins(%input : !pto.tcore.partition_tensor_view<2x5xf8E4M3FN>) outs(%src : !pto.tcore.tile_buf<local, 3x7xf8E4M3FN, valid=2x5>)
+    pto.tcore.tload ins(%indices : !pto.tcore.partition_tensor_view<6x3xi64>) outs(%idx : !pto.tcore.tile_buf<local, 6x3xi64>)
+    pto.tcore.tgather ins(%src, %idx : !pto.tcore.tile_buf<local, 3x7xf8E4M3FN, valid=2x5>, !pto.tcore.tile_buf<local, 6x3xi64>) outs(%dst : !pto.tcore.tile_buf<local, 7x8xf8E4M3FN, valid=6x3>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 7x8xf8E4M3FN, valid=6x3>) outs(%output : !pto.tcore.partition_tensor_view<6x3xf8E4M3FN>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void gather_f16(
+  // CHECK: pto::Tile<pto::TileType::Vec, __half, 3, 7, pto::BLayout::RowMajor, 2, 5, {{.*}}> [[S:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, uint64_t, 6, 3, {{.*}}> [[I:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, __half, 7, 8, pto::BLayout::RowMajor, 6, 3, {{.*}}> [[D:v[0-9]+]];
+  // CHECK: TGATHER([[D]], [[S]], [[I]]);
+  // CHECK: TSTORE({{v[0-9]+}}, [[D]]);
+  func.func @gather_f16(%input: !pto.tcore.partition_tensor_view<2x5xf16>, %indices: !pto.tcore.partition_tensor_view<6x3xui64>, %output: !pto.tcore.partition_tensor_view<6x3xf16>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 3x7xf16, valid=2x5>
+    %idx = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 6x3xui64>
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 7x8xf16, valid=6x3>
+    pto.tcore.tload ins(%input : !pto.tcore.partition_tensor_view<2x5xf16>) outs(%src : !pto.tcore.tile_buf<local, 3x7xf16, valid=2x5>)
+    pto.tcore.tload ins(%indices : !pto.tcore.partition_tensor_view<6x3xui64>) outs(%idx : !pto.tcore.tile_buf<local, 6x3xui64>)
+    pto.tcore.tgather ins(%src, %idx : !pto.tcore.tile_buf<local, 3x7xf16, valid=2x5>, !pto.tcore.tile_buf<local, 6x3xui64>) outs(%dst : !pto.tcore.tile_buf<local, 7x8xf16, valid=6x3>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 7x8xf16, valid=6x3>) outs(%output : !pto.tcore.partition_tensor_view<6x3xf16>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void gather_bf16(
+  // CHECK: pto::Tile<pto::TileType::Vec, __bf16, 3, 7, pto::BLayout::RowMajor, 2, 5, {{.*}}> [[S:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, int16_t, 6, 3, {{.*}}> [[I:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, __bf16, 7, 8, pto::BLayout::RowMajor, 6, 3, {{.*}}> [[D:v[0-9]+]];
+  // CHECK: TGATHER([[D]], [[S]], [[I]]);
+  // CHECK: TSTORE({{v[0-9]+}}, [[D]]);
+  func.func @gather_bf16(%input: !pto.tcore.partition_tensor_view<2x5xbf16>, %indices: !pto.tcore.partition_tensor_view<6x3xi16>, %output: !pto.tcore.partition_tensor_view<6x3xbf16>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 3x7xbf16, valid=2x5>
+    %idx = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 6x3xi16>
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 7x8xbf16, valid=6x3>
+    pto.tcore.tload ins(%input : !pto.tcore.partition_tensor_view<2x5xbf16>) outs(%src : !pto.tcore.tile_buf<local, 3x7xbf16, valid=2x5>)
+    pto.tcore.tload ins(%indices : !pto.tcore.partition_tensor_view<6x3xi16>) outs(%idx : !pto.tcore.tile_buf<local, 6x3xi16>)
+    pto.tcore.tgather ins(%src, %idx : !pto.tcore.tile_buf<local, 3x7xbf16, valid=2x5>, !pto.tcore.tile_buf<local, 6x3xi16>) outs(%dst : !pto.tcore.tile_buf<local, 7x8xbf16, valid=6x3>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 7x8xbf16, valid=6x3>) outs(%output : !pto.tcore.partition_tensor_view<6x3xbf16>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void gather_i16(
+  // CHECK: pto::Tile<pto::TileType::Vec, int16_t, 3, 7, pto::BLayout::RowMajor, 2, 5, {{.*}}> [[S:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, int32_t, 6, 3, {{.*}}> [[I:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, int16_t, 7, 8, pto::BLayout::RowMajor, 6, 3, {{.*}}> [[D:v[0-9]+]];
+  // CHECK: TGATHER([[D]], [[S]], [[I]]);
+  // CHECK: TSTORE({{v[0-9]+}}, [[D]]);
+  func.func @gather_i16(%input: !pto.tcore.partition_tensor_view<2x5xi16>, %indices: !pto.tcore.partition_tensor_view<6x3xi32>, %output: !pto.tcore.partition_tensor_view<6x3xi16>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 3x7xi16, valid=2x5>
+    %idx = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 6x3xi32>
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 7x8xi16, valid=6x3>
+    pto.tcore.tload ins(%input : !pto.tcore.partition_tensor_view<2x5xi16>) outs(%src : !pto.tcore.tile_buf<local, 3x7xi16, valid=2x5>)
+    pto.tcore.tload ins(%indices : !pto.tcore.partition_tensor_view<6x3xi32>) outs(%idx : !pto.tcore.tile_buf<local, 6x3xi32>)
+    pto.tcore.tgather ins(%src, %idx : !pto.tcore.tile_buf<local, 3x7xi16, valid=2x5>, !pto.tcore.tile_buf<local, 6x3xi32>) outs(%dst : !pto.tcore.tile_buf<local, 7x8xi16, valid=6x3>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 7x8xi16, valid=6x3>) outs(%output : !pto.tcore.partition_tensor_view<6x3xi16>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void gather_i64(
+  // CHECK: pto::Tile<pto::TileType::Vec, int64_t, 3, 7, pto::BLayout::RowMajor, 2, 5, {{.*}}> [[S:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, uint32_t, 6, 3, {{.*}}> [[I:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, int64_t, 7, 8, pto::BLayout::RowMajor, 6, 3, {{.*}}> [[D:v[0-9]+]];
+  // CHECK: TGATHER([[D]], [[S]], [[I]]);
+  // CHECK: TSTORE({{v[0-9]+}}, [[D]]);
+  func.func @gather_i64(%input: !pto.tcore.partition_tensor_view<2x5xi64>, %indices: !pto.tcore.partition_tensor_view<6x3xui32>, %output: !pto.tcore.partition_tensor_view<6x3xi64>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 3x7xi64, valid=2x5>
+    %idx = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 6x3xui32>
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 7x8xi64, valid=6x3>
+    pto.tcore.tload ins(%input : !pto.tcore.partition_tensor_view<2x5xi64>) outs(%src : !pto.tcore.tile_buf<local, 3x7xi64, valid=2x5>)
+    pto.tcore.tload ins(%indices : !pto.tcore.partition_tensor_view<6x3xui32>) outs(%idx : !pto.tcore.tile_buf<local, 6x3xui32>)
+    pto.tcore.tgather ins(%src, %idx : !pto.tcore.tile_buf<local, 3x7xi64, valid=2x5>, !pto.tcore.tile_buf<local, 6x3xui32>) outs(%dst : !pto.tcore.tile_buf<local, 7x8xi64, valid=6x3>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 7x8xi64, valid=6x3>) outs(%output : !pto.tcore.partition_tensor_view<6x3xi64>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void gather_u64(
+  // CHECK: pto::Tile<pto::TileType::Vec, uint64_t, 3, 7, pto::BLayout::RowMajor, 2, 5, {{.*}}> [[S:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, int64_t, 6, 3, {{.*}}> [[I:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, uint64_t, 7, 8, pto::BLayout::RowMajor, 6, 3, {{.*}}> [[D:v[0-9]+]];
+  // CHECK: TGATHER([[D]], [[S]], [[I]]);
+  // CHECK: TSTORE({{v[0-9]+}}, [[D]]);
+  func.func @gather_u64(%input: !pto.tcore.partition_tensor_view<2x5xui64>, %indices: !pto.tcore.partition_tensor_view<6x3xi64>, %output: !pto.tcore.partition_tensor_view<6x3xui64>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 3x7xui64, valid=2x5>
+    %idx = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 6x3xi64>
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 7x8xui64, valid=6x3>
+    pto.tcore.tload ins(%input : !pto.tcore.partition_tensor_view<2x5xui64>) outs(%src : !pto.tcore.tile_buf<local, 3x7xui64, valid=2x5>)
+    pto.tcore.tload ins(%indices : !pto.tcore.partition_tensor_view<6x3xi64>) outs(%idx : !pto.tcore.tile_buf<local, 6x3xi64>)
+    pto.tcore.tgather ins(%src, %idx : !pto.tcore.tile_buf<local, 3x7xui64, valid=2x5>, !pto.tcore.tile_buf<local, 6x3xi64>) outs(%dst : !pto.tcore.tile_buf<local, 7x8xui64, valid=6x3>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 7x8xui64, valid=6x3>) outs(%output : !pto.tcore.partition_tensor_view<6x3xui64>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void gather_f64(
+  // CHECK: pto::Tile<pto::TileType::Vec, double, 3, 7, pto::BLayout::RowMajor, 2, 5, {{.*}}> [[S:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, uint64_t, 6, 3, {{.*}}> [[I:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, double, 7, 8, pto::BLayout::RowMajor, 6, 3, {{.*}}> [[D:v[0-9]+]];
+  // CHECK: TGATHER([[D]], [[S]], [[I]]);
+  // CHECK: TSTORE({{v[0-9]+}}, [[D]]);
+  func.func @gather_f64(%input: !pto.tcore.partition_tensor_view<2x5xf64>, %indices: !pto.tcore.partition_tensor_view<6x3xui64>, %output: !pto.tcore.partition_tensor_view<6x3xf64>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 3x7xf64, valid=2x5>
+    %idx = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 6x3xui64>
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 7x8xf64, valid=6x3>
+    pto.tcore.tload ins(%input : !pto.tcore.partition_tensor_view<2x5xf64>) outs(%src : !pto.tcore.tile_buf<local, 3x7xf64, valid=2x5>)
+    pto.tcore.tload ins(%indices : !pto.tcore.partition_tensor_view<6x3xui64>) outs(%idx : !pto.tcore.tile_buf<local, 6x3xui64>)
+    pto.tcore.tgather ins(%src, %idx : !pto.tcore.tile_buf<local, 3x7xf64, valid=2x5>, !pto.tcore.tile_buf<local, 6x3xui64>) outs(%dst : !pto.tcore.tile_buf<local, 7x8xf64, valid=6x3>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 7x8xf64, valid=6x3>) outs(%output : !pto.tcore.partition_tensor_view<6x3xf64>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void gather_fragments(
+  // CHECK: = ptoas_tcore::read<
+  // CHECK: = ptoas_tcore::first<
+  // CHECK: TGATHER(
+  // CHECK: = ptoas_tcore::read<
+  // CHECK: = ptoas_tcore::last<
+  // CHECK: TGATHER(
+  // CHECK: = ptoas_tcore::finish(
+  // CHECK: TSTORE(
+  func.func @gather_fragments(%input: !Input, %indices: !FragmentIndexGM, %output: !Output) {
+    %zero = arith.constant 0 : i64
+    %two = arith.constant 2 : i64
+    %src = pto.tcore.alloc_tile : !Source
+    %idx = pto.tcore.alloc_tile : !Indices
+    pto.tcore.tload ins(%input : !Input) outs(%src : !Source)
+    pto.tcore.tload ins(%indices : !FragmentIndexGM) outs(%idx : !Indices)
+    %sr = pto.tcore.tile_reader %src : !Source -> !SR
+    %ir = pto.tcore.tile_reader %idx : !Indices -> !IR
+    %dw = pto.tcore.tile_writer : !DW
+    %i = pto.tcore.tile_read %ir[%two] : !IR -> !ReadIndices
+    %bottom = pto.tcore.tile_read %sr[%two] : !SR -> !ReadSource
+    %topOut = pto.tcore.writer_first %dw[%zero] : !DW -> !WriteDest
+    pto.tcore.tgather ins(%bottom, %i : !ReadSource, !ReadIndices) outs(%topOut : !WriteDest)
+    %top = pto.tcore.tile_read %sr[%zero] : !SR -> !ReadSource
+    %bottomOut = pto.tcore.writer_last %dw[%two] : !DW -> !WriteDest
+    pto.tcore.tgather ins(%top, %i : !ReadSource, !ReadIndices) outs(%bottomOut : !WriteDest)
+    %result = pto.tcore.writer_finish %dw : !DW -> !Dest
+    pto.tcore.tstore ins(%result : !Dest) outs(%output : !Output)
+    return
+  }
+}

@@ -321,7 +321,7 @@ target_include_directories(PTOIR PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
-add_subdirectory(Linx)
+add_subdirectory(TCore)
 # Generate arity before PTOIR; validate patterns against PTOIR before Transforms.
 # ODS exports op signatures; the Python arity expression supplies all ports.
 find_package(Python3 REQUIRED COMPONENTS Interpreter)

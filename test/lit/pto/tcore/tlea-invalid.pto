@@ -1,0 +1,124 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/both-n8.pto -o - 2>&1 | FileCheck %t/both-n8.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/reverse-signedness.pto -o - 2>&1 | FileCheck %t/reverse-signedness.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/floating-destination.pto -o - 2>&1 | FileCheck %t/floating-destination.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/unknown-attribute.pto -o - 2>&1 | FileCheck %t/unknown-attribute.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shared-write-view.pto -o - 2>&1 | FileCheck %t/shared-write-view.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shared-read-view.pto -o - 2>&1 | FileCheck %t/shared-read-view.pto
+
+//--- both-n8.pto
+// CHECK: requires local matching row_major or m32 layouts and valid shapes
+!S = !pto.tcore.tile_buf<local, 32x8xi32, blayout=n8>
+!D = !pto.tcore.tile_buf<local, 32x8xi64, blayout=n8>
+!G = !pto.tcore.partition_tensor_view<32x8xi32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %bits = arith.constant 32 : i32
+    %src = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !D
+    pto.tcore.tlea ins(%src, %bits : !S, i32) outs(%dst : !D)
+    return
+  }
+}
+
+//--- reverse-signedness.pto
+// CHECK: requires 32/64-bit indices and 64-bit offsets with matching signedness
+!S = !pto.tcore.tile_buf<local, 32x8xui32>
+!D = !pto.tcore.tile_buf<local, 32x8xi64>
+!G = !pto.tcore.partition_tensor_view<32x8xi32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %bits = arith.constant 32 : i32
+    %src = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !D
+    pto.tcore.tlea ins(%src, %bits : !S, i32) outs(%dst : !D)
+    return
+  }
+}
+
+//--- floating-destination.pto
+// CHECK: requires 32/64-bit indices and 64-bit offsets with matching signedness
+!S = !pto.tcore.tile_buf<local, 32x8xi32>
+!D = !pto.tcore.tile_buf<local, 32x8xf64>
+!G = !pto.tcore.partition_tensor_view<32x8xi32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %bits = arith.constant 32 : i32
+    %src = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !D
+    pto.tcore.tlea ins(%src, %bits : !S, i32) outs(%dst : !D)
+    return
+  }
+}
+
+//--- unknown-attribute.pto
+// CHECK: unsupported TCore operation attribute: unexpected
+!S = !pto.tcore.tile_buf<local, 32x8xi32>
+!D = !pto.tcore.tile_buf<local, 32x8xi64>
+!G = !pto.tcore.partition_tensor_view<32x8xi32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %bits = arith.constant 32 : i32
+    %src = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !D
+    pto.tcore.tload ins(%gm : !G) outs(%src : !S)
+    pto.tcore.tlea ins(%src, %bits : !S, i32) outs(%dst : !D) {unexpected}
+    return
+  }
+}
+
+//--- shared-write-view.pto
+// CHECK: requires local matching row_major or m32 layouts and valid shapes
+!S = !pto.tcore.tile_buf<local, 1x32xi32>
+!D = !pto.tcore.tile_buf<shared, 1x32xi64>
+!LS = !pto.tcore.tile_buf<local, 1x32xi32>
+!LD = !pto.tcore.tile_buf<local, 1x32xi64>
+!R = !pto.tcore.reader<!S>
+!Rv = !pto.tcore.read_view<!S, !LS>
+!W = !pto.tcore.writer<!D>
+!Wv = !pto.tcore.write_view<!D, !LD>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %zero = arith.constant 0 : i64
+    %bits = arith.constant 32 : i32
+    %src = pto.tcore.alloc_tile : !S
+    %r = pto.tcore.tile_reader %src : !S -> !R
+    %v = pto.tcore.tile_read %r[%zero] : !R -> !Rv
+    %w = pto.tcore.tile_writer : !W
+    %d = pto.tcore.writer_single %w[%zero] : !W -> !Wv
+    pto.tcore.tlea ins(%v, %bits : !Rv, i32) outs(%d : !Wv)
+    return
+  }
+}
+
+//--- shared-read-view.pto
+// CHECK: requires local matching row_major or m32 layouts and valid shapes
+!S = !pto.tcore.tile_buf<shared, 1x32xi32>
+!D = !pto.tcore.tile_buf<local, 1x32xi64>
+!LS = !pto.tcore.tile_buf<local, 1x32xi32>
+!LD = !pto.tcore.tile_buf<local, 1x32xi64>
+!R = !pto.tcore.reader<!S>
+!Rv = !pto.tcore.read_view<!S, !LS>
+!W = !pto.tcore.writer<!D>
+!Wv = !pto.tcore.write_view<!D, !LD>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %zero = arith.constant 0 : i64
+    %bits = arith.constant 32 : i32
+    %src = pto.tcore.alloc_tile : !S
+    %r = pto.tcore.tile_reader %src : !S -> !R
+    %v = pto.tcore.tile_read %r[%zero] : !R -> !Rv
+    %w = pto.tcore.tile_writer : !W
+    %d = pto.tcore.writer_single %w[%zero] : !W -> !Wv
+    pto.tcore.tlea ins(%v, %bits : !Rv, i32) outs(%d : !Wv)
+    return
+  }
+}

@@ -1,0 +1,44 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/reduce.pto -o - 2>&1 | FileCheck %s --check-prefix=ROW
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/expand.pto -o - 2>&1 | FileCheck %s --check-prefix=FULL
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/exp.pto -o - 2>&1 | FileCheck %s --check-prefix=EXP
+// ROW: result must have the axis-reduced valid shape
+// FULL: full source and destination must have matching valid shapes
+// EXP: requires identical TCore tile types
+//--- reduce.pto
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 16x128xf32>
+    %r = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 16x2xf32>
+    pto.tcore.trowmax ins(%a : !pto.tcore.tile_buf<local, 16x128xf32>) outs(%r : !pto.tcore.tile_buf<local, 16x2xf32>)
+    return
+  }
+}
+//--- expand.pto
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 16x128xf32>
+    %r = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 16x1xf32>
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 16x64xf32>
+    pto.tcore.trowexpanddiv ins(%a, %r : !pto.tcore.tile_buf<local, 16x128xf32>, !pto.tcore.tile_buf<local, 16x1xf32>)
+                     outs(%d : !pto.tcore.tile_buf<local, 16x64xf32>)
+    return
+  }
+}
+//--- exp.pto
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 16x128xf32>
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 16x64xf32>
+    pto.tcore.texp ins(%a : !pto.tcore.tile_buf<local, 16x128xf32>) outs(%d : !pto.tcore.tile_buf<local, 16x64xf32>)
+    return
+  }
+}

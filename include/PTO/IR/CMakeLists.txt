@@ -52,4 +52,4 @@ endif()
 # ============================================================
 add_public_tablegen_target(PTOOpsIncGen)
 
-add_subdirectory(Linx)
+add_subdirectory(TCore)

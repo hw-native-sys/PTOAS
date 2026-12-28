@@ -1,0 +1,232 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %t/mixed-words.pto -o %t/mixed-ir.pto
+// RUN: ptoas --pto-arch=tcore %t/mixed-ir.pto -o - | FileCheck %t/mixed-words.pto
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %t/guard.pto -o %t/guard-ir.pto
+// RUN: not ptoas --pto-arch=tcore %t/guard-ir.pto -o - 2>&1 | FileCheck %t/guard.pto
+// RUN: not ptoas --pto-arch=tcore %t/namespace.pto -o - 2>&1 | FileCheck %t/namespace.pto
+// RUN: not ptoas --pto-arch=tcore %t/program-entry.pto -o - 2>&1 | FileCheck %t/program-entry.pto
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %t/keyword.pto -o %t/keyword-ir.pto
+// RUN: not ptoas --pto-arch=tcore %t/keyword-ir.pto -o - 2>&1 | FileCheck %t/keyword.pto
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %t/dotted.pto -o %t/dotted-ir.pto
+// RUN: not ptoas --pto-arch=tcore %t/dotted-ir.pto -o - 2>&1 | FileCheck %t/dotted.pto
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %t/load-tail.pto -o %t/load-tail-roundtrip.pto
+// RUN: ptoas --pto-arch=tcore %t/load-tail-roundtrip.pto -o - | FileCheck %t/load-tail.pto
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %t/tci-32768.pto -o %t/tci-32768-roundtrip.pto
+// RUN: ptoas --pto-arch=tcore %t/tci-32768-roundtrip.pto -o - | FileCheck %t/tci-32768.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/tci-65536.pto -o - 2>&1 | FileCheck %t/tci-65536.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/tci-65537.pto -o - 2>&1 | FileCheck %t/tci-65537.pto
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %t/large-gm.pto -o %t/large-gm-roundtrip.pto
+// RUN: ptoas --pto-arch=tcore %t/large-gm-roundtrip.pto -o - | FileCheck %t/large-gm.pto
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %t/large-prefetch.pto -o %t/large-prefetch-roundtrip.pto
+// RUN: ptoas --pto-arch=tcore %t/large-prefetch-roundtrip.pto -o - | FileCheck %t/large-prefetch.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/gm-negative.pto -o - 2>&1 | FileCheck %t/gm-negative.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/gm-wide.pto -o - 2>&1 | FileCheck %t/gm-wide.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/gm-overflow.pto -o - 2>&1 | FileCheck %t/gm-overflow.pto
+
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/tci-lb2.pto -o - 2>&1 | FileCheck %t/tci-lb2.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/function-result.pto -o - 2>&1 | FileCheck %t/function-result.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/function-multiblock.pto -o - 2>&1 | FileCheck %t/function-multiblock.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/profile-value.pto -o - 2>&1 | FileCheck %t/profile-value.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/profile-type.pto -o - 2>&1 | FileCheck %t/profile-type.pto
+
+//--- load-tail.pto
+!T = !pto.tcore.tile_buf<local, 1x4xui8, valid=1x1, blayout=m32>
+!G = !pto.tcore.partition_tensor_view<1x1xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @probe(%g: !G) {
+    %a = pto.tcore.alloc_tile : !T
+    %b = pto.tcore.alloc_tile : !T
+    %idx = pto.tcore.alloc_tile : !T
+    %d = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%g : !G) outs(%b : !T)
+    pto.tcore.tload ins(%g : !G) outs(%a : !T)
+    pto.tcore.tload ins(%g : !G) outs(%idx : !T)
+    pto.tcore.tpermute ins(%a, %b, %idx : !T, !T, !T) outs(%d : !T)
+    return
+  }
+}
+// CHECK: TPERMUTE
+
+//--- tci-32768.pto
+!T = !pto.tcore.tile_buf<local, 1x32768xui16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @sequence(%start: ui16) {
+    %t = pto.tcore.alloc_tile : !T
+    pto.tcore.tci ins(%start : ui16) outs(%t : !T)
+    return
+  }
+}
+// CHECK: TCI<
+
+//--- tci-65536.pto
+!T = !pto.tcore.tile_buf<local, 1x65536xui16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @sequence(%start: ui16) {
+    %t = pto.tcore.alloc_tile : !T
+    pto.tcore.tci ins(%start : ui16) outs(%t : !T)
+    return
+  }
+}
+// CHECK: local tile physical capacity exceeds 64 KiB
+
+//--- tci-65537.pto
+!T = !pto.tcore.tile_buf<local, 1x65537xui16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @sequence(%start: ui16) {
+    %t = pto.tcore.alloc_tile : !T
+    pto.tcore.tci ins(%start : ui16) outs(%t : !T)
+    return
+  }
+}
+// CHECK: local tile physical capacity exceeds 64 KiB
+
+//--- large-gm.pto
+!G = !pto.tcore.partition_tensor_view<1024x1024xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @large(%g: !G) {
+    pto.tcore.tprefetch ins(%g : !G)
+    return
+  }
+}
+// CHECK: TPREFETCH(
+
+//--- large-prefetch.pto
+!G = !pto.tcore.partition_tensor_view<2000000000x300000xi8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @large(%g: !G) {
+    pto.tcore.tprefetch ins(%g : !G)
+    return
+  }
+}
+// CHECK: ptoas_tcore::prefetchRectangle<int8_t, 2000000000, 300000>
+
+//--- gm-negative.pto
+!G = !pto.tcore.partition_tensor_view<0x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bounds(%g: !G) { return }
+}
+// CHECK: GM dimensions must be positive
+
+//--- gm-wide.pto
+!G = !pto.tcore.partition_tensor_view<1x2147483648xi8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bounds(%g: !G) { return }
+}
+// CHECK: GM dimensions must be positive
+
+//--- gm-overflow.pto
+!G = !pto.tcore.partition_tensor_view<2147483647x2147483647xf64>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bounds(%g: !G) { return }
+}
+// CHECK: GM view byte span exceeds
+
+//--- tci-lb2.pto
+!T = !pto.tcore.tile_buf<local, 1x65536xui16, valid=1x1>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @sequence(%start: ui16) {
+    %t = pto.tcore.alloc_tile : !T
+    pto.tcore.tci ins(%start : ui16) outs(%t : !T)
+    return
+  }
+}
+// CHECK: local tile physical capacity exceeds 64 KiB
+
+//--- function-result.pto
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() -> i32 {
+    %i = arith.constant 0 : i32
+    return %i : i32
+  }
+}
+// CHECK: TCore requires a defined straight-line void function
+
+//--- function-multiblock.pto
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    return
+  ^bb1:
+    return
+  }
+}
+// CHECK: TCore requires a defined straight-line void function
+
+//--- profile-value.pto
+module attributes {pto.target_arch = "tcore", pto.tcore_profile = "device"} {
+  func.func @bad() {
+    return
+  }
+}
+// CHECK: unsupported TCore profile
+
+//--- profile-type.pto
+module attributes {pto.target_arch = "tcore", pto.tcore_profile = 1 : i32} {
+  func.func @bad() {
+    return
+  }
+}
+// CHECK: TCore profile must be a string
+
+//--- keyword.pto
+// CHECK: invalid or reserved TCore C++ entry name: class
+module attributes {pto.target_arch = "tcore"} {
+  func.func @class() { return }
+}
+
+//--- dotted.pto
+// CHECK: invalid or reserved TCore C++ entry name: experiment.v1
+module attributes {pto.target_arch = "tcore"} {
+  func.func @experiment.v1() { return }
+}
+
+//--- guard.pto
+// CHECK: invalid or reserved TCore C++ entry name: PTOAS_TCORE_ARGUMENT_CHECKS_DEFINED
+module attributes {pto.target_arch = "tcore"} {
+  func.func @PTOAS_TCORE_ARGUMENT_CHECKS_DEFINED() { return }
+}
+
+//--- namespace.pto
+// CHECK: invalid or reserved TCore C++ entry name: ptoas_tcore
+module attributes {pto.target_arch = "tcore"} {
+  func.func @ptoas_tcore() { return }
+}
+
+//--- program-entry.pto
+// CHECK: invalid or reserved TCore C++ entry name: main
+module attributes {pto.target_arch = "tcore"} {
+  func.func @main() { return }
+}
+
+//--- mixed-words.pto
+// CHECK-LABEL: void mixed_words(
+// CHECK: TLOAD(
+// CHECK: TADD(
+// CHECK: #ifdef PTOAS_TCORE_DEVICE
+// CHECK-NEXT: TUNPACK(
+// CHECK-NEXT: #else
+// CHECK: ptoas_tcore::copyStorage(
+// CHECK: TUNPACK(
+// CHECK: #endif
+!T = !pto.tcore.tile_buf<local, 32x2xui64, valid=3x2, blayout=m32>
+!G = !pto.tcore.partition_tensor_view<3x2xui64>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @mixed_words(%input: !G, %sum: !G, %out: !G) {
+    %word = arith.constant 1024 : i64
+    %a = pto.tcore.alloc_tile : !T
+    %b = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%input : !G) outs(%a : !T)
+    pto.tcore.tadd ins(%a, %a : !T, !T) outs(%b : !T)
+    pto.tcore.tstore ins(%b : !T) outs(%sum : !G)
+    pto.tcore.tunpack ins(%a, %word : !T, i64) outs(%b : !T)
+    pto.tcore.tstore ins(%b : !T) outs(%out : !G)
+    return
+  }
+}

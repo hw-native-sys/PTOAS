@@ -1,0 +1,694 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/weight-pad.pto -o - 2>&1 | FileCheck %t/weight-pad.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/matrix-tail.pto -o - 2>&1 | FileCheck %t/matrix-tail.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/return-dtype.pto -o - 2>&1 | FileCheck %t/return-dtype.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/return-shape.pto -o - 2>&1 | FileCheck %t/return-shape.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/return-multiple.pto -o - 2>&1 | FileCheck %t/return-multiple.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/return-zero.pto -o - 2>&1 | FileCheck %t/return-zero.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/return-local.pto -o - 2>&1 | FileCheck %t/return-local.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/local-pe-load.pto -o - 2>&1 | FileCheck %t/local-pe-load.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/local-pe-store.pto -o - 2>&1 | FileCheck %t/local-pe-store.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/weight-words.pto -o - 2>&1 | FileCheck %t/weight-words.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/weight-order.pto -o - 2>&1 | FileCheck %t/weight-order.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/weight-local.pto -o - 2>&1 | FileCheck %t/weight-local.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/weight-control.pto -o - 2>&1 | FileCheck %t/weight-control.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/weight-issuers.pto -o - 2>&1 | FileCheck %t/weight-issuers.pto
+
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/window.pto -o - 2>&1 | FileCheck %t/window.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/start-align.pto -o - 2>&1 | FileCheck %t/start-align.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shape-zero.pto -o - 2>&1 | FileCheck %t/shape-zero.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/weight-pitch.pto -o - 2>&1 | FileCheck %t/weight-pitch.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/weight-small.pto -o - 2>&1 | FileCheck %t/weight-small.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/weight-ohwi-tail.pto -o - 2>&1 | FileCheck %t/weight-ohwi-tail.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/weight-oihw-tail.pto -o - 2>&1 | FileCheck %t/weight-oihw-tail.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/weight-strided.pto -o - 2>&1 | FileCheck %t/weight-strided.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/normal-weight.pto -o - 2>&1 | FileCheck %t/normal-weight.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/weight-empty.pto -o - 2>&1 | FileCheck %t/weight-empty.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/weight-type.pto -o - 2>&1 | FileCheck %t/weight-type.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/weight-overflow.pto -o - 2>&1 | FileCheck %t/weight-overflow.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/weight-columns-unaligned.pto -o - 2>&1 | FileCheck %t/weight-columns-unaligned.pto
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %t/load-missing-mask.pto -o /dev/null
+// RUN: not ptoas --pto-arch=tcore %t/load-missing-mask.pto -o - 2>&1 | FileCheck %t/load-missing-mask.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/weight-dtype-mismatch.pto -o - 2>&1 | FileCheck %t/weight-dtype-mismatch.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/weight-write-view.pto -o - 2>&1 | FileCheck %t/weight-write-view.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/load-invalid-mask.pto -o - 2>&1 | FileCheck %t/load-invalid-mask.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/weight-reserved-shape.pto -o - 2>&1 | FileCheck %t/weight-reserved-shape.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/load-zero-mask-read.pto -o - 2>&1 | FileCheck %t/load-zero-mask-read.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/store-invalid-mask-3.pto -o - 2>&1 | FileCheck %t/store-invalid-mask-3.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/store-invalid-mask-16.pto -o - 2>&1 | FileCheck %t/store-invalid-mask-16.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/store-weight-dst.pto -o - 2>&1 | FileCheck %t/store-weight-dst.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/prefetch-weight-dst.pto -o - 2>&1 | FileCheck %t/prefetch-weight-dst.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/returned-mask-missing.pto -o - 2>&1 | FileCheck %t/returned-mask-missing.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/returned-mask-outside.pto -o - 2>&1 | FileCheck %t/returned-mask-outside.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/returned-mask-negative.pto -o - 2>&1 | FileCheck %t/returned-mask-negative.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/returned-extra-attr.pto -o - 2>&1 | FileCheck %t/returned-extra-attr.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/returned-weight-input.pto -o - 2>&1 | FileCheck %t/returned-weight-input.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/returned-tile-input.pto -o - 2>&1 | FileCheck %t/returned-tile-input.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/returned-write-view.pto -o - 2>&1 | FileCheck %t/returned-write-view.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/returned-role-conflict.pto -o - 2>&1 | FileCheck %t/returned-role-conflict.pto
+
+//--- local-pe-load.pto
+!S = !pto.tcore.tile_buf<shared, 4x8xui32>
+!L = !pto.tcore.tile_buf<local, 4x8xui32>
+!T = !pto.tcore.tile_buf<local, 16x8xui32, valid=4x8, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 32x8xui32, valid=4x8, blayout=m32>
+!N = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x8, blayout=m16>
+!G = !pto.tcore.partition_tensor_view<4x8xui32>
+!P = !pto.tcore.predicate_ref<!T>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @invalid(%gm: !G, %cut: ui32, %ctrl: ui64) {
+    %s = pto.tcore.alloc_tile : !S
+    %l = pto.tcore.alloc_tile : !L
+    %t = pto.tcore.alloc_tile : !T
+    %b = pto.tcore.alloc_tile : !B
+    %n = pto.tcore.alloc_tile : !N
+    pto.tcore.tload ins(%gm : !G) outs(%t : !T) {pe_mask = 15 : i32}
+    return
+  }
+}
+// CHECK: pe_mask requires a shared destination tile
+
+//--- local-pe-store.pto
+!S = !pto.tcore.tile_buf<shared, 4x8xui32>
+!L = !pto.tcore.tile_buf<local, 4x8xui32>
+!T = !pto.tcore.tile_buf<local, 16x8xui32, valid=4x8, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 32x8xui32, valid=4x8, blayout=m32>
+!N = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x8, blayout=m16>
+!G = !pto.tcore.partition_tensor_view<4x8xui32>
+!P = !pto.tcore.predicate_ref<!T>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @invalid(%gm: !G, %cut: ui32, %ctrl: ui64) {
+    %s = pto.tcore.alloc_tile : !S
+    %l = pto.tcore.alloc_tile : !L
+    %t = pto.tcore.alloc_tile : !T
+    %b = pto.tcore.alloc_tile : !B
+    %n = pto.tcore.alloc_tile : !N
+    pto.tcore.tstore ins(%l : !L) outs(%gm : !G) {pe_mask = 8 : i32}
+    return
+  }
+}
+// CHECK: pe_mask requires a shared source tile
+
+//--- weight-words.pto
+!S = !pto.tcore.tile_buf<shared, 4x8xui32>
+!L = !pto.tcore.tile_buf<local, 4x8xui32>
+!T = !pto.tcore.tile_buf<local, 16x8xui32, valid=4x8, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 32x8xui32, valid=4x8, blayout=m32>
+!N = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x8, blayout=m16>
+!G = !pto.tcore.weight_view<32, ui32>
+!P = !pto.tcore.predicate_ref<!T>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @invalid(%gm: !G, %cut: ui32, %ctrl: ui64) {
+    %s = pto.tcore.alloc_tile : !S
+    %l = pto.tcore.alloc_tile : !L
+    %t = pto.tcore.alloc_tile : !T
+    %b = pto.tcore.alloc_tile : !B
+    %n = pto.tcore.alloc_tile : !N
+    pto.tcore.tload ins(%gm : !G) weight(%ctrl : ui64) outs(%s : !S) {weight_layout = #pto.tcore<ohwi2nk>}
+    return
+  }
+}
+// CHECK: weight TLOAD requires
+
+//--- weight-order.pto
+!S = !pto.tcore.tile_buf<shared, 4x8xui32>
+!L = !pto.tcore.tile_buf<local, 4x8xui32>
+!T = !pto.tcore.tile_buf<local, 16x8xui32, valid=4x8, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 32x8xui32, valid=4x8, blayout=m32>
+!N = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x8, blayout=m16>
+!G = !pto.tcore.weight_view<32, ui32>
+!P = !pto.tcore.predicate_ref<!T>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @invalid(%gm: !G, %cut: ui32, %ctrl: ui64) {
+    %s = pto.tcore.alloc_tile : !S
+    %l = pto.tcore.alloc_tile : !L
+    %t = pto.tcore.alloc_tile : !T
+    %b = pto.tcore.alloc_tile : !B
+    %n = pto.tcore.alloc_tile : !N
+    pto.tcore.tload ins(%gm : !G) weight(%ctrl, %ctrl : ui64, ui64) outs(%s : !S)
+    return
+  }
+}
+// CHECK: weight TLOAD requires
+
+//--- weight-local.pto
+!S = !pto.tcore.tile_buf<shared, 4x8xui32>
+!L = !pto.tcore.tile_buf<local, 4x8xui32>
+!T = !pto.tcore.tile_buf<local, 16x8xui32, valid=4x8, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 32x8xui32, valid=4x8, blayout=m32>
+!N = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x8, blayout=m16>
+!G = !pto.tcore.weight_view<32, ui32>
+!P = !pto.tcore.predicate_ref<!T>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @invalid(%gm: !G, %cut: ui32, %ctrl: ui64) {
+    %s = pto.tcore.alloc_tile : !S
+    %l = pto.tcore.alloc_tile : !L
+    %t = pto.tcore.alloc_tile : !T
+    %b = pto.tcore.alloc_tile : !B
+    %n = pto.tcore.alloc_tile : !N
+    pto.tcore.tload ins(%gm : !G) weight(%ctrl, %ctrl : ui64, ui64) outs(%l : !L) {weight_layout = #pto.tcore<ohwi2nk>}
+    return
+  }
+}
+// CHECK: weight TLOAD requires
+
+//--- weight-control.pto
+!S = !pto.tcore.tile_buf<shared, 4x8xui32>
+!L = !pto.tcore.tile_buf<local, 4x8xui32>
+!T = !pto.tcore.tile_buf<local, 16x8xui32, valid=4x8, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 32x8xui32, valid=4x8, blayout=m32>
+!N = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x8, blayout=m16>
+!G = !pto.tcore.weight_view<32, ui32>
+!P = !pto.tcore.predicate_ref<!T>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @invalid(%gm: !G, %cut: ui32, %ctrl: ui64) {
+    %s = pto.tcore.alloc_tile : !S
+    %l = pto.tcore.alloc_tile : !L
+    %t = pto.tcore.alloc_tile : !T
+    %b = pto.tcore.alloc_tile : !B
+    %n = pto.tcore.alloc_tile : !N
+    pto.tcore.tload ins(%gm : !G) weight(%cut, %ctrl : ui32, ui64) outs(%s : !S) {weight_layout = #pto.tcore<ohwi2nk>}
+    return
+  }
+}
+// CHECK: requires ui64 weight parameters
+
+//--- weight-issuers.pto
+!S = !pto.tcore.tile_buf<shared, 4x8xui32>
+!L = !pto.tcore.tile_buf<local, 4x8xui32>
+!T = !pto.tcore.tile_buf<local, 16x8xui32, valid=4x8, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 32x8xui32, valid=4x8, blayout=m32>
+!N = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x8, blayout=m16>
+!G = !pto.tcore.weight_view<32, ui32>
+!P = !pto.tcore.predicate_ref<!T>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @invalid(%gm: !G, %cut: ui32, %ctrl: ui64) {
+    %s = pto.tcore.alloc_tile : !S
+    %l = pto.tcore.alloc_tile : !L
+    %t = pto.tcore.alloc_tile : !T
+    %b = pto.tcore.alloc_tile : !B
+    %n = pto.tcore.alloc_tile : !N
+    pto.tcore.tload ins(%gm : !G) weight(%ctrl, %ctrl : ui64, ui64) outs(%s : !S) {weight_layout = #pto.tcore<ohwi2nk>, pe_mask = 12 : i32}
+    return
+  }
+}
+// CHECK: requires a single PE pe_mask
+
+//--- shape-zero.pto
+!S = !pto.tcore.tile_buf<shared, 4x8xui32>
+!L = !pto.tcore.tile_buf<local, 4x8xui32>
+!T = !pto.tcore.tile_buf<local, 16x8xui32, valid=4x8, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 32x8xui32, valid=4x8, blayout=m32>
+!N = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x8, blayout=m16>
+!G = !pto.tcore.weight_view<32, ui32>
+!P = !pto.tcore.predicate_ref<!T>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @invalid(%gm: !G, %cut: ui32, %ctrl: ui64) {
+    %s = pto.tcore.alloc_tile : !S
+    %l = pto.tcore.alloc_tile : !L
+    %t = pto.tcore.alloc_tile : !T
+    %b = pto.tcore.alloc_tile : !B
+    %n = pto.tcore.alloc_tile : !N
+    %shape = arith.constant 0 : i64
+    %start = arith.constant 0 : i64
+    pto.tcore.tload ins(%gm : !G) weight(%shape, %start : i64, i64) outs(%s : !S) {weight_layout = #pto.tcore<ohwi2nk>, pe_mask = 8 : i32}
+    return
+  }
+}
+// CHECK: invalid packed weight shape word
+
+//--- start-align.pto
+!S = !pto.tcore.tile_buf<shared, 4x8xui32>
+!L = !pto.tcore.tile_buf<local, 4x8xui32>
+!T = !pto.tcore.tile_buf<local, 16x8xui32, valid=4x8, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 32x8xui32, valid=4x8, blayout=m32>
+!N = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x8, blayout=m16>
+!G = !pto.tcore.weight_view<32, ui32>
+!P = !pto.tcore.predicate_ref<!T>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @invalid(%gm: !G, %cut: ui32, %ctrl: ui64) {
+    %s = pto.tcore.alloc_tile : !S
+    %l = pto.tcore.alloc_tile : !L
+    %t = pto.tcore.alloc_tile : !T
+    %b = pto.tcore.alloc_tile : !B
+    %n = pto.tcore.alloc_tile : !N
+    %shape = arith.constant 0 : i64
+    %start = arith.constant 4294967296 : i64
+    pto.tcore.tload ins(%gm : !G) weight(%shape, %start : i64, i64) outs(%s : !S) {weight_layout = #pto.tcore<ohwi2nk>, pe_mask = 8 : i32}
+    return
+  }
+}
+// CHECK: requires a C0-aligned weight K start
+
+//--- window.pto
+!S = !pto.tcore.tile_buf<shared, 4x8xui32>
+!L = !pto.tcore.tile_buf<local, 4x8xui32>
+!T = !pto.tcore.tile_buf<local, 16x8xui32, valid=4x8, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 32x8xui32, valid=4x8, blayout=m32>
+!N = !pto.tcore.tile_buf<local, 16x8xui32, valid=3x8, blayout=m16>
+!G = !pto.tcore.weight_view<32, ui32>
+!P = !pto.tcore.predicate_ref<!T>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @invalid(%gm: !G, %cut: ui32, %ctrl: ui64) {
+    %s = pto.tcore.alloc_tile : !S
+    %l = pto.tcore.alloc_tile : !L
+    %t = pto.tcore.alloc_tile : !T
+    %b = pto.tcore.alloc_tile : !B
+    %n = pto.tcore.alloc_tile : !N
+    %shape = arith.constant 1103806660609 : i64
+    %start = arith.constant 0 : i64
+    pto.tcore.tload ins(%gm : !G) weight(%shape, %start : i64, i64) outs(%s : !S) {weight_layout = #pto.tcore<ohwi2nk>, pe_mask = 8 : i32}
+    return
+  }
+}
+// CHECK: weight window exceeds
+
+//--- weight-pitch.pto
+!S = !pto.tcore.tile_buf<shared, 4x24xf32, valid=4x16>
+!G = !pto.tcore.weight_view<12, f32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @invalid(%gm: !G, %word: ui64) {
+    %s = pto.tcore.alloc_tile : !S
+    pto.tcore.tload ins(%gm : !G) weight(%word, %word : ui64, ui64) outs(%s : !S) {weight_layout = #pto.tcore<ohwi2nk>}
+    return
+  }
+}
+// CHECK: weight TLOAD requires power-of-two physical columns
+
+//--- weight-small.pto
+!W = !pto.tcore.weight_view<1, f32>
+!S = !pto.tcore.tile_buf<shared, 4x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%w: !W) {
+    %s = pto.tcore.alloc_tile : !S
+    %shape = arith.constant 1103806857224 : i64
+    %start = arith.constant 0 : i64
+    pto.tcore.tload ins(%w : !W) weight(%shape, %start : i64, i64) outs(%s : !S) {weight_layout = #pto.tcore<ohwi2nk>}
+    return
+  }
+}
+// CHECK: weight window exceeds the contiguous source element count
+
+//--- weight-ohwi-tail.pto
+!W = !pto.tcore.weight_view<19, f32>
+!S = !pto.tcore.tile_buf<shared, 2x16xf32, valid=1x16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%w: !W) {
+    %s = pto.tcore.alloc_tile : !S
+    %shape = arith.constant 3302830112780 : i64
+    %start = arith.constant 34359738368 : i64
+    pto.tcore.tload ins(%w : !W) weight(%shape, %start : i64, i64) outs(%s : !S) {weight_layout = #pto.tcore<ohwi2nk>}
+    return
+  }
+}
+// CHECK: weight window exceeds the contiguous source element count
+
+//--- weight-oihw-tail.pto
+!W = !pto.tcore.weight_view<33, f32>
+!S = !pto.tcore.tile_buf<shared, 2x16xf32, valid=1x16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%w: !W) {
+    %s = pto.tcore.alloc_tile : !S
+    %shape = arith.constant 3302830112780 : i64
+    %start = arith.constant 34359738368 : i64
+    pto.tcore.tload ins(%w : !W) weight(%shape, %start : i64, i64) outs(%s : !S) {weight_layout = #pto.tcore<oihw2nk>}
+    return
+  }
+}
+// CHECK: weight window exceeds the contiguous source element count
+
+//--- weight-strided.pto
+!W = !pto.tcore.partition_tensor_view<2x8xf32>
+!S = !pto.tcore.tile_buf<shared, 4x8xf32, valid=2x8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%w: !W) {
+    %s = pto.tcore.alloc_tile : !S
+    %shape = arith.constant 1103806726152 : i64
+    %start = arith.constant 0 : i64
+    pto.tcore.tload ins(%w : !W) weight(%shape, %start : i64, i64) outs(%s : !S) {weight_layout = #pto.tcore<ohwi2nk>}
+    return
+  }
+}
+// CHECK: weight TLOAD requires a contiguous weight_view source
+
+//--- normal-weight.pto
+!W = !pto.tcore.weight_view<32, f32>
+!S = !pto.tcore.tile_buf<shared, 4x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%w: !W) {
+    %s = pto.tcore.alloc_tile : !S
+    pto.tcore.tload ins(%w : !W) outs(%s : !S)
+    return
+  }
+}
+// CHECK: ordinary TLOAD requires a partition_tensor_view source
+
+//--- weight-empty.pto
+!W = !pto.tcore.weight_view<0, f32>
+module attributes {pto.target_arch = "tcore"} { func.func @bad(%w: !W) { return } }
+// CHECK: positive addressable contiguous element count
+
+//--- weight-type.pto
+!W = !pto.tcore.weight_view<16, f64>
+module attributes {pto.target_arch = "tcore"} { func.func @bad(%w: !W) { return } }
+// CHECK: 8/16/32-bit TCore element type
+
+//--- weight-overflow.pto
+!W = !pto.tcore.weight_view<9223372036854775807, f32>
+module attributes {pto.target_arch = "tcore"} { func.func @bad(%w: !W) { return } }
+// CHECK: positive addressable contiguous element count
+
+//--- return-local.pto
+// CHECK: requires a complete Shared tile result
+!G = !pto.tcore.partition_tensor_view<4x8xui32>
+!Result = !pto.tcore.tile_buf<local, 4x8xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%in : !G) {
+    %x = pto.tcore.tload.shared ins(%in : !G) {pe_mask = 8 : i32} -> !Result
+    return
+  }
+}
+
+//--- return-zero.pto
+// CHECK: requires a single PE pe_mask
+!G = !pto.tcore.partition_tensor_view<4x8xui32>
+!Result = !pto.tcore.tile_buf<shared, 4x8xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%in : !G) {
+    %x = pto.tcore.tload.shared ins(%in : !G) {pe_mask = 0 : i32} -> !Result
+    return
+  }
+}
+
+//--- return-multiple.pto
+// CHECK: requires a single PE pe_mask
+!G = !pto.tcore.partition_tensor_view<4x8xui32>
+!Result = !pto.tcore.tile_buf<shared, 4x8xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%in : !G) {
+    %x = pto.tcore.tload.shared ins(%in : !G) {pe_mask = 12 : i32} -> !Result
+    return
+  }
+}
+
+//--- return-shape.pto
+// CHECK: requires matching TCore tile and GM view shapes
+!G = !pto.tcore.partition_tensor_view<4x8xui32>
+!Result = !pto.tcore.tile_buf<shared, 4x8xui32, valid=3x8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%in : !G) {
+    %x = pto.tcore.tload.shared ins(%in : !G) {pe_mask = 8 : i32} -> !Result
+    return
+  }
+}
+
+//--- return-dtype.pto
+// CHECK: requires matching TCore tile and GM view element types
+!G = !pto.tcore.partition_tensor_view<4x8xui32>
+!Result = !pto.tcore.tile_buf<shared, 4x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%in : !G) {
+    %x = pto.tcore.tload.shared ins(%in : !G) {pe_mask = 8 : i32} -> !Result
+    return
+  }
+}
+
+//--- matrix-tail.pto
+// CHECK: reads an uninitialized TCore tile on PE1: requires 16 valid rows, but only 1 defined
+!MatrixA = !pto.tcore.tile_buf<shared, 17x8xf32>
+!MatrixB = !pto.tcore.tile_buf<shared, 8x8xf32>
+!MatrixC = !pto.tcore.tile_buf<local, 16x8xf32, blayout=m16>
+!MatrixInput = !pto.tcore.partition_tensor_view<17x8xf32>
+!MatrixWeights = !pto.tcore.partition_tensor_view<8x8xf32>
+!MatrixOutput = !pto.tcore.partition_tensor_view<16x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @shared_basic_matrix(%input: !MatrixInput, %weights: !MatrixWeights, %output: !MatrixOutput) {
+    %a = pto.tcore.tload.shared ins(%input : !MatrixInput) {pe_mask = 8 : i32} -> !MatrixA
+    %b = pto.tcore.tload.shared ins(%weights : !MatrixWeights) {pe_mask = 4 : i32} -> !MatrixB
+    %d = pto.tcore.alloc_tile : !MatrixC
+    pto.tcore.tmatmul ins(%a, %b : !MatrixA, !MatrixB) outs(%d : !MatrixC)
+    pto.tcore.tstore ins(%d : !MatrixC) outs(%output : !MatrixOutput)
+    return
+  }
+}
+
+//--- weight-columns-unaligned.pto
+!S = !pto.tcore.tile_buf<shared, 4x8xui32, valid=4x7>
+!G = !pto.tcore.weight_view<32, ui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %shape: ui64, %start: ui64) {
+    %tile = pto.tcore.alloc_tile : !S
+    pto.tcore.tload ins(%gm : !G) weight(%shape, %start : ui64, ui64) outs(%tile : !S)
+      {weight_layout = #pto.tcore<ohwi2nk>, pe_mask = 8 : i32}
+    return
+  }
+}
+// CHECK: requires valid columns aligned to C0
+
+//--- load-missing-mask.pto
+// CHECK: generating Shared TLOAD requires an explicit producer pe_mask
+!G = !pto.tcore.partition_tensor_view<1x8xf32>
+!S = !pto.tcore.tile_buf<shared, 1x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %s = pto.tcore.alloc_tile : !S
+    pto.tcore.tload ins(%gm : !G) outs(%s : !S)
+    return
+  }
+}
+
+//--- weight-dtype-mismatch.pto
+// CHECK: requires matching GM and tile element types
+!W = !pto.tcore.weight_view<8, f32>
+!S = !pto.tcore.tile_buf<shared, 1x16xf16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !W, %shape: ui64, %start: ui64) {
+    %s = pto.tcore.alloc_tile : !S
+    pto.tcore.tload ins(%gm : !W) weight(%shape, %start : ui64, ui64) outs(%s : !S) {weight_layout = #pto.tcore<ohwi2nk>}
+    return
+  }
+}
+
+//--- weight-write-view.pto
+// CHECK: weight TLOAD requires a shared destination, weight_layout and two parameter words
+!G = !pto.tcore.weight_view<64, f32>
+!S = !pto.tcore.tile_buf<shared, 4x8xf32>
+!P = !pto.tcore.tile_buf<local, 4x8xf32>
+!W = !pto.tcore.writer<!S>
+!V = !pto.tcore.write_view<!S, !P>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %shape: ui64, %start: ui64) {
+    %writer = pto.tcore.tile_writer : !W
+    %part = pto.tcore.writer_core4 %writer {stages = ["single", "single", "single", "single"], cell_offsets = array<i64: 0, 0, 0, 0>} : !W -> !V
+    pto.tcore.tload ins(%gm : !G) weight(%shape, %start : ui64, ui64) outs(%part : !V) {pe_mask = 8 : i32, weight_layout = #pto.tcore<ohwi2nk>}
+    %finished = pto.tcore.writer_finish %writer : !W -> !S
+    return
+  }
+}
+
+//--- load-invalid-mask.pto
+// CHECK: requires a shared pe_mask in {0, 1, 2, 4, 8, 12, 14, 15}
+!G = !pto.tcore.partition_tensor_view<1x8xf32>
+!S = !pto.tcore.tile_buf<shared, 1x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %s = pto.tcore.alloc_tile : !S
+    pto.tcore.tload ins(%gm : !G) outs(%s : !S) {pe_mask = 3 : i32}
+    return
+  }
+}
+
+//--- weight-reserved-shape.pto
+// CHECK: invalid packed weight shape word
+!W = !pto.tcore.weight_view<32, f32>
+!S = !pto.tcore.tile_buf<shared, 4x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !W) {
+    // CI=8, CO=4, KH=KW=1. Only the reserved bit 48 makes this word illegal.
+    %shape = arith.constant 282578783567880 : i64
+    %start = arith.constant 0 : i64
+    %s = pto.tcore.alloc_tile : !S
+    pto.tcore.tload ins(%gm : !W) weight(%shape, %start : i64, i64) outs(%s : !S) {weight_layout = #pto.tcore<ohwi2nk>}
+    return
+  }
+}
+
+//--- load-zero-mask-read.pto
+// CHECK: whole Shared TLOAD requires an explicit single producer PE
+!G = !pto.tcore.partition_tensor_view<1x8xf32>
+!S = !pto.tcore.tile_buf<shared, 1x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %out: !G) {
+    %s = pto.tcore.alloc_tile : !S
+    pto.tcore.tload ins(%gm : !G) outs(%s : !S) {pe_mask = 0 : i32}
+    pto.tcore.tstore ins(%s : !S) outs(%out : !G) {pe_mask = 8 : i32}
+    return
+  }
+}
+
+//--- store-invalid-mask-3.pto
+// CHECK: 'pto.tcore.tstore' op requires a shared pe_mask in {0, 1, 2, 4, 8, 12, 14, 15}
+!G = !pto.tcore.partition_tensor_view<1x8xf32>
+!S = !pto.tcore.tile_buf<shared, 1x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%input: !G, %output: !G) {
+    %tile = pto.tcore.alloc_tile : !S
+    pto.tcore.tload ins(%input : !G) outs(%tile : !S) {pe_mask = 8 : i32}
+    pto.tcore.tstore ins(%tile : !S) outs(%output : !G) {pe_mask = 3 : i32}
+    return
+  }
+}
+
+//--- store-invalid-mask-16.pto
+// CHECK: 'pto.tcore.tstore' op requires a shared pe_mask in {0, 1, 2, 4, 8, 12, 14, 15}
+!G = !pto.tcore.partition_tensor_view<1x8xf32>
+!S = !pto.tcore.tile_buf<shared, 1x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%input: !G, %output: !G) {
+    %tile = pto.tcore.alloc_tile : !S
+    pto.tcore.tload ins(%input : !G) outs(%tile : !S) {pe_mask = 8 : i32}
+    pto.tcore.tstore ins(%tile : !S) outs(%output : !G) {pe_mask = 16 : i32}
+    return
+  }
+}
+
+//--- store-weight-dst.pto
+// CHECK: 'pto.tcore.tstore' op operand #1 must be TCore static two-dimensional external memory view
+!T = !pto.tcore.tile_buf<local, 2x4xf32>
+!G = !pto.tcore.partition_tensor_view<2x4xf32>
+!W = !pto.tcore.weight_view<8, f32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%input: !G, %output: !W) {
+    %tile = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%input : !G) outs(%tile : !T)
+    "pto.tcore.tstore"(%tile, %output) : (!T, !W) -> ()
+    return
+  }
+}
+
+//--- prefetch-weight-dst.pto
+// CHECK: 'pto.tcore.tprefetch' op operand #0 must be TCore static two-dimensional external memory view
+!W = !pto.tcore.weight_view<32, f32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%input: !W) {
+    "pto.tcore.tprefetch"(%input) : (!W) -> ()
+    return
+  }
+}
+
+//--- returned-mask-missing.pto
+// CHECK: requires attribute 'pe_mask'
+!S = !pto.tcore.tile_buf<shared, 4x8xf32>
+!G = !pto.tcore.partition_tensor_view<4x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%input: !G) {
+    %tile = pto.tcore.tload.shared ins(%input : !G) -> !S
+    return
+  }
+}
+
+//--- returned-mask-outside.pto
+// CHECK: requires a single PE pe_mask
+!S = !pto.tcore.tile_buf<shared, 4x8xf32>
+!G = !pto.tcore.partition_tensor_view<4x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%input: !G) {
+    %tile = pto.tcore.tload.shared ins(%input : !G) {pe_mask = 16 : i32} -> !S
+    return
+  }
+}
+
+//--- returned-mask-negative.pto
+// CHECK: requires a single PE pe_mask
+!S = !pto.tcore.tile_buf<shared, 4x8xf32>
+!G = !pto.tcore.partition_tensor_view<4x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%input: !G) {
+    %tile = pto.tcore.tload.shared ins(%input : !G) {pe_mask = -1 : i32} -> !S
+    return
+  }
+}
+
+//--- returned-extra-attr.pto
+// CHECK: unsupported TCore operation attribute: unexpected
+!S = !pto.tcore.tile_buf<shared, 4x8xf32>
+!G = !pto.tcore.partition_tensor_view<4x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%input: !G) {
+    %tile = pto.tcore.tload.shared ins(%input : !G) {pe_mask = 8 : i32, unexpected = true} -> !S
+    return
+  }
+}
+
+//--- returned-weight-input.pto
+// CHECK: 'pto.tcore.tload.shared' op operand #0 must be TCore static two-dimensional external memory view
+!S = !pto.tcore.tile_buf<shared, 4x8xf32>
+!G = !pto.tcore.partition_tensor_view<4x8xf32>
+!W = !pto.tcore.weight_view<32, f32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%input: !W) {
+    %tile = "pto.tcore.tload.shared"(%input) {pe_mask = 8 : i32} : (!W) -> !S
+    return
+  }
+}
+
+//--- returned-tile-input.pto
+// CHECK: 'pto.tcore.tload.shared' op operand #0 must be TCore static two-dimensional external memory view
+!S = !pto.tcore.tile_buf<shared, 4x8xf32>
+!G = !pto.tcore.partition_tensor_view<4x8xf32>
+!L = !pto.tcore.tile_buf<local, 4x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%input: !G) {
+    %local = pto.tcore.alloc_tile : !L
+    pto.tcore.tload ins(%input : !G) outs(%local : !L)
+    %tile = "pto.tcore.tload.shared"(%local) {pe_mask = 8 : i32} : (!L) -> !S
+    return
+  }
+}
+
+//--- returned-write-view.pto
+// CHECK: 'pto.tcore.tload.shared' op result #0 must be
+!S = !pto.tcore.tile_buf<shared, 4x8xf32>
+!G = !pto.tcore.partition_tensor_view<4x8xf32>
+!L = !pto.tcore.tile_buf<local, 4x8xf32>
+!V = !pto.tcore.write_view<!S, !L>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%input: !G) {
+    %part = "pto.tcore.tload.shared"(%input) {pe_mask = 8 : i32} : (!G) -> !V
+    return
+  }
+}
+
+//--- returned-role-conflict.pto
+// CHECK: conflicting TCore C++ tile roles for the same allocation
+!S = !pto.tcore.tile_buf<shared, 4x8xf32>
+!G = !pto.tcore.partition_tensor_view<4x8xf32>
+!D = !pto.tcore.tile_buf<local, 16x4xf32, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%input: !G) {
+    %tile = pto.tcore.tload.shared ins(%input : !G) {pe_mask = 8 : i32} -> !S
+    %acc = pto.tcore.alloc_tile : !D
+    pto.tcore.tmatmul ins(%tile, %tile : !S, !S) outs(%acc : !D)
+    return
+  }
+}
+
+//--- weight-pad.pto
+// CHECK: pad requires a Local CUBE destination
+!W = !pto.tcore.weight_view<32, f32>
+!S = !pto.tcore.tile_buf<shared, 4x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !W, %shape: ui64, %start: ui64) {
+    %s = pto.tcore.alloc_tile : !S
+    pto.tcore.tload ins(%gm : !W) weight(%shape, %start : ui64, ui64) outs(%s : !S) {weight_layout = #pto.tcore<ohwi2nk>, pe_mask = 8 : i32, pad = #pto.tcore<zero>}
+    return
+  }
+}

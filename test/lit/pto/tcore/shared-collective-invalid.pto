@@ -1,0 +1,599 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/masked-read-footprint.pto -o - 2>&1 | FileCheck %t/masked-read-footprint.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/peer-mask-three.pto -o - 2>&1 | FileCheck %t/peer-mask-three.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/peer-mask-wide.pto -o - 2>&1 | FileCheck %t/peer-mask-wide.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/peer-alias.pto -o - 2>&1 | FileCheck %t/peer-alias.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/peer-layout.pto -o - 2>&1 | FileCheck %t/peer-layout.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/peer-wide-illegal-mask.pto -o - 2>&1 | FileCheck %t/peer-wide-illegal-mask.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shared-mask.pto -o - 2>&1 | FileCheck %t/shared-mask.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shared-shape.pto -o - 2>&1 | FileCheck %t/shared-shape.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shared-invalid-direction.pto -o - 2>&1 | FileCheck %t/shared-invalid-direction.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shared-unwritten.pto -o - 2>&1 | FileCheck %t/shared-unwritten.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shared-noop-unpublished.pto -o - 2>&1 | FileCheck %t/shared-noop-unpublished.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shared-multiple-publishers.pto -o - 2>&1 | FileCheck %t/shared-multiple-publishers.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/part-unpublished.pto -o - 2>&1 | FileCheck %t/part-unpublished.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/part-local-source.pto -o - 2>&1 | FileCheck %t/part-local-source.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/plain-shared-load.pto -o - 2>&1 | FileCheck %t/plain-shared-load.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/plain-shared-store.pto -o - 2>&1 | FileCheck %t/plain-shared-store.pto
+// RUN: not ptoas --pto-arch=tcore %t/plain-shared-add.pto -o - 2>&1 | FileCheck %t/plain-shared-add.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/unknown-attribute.pto -o - 2>&1 | FileCheck %t/unknown-attribute.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/peer-uninitialized-on-unselected-pes.pto -o - 2>&1 | FileCheck %t/peer-uninitialized-on-unselected-pes.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/extract-uninitialized-on-unselected-pes.pto -o - 2>&1 | FileCheck %t/extract-uninitialized-on-unselected-pes.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/broadcast-uninitialized-on-unselected-pes.pto -o - 2>&1 | FileCheck %t/broadcast-uninitialized-on-unselected-pes.pto
+
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/peer-four.pto -o - 2>&1 | FileCheck %t/peer-four.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/peer-negative.pto -o - 2>&1 | FileCheck %t/peer-negative.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/incomplete-writer.pto 2>&1 | FileCheck %t/incomplete-writer.pto
+
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/overlap-broadcast.pto 2>&1 | FileCheck %t/overlap-broadcast.pto
+
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/no-writer.pto 2>&1 | FileCheck %t/no-writer.pto
+
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/reused-offset.pto 2>&1 | FileCheck %t/reused-offset.pto
+
+
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/rcp-peer.pto 2>&1 | FileCheck %t/rcp-peer.pto
+
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/move-role-conflict.pto -o - 2>&1 | FileCheck %t/move-role-conflict.pto
+// RUN: not ptoas --pto-arch=tcore %t/move-role-conflict.pto -o - 2>&1 | FileCheck %t/move-role-conflict.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/peer-shared-src.pto -o - 2>&1 | FileCheck %t/peer-shared-src.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/peer-unequal-tiles.pto -o - 2>&1 | FileCheck %t/peer-unequal-tiles.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/peer-ui32.pto -o - 2>&1 | FileCheck %t/peer-ui32.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/peer-dynamic-i64.pto -o - 2>&1 | FileCheck %t/peer-dynamic-i64.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/peer-extra-attribute.pto -o - 2>&1 | FileCheck %t/peer-extra-attribute.pto
+
+//--- peer-mask-three.pto
+!L = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 32x4xf32>
+!G = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %peer: ui64) {
+    %src = pto.tcore.alloc_tile : !L
+    %shared = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !L
+    pto.tcore.gmov ins(%src, %peer : !L, ui64) outs(%dst : !L) {pe_mask = 3 : i32}
+    return
+  }
+}
+// CHECK: requires a shared pe_mask
+
+//--- peer-mask-wide.pto
+!L = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 32x4xf32>
+!G = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %peer: ui64) {
+    %src = pto.tcore.alloc_tile : !L
+    %shared = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !L
+    pto.tcore.gmov ins(%src, %peer : !L, ui64) outs(%dst : !L) {pe_mask = 16 : i32}
+    return
+  }
+}
+// CHECK: requires a shared pe_mask
+
+//--- peer-alias.pto
+!L = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 32x4xf32>
+!G = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %peer: ui64) {
+    %src = pto.tcore.alloc_tile : !L
+    %shared = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !L
+    pto.tcore.gmov ins(%src, %peer : !L, ui64) outs(%src : !L) {pe_mask = 15 : i32}
+    return
+  }
+}
+// CHECK: destination must not alias the input tile
+
+//--- peer-layout.pto
+!L = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 32x4xf32>
+!G = !pto.tcore.partition_tensor_view<32x4xf32>
+!N = !pto.tcore.tile_buf<local, 4x8xf32, blayout=n8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %peer: ui64) {
+    %src = pto.tcore.alloc_tile : !N
+    %shared = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !N
+    pto.tcore.gmov ins(%src, %peer : !N, ui64) outs(%dst : !N) {pe_mask = 15 : i32}
+    return
+  }
+}
+// CHECK: requires a row_major, m16 or m32 tile
+
+//--- peer-wide-illegal-mask.pto
+!L = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 32x4xf32>
+!G = !pto.tcore.partition_tensor_view<32x4xf32>
+!F = !pto.tcore.tile_buf<local, 32x4xf64>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %peer: ui64) {
+    %src = pto.tcore.alloc_tile : !F
+    %shared = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !F
+    pto.tcore.gmov ins(%src, %peer : !F, ui64) outs(%dst : !F) {pe_mask = 5 : i32}
+    return
+  }
+}
+// CHECK: requires a shared pe_mask
+
+//--- shared-mask.pto
+!L = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 32x4xf32>
+!G = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %peer: ui64) {
+    %src = pto.tcore.alloc_tile : !L
+    %shared = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !L
+    pto.tcore.tmov ins(%src : !L) outs(%shared : !S) {pe_mask = 3 : i32}
+    return
+  }
+}
+// CHECK: requires a shared pe_mask
+
+//--- shared-shape.pto
+!L = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 32x4xf32>
+!G = !pto.tcore.partition_tensor_view<32x4xf32>
+!M = !pto.tcore.tile_buf<local, 31x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %peer: ui64) {
+    %src = pto.tcore.alloc_tile : !M
+    %shared = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !L
+    pto.tcore.tmov ins(%src : !M) outs(%shared : !S) {pe_mask = 8 : i32}
+    return
+  }
+}
+// CHECK: requires identical source and destination tile types
+
+//--- shared-invalid-direction.pto
+!L = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 32x4xf32>
+!G = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %peer: ui64) {
+    %src = pto.tcore.alloc_tile : !L
+    %shared = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !L
+    pto.tcore.tmov ins(%src : !L) outs(%dst : !L) {pe_mask = 8 : i32}
+    return
+  }
+}
+// CHECK: pe_mask requires a shared operand
+
+//--- shared-unwritten.pto
+!L = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 32x4xf32>
+!G = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %peer: ui64) {
+    %src = pto.tcore.alloc_tile : !L
+    %shared = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !L
+    pto.tcore.tmov ins(%shared : !S) outs(%dst : !L) {pe_mask = 15 : i32}
+    return
+  }
+}
+// CHECK: reads an unpublished TCore shared tile
+
+//--- shared-noop-unpublished.pto
+!L = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 32x4xf32>
+!G = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %peer: ui64) {
+    %src = pto.tcore.alloc_tile : !L
+    %shared = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !L
+    pto.tcore.tload ins(%gm : !G) outs(%src : !L)
+    pto.tcore.tmov ins(%src : !L) outs(%shared : !S) {pe_mask = 0 : i32}
+    pto.tcore.tmov ins(%shared : !S) outs(%dst : !L) {pe_mask = 15 : i32}
+    return
+  }
+}
+// CHECK: reads an unpublished TCore shared tile
+
+//--- shared-multiple-publishers.pto
+!L = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 32x4xf32>
+!G = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %peer: ui64) {
+    %src = pto.tcore.alloc_tile : !L
+    %shared = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !L
+    pto.tcore.tload ins(%gm : !G) outs(%src : !L)
+    pto.tcore.tmov ins(%src : !L) outs(%shared : !S) {pe_mask = 12 : i32}
+    pto.tcore.tmov ins(%shared : !S) outs(%dst : !L) {pe_mask = 15 : i32}
+    return
+  }
+}
+// CHECK: whole Shared TMOV requires an explicit single producer
+
+//--- part-unpublished.pto
+!L = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 32x4xf32>
+!G = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %peer: ui64) {
+    %src = pto.tcore.alloc_tile : !L
+    %shared = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !L
+    pto.tcore.tstore ins(%shared : !S) outs(%gm : !G) {pe_mask = 1 : i32}
+    return
+  }
+}
+// CHECK: reads an unpublished TCore shared tile
+
+//--- part-local-source.pto
+!L = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 32x4xf32>
+!G = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %peer: ui64) {
+    %src = pto.tcore.alloc_tile : !L
+    %shared = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !L
+    pto.tcore.tstore ins(%src : !L) outs(%gm : !G) {pe_mask = 1 : i32}
+    return
+  }
+}
+// CHECK: pe_mask requires a shared source tile
+
+//--- plain-shared-load.pto
+!L = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 32x4xf32>
+!G = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %peer: ui64) {
+    %src = pto.tcore.alloc_tile : !L
+    %shared = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !L
+    pto.tcore.tload ins(%gm : !G) outs(%shared : !S) {pe_mask = 12 : i32}
+    return
+  }
+}
+// CHECK: whole Shared TLOAD requires an explicit single producer
+
+//--- plain-shared-store.pto
+!L = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 32x4xf32>
+!G = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %peer: ui64) {
+    %src = pto.tcore.alloc_tile : !L
+    %shared = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !L
+    pto.tcore.tstore ins(%shared : !S) outs(%gm : !G)
+    return
+  }
+}
+// CHECK: reads an unpublished TCore shared tile
+
+//--- plain-shared-add.pto
+!L = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 32x4xf32>
+!G = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %peer: ui64) {
+    %src = pto.tcore.alloc_tile : !L
+    %shared = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !S
+    pto.tcore.tload ins(%gm : !G) outs(%shared : !S)
+    pto.tcore.tadd ins(%shared, %shared : !S, !S) outs(%dst : !S)
+    return
+  }
+}
+// CHECK: shared tile C++ lowering is not implemented for this operation
+
+//--- unknown-attribute.pto
+!L = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 32x4xf32>
+!G = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %peer: ui64) {
+    %src = pto.tcore.alloc_tile : !L
+    %shared = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !L
+    pto.tcore.tload ins(%gm : !G) outs(%src : !L)
+    pto.tcore.tmov ins(%src : !L) outs(%shared : !S) {pe_mask = 8 : i32}
+    pto.tcore.tmov ins(%shared : !S) outs(%dst : !L) {pe_mask = 15 : i32, unexpected}
+    return
+  }
+}
+// CHECK: unsupported TCore operation attribute: unexpected
+
+//--- peer-uninitialized-on-unselected-pes.pto
+!L = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 32x4xf32>
+!G = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %peer: ui64) {
+    %src = pto.tcore.alloc_tile : !L
+    %shared = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !L
+    pto.tcore.tload ins(%gm : !G) outs(%src : !L)
+    pto.tcore.gmov ins(%src, %peer : !L, ui64) outs(%dst : !L) {pe_mask = 14 : i32}
+    pto.tcore.tstore ins(%dst : !L) outs(%gm : !G)
+    return
+  }
+}
+// CHECK: reads an uninitialized TCore tile
+
+//--- extract-uninitialized-on-unselected-pes.pto
+!L = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 32x4xf32>
+!G = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %peer: ui64) {
+    %src = pto.tcore.alloc_tile : !L
+    %shared = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !L
+    pto.tcore.tload ins(%gm : !G) outs(%src : !L)
+    pto.tcore.tmov ins(%src : !L) outs(%shared : !S) {pe_mask = 8 : i32}
+    pto.tcore.tmov ins(%shared : !S) outs(%dst : !L) {pe_mask = 8 : i32}
+    pto.tcore.tstore ins(%dst : !L) outs(%gm : !G)
+    return
+  }
+}
+// CHECK: reads an uninitialized TCore tile
+
+//--- broadcast-uninitialized-on-unselected-pes.pto
+!L = !pto.tcore.tile_buf<local, 32x4xf32>
+!S = !pto.tcore.tile_buf<shared, 32x4xf32>
+!G = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %peer: ui64) {
+    %src = pto.tcore.alloc_tile : !L
+    %shared = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !L
+    pto.tcore.tload ins(%gm : !G) outs(%src : !L)
+    pto.tcore.tmov ins(%src : !L) outs(%shared : !S) {pe_mask = 8 : i32}
+    pto.tcore.tmov ins(%shared : !S) outs(%dst : !L) {pe_mask = 8 : i32}
+    pto.tcore.gmov ins(%dst, %peer : !L, ui64) outs(%src : !L) {pe_mask = 8 : i32}
+    return
+  }
+}
+// CHECK: reads an uninitialized TCore tile
+
+//--- peer-four.pto
+!L = !pto.tcore.tile_buf<local, 4x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !L
+    %b = pto.tcore.alloc_tile : !L
+    %peer = arith.constant 4 : i64
+    pto.tcore.gmov ins(%a, %peer : !L, i64) outs(%b : !L) {pe_mask = 15 : i32}
+    return
+  }
+}
+// CHECK: peer_tid must identify a Core4 PE in [0, 3]
+
+//--- peer-negative.pto
+!L = !pto.tcore.tile_buf<local, 4x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !L
+    %b = pto.tcore.alloc_tile : !L
+    %peer = arith.constant -1 : i64
+    pto.tcore.gmov ins(%a, %peer : !L, i64) outs(%b : !L) {pe_mask = 15 : i32}
+    return
+  }
+}
+// CHECK: peer_tid must identify a Core4 PE in [0, 3]
+
+//--- incomplete-writer.pto
+!Part = !pto.tcore.tile_buf<local, 8x4xf32>
+!Shared = !pto.tcore.tile_buf<shared, 32x4xf32>
+!W = !pto.tcore.writer<!Shared>
+!V = !pto.tcore.write_view<!Shared, !Part>
+!G = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %zero = arith.constant 0 : i64
+    %w = pto.tcore.tile_writer : !W
+    %v = pto.tcore.writer_single %w[%zero] : !W -> !V
+    pto.tcore.tload ins(%gm : !G) outs(%v : !V) {pe_mask = 8 : i32}
+    %s = pto.tcore.writer_finish %w : !W -> !Shared
+    return
+  }
+}
+// CHECK: Shared writer must cover every parent CELL
+
+//--- overlap-broadcast.pto
+!Part = !pto.tcore.tile_buf<local, 8x4xf32>
+!Shared = !pto.tcore.tile_buf<shared, 32x4xf32>
+!W = !pto.tcore.writer<!Shared>
+!V = !pto.tcore.write_view<!Shared, !Part>
+!G = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %zero = arith.constant 0 : i64
+    %w = pto.tcore.tile_writer : !W
+    %v = pto.tcore.writer_single %w[%zero] : !W -> !V
+    pto.tcore.tload ins(%gm : !G) outs(%v : !V) {pe_mask = 15 : i32}
+    %s = pto.tcore.writer_finish %w : !W -> !Shared
+    return
+  }
+}
+// CHECK: constant CELL offset overlaps
+
+//--- no-writer.pto
+!Part = !pto.tcore.tile_buf<local, 8x4xf32>
+!Shared = !pto.tcore.tile_buf<shared, 32x4xf32>
+!W = !pto.tcore.writer<!Shared>
+!V = !pto.tcore.write_view<!Shared, !Part>
+!G = !pto.tcore.partition_tensor_view<32x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %zero = arith.constant 0 : i64
+    %w = pto.tcore.tile_writer : !W
+    %v = pto.tcore.writer_single %w[%zero] : !W -> !V
+    pto.tcore.tload ins(%gm : !G) outs(%v : !V) {pe_mask = 0 : i32}
+    %s = pto.tcore.writer_finish %w : !W -> !Shared
+    return
+  }
+}
+// CHECK: zero PE mask cannot submit
+
+//--- reused-offset.pto
+!Part = !pto.tcore.tile_buf<local, 8x4xf32>
+!Shared = !pto.tcore.tile_buf<shared, 16x4xf32>
+!W = !pto.tcore.writer<!Shared>
+!V = !pto.tcore.write_view<!Shared, !Part>
+!G = !pto.tcore.partition_tensor_view<16x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %offset: i64) {
+    %w = pto.tcore.tile_writer : !W
+    %first = pto.tcore.writer_first %w[%offset] : !W -> !V
+    %last = pto.tcore.writer_last %w[%offset] : !W -> !V
+    pto.tcore.tload ins(%gm : !G) outs(%first : !V) {pe_mask = 8 : i32}
+    pto.tcore.tload ins(%gm : !G) outs(%last : !V) {pe_mask = 8 : i32}
+    %s = pto.tcore.writer_finish %w : !W -> !Shared
+    return
+  }
+}
+// CHECK: overlapping writer CELL ranges at the same dynamic offset
+
+//--- rcp-peer.pto
+!T = !pto.tcore.tile_buf<local, 1x8x!pto.tcore.rcpE6M2>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%peer: ui64) {
+    %x = pto.tcore.alloc_tile : !T
+    %y = pto.tcore.alloc_tile : !T
+    pto.tcore.gmov ins(%x, %peer : !T, ui64) outs(%y : !T)
+    return
+  }
+}
+// CHECK: GMOV requires an architectural numeric payload
+
+//--- masked-read-footprint.pto
+!P = !pto.tcore.tile_buf<local, 2x32xi32>
+!Q = !pto.tcore.tile_buf<local, 1x32xi32, valid=1x2>
+!R = !pto.tcore.reader<!P>
+!V = !pto.tcore.read_view<!P, !Q>
+!G = !pto.tcore.partition_tensor_view<1x2xi32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @read_after_masked_peer_move(%gm: !G) {
+    %next = arith.constant 1 : i64
+    %peer = arith.constant 0 : i64
+    %full = pto.tcore.alloc_tile : !P
+    pto.tcore.ttri outs(%full : !P)
+    %p = pto.tcore.alloc_tile : !P
+    %r = pto.tcore.tile_reader %p : !P -> !R
+    %v = pto.tcore.tile_read %r[%next] : !R -> !V
+    pto.tcore.gmov ins(%full, %peer : !P, i64) outs(%p : !P) {pe_mask = 8 : i32}
+    pto.tcore.tstore ins(%v : !V) outs(%gm : !G)
+    return
+  }
+}
+// CHECK: reads an uninitialized TCore tile
+
+//--- move-role-conflict.pto
+!G = !pto.tcore.partition_tensor_view<16x8xf32>
+!A = !pto.tcore.tile_buf<local, 16x8xf32, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 8x8xf32, blayout=n8>
+!GB = !pto.tcore.partition_tensor_view<8x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%src : !G, %weight : !GB, %peer : ui64) {
+    %in = pto.tcore.alloc_tile : !A
+    %received = pto.tcore.alloc_tile : !A
+    %left = pto.tcore.alloc_tile : !A
+    %out = pto.tcore.alloc_tile : !A
+    pto.tcore.tload ins(%src : !G) outs(%in : !A)
+    pto.tcore.gmov ins(%in, %peer : !A, ui64) outs(%received : !A) {pe_mask = 15 : i32}
+    pto.tcore.tmov ins(%received : !A) outs(%left : !A)
+    %right = pto.tcore.alloc_tile : !B
+    pto.tcore.tload ins(%weight : !GB) outs(%right : !B)
+    pto.tcore.tmatmul ins(%left, %right : !A, !B) outs(%out : !A)
+    return
+  }
+}
+// CHECK: conflicting TCore C++ tile roles for the same allocation
+
+//--- peer-shared-src.pto
+// CHECK: requires identical local source and destination tiles
+!S = !pto.tcore.tile_buf<shared, 4x8xf32>
+!D = !pto.tcore.tile_buf<local, 4x8xf32>
+!G = !pto.tcore.partition_tensor_view<4x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%input: !G, %peer: ui64) {
+    %src = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !D
+    pto.tcore.tload ins(%input : !G) outs(%src : !S) {pe_mask = 8 : i32}
+    pto.tcore.gmov ins(%src, %peer : !S, ui64) outs(%dst : !D)
+    return
+  }
+}
+
+//--- peer-unequal-tiles.pto
+// CHECK: requires identical local source and destination tiles
+!S = !pto.tcore.tile_buf<local, 4x8xf32>
+!D = !pto.tcore.tile_buf<local, 4x8xi32>
+!G = !pto.tcore.partition_tensor_view<4x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%input: !G, %peer: ui64) {
+    %src = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !D
+    pto.tcore.tload ins(%input : !G) outs(%src : !S)
+    pto.tcore.gmov ins(%src, %peer : !S, ui64) outs(%dst : !D)
+    return
+  }
+}
+
+//--- peer-ui32.pto
+// CHECK: requires a ui64 peer_tid argument or i64 constant
+!S = !pto.tcore.tile_buf<local, 4x8xf32>
+!D = !pto.tcore.tile_buf<local, 4x8xf32>
+!G = !pto.tcore.partition_tensor_view<4x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%input: !G, %peer: ui32) {
+    %src = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !D
+    pto.tcore.tload ins(%input : !G) outs(%src : !S)
+    pto.tcore.gmov ins(%src, %peer : !S, ui32) outs(%dst : !D)
+    return
+  }
+}
+
+//--- peer-dynamic-i64.pto
+// CHECK: requires a ui64 peer_tid argument or i64 constant
+!S = !pto.tcore.tile_buf<local, 4x8xf32>
+!D = !pto.tcore.tile_buf<local, 4x8xf32>
+!G = !pto.tcore.partition_tensor_view<4x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%input: !G, %peer: i64) {
+    %src = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !D
+    pto.tcore.tload ins(%input : !G) outs(%src : !S)
+    pto.tcore.gmov ins(%src, %peer : !S, i64) outs(%dst : !D)
+    return
+  }
+}
+
+//--- peer-extra-attribute.pto
+// CHECK: unsupported TCore operation attribute: unexpected
+!S = !pto.tcore.tile_buf<local, 4x8xf32>
+!D = !pto.tcore.tile_buf<local, 4x8xf32>
+!G = !pto.tcore.partition_tensor_view<4x8xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%input: !G, %peer: ui64) {
+    %src = pto.tcore.alloc_tile : !S
+    %dst = pto.tcore.alloc_tile : !D
+    pto.tcore.tload ins(%input : !G) outs(%src : !S)
+    pto.tcore.gmov ins(%src, %peer : !S, ui64) outs(%dst : !D) {unexpected = true}
+    return
+  }
+}

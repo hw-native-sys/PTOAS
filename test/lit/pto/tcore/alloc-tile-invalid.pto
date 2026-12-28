@@ -1,0 +1,179 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/unexpected-attr.pto -o - 2>&1 | FileCheck %t/unexpected-attr.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/tile-func-arg.pto -o - 2>&1 | FileCheck %t/tile-func-arg.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shared-non-row-major.pto -o - 2>&1 | FileCheck %t/shared-non-row-major.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/f64-m16.pto -o - 2>&1 | FileCheck %t/f64-m16.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/f64-m32-rows.pto -o - 2>&1 | FileCheck %t/f64-m32-rows.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/m16-rows-exceed.pto -o - 2>&1 | FileCheck %t/m16-rows-exceed.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/m32-rows-exceed.pto -o - 2>&1 | FileCheck %t/m32-rows-exceed.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/valid-zero.pto -o - 2>&1 | FileCheck %t/valid-zero.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/valid-exceeds-phys.pto -o - 2>&1 | FileCheck %t/valid-exceeds-phys.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/rank-invalid.pto -o - 2>&1 | FileCheck %t/rank-invalid.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/valid-rank-invalid.pto -o - 2>&1 | FileCheck %t/valid-rank-invalid.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/dynamic-dim.pto -o - 2>&1 | FileCheck %t/dynamic-dim.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/invalid-layout.pto -o - 2>&1 | FileCheck %t/invalid-layout.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/unknown-modifier.pto -o - 2>&1 | FileCheck %t/unknown-modifier.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/unsupported-dtype.pto -o - 2>&1 | FileCheck %t/unsupported-dtype.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/packed-capacity-over.pto -o - 2>&1 | FileCheck %t/packed-capacity-over.pto
+
+// Check the alternate axis, modifier and capacity with independent parses.
+// RUN: sed 's/17x8/16x9/' %t/valid-exceeds-phys.pto > %t/valid-cols-exceed.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/valid-cols-exceed.pto -o - 2>&1 | FileCheck %t/valid-exceeds-phys.pto
+// RUN: sed 's/16x[^x]*xf32/16x8xf32, valid=?x8/' %t/dynamic-dim.pto > %t/dynamic-valid.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/dynamic-valid.pto -o - 2>&1 | FileCheck %t/dynamic-dim.pto
+// RUN: sed 's/slot=0/pad=0/' %t/unknown-modifier.pto > %t/unknown-pad.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/unknown-pad.pto -o - 2>&1 | FileCheck %t/unknown-modifier.pto
+// RUN: sed 's/local, 16384x9x/shared, 262145x1x/' %t/packed-capacity-over.pto > %t/packed-shared-over.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/packed-shared-over.pto -o - 2>&1 | FileCheck %t/packed-capacity-over.pto --check-prefix=SHARED
+
+//--- unexpected-attr.pto
+// CHECK: error: unsupported TCore operation attribute: addr
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %tile = pto.tcore.alloc_tile {addr = 0 : i64} : !pto.tcore.tile_buf<local, 16x32xf32>
+    return
+  }
+}
+
+//--- tile-func-arg.pto
+// CHECK: error: TCore entry arguments must be GM views
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%t: !pto.tcore.tile_buf<local, 16x32xf32>) {
+    return
+  }
+}
+
+//--- shared-non-row-major.pto
+// CHECK: error: shared tiles require row_major layout
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %tile = pto.tcore.alloc_tile : !pto.tcore.tile_buf<shared, 16x16xf32, blayout=m16>
+    return
+  }
+}
+
+//--- f64-m16.pto
+// CHECK: error: 64-bit TCore tiles cannot use m16 layout
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %tile = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 16x4xf64, blayout=m16>
+    return
+  }
+}
+
+//--- f64-m32-rows.pto
+// CHECK: error: 64-bit m32 TCore tiles require 32 rows
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %tile = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 16x4xf64, blayout=m32>
+    return
+  }
+}
+
+//--- m16-rows-exceed.pto
+// CHECK: error: matrix M layout rows must not exceed 16
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %tile = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 17x4xf32, blayout=m16>
+    return
+  }
+}
+
+//--- m32-rows-exceed.pto
+// CHECK: error: matrix M layout rows must not exceed 32
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %tile = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 33x4xf32, blayout=m32>
+    return
+  }
+}
+
+//--- valid-zero.pto
+// CHECK: error: requires a positive static valid region within the TCore tile shape
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %tile = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 16x8xf32, valid=0x8>
+    return
+  }
+}
+
+//--- valid-exceeds-phys.pto
+// CHECK: error: requires a positive static valid region within the TCore tile shape
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %tile = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 16x8xf32, valid=17x8>
+    return
+  }
+}
+
+//--- rank-invalid.pto
+// CHECK: error: TCore requires a rank-2 shape
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %tile = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 16xf32>
+    return
+  }
+}
+
+//--- valid-rank-invalid.pto
+// CHECK: error: TCore requires a rank-2 valid region
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %tile = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 16x8xf32, valid=16>
+    return
+  }
+}
+
+//--- dynamic-dim.pto
+// CHECK: error:
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %tile = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 16x?xf32>
+    return
+  }
+}
+
+//--- invalid-layout.pto
+// CHECK: error: expected TCore layout row_major, m16, m32 or n8
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %tile = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 16x8xf32, blayout=col_major>
+    return
+  }
+}
+
+//--- unknown-modifier.pto
+// CHECK: error: expected 'blayout'
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %tile = pto.tcore.alloc_tile : !pto.tcore.tile_buf<shared, 16x8xf32, slot=0>
+    return
+  }
+}
+
+//--- unsupported-dtype.pto
+// CHECK: error: unsupported TCore element dtype
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %tile = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 16x8xi1>
+    return
+  }
+}
+
+//--- packed-capacity-over.pto
+// CHECK: error: TCore local tile physical capacity exceeds 64 KiB
+// SHARED: error: TCore tile physical capacity exceeds 256 KiB
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %tile = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 16384x9x!pto.tcore.f4E2M1x2>
+    return
+  }
+}

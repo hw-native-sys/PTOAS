@@ -1,0 +1,418 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=tcore %s -o - | FileCheck %s
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %s -o %t.pto && FileCheck %s --check-prefix=IR < %t.pto
+// RUN: ptoas --pto-arch=tcore %t.pto -o - | FileCheck %s
+
+!F = !pto.tcore.partition_tensor_view<2x3xf32>
+!I = !pto.tcore.partition_tensor_view<2x3xi32>
+!U = !pto.tcore.partition_tensor_view<2x3xui32>
+!M = !pto.tcore.partition_tensor_view<2x3xui8>
+!F1 = !pto.tcore.partition_tensor_view<1x1xf32>
+!U1 = !pto.tcore.partition_tensor_view<1x1xui32>
+!TF = !pto.tcore.tile_buf<local, 4x8xf32, valid=2x3>
+!TI = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x3>
+!TU = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x3>
+!TM = !pto.tcore.tile_buf<local, 4x8xui8, valid=2x3>
+
+!B4 = !pto.tcore.partition_tensor_view<1x8x!pto.tcore.f4E2M1x2>
+!GI = !pto.tcore.partition_tensor_view<1x4xi32>
+!Data = !pto.tcore.tile_buf<local, 16x8x!pto.tcore.f4E2M1x2, valid=1x8, blayout=m16>
+!Index = !pto.tcore.tile_buf<local, 16x4xi32, valid=1x4, blayout=m16>
+!Basis = !pto.tcore.tile_buf<local, 16x4xui8, valid=1x4, blayout=m16>
+!P = !pto.tcore.predicate_ref<!Basis>
+!R = !pto.tcore.reader<!P>
+!Mask = !pto.tcore.read_view<!P, !P>
+!IndexReader = !pto.tcore.reader<!Index>
+!InIndex = !pto.tcore.read_view<!Index, !Index>
+!W = !pto.tcore.writer<!Data>
+!Old = !pto.tcore.write_view<!Data, !Data>
+
+!Small = !pto.tcore.tile_buf<local, 2x3xui32>
+
+!ScaleGM = !pto.tcore.partition_tensor_view<1x2x!pto.tcore.f8E8M0>
+!PairGM = !pto.tcore.partition_tensor_view<1x4x!pto.tcore.f4E2M1x2>
+!ScaleData = !pto.tcore.tile_buf<local, 32x4x!pto.tcore.f8E8M0, valid=1x2, blayout=m32>
+!PairData = !pto.tcore.tile_buf<local, 32x8x!pto.tcore.f4E2M1x2, valid=1x4, blayout=m32>
+!ByteGM = !pto.tcore.partition_tensor_view<1x2xui8>
+!DispGM = !pto.tcore.partition_tensor_view<1x2xi32>
+!ScaleWriter = !pto.tcore.writer<!ScaleData>
+!ScalePart = !pto.tcore.write_view<!ScaleData, !ScaleData>
+!PairWriter = !pto.tcore.writer<!PairData>
+!PairPart = !pto.tcore.write_view<!PairData, !PairData>
+!ByteTile = !pto.tcore.tile_buf<local, 32x4xui8, valid=1x2, blayout=m32>
+!DispTile = !pto.tcore.tile_buf<local, 32x2xi32, valid=1x2, blayout=m32>
+
+module attributes {pto.target_arch = "tcore"} {
+  // CHECK-LABEL: extern "C" void bounded_mask(
+  // CHECK-SAME: int64_t [[LO:v[0-9]+]], int64_t [[HI:v[0-9]+]]
+  // CHECK: pto::IndexedByteRange [[R:v[0-9]+]] = {{.*}}pto::IndexedByteRange{lo, hi}; }([[LO]], [[HI]]);
+  // CHECK: MGATHER_MASK<{{.*}}, ptoas_tcore::TmaPadValue::Max>({{.*}}, [[R]]);
+  // CHECK: MSCATTER_MASK({{.*}}, [[R]]);
+  // IR-LABEL: func.func @bounded_mask(
+  // IR: [[R:%[^ ]+]] = pto.tcore.indexed_byte_range
+  // IR: pto.tcore.mgather.mask {{.*}}range([[R]]) outs({{.*}}pad = #pto.tcore<max>
+  // IR: pto.tcore.mscatter.mask {{.*}}range([[R]]) outs(
+  func.func @bounded_mask(%base: !F1, %scattered: !F1, %idxGM: !I, %maskGM: !M, %out: !F, %lo: i64, %hi: i64) {
+    %r = pto.tcore.indexed_byte_range %lo, %hi
+    %idx = pto.tcore.alloc_tile : !TI
+    %mask = pto.tcore.alloc_tile : !TM
+    %tile = pto.tcore.alloc_tile : !TF
+    pto.tcore.tload ins(%idxGM : !I) outs(%idx : !TI)
+    pto.tcore.tload ins(%maskGM : !M) outs(%mask : !TM)
+    pto.tcore.mgather.mask ins(%base, %idx, %mask : !F1, !TI, !TM) range(%r) outs(%tile : !TF) {pad = #pto.tcore<max>}
+    pto.tcore.mscatter.mask ins(%tile, %idx, %mask : !TF, !TI, !TM) range(%r) outs(%scattered : !F1)
+    pto.tcore.tstore ins(%tile : !TF) outs(%out : !F)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void bounded_plain(
+  // CHECK: pto::IndexedByteRange [[R:v[0-9]+]] = {{.*}}pto::IndexedByteRange{lo, hi}; }(
+  // CHECK: MGATHER<{{.*}}, ptoas_tcore::TmaPadValue::Zero>({{.*}}, [[R]]);
+  // CHECK: MSCATTER({{.*}}, [[R]]);
+  // IR-LABEL: func.func @bounded_plain(
+  // IR: pto.tcore.indexed_byte_range
+  func.func @bounded_plain(%base: !F1, %idxGM: !I, %scattered: !F1, %out: !F) {
+    %lo = arith.constant -4 : i64
+    %hi = arith.constant 4 : i64
+    %r = pto.tcore.indexed_byte_range %lo, %hi
+    %idx = pto.tcore.alloc_tile : !TI
+    %tile = pto.tcore.alloc_tile : !TF
+    pto.tcore.tload ins(%idxGM : !I) outs(%idx : !TI)
+    pto.tcore.mgather ins(%base, %idx : !F1, !TI) range(%r) outs(%tile : !TF) {pad = #pto.tcore<zero>}
+    pto.tcore.mscatter ins(%tile, %idx : !TF, !TI) range(%r) outs(%scattered : !F1)
+    pto.tcore.tstore ins(%tile : !TF) outs(%out : !F)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void bounded_atomics(
+  // CHECK: pto::IndexedByteRange [[R:v[0-9]+]] = {{.*}}pto::IndexedByteRange{lo, hi}; }(
+  // CHECK: uint32_t [[COL:v[0-9]+]] = 3u;
+  // CHECK-NEXT: uint32_t [[ROW:v[0-9]+]] = 2u;
+  // CHECK-NEXT: MGATHER_CAS({{.*}}, [[COL]], [[R]], [[ROW]]);
+  // CHECK: MGATHER_EXCH({{.*}}, [[R]], {{v[0-9]+}});
+  // CHECK: MGATHER_ADD({{.*}}, [[R]], {{v[0-9]+}});
+  // CHECK: MGATHER_MAX({{.*}}, [[R]], {{v[0-9]+}});
+  // CHECK: MGATHER_MIN({{.*}}, [[R]], {{v[0-9]+}});
+  // CHECK: MGATHER_AND({{.*}}, [[R]], {{v[0-9]+}});
+  // CHECK: MGATHER_XOR({{.*}}, [[R]], {{v[0-9]+}});
+  // CHECK: MGATHER_INC({{.*}}, [[R]], {{v[0-9]+}});
+  // CHECK: MGATHER_DEC({{.*}}, [[R]], {{v[0-9]+}});
+  // CHECK: MGATHER_OR({{.*}}, [[R]], {{v[0-9]+}});
+  // CHECK: MSCATTER_ADD({{.*}}, [[R]], {{v[0-9]+}});
+  // CHECK: MSCATTER_MAX({{.*}}, [[R]], {{v[0-9]+}});
+  // CHECK: MSCATTER_MIN({{.*}}, [[R]], {{v[0-9]+}});
+  // CHECK: MSCATTER_AND({{.*}}, [[R]], {{v[0-9]+}});
+  // CHECK: MSCATTER_XOR({{.*}}, [[R]], {{v[0-9]+}});
+  // CHECK: MSCATTER_INC({{.*}}, [[R]], {{v[0-9]+}});
+  // CHECK: MSCATTER_DEC({{.*}}, [[R]], {{v[0-9]+}});
+  // CHECK: MSCATTER_OR({{.*}}, [[R]], {{v[0-9]+}});
+  // CHECK: MSCATTER_POPC({{.*}}, [[R]], {{v[0-9]+}});
+  // IR-LABEL: func.func @bounded_atomics(
+  // IR: pto.tcore.mgather.cas {{.*}}range(
+  // IR: pto.tcore.mscatter.popc {{.*}}range(
+  func.func @bounded_atomics(%base: !U1, %idxGM: !I, %valGM: !U, %oldGM: !U, %lo: i64, %hi: i64) {
+    %r = pto.tcore.indexed_byte_range %lo, %hi
+    %idx = pto.tcore.alloc_tile : !TI
+    %val = pto.tcore.alloc_tile : !TU
+    %old = pto.tcore.alloc_tile : !TU
+    pto.tcore.tload ins(%idxGM : !I) outs(%idx : !TI)
+    pto.tcore.tload ins(%valGM : !U) outs(%val : !TU)
+    pto.tcore.mgather.cas ins(%base, %idx, %val, %val : !U1, !TI, !TU, !TU) range(%r) outs(%old : !TU)
+    pto.tcore.tstore ins(%old : !TU) outs(%oldGM : !U)
+    pto.tcore.mgather.exch ins(%base, %idx, %val : !U1, !TI, !TU) range(%r) outs(%old : !TU)
+    pto.tcore.mgather.add ins(%base, %idx, %val : !U1, !TI, !TU) range(%r) outs(%old : !TU)
+    pto.tcore.mgather.max ins(%base, %idx, %val : !U1, !TI, !TU) range(%r) outs(%old : !TU)
+    pto.tcore.mgather.min ins(%base, %idx, %val : !U1, !TI, !TU) range(%r) outs(%old : !TU)
+    pto.tcore.mgather.and ins(%base, %idx, %val : !U1, !TI, !TU) range(%r) outs(%old : !TU)
+    pto.tcore.mgather.xor ins(%base, %idx, %val : !U1, !TI, !TU) range(%r) outs(%old : !TU)
+    pto.tcore.mgather.inc ins(%base, %idx, %val : !U1, !TI, !TU) range(%r) outs(%old : !TU)
+    pto.tcore.mgather.dec ins(%base, %idx, %val : !U1, !TI, !TU) range(%r) outs(%old : !TU)
+    pto.tcore.mgather.or ins(%base, %idx, %val : !U1, !TI, !TU) range(%r) outs(%old : !TU)
+    pto.tcore.mscatter.add ins(%idx, %val : !TI, !TU) range(%r) outs(%base : !U1)
+    pto.tcore.mscatter.max ins(%idx, %val : !TI, !TU) range(%r) outs(%base : !U1)
+    pto.tcore.mscatter.min ins(%idx, %val : !TI, !TU) range(%r) outs(%base : !U1)
+    pto.tcore.mscatter.and ins(%idx, %val : !TI, !TU) range(%r) outs(%base : !U1)
+    pto.tcore.mscatter.xor ins(%idx, %val : !TI, !TU) range(%r) outs(%base : !U1)
+    pto.tcore.mscatter.inc ins(%idx, %val : !TI, !TU) range(%r) outs(%base : !U1)
+    pto.tcore.mscatter.dec ins(%idx, %val : !TI, !TU) range(%r) outs(%base : !U1)
+    pto.tcore.mscatter.or ins(%idx, %val : !TI, !TU) range(%r) outs(%base : !U1)
+    pto.tcore.mscatter.popc ins(%idx : !TI) range(%r) outs(%base : !U1)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void bounded_zero(
+  // CHECK: pto::IndexedByteRange [[ZERO:v[0-9]+]] = {{.*}}pto::IndexedByteRange{lo, hi}; }(
+  // CHECK: MGATHER({{.*}}, [[ZERO]]);
+  // CHECK: MGATHER_MASK<{{.*}}, ptoas_tcore::TmaPadValue::Min>(
+  // IR-LABEL: func.func @bounded_zero(
+  // IR: pto.tcore.mgather {{.*}}range(
+  func.func @bounded_zero(%base: !F1, %idxGM: !I, %maskGM: !M, %out: !F) {
+    %zero = arith.constant 0 : i64
+    %r = pto.tcore.indexed_byte_range %zero, %zero
+    %idx = pto.tcore.alloc_tile : !TI
+    %mask = pto.tcore.alloc_tile : !TM
+    %tile = pto.tcore.alloc_tile : !TF
+    pto.tcore.tload ins(%idxGM : !I) outs(%idx : !TI)
+    pto.tcore.tload ins(%maskGM : !M) outs(%mask : !TM)
+    pto.tcore.mgather ins(%base, %idx : !F1, !TI) range(%r) outs(%tile : !TF)
+    pto.tcore.mgather.mask ins(%base, %idx, %mask : !F1, !TI, !TM) outs(%tile : !TF) {pad = #pto.tcore<min>}
+    pto.tcore.tstore ins(%tile : !TF) outs(%out : !F)
+    return
+  }
+  // CHECK-LABEL: void packed_fragments(
+  // CHECK-SAME: const pto::PredicateTile<
+  // CHECK: pto::TileReader<pto::PredicateTile<
+  // CHECK: = ptoas_tcore::read<pto::PredicateTile<
+  // CHECK: pto::TileReader<pto::Tile<pto::TileType::Vec, int32_t,
+  // CHECK: MGATHER_MASK<ptoas_tcore::TileTemplateArg<{{.*}}>, ptoas_tcore::TileTemplateArg<{{.*}}>, ptoas_tcore::TileTemplateArg<{{.*}}>, {{.*}}ptoas_tcore::TmaPadValue::Zero>(
+  // CHECK: MSCATTER_MASK(
+  // IR-LABEL: @packed_fragments(
+  // IR: pto.tcore.mgather.mask
+  // IR: pto.tcore.mscatter.mask
+  func.func @packed_fragments(%source: !B4, %indices: !GI, %p: !P, %result: !B4,
+                              %scatter: !B4, %safe: !GI) {
+    %zero = arith.constant 0 : i64
+    %i = pto.tcore.alloc_tile : !Index
+    %j = pto.tcore.alloc_tile : !Index
+    pto.tcore.tload ins(%indices : !GI) outs(%i : !Index)
+    pto.tcore.tload ins(%safe : !GI) outs(%j : !Index)
+    %pr = pto.tcore.tile_reader %p : !P -> !R
+    %mask = pto.tcore.tile_read %pr[%zero] : !R -> !Mask
+    %ir = pto.tcore.tile_reader %i : !Index -> !IndexReader
+    %idx = pto.tcore.tile_read %ir[%zero] : !IndexReader -> !InIndex
+    %w = pto.tcore.tile_writer : !W
+    %old = pto.tcore.writer_single %w[%zero] : !W -> !Old
+    pto.tcore.mgather.mask ins(%source, %idx, %mask : !B4, !InIndex, !Mask) outs(%old : !Old) {pad = #pto.tcore<zero>}
+    %data = pto.tcore.writer_finish %w : !W -> !Data
+    pto.tcore.mscatter ins(%data, %j : !Data, !Index) outs(%result : !B4)
+    pto.tcore.mscatter.mask ins(%data, %idx, %mask : !Data, !InIndex, !Mask) outs(%scatter : !B4)
+    return
+  }
+  // CHECK-LABEL: void fragment_rmw(
+  // CHECK: MGATHER_ADD(
+  // CHECK: MSCATTER_ADD(
+  // IR-LABEL: @fragment_rmw(
+  // IR: pto.tcore.writer_finish
+  func.func @fragment_rmw(%gm: !U1, %offsets: !I, %inc: !U, %old: !U) {
+    %zero = arith.constant 0 : i64
+    %limit = arith.constant 4 : i64
+    %lower = arith.constant -4 : i64
+    %range = pto.tcore.indexed_byte_range %lower, %limit
+    %i = pto.tcore.alloc_tile : !TI
+    %v = pto.tcore.alloc_tile : !TU
+    pto.tcore.tload ins(%offsets : !I) outs(%i : !TI)
+    pto.tcore.tload ins(%inc : !U) outs(%v : !TU)
+    %ir = pto.tcore.tile_reader %i : !TI -> !pto.tcore.reader<!TI>
+    %idx = pto.tcore.tile_read %ir[%zero] : !pto.tcore.reader<!TI> -> !pto.tcore.read_view<!TI, !TI>
+    %w = pto.tcore.tile_writer : !pto.tcore.writer<!Small>
+    %d = pto.tcore.writer_single %w[%zero] : !pto.tcore.writer<!Small> -> !pto.tcore.write_view<!Small, !Small>
+    pto.tcore.mgather.add ins(%gm, %idx, %v : !U1, !pto.tcore.read_view<!TI, !TI>, !TU) range(%range) outs(%d : !pto.tcore.write_view<!Small, !Small>)
+    %assembled = pto.tcore.writer_finish %w : !pto.tcore.writer<!Small> -> !Small
+    pto.tcore.tstore ins(%assembled : !Small) outs(%old : !U)
+    pto.tcore.mscatter.add ins(%idx, %v : !pto.tcore.read_view<!TI, !TI>, !TU) range(%range) outs(%gm : !U1)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void lea_gm_indexed(
+  // CHECK: TLEA([[BYTE:v[0-9]+]], {{v[0-9]+}}, {{v[0-9]+}});
+  // CHECK: MGATHER({{v[0-9]+}}, {{v[0-9]+}}, [[BYTE]]);
+  // CHECK: MSCATTER({{v[0-9]+}}, {{v[0-9]+}}, [[BYTE]]);
+  // IR-LABEL: func.func @lea_gm_indexed(
+  // IR: pto.tcore.tlea
+  // IR: pto.tcore.mgather
+  // IR: pto.tcore.mscatter
+  func.func @lea_gm_indexed(%src: !F1, %idxGM: !I, %dst: !F1, %picked: !F) {
+    %bits = arith.constant 32 : i32
+    %idx = pto.tcore.alloc_tile : !TI
+    %byte = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 4x8xi64, valid=2x3>
+    %data = pto.tcore.alloc_tile : !TF
+    pto.tcore.tload ins(%idxGM : !I) outs(%idx : !TI)
+    pto.tcore.tlea ins(%idx, %bits : !TI, i32) outs(%byte : !pto.tcore.tile_buf<local, 4x8xi64, valid=2x3>)
+    pto.tcore.mgather ins(%src, %byte : !F1, !pto.tcore.tile_buf<local, 4x8xi64, valid=2x3>) outs(%data : !TF)
+    pto.tcore.mscatter ins(%data, %byte : !TF, !pto.tcore.tile_buf<local, 4x8xi64, valid=2x3>) outs(%dst : !F1)
+    pto.tcore.tstore ins(%data : !TF) outs(%picked : !F)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void bounded_negative(
+  // CHECK: pto::IndexedByteRange [[R:v[0-9]+]]
+  // CHECK: MGATHER({{.*}}, [[R]]);
+  // CHECK: MSCATTER({{.*}}, [[R]]);
+  // CHECK: TSTORE(
+  // IR-LABEL: func.func @bounded_negative(
+  // IR: pto.tcore.indexed_byte_range
+  // IR: pto.tcore.mgather
+  // IR: pto.tcore.mscatter
+  func.func @bounded_negative(%base: !F1, %index: !pto.tcore.partition_tensor_view<2x3xi64>, %target: !F1, %out: !F) {
+    %lo = arith.constant -8 : i64
+    %hi = arith.constant -4 : i64
+    %range = pto.tcore.indexed_byte_range %lo, %hi
+    %idx = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 2x3xi64>
+    %val = pto.tcore.alloc_tile : !TF
+    pto.tcore.tload ins(%index : !pto.tcore.partition_tensor_view<2x3xi64>) outs(%idx : !pto.tcore.tile_buf<local, 2x3xi64>)
+    pto.tcore.mgather ins(%base, %idx : !F1, !pto.tcore.tile_buf<local, 2x3xi64>) range(%range) outs(%val : !TF)
+    pto.tcore.mscatter ins(%val, %idx : !TF, !pto.tcore.tile_buf<local, 2x3xi64>) range(%range) outs(%target : !F1)
+    pto.tcore.tstore ins(%val : !TF) outs(%out : !F)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void bounded_positive_u32(
+  // CHECK: pto::IndexedByteRange [[R:v[0-9]+]]
+  // CHECK: MGATHER({{.*}}, [[R]]);
+  // CHECK: MSCATTER({{.*}}, [[R]]);
+  // CHECK: TSTORE(
+  // IR-LABEL: func.func @bounded_positive_u32(
+  // IR: pto.tcore.indexed_byte_range
+  // IR: pto.tcore.mgather
+  // IR: pto.tcore.mscatter
+  func.func @bounded_positive_u32(%base: !F1, %index: !pto.tcore.partition_tensor_view<2x3xui32>, %target: !F1, %out: !F, %hi: i64) {
+    %lo = arith.constant 4 : i64
+    %range = pto.tcore.indexed_byte_range %lo, %hi
+    %idx = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 2x3xui32>
+    %val = pto.tcore.alloc_tile : !TF
+    pto.tcore.tload ins(%index : !pto.tcore.partition_tensor_view<2x3xui32>) outs(%idx : !pto.tcore.tile_buf<local, 2x3xui32>)
+    pto.tcore.mgather ins(%base, %idx : !F1, !pto.tcore.tile_buf<local, 2x3xui32>) range(%range) outs(%val : !TF)
+    pto.tcore.mscatter ins(%val, %idx : !TF, !pto.tcore.tile_buf<local, 2x3xui32>) range(%range) outs(%target : !F1)
+    pto.tcore.tstore ins(%val : !TF) outs(%out : !F)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void bounded_positive_u64(
+  // CHECK: pto::IndexedByteRange [[R:v[0-9]+]]
+  // CHECK: MGATHER({{.*}}, [[R]]);
+  // CHECK: MSCATTER({{.*}}, [[R]]);
+  // CHECK: TSTORE(
+  // IR-LABEL: func.func @bounded_positive_u64(
+  // IR: pto.tcore.indexed_byte_range
+  // IR: pto.tcore.mgather
+  // IR: pto.tcore.mscatter
+  func.func @bounded_positive_u64(%base: !F1, %index: !pto.tcore.partition_tensor_view<2x3xui64>, %target: !F1, %out: !F) {
+    %lo = arith.constant 4 : i64
+    %hi = arith.constant 8 : i64
+    %range = pto.tcore.indexed_byte_range %lo, %hi
+    %idx = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 2x3xui64>
+    %val = pto.tcore.alloc_tile : !TF
+    pto.tcore.tload ins(%index : !pto.tcore.partition_tensor_view<2x3xui64>) outs(%idx : !pto.tcore.tile_buf<local, 2x3xui64>)
+    pto.tcore.mgather ins(%base, %idx : !F1, !pto.tcore.tile_buf<local, 2x3xui64>) range(%range) outs(%val : !TF)
+    pto.tcore.mscatter ins(%val, %idx : !TF, !pto.tcore.tile_buf<local, 2x3xui64>) range(%range) outs(%target : !F1)
+    pto.tcore.tstore ins(%val : !TF) outs(%out : !F)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void bounded_scatter_only(
+  // CHECK: pto::IndexedByteRange [[R:v[0-9]+]]
+  // CHECK: MSCATTER_MASK({{.*}}, [[R]]);
+  // IR-LABEL: func.func @bounded_scatter_only(
+  // IR: pto.tcore.mscatter.mask
+  func.func @bounded_scatter_only(%data: !F, %idxGM: !I, %maskGM: !M, %out: !F1, %lo: i64, %hi: i64) {
+    %range = pto.tcore.indexed_byte_range %lo, %hi
+    %payload = pto.tcore.alloc_tile : !TF
+    %idx = pto.tcore.alloc_tile : !TI
+    %mask = pto.tcore.alloc_tile : !TM
+    pto.tcore.tload ins(%data : !F) outs(%payload : !TF)
+    pto.tcore.tload ins(%idxGM : !I) outs(%idx : !TI)
+    pto.tcore.tload ins(%maskGM : !M) outs(%mask : !TM)
+    pto.tcore.mscatter.mask ins(%payload, %idx, %mask : !TF, !TI, !TM) range(%range) outs(%out : !F1)
+    return
+  }
+
+  // CHECK-LABEL: void gather_finite_extrema(
+  // CHECK: MGATHER_MASK<
+  // CHECK: ptoas_tcore::fixIndexedPadding<ptoas_tcore::TmaPadValue::Min>
+  // CHECK: ptoas_tcore::fixIndexedPadding<ptoas_tcore::TmaPadValue::Max>
+  // CHECK: ptoas_tcore::fixIndexedPadding<ptoas_tcore::TmaPadValue::Min>
+  // IR-LABEL: func.func @gather_finite_extrema(
+  // IR: pto.tcore.mgather.mask
+  // IR: pto.tcore.mgather.mask
+  // IR: pto.tcore.mgather ins
+  func.func @gather_finite_extrema(%scale: !ScaleGM, %pair: !PairGM, %offset: !DispGM,
+                                   %active: !ByteGM, %select: !ByteGM, %out: !ScaleGM, %packed: !PairGM) {
+    %idx = pto.tcore.alloc_tile : !DispTile
+    %mask = pto.tcore.alloc_tile : !ByteTile
+    %ctrl = pto.tcore.alloc_tile : !ByteTile
+    %x = pto.tcore.alloc_tile : !ScaleData
+    %y = pto.tcore.alloc_tile : !ScaleData
+    %a = pto.tcore.alloc_tile : !PairData
+    %b = pto.tcore.alloc_tile : !PairData
+    %d = pto.tcore.alloc_tile : !PairData
+    pto.tcore.tload ins(%offset : !DispGM) outs(%idx : !DispTile)
+    pto.tcore.tload ins(%active : !ByteGM) outs(%mask : !ByteTile)
+    pto.tcore.tload ins(%select : !ByteGM) outs(%ctrl : !ByteTile)
+    pto.tcore.mgather.mask ins(%scale, %idx, %mask : !ScaleGM, !DispTile, !ByteTile) outs(%x : !ScaleData) {pad = #pto.tcore<min>}
+    pto.tcore.tpermute ins(%x, %x, %ctrl : !ScaleData, !ScaleData, !ByteTile) outs(%y : !ScaleData)
+    pto.tcore.tstore ins(%y : !ScaleData) outs(%out : !ScaleGM)
+    pto.tcore.mgather.mask ins(%pair, %idx, %mask : !PairGM, !DispTile, !ByteTile) outs(%a : !PairData) {pad = #pto.tcore<max>}
+    pto.tcore.mgather ins(%pair, %idx : !PairGM, !DispTile) outs(%b : !PairData) {pad = #pto.tcore<min>}
+    pto.tcore.tpermute ins(%a, %b, %ctrl : !PairData, !PairData, !ByteTile) outs(%d : !PairData)
+    pto.tcore.tstore ins(%d : !PairData) outs(%packed : !PairGM)
+    return
+  }
+
+  // CHECK-LABEL: void gather_fragment_extrema(
+  // CHECK: ptoas_tcore::gatherMaskedPart<ptoas_tcore::TmaPadValue::Min>
+  // CHECK: ptoas_tcore::gatherMaskedPart<ptoas_tcore::TmaPadValue::Max>
+  // CHECK: ptoas_tcore::gatherPart<ptoas_tcore::TmaPadValue::Min>
+  // CHECK: TPERMUTE(
+  func.func @gather_fragment_extrema(%scale: !ScaleGM, %pair: !PairGM, %offset: !DispGM,
+                                   %active: !ByteGM, %select: !ByteGM, %out: !ScaleGM, %packed: !PairGM) {
+    %idx = pto.tcore.alloc_tile : !DispTile
+    %mask = pto.tcore.alloc_tile : !ByteTile
+    %ctrl = pto.tcore.alloc_tile : !ByteTile
+    %zero = arith.constant 0 : i64
+    %wx = pto.tcore.tile_writer : !ScaleWriter
+    %vx = pto.tcore.writer_single %wx[%zero] : !ScaleWriter -> !ScalePart
+    %y = pto.tcore.alloc_tile : !ScaleData
+    %wa = pto.tcore.tile_writer : !PairWriter
+    %va = pto.tcore.writer_single %wa[%zero] : !PairWriter -> !PairPart
+    %wb = pto.tcore.tile_writer : !PairWriter
+    %vb = pto.tcore.writer_single %wb[%zero] : !PairWriter -> !PairPart
+    %d = pto.tcore.alloc_tile : !PairData
+    pto.tcore.tload ins(%offset : !DispGM) outs(%idx : !DispTile)
+    pto.tcore.tload ins(%active : !ByteGM) outs(%mask : !ByteTile)
+    pto.tcore.tload ins(%select : !ByteGM) outs(%ctrl : !ByteTile)
+    pto.tcore.mgather.mask ins(%scale, %idx, %mask : !ScaleGM, !DispTile, !ByteTile) outs(%vx : !ScalePart) {pad = #pto.tcore<min>}
+    %x = pto.tcore.writer_finish %wx : !ScaleWriter -> !ScaleData
+    pto.tcore.tpermute ins(%x, %x, %ctrl : !ScaleData, !ScaleData, !ByteTile) outs(%y : !ScaleData)
+    pto.tcore.tstore ins(%y : !ScaleData) outs(%out : !ScaleGM)
+    pto.tcore.mgather.mask ins(%pair, %idx, %mask : !PairGM, !DispTile, !ByteTile) outs(%va : !PairPart) {pad = #pto.tcore<max>}
+    %a = pto.tcore.writer_finish %wa : !PairWriter -> !PairData
+    pto.tcore.mgather ins(%pair, %idx : !PairGM, !DispTile) outs(%vb : !PairPart) {pad = #pto.tcore<min>}
+    %b = pto.tcore.writer_finish %wb : !PairWriter -> !PairData
+    pto.tcore.tpermute ins(%a, %b, %ctrl : !PairData, !PairData, !ByteTile) outs(%d : !PairData)
+    pto.tcore.tstore ins(%d : !PairData) outs(%packed : !PairGM)
+    return
+  }
+
+  // CHECK-LABEL: void gather_cell_tails(
+  // CHECK: MGATHER(
+  // CHECK: MGATHER_MASK<{{.*}}TmaPadValue::Max>(
+  // CHECK: TPERMUTE(
+  // IR-LABEL: func.func @gather_cell_tails(
+  // IR: pto.tcore.mgather ins
+  // IR: pto.tcore.mgather.mask ins
+  // IR: pto.tcore.tpermute ins
+  func.func @gather_cell_tails(%src: !ByteGM, %offset: !DispGM, %active: !ByteGM,
+                               %select: !ByteGM, %out: !ByteGM) {
+    %idx = pto.tcore.alloc_tile : !DispTile
+    %mask = pto.tcore.alloc_tile : !ByteTile
+    %ctrl = pto.tcore.alloc_tile : !ByteTile
+    %a = pto.tcore.alloc_tile : !ByteTile
+    %b = pto.tcore.alloc_tile : !ByteTile
+    %d = pto.tcore.alloc_tile : !ByteTile
+    pto.tcore.tload ins(%offset : !DispGM) outs(%idx : !DispTile)
+    pto.tcore.tload ins(%active : !ByteGM) outs(%mask : !ByteTile)
+    pto.tcore.tload ins(%select : !ByteGM) outs(%ctrl : !ByteTile)
+    pto.tcore.mgather ins(%src, %idx : !ByteGM, !DispTile) outs(%a : !ByteTile)
+    pto.tcore.mgather.mask ins(%src, %idx, %mask : !ByteGM, !DispTile, !ByteTile) outs(%b : !ByteTile) {pad = #pto.tcore<max>}
+    pto.tcore.tpermute ins(%a, %b, %ctrl : !ByteTile, !ByteTile, !ByteTile) outs(%d : !ByteTile)
+    pto.tcore.tstore ins(%d : !ByteTile) outs(%out : !ByteGM)
+    return
+  }
+}

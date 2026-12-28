@@ -1,0 +1,301 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=tcore %s -o - | FileCheck %s
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %s -o %t.pto && FileCheck %s --check-prefix=IR < %t.pto
+// RUN: ptoas --pto-arch=tcore %t.pto -o - | FileCheck %s
+
+!G = !pto.tcore.partition_tensor_view<3x5xui32>
+!S = !pto.tcore.tile_buf<shared, 4x8xui32, valid=3x5>
+!WG = !pto.tcore.weight_view<24, f32>
+!WS = !pto.tcore.tile_buf<shared, 4x16xf32>
+!WO = !pto.tcore.partition_tensor_view<4x16xf32>
+
+!OH = !pto.tcore.weight_view<56, f32>
+!OI = !pto.tcore.weight_view<70, f32>
+!CutOut = !pto.tcore.partition_tensor_view<2x16xf32>
+!CutTile = !pto.tcore.tile_buf<shared, 2x16xf32>
+
+!Plane = !pto.tcore.tile_buf<shared, 4x8xui32>
+!PlaneGM = !pto.tcore.partition_tensor_view<4x8xui32>
+
+!E8In = !pto.tcore.weight_view<12, !pto.tcore.f8E8M0>
+!E8Out = !pto.tcore.partition_tensor_view<4x32x!pto.tcore.f8E8M0>
+!E8S = !pto.tcore.tile_buf<shared, 4x32x!pto.tcore.f8E8M0>
+!MatrixA = !pto.tcore.tile_buf<shared, 64x8xf32>
+!MatrixB = !pto.tcore.tile_buf<shared, 8x8xf32>
+!MatrixC = !pto.tcore.tile_buf<local, 16x8xf32, blayout=m16>
+!MatrixInput = !pto.tcore.partition_tensor_view<64x8xf32>
+!MatrixWeights = !pto.tcore.partition_tensor_view<8x8xf32>
+!MatrixOutput = !pto.tcore.partition_tensor_view<16x8xf32>
+!StoreParent = !pto.tcore.tile_buf<shared, 8x8xf32>
+!StorePart = !pto.tcore.tile_buf<local, 4x8xf32>
+!StoreReader = !pto.tcore.reader<!StoreParent>
+!StoreView = !pto.tcore.read_view<!StoreParent, !StorePart>
+!StoreInput = !pto.tcore.partition_tensor_view<8x8xf32>
+!StoreOutput = !pto.tcore.partition_tensor_view<4x8xf32>
+
+!TailGM = !pto.tcore.partition_tensor_view<3x5xf32>
+!TailShared = !pto.tcore.tile_buf<shared, 8x8xf32, valid=3x5>
+!TailLocal = !pto.tcore.tile_buf<local, 8x8xf32, valid=3x5>
+!TailReader = !pto.tcore.reader<!TailShared>
+!TailView = !pto.tcore.read_view<!TailShared, !TailLocal>
+
+module attributes {pto.target_arch = "tcore"} {
+  // IR-LABEL: func.func @shared_stores(
+  // IR: pto.tcore.tload ins(
+  // CHECK-LABEL: void shared_stores(
+  // CHECK: TLOAD<8>(
+  // CHECK: TSTORE(
+  // CHECK: TSTORE<12>(
+  func.func @shared_stores(%in: !G, %all: !G, %part: !G) {
+    %s = pto.tcore.alloc_tile : !S
+    pto.tcore.tload ins(%in : !G) outs(%s : !S) {pe_mask = 8 : i32}
+    pto.tcore.tstore ins(%s : !S) outs(%all : !G)
+    pto.tcore.tstore ins(%s : !S) outs(%part : !G) {pe_mask = 12 : i32}
+    return
+  }
+
+  // CHECK-LABEL: void load_weights(float* {{[^,]+}}, float* {{[^,]+}}, uint64_t
+  // CHECK: TLOAD<pto::OHWI2NK>(
+  // CHECK: TLOAD<pto::OIHW2NK, 8>(
+  // IR: weight(
+  func.func @load_weights(%ohwi: !WG, %oihw: !WG, %shape: ui64, %start: ui64, %a: !WO, %b: !WO) {
+    %s = pto.tcore.alloc_tile : !WS
+    pto.tcore.tload ins(%ohwi : !WG) weight(%shape, %start : ui64, ui64) outs(%s : !WS) {weight_layout = #pto.tcore<ohwi2nk>}
+    pto.tcore.tstore ins(%s : !WS) outs(%a : !WO)
+    pto.tcore.tload ins(%oihw : !WG) weight(%shape, %start : ui64, ui64) outs(%s : !WS) {weight_layout = #pto.tcore<oihw2nk>, pe_mask = 8 : i32}
+    pto.tcore.tstore ins(%s : !WS) outs(%b : !WO)
+    return
+  }
+
+  // CHECK-LABEL: void shared_alternating_producers(
+  // CHECK: TLOAD<4>(
+  // CHECK: TLOAD<1>(
+  func.func @shared_alternating_producers(%in: !PlaneGM, %part: !PlaneGM, %all: !PlaneGM) {
+    %s = pto.tcore.alloc_tile : !Plane
+    pto.tcore.tload ins(%in : !PlaneGM) outs(%s : !Plane) {pe_mask = 4 : i32}
+    pto.tcore.tstore ins(%s : !Plane) outs(%part : !PlaneGM)
+    pto.tcore.tload ins(%in : !PlaneGM) outs(%s : !Plane) {pe_mask = 1 : i32}
+    pto.tcore.tstore ins(%s : !Plane) outs(%all : !PlaneGM)
+    return
+  }
+
+  // CHECK-LABEL: void returned_shared_producers(
+  // CHECK: pto::SharedTile<[[SHAPE:pto::Tile<[^>]+>]]> [[FIRST:v[0-9]+]] = TLOAD<[[SHAPE]], 4>(
+  // CHECK: pto::SharedTile<[[SHAPE]]> [[SECOND:v[0-9]+]] = TLOAD<[[SHAPE]], 1>(
+  // CHECK: TSTORE({{.*}}, [[FIRST]]);
+  // CHECK: TSTORE({{.*}}, [[SECOND]]);
+  // IR-LABEL: func.func @returned_shared_producers(
+  // IR: pto.tcore.tload.shared ins(
+  func.func @returned_shared_producers(%in: !PlaneGM, %part: !PlaneGM, %all: !PlaneGM) {
+    %first = pto.tcore.tload.shared ins(%in : !PlaneGM) {pe_mask = 4 : i32} -> !Plane
+    %second = pto.tcore.tload.shared ins(%in : !PlaneGM) {pe_mask = 1 : i32} -> !Plane
+    pto.tcore.tstore ins(%first : !Plane) outs(%part : !PlaneGM)
+    pto.tcore.tstore ins(%second : !Plane) outs(%all : !PlaneGM)
+    return
+  }
+
+  // CHECK-LABEL: void load_scale_weights(
+  // CHECK: TLOAD<pto::OHWI2NK>(
+  func.func @load_scale_weights(%in: !E8In, %shape: ui64, %start: ui64, %out: !E8Out) {
+    %s = pto.tcore.alloc_tile : !E8S
+    pto.tcore.tload ins(%in : !E8In) weight(%shape, %start : ui64, ui64) outs(%s : !E8S) {weight_layout = #pto.tcore<ohwi2nk>}
+    pto.tcore.tstore ins(%s : !E8S) outs(%out : !E8Out)
+    return
+  }
+
+  // CHECK-LABEL: void weight_subwindows(
+  // CHECK: TLOAD<pto::OHWI2NK, 8>
+  // CHECK: TLOAD<pto::OIHW2NK, 8>
+  func.func @weight_subwindows(%a: !OH, %b: !OI, %x: !CutOut, %y: !CutOut) {
+    %shape = arith.constant 3302830112780 : i64
+    %start = arith.constant 34359738368 : i64
+    %s = pto.tcore.alloc_tile : !CutTile
+    pto.tcore.tload ins(%a : !OH) weight(%shape, %start : i64, i64) outs(%s : !CutTile) {pe_mask = 8 : i32, weight_layout = #pto.tcore<ohwi2nk>}
+    pto.tcore.tstore ins(%s : !CutTile) outs(%x : !CutOut)
+    pto.tcore.tload ins(%b : !OI) weight(%shape, %start : i64, i64) outs(%s : !CutTile) {pe_mask = 8 : i32, weight_layout = #pto.tcore<oihw2nk>}
+    pto.tcore.tstore ins(%s : !CutTile) outs(%y : !CutOut)
+    return
+  }
+
+  // CHECK-LABEL: void weight_capacity(
+  // CHECK: TLOAD<pto::OHWI2NK>
+  func.func @weight_capacity(%exact: !pto.tcore.weight_view<32, f32>, %large: !pto.tcore.weight_view<262144, f32>) {
+    %shape = arith.constant 1103806857224 : i64
+    %start = arith.constant 0 : i64
+    %s = pto.tcore.alloc_tile : !pto.tcore.tile_buf<shared, 4x8xf32>
+    pto.tcore.tload ins(%exact : !pto.tcore.weight_view<32, f32>) weight(%shape, %start : i64, i64) outs(%s : !pto.tcore.tile_buf<shared, 4x8xf32>) {weight_layout = #pto.tcore<ohwi2nk>}
+    pto.tcore.tload ins(%large : !pto.tcore.weight_view<262144, f32>) weight(%shape, %start : i64, i64) outs(%s : !pto.tcore.tile_buf<shared, 4x8xf32>) {weight_layout = #pto.tcore<ohwi2nk>}
+    return
+  }
+  // CHECK-LABEL: void weights_tf32(
+  // CHECK: TLOAD<pto::OHWI2NK, 8>(
+  func.func @weights_tf32(%in: !pto.tcore.weight_view<8, tf32>, %out: !pto.tcore.partition_tensor_view<1x8xtf32>) {
+    %shape = arith.constant 1103806660616 : i64
+    %start = arith.constant 0 : i64
+    %t = pto.tcore.alloc_tile : !pto.tcore.tile_buf<shared, 1x8xtf32>
+    pto.tcore.tload ins(%in : !pto.tcore.weight_view<8, tf32>) weight(%shape, %start : i64, i64) outs(%t : !pto.tcore.tile_buf<shared, 1x8xtf32>) {pe_mask = 8 : i32, weight_layout = #pto.tcore<ohwi2nk>}
+    pto.tcore.tstore ins(%t : !pto.tcore.tile_buf<shared, 1x8xtf32>) outs(%out : !pto.tcore.partition_tensor_view<1x8xtf32>)
+    return
+  }
+  // CHECK-LABEL: void weights_hf32(
+  // CHECK: TLOAD<pto::OHWI2NK, 8>(
+  func.func @weights_hf32(%in: !pto.tcore.weight_view<8, !pto.tcore.hf32>, %out: !pto.tcore.partition_tensor_view<1x8x!pto.tcore.hf32>) {
+    %shape = arith.constant 1103806660616 : i64
+    %start = arith.constant 0 : i64
+    %t = pto.tcore.alloc_tile : !pto.tcore.tile_buf<shared, 1x8x!pto.tcore.hf32>
+    pto.tcore.tload ins(%in : !pto.tcore.weight_view<8, !pto.tcore.hf32>) weight(%shape, %start : i64, i64) outs(%t : !pto.tcore.tile_buf<shared, 1x8x!pto.tcore.hf32>) {pe_mask = 8 : i32, weight_layout = #pto.tcore<ohwi2nk>}
+    pto.tcore.tstore ins(%t : !pto.tcore.tile_buf<shared, 1x8x!pto.tcore.hf32>) outs(%out : !pto.tcore.partition_tensor_view<1x8x!pto.tcore.hf32>)
+    return
+  }
+
+  // CHECK-LABEL: void shared_basic_matrix(
+  // CHECK: TMATMUL(
+  // CHECK: TSTORE(
+  func.func @shared_basic_matrix(%input: !MatrixInput, %weights: !MatrixWeights, %output: !MatrixOutput) {
+    %a = pto.tcore.tload.shared ins(%input : !MatrixInput) {pe_mask = 8 : i32} -> !MatrixA
+    %b = pto.tcore.tload.shared ins(%weights : !MatrixWeights) {pe_mask = 4 : i32} -> !MatrixB
+    %d = pto.tcore.alloc_tile : !MatrixC
+    pto.tcore.tmatmul ins(%a, %b : !MatrixA, !MatrixB) outs(%d : !MatrixC)
+    pto.tcore.tstore ins(%d : !MatrixC) outs(%output : !MatrixOutput)
+    return
+  }
+
+
+  // CHECK-LABEL: void shared_full_capacity(
+  // CHECK: pto::SharedTile<pto::Tile<pto::TileType::Vec, float, 256, 256,
+  // CHECK: TLOAD<8>(
+  // CHECK: TSTORE<8>(
+  // IR-LABEL: func.func @shared_full_capacity(
+  // IR: pto.tcore.alloc_tile : <shared, 256x256xf32>
+  // IR: pto.tcore.tload
+  // IR: pto.tcore.tstore
+  func.func @shared_full_capacity(%in: !pto.tcore.partition_tensor_view<256x256xf32>, %out: !pto.tcore.partition_tensor_view<256x256xf32>) {
+    %tile = pto.tcore.alloc_tile : !pto.tcore.tile_buf<shared, 256x256xf32>
+    pto.tcore.tload ins(%in : !pto.tcore.partition_tensor_view<256x256xf32>) outs(%tile : !pto.tcore.tile_buf<shared, 256x256xf32>) {pe_mask = 8 : i32}
+    pto.tcore.tstore ins(%tile : !pto.tcore.tile_buf<shared, 256x256xf32>) outs(%out : !pto.tcore.partition_tensor_view<256x256xf32>) {pe_mask = 8 : i32}
+    return
+  }
+
+  // CHECK-LABEL: void weights_f16(
+  // CHECK: pto::SharedTile<pto::Tile<pto::TileType::Vec, __half, 4, 32,
+  // CHECK: TLOAD<pto::OHWI2NK, 8>(
+  // CHECK: TSTORE(
+  // IR-LABEL: func.func @weights_f16(
+  // IR: pto.tcore.tload{{.*}} weight(
+  // IR-SAME: #pto.tcore<ohwi2nk>
+  func.func @weights_f16(%in: !pto.tcore.weight_view<24, f16>, %shape: ui64, %start: ui64, %out: !pto.tcore.partition_tensor_view<4x32xf16>) {
+    %tile = pto.tcore.alloc_tile : !pto.tcore.tile_buf<shared, 4x32xf16>
+    pto.tcore.tload ins(%in : !pto.tcore.weight_view<24, f16>) weight(%shape, %start : ui64, ui64) outs(%tile : !pto.tcore.tile_buf<shared, 4x32xf16>) {pe_mask = 8 : i32, weight_layout = #pto.tcore<ohwi2nk>}
+    pto.tcore.tstore ins(%tile : !pto.tcore.tile_buf<shared, 4x32xf16>) outs(%out : !pto.tcore.partition_tensor_view<4x32xf16>)
+    return
+  }
+
+  // CHECK-LABEL: void weights_bf16(
+  // CHECK: pto::SharedTile<pto::Tile<pto::TileType::Vec, __bf16, 4, 32,
+  // CHECK: TLOAD<pto::OIHW2NK, 8>(
+  // CHECK: TSTORE(
+  // IR-LABEL: func.func @weights_bf16(
+  // IR: pto.tcore.tload{{.*}} weight(
+  // IR-SAME: #pto.tcore<oihw2nk>
+  func.func @weights_bf16(%in: !pto.tcore.weight_view<24, bf16>, %shape: ui64, %start: ui64, %out: !pto.tcore.partition_tensor_view<4x32xbf16>) {
+    %tile = pto.tcore.alloc_tile : !pto.tcore.tile_buf<shared, 4x32xbf16>
+    pto.tcore.tload ins(%in : !pto.tcore.weight_view<24, bf16>) weight(%shape, %start : ui64, ui64) outs(%tile : !pto.tcore.tile_buf<shared, 4x32xbf16>) {pe_mask = 8 : i32, weight_layout = #pto.tcore<oihw2nk>}
+    pto.tcore.tstore ins(%tile : !pto.tcore.tile_buf<shared, 4x32xbf16>) outs(%out : !pto.tcore.partition_tensor_view<4x32xbf16>)
+    return
+  }
+
+  // CHECK-LABEL: void shared_store_slice(
+  // CHECK: TLOAD<8>([[TILE:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: pto::TileReader<
+  // CHECK: [[PART:v[0-9]+]] = ptoas_tcore::read<
+  // CHECK: TSTORE<12>({{v[0-9]+}}, [[PART]]);
+  // CHECK: TSTORE<0>({{v[0-9]+}}, [[TILE]]);
+  // IR-LABEL: func.func @shared_store_slice(
+  // IR: pto.tcore.tile_read
+  // IR: pto.tcore.tstore{{.*}}!pto.tcore.read_view<{{.*}} {pe_mask = 12 : i32}
+  // IR: pto.tcore.tstore{{.*}} {pe_mask = 0 : i32}
+  func.func @shared_store_slice(%input: !StoreInput, %slice: !StoreOutput, %untouched: !StoreInput) {
+    %offset = arith.constant 1 : i64
+    %shared = pto.tcore.alloc_tile : !StoreParent
+    pto.tcore.tload ins(%input : !StoreInput) outs(%shared : !StoreParent) {pe_mask = 8 : i32}
+    %reader = pto.tcore.tile_reader %shared : !StoreParent -> !StoreReader
+    %part = pto.tcore.tile_read %reader[%offset] : !StoreReader -> !StoreView
+    pto.tcore.tstore ins(%part : !StoreView) outs(%slice : !StoreOutput) {pe_mask = 12 : i32}
+    pto.tcore.tstore ins(%shared : !StoreParent) outs(%untouched : !StoreInput) {pe_mask = 0 : i32}
+    return
+  }
+
+  // CHECK-LABEL: void returned_shared_tail(
+  // CHECK: ptoas_tcore::checkStride<5>(v2);
+  // CHECK: TLOAD<pto::Tile<pto::TileType::Vec, float, 8, 8, pto::BLayout::RowMajor, 3, 5, {{.*}}>, 2>(
+  // CHECK: pto::TileReader<
+  // CHECK: [[TAIL:v[0-9]+]] = ptoas_tcore::read<
+  // CHECK: TMOV<15>({{v[0-9]+}}, [[TAIL]]);
+  // CHECK: TSTORE(
+  // IR-LABEL: func.func @returned_shared_tail(
+  // IR: pto.tcore.tload.shared{{.*}} {pe_mask = 2 : i32}
+  // IR: pto.tcore.tile_reader
+  // IR: pto.tcore.tmov
+  func.func @returned_shared_tail(%input: !TailGM, %out: !TailGM) {
+    %zero = arith.constant 0 : i64
+    %shared = pto.tcore.tload.shared ins(%input : !TailGM) {pe_mask = 2 : i32} -> !TailShared
+    %reader = pto.tcore.tile_reader %shared : !TailShared -> !TailReader
+    %part = pto.tcore.tile_read %reader[%zero] : !TailReader -> !TailView
+    %local = pto.tcore.alloc_tile : !TailLocal
+    pto.tcore.tmov ins(%part : !TailView) outs(%local : !TailLocal) {pe_mask = 15 : i32}
+    pto.tcore.tstore ins(%local : !TailLocal) outs(%out : !TailGM)
+    return
+  }
+
+  // CHECK-LABEL: void returned_shared_capacity(
+  // CHECK: TLOAD<pto::Tile<pto::TileType::Vec, float, 256, 256, {{.*}}>, 8>(
+  // CHECK: TSTORE<8>(
+  // IR-LABEL: func.func @returned_shared_capacity(
+  // IR: pto.tcore.tload.shared
+  func.func @returned_shared_capacity(%in: !pto.tcore.partition_tensor_view<256x256xf32>,
+                                      %out: !pto.tcore.partition_tensor_view<256x256xf32>) {
+    %tile = pto.tcore.tload.shared ins(%in : !pto.tcore.partition_tensor_view<256x256xf32>) {pe_mask = 8 : i32} -> !pto.tcore.tile_buf<shared, 256x256xf32>
+    pto.tcore.tstore ins(%tile : !pto.tcore.tile_buf<shared, 256x256xf32>) outs(%out : !pto.tcore.partition_tensor_view<256x256xf32>) {pe_mask = 8 : i32}
+    return
+  }
+
+  // CHECK-LABEL: void returned_shared_f16(
+  // CHECK: TLOAD<pto::Tile<pto::TileType::Vec, __half, 4, 8, {{.*}}>, 2>(
+  // CHECK: TSTORE(
+  // IR-LABEL: func.func @returned_shared_f16(
+  // IR: pto.tcore.tload.shared{{.*}}4x8xf16
+  func.func @returned_shared_f16(%in: !pto.tcore.partition_tensor_view<4x8xf16>, %out: !pto.tcore.partition_tensor_view<4x8xf16>) {
+    %tile = pto.tcore.tload.shared ins(%in : !pto.tcore.partition_tensor_view<4x8xf16>) {pe_mask = 2 : i32} -> !pto.tcore.tile_buf<shared, 4x8xf16>
+    pto.tcore.tstore ins(%tile : !pto.tcore.tile_buf<shared, 4x8xf16>) outs(%out : !pto.tcore.partition_tensor_view<4x8xf16>)
+    return
+  }
+
+  // CHECK-LABEL: void returned_shared_f64(
+  // CHECK: TLOAD<pto::Tile<pto::TileType::Vec, double, 4, 8, {{.*}}>, 2>(
+  // CHECK: TSTORE(
+  // IR-LABEL: func.func @returned_shared_f64(
+  // IR: pto.tcore.tload.shared{{.*}}4x8xf64
+  func.func @returned_shared_f64(%in: !pto.tcore.partition_tensor_view<4x8xf64>, %out: !pto.tcore.partition_tensor_view<4x8xf64>) {
+    %tile = pto.tcore.tload.shared ins(%in : !pto.tcore.partition_tensor_view<4x8xf64>) {pe_mask = 2 : i32} -> !pto.tcore.tile_buf<shared, 4x8xf64>
+    pto.tcore.tstore ins(%tile : !pto.tcore.tile_buf<shared, 4x8xf64>) outs(%out : !pto.tcore.partition_tensor_view<4x8xf64>)
+    return
+  }
+
+  // CHECK-LABEL: void returned_shared_fp4(
+  // CHECK: TLOAD<pto::Tile<pto::TileType::Vec, __fp4_e2m1x2, 4, 8, {{.*}}>, 2>(
+  // CHECK: TSTORE(
+  // IR-LABEL: func.func @returned_shared_fp4(
+  // IR: pto.tcore.tload.shared{{.*}}4x8x!pto.tcore.f4E2M1x2
+  func.func @returned_shared_fp4(%in: !pto.tcore.partition_tensor_view<4x8x!pto.tcore.f4E2M1x2>, %out: !pto.tcore.partition_tensor_view<4x8x!pto.tcore.f4E2M1x2>) {
+    %tile = pto.tcore.tload.shared ins(%in : !pto.tcore.partition_tensor_view<4x8x!pto.tcore.f4E2M1x2>) {pe_mask = 2 : i32} -> !pto.tcore.tile_buf<shared, 4x8x!pto.tcore.f4E2M1x2>
+    pto.tcore.tstore ins(%tile : !pto.tcore.tile_buf<shared, 4x8x!pto.tcore.f4E2M1x2>) outs(%out : !pto.tcore.partition_tensor_view<4x8x!pto.tcore.f4E2M1x2>)
+    return
+  }
+}

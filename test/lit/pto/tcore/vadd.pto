@@ -1,0 +1,35 @@
+// RUN: ptoas --pto-arch=tcore %s -o - | FileCheck %s
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %s -o %t.pto
+// RUN: FileCheck %s --check-prefix=IR < %t.pto
+// RUN: ptoas --pto-arch=tcore %t.pto -o - | FileCheck %s
+!T = !pto.tcore.tile_buf<local, 16x128xf32>
+!G = !pto.tcore.partition_tensor_view<16x128xf32>
+module attributes {pto.target_arch = "tcore", pto.tcore_profile = "cpu-sim"} {
+  func.func @vadd(%a: !G, %b: !G, %c: !G) {
+    %ta = pto.tcore.alloc_tile : !T
+    %tb = pto.tcore.alloc_tile : !T
+    %tc = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%a : !G) outs(%ta : !T)
+    pto.tcore.tload ins(%b : !G) outs(%tb : !T)
+    pto.tcore.tadd ins(%ta, %tb : !T, !T) outs(%tc : !T)
+    pto.tcore.tstore ins(%tc : !T) outs(%c : !G)
+    return
+  }
+}
+// CHECK: #if defined(PTO_NPU_ARCH_TCORE)
+// CHECK: #if defined(PTO_CPU_SIM_TARGET_TCORE)
+// CHECK: namespace ptoas_tcore {
+// CHECK: extern "C" void vadd(float*
+// CHECK: pto::Tile<pto::TileType::Vec, float, 16, 128
+// CHECK: TLOAD(
+// CHECK: TLOAD(
+// CHECK: TADD(
+// CHECK: TSTORE(
+
+// IR: module attributes {pto.target_arch = "tcore", pto.tcore_profile = "cpu-sim"}
+// IR-LABEL: func.func @vadd(
+// IR-SAME: !pto.tcore.partition_tensor_view<16x128xf32>
+// IR: pto.tcore.alloc_tile : <local, 16x128xf32>
+// IR: pto.tcore.tload
+// IR: pto.tcore.tadd
+// IR: pto.tcore.tstore

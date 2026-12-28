@@ -1,0 +1,228 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/too-many-rows.pto -o - 2>&1 | FileCheck %t/too-many-rows.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shared-source.pto -o - 2>&1 | FileCheck %t/shared-source.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shared-index.pto -o - 2>&1 | FileCheck %t/shared-index.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/source-layout.pto -o - 2>&1 | FileCheck %t/source-layout.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/destination-layout.pto -o - 2>&1 | FileCheck %t/destination-layout.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/packed.pto -o - 2>&1 | FileCheck %t/packed.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/source-alias.pto -o - 2>&1 | FileCheck %t/source-alias.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/fragment-alias.pto -o - 2>&1 | FileCheck %t/fragment-alias.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/destination-columns.pto -o - 2>&1 | FileCheck %t/destination-columns.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/index-columns.pto -o - 2>&1 | FileCheck %t/index-columns.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/uninitialized-index.pto -o - 2>&1 | FileCheck %t/uninitialized-index.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/illegal-attribute.pto -o - 2>&1 | FileCheck %t/illegal-attribute.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shared-fragment.pto -o - 2>&1 | FileCheck %t/shared-fragment.pto
+
+//--- shared-source.pto
+// CHECK: requires local row_major tiles
+!S = !pto.tcore.tile_buf<shared, 2x5xi32>
+!I = !pto.tcore.tile_buf<local, 3x3xi32>
+!D = !pto.tcore.tile_buf<local, 3x3xi32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %src = pto.tcore.alloc_tile : !S
+    %idx = pto.tcore.alloc_tile : !I
+    %dst = pto.tcore.alloc_tile : !D
+    pto.tcore.tscatter ins(%src, %idx : !S, !I) outs(%dst : !D)
+    return
+  }
+}
+
+//--- shared-index.pto
+// CHECK: requires local row_major tiles
+!S = !pto.tcore.tile_buf<local, 2x5xi32>
+!I = !pto.tcore.tile_buf<shared, 3x3xi32>
+!D = !pto.tcore.tile_buf<local, 3x3xi32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %src = pto.tcore.alloc_tile : !S
+    %idx = pto.tcore.alloc_tile : !I
+    %dst = pto.tcore.alloc_tile : !D
+    pto.tcore.tscatter ins(%src, %idx : !S, !I) outs(%dst : !D)
+    return
+  }
+}
+
+//--- source-layout.pto
+// CHECK: requires local row_major tiles
+!S = !pto.tcore.tile_buf<local, 2x5xi32, blayout=m16>
+!I = !pto.tcore.tile_buf<local, 3x3xi32>
+!D = !pto.tcore.tile_buf<local, 3x3xi32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %src = pto.tcore.alloc_tile : !S
+    %idx = pto.tcore.alloc_tile : !I
+    %dst = pto.tcore.alloc_tile : !D
+    pto.tcore.tscatter ins(%src, %idx : !S, !I) outs(%dst : !D)
+    return
+  }
+}
+
+//--- destination-layout.pto
+// CHECK: requires local row_major tiles
+!S = !pto.tcore.tile_buf<local, 2x5xi32>
+!I = !pto.tcore.tile_buf<local, 3x3xi32>
+!D = !pto.tcore.tile_buf<local, 3x3xi32, blayout=n8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %src = pto.tcore.alloc_tile : !S
+    %idx = pto.tcore.alloc_tile : !I
+    %dst = pto.tcore.alloc_tile : !D
+    pto.tcore.tscatter ins(%src, %idx : !S, !I) outs(%dst : !D)
+    return
+  }
+}
+
+//--- packed.pto
+// CHECK: requires matching source and destination dtypes of at least 8 bits
+!S = !pto.tcore.tile_buf<local, 3x3x!pto.tcore.f4E2M1x2>
+!I = !pto.tcore.tile_buf<local, 3x3xi32>
+!D = !pto.tcore.tile_buf<local, 3x3x!pto.tcore.f4E2M1x2>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %src = pto.tcore.alloc_tile : !S
+    %idx = pto.tcore.alloc_tile : !I
+    %dst = pto.tcore.alloc_tile : !D
+    pto.tcore.tscatter ins(%src, %idx : !S, !I) outs(%dst : !D)
+    return
+  }
+}
+
+//--- source-alias.pto
+// CHECK: destination must not alias an input tile
+!S = !pto.tcore.tile_buf<local, 3x3xi32>
+!I = !pto.tcore.tile_buf<local, 3x3xi32>
+!D = !pto.tcore.tile_buf<local, 3x3xi32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %src = pto.tcore.alloc_tile : !S
+    %idx = pto.tcore.alloc_tile : !I
+    %dst = pto.tcore.alloc_tile : !D
+    pto.tcore.tscatter ins(%src, %idx : !S, !I) outs(%src : !D)
+    return
+  }
+}
+
+//--- fragment-alias.pto
+// CHECK: destination must not alias an input tile
+!T = !pto.tcore.tile_buf<local, 1x32xi32>
+!R = !pto.tcore.reader<!T>
+!Rv = !pto.tcore.read_view<!T, !T>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %zero = arith.constant 0 : i64
+    %parent = pto.tcore.alloc_tile : !T
+    %idx = pto.tcore.alloc_tile : !T
+    %reader = pto.tcore.tile_reader %parent : !T -> !R
+    %src = pto.tcore.tile_read %reader[%zero] : !R -> !Rv
+    pto.tcore.tscatter ins(%src, %idx : !Rv, !T) outs(%parent : !T)
+    return
+  }
+}
+
+//--- destination-columns.pto
+// CHECK: requires matching valid columns and a valid shape
+!S = !pto.tcore.tile_buf<local, 3x3xi32>
+!I = !pto.tcore.tile_buf<local, 3x3xi32>
+!D = !pto.tcore.tile_buf<local, 3x2xi32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %src = pto.tcore.alloc_tile : !S
+    %idx = pto.tcore.alloc_tile : !I
+    %dst = pto.tcore.alloc_tile : !D
+    pto.tcore.tscatter ins(%src, %idx : !S, !I) outs(%dst : !D)
+    return
+  }
+}
+
+//--- index-columns.pto
+// CHECK: requires matching valid columns and a valid shape
+!S = !pto.tcore.tile_buf<local, 3x3xi32>
+!I = !pto.tcore.tile_buf<local, 3x2xi32>
+!D = !pto.tcore.tile_buf<local, 3x3xi32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %src = pto.tcore.alloc_tile : !S
+    %idx = pto.tcore.alloc_tile : !I
+    %dst = pto.tcore.alloc_tile : !D
+    pto.tcore.tscatter ins(%src, %idx : !S, !I) outs(%dst : !D)
+    return
+  }
+}
+
+//--- uninitialized-index.pto
+// CHECK: reads an uninitialized TCore tile
+!S = !pto.tcore.tile_buf<local, 2x5xi32>
+!I = !pto.tcore.tile_buf<local, 2x5xi32>
+!D = !pto.tcore.tile_buf<local, 3x5xi32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%in: !pto.tcore.partition_tensor_view<2x5xi32>) {
+    %src = pto.tcore.alloc_tile : !S
+    %idx = pto.tcore.alloc_tile : !I
+    %dst = pto.tcore.alloc_tile : !D
+    pto.tcore.tload ins(%in : !pto.tcore.partition_tensor_view<2x5xi32>) outs(%src : !S)
+    pto.tcore.tscatter ins(%src, %idx : !S, !I) outs(%dst : !D)
+    return
+  }
+}
+
+//--- illegal-attribute.pto
+// CHECK: unsupported TCore operation attribute: unexpected
+!S = !pto.tcore.tile_buf<local, 2x5xi32>
+!I = !pto.tcore.tile_buf<local, 2x5xi32>
+!D = !pto.tcore.tile_buf<local, 3x5xi32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%in: !pto.tcore.partition_tensor_view<2x5xi32>, %gm: !pto.tcore.partition_tensor_view<2x5xi32>) {
+    %src = pto.tcore.alloc_tile : !S
+    %idx = pto.tcore.alloc_tile : !I
+    %dst = pto.tcore.alloc_tile : !D
+    pto.tcore.tload ins(%in : !pto.tcore.partition_tensor_view<2x5xi32>) outs(%src : !S)
+    pto.tcore.tload ins(%gm : !pto.tcore.partition_tensor_view<2x5xi32>) outs(%idx : !I)
+    pto.tcore.tscatter ins(%src, %idx : !S, !I) outs(%dst : !D) {unexpected}
+    return
+  }
+}
+
+//--- too-many-rows.pto
+// CHECK: requires at least as many valid destination rows as source rows
+!Source = !pto.tcore.tile_buf<local, 4x5xi16>
+!Dest = !pto.tcore.tile_buf<local, 4x8xi16, valid=3x5>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @scatter_too_many_rows(%input: !pto.tcore.partition_tensor_view<4x5xi16>) {
+    %src = pto.tcore.alloc_tile : !Source
+    %dst = pto.tcore.alloc_tile : !Dest
+    pto.tcore.tload ins(%input : !pto.tcore.partition_tensor_view<4x5xi16>) outs(%src : !Source)
+    pto.tcore.tscatter ins(%src, %src : !Source, !Source) outs(%dst : !Dest)
+    return
+  }
+}
+
+//--- shared-fragment.pto
+// CHECK: requires a Local fragment parent
+!P = !pto.tcore.tile_buf<shared, 1x32xi32>
+!T = !pto.tcore.tile_buf<local, 1x32xi32>
+!R = !pto.tcore.reader<!P>
+!Rv = !pto.tcore.read_view<!P, !T>
+!W = !pto.tcore.writer<!P>
+!Wv = !pto.tcore.write_view<!P, !T>
+!G = !pto.tcore.partition_tensor_view<1x32xi32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %zero = arith.constant 0 : i64
+    %parent = pto.tcore.alloc_tile : !P
+    %idx = pto.tcore.alloc_tile : !T
+    %other = pto.tcore.alloc_tile : !T
+    %r = pto.tcore.tile_reader %parent : !P -> !R
+    %src = pto.tcore.tile_read %r[%zero] : !R -> !Rv
+    pto.tcore.tscatter ins(%src, %idx : !Rv, !T) outs(%other : !T)
+    return
+  }
+}

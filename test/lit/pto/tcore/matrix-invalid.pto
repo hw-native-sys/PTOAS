@@ -1,0 +1,419 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/fp6-mx.pto -o - 2>&1 | FileCheck %t/fp6-mx.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/u4-signed.pto -o - 2>&1 | FileCheck %t/u4-signed.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/transfer-dtype.pto -o - 2>&1 | FileCheck %t/transfer-dtype.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/transfer-n8-64.pto -o - 2>&1 | FileCheck %t/transfer-n8-64.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/bias-layout.pto -o - 2>&1 | FileCheck %t/bias-layout.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/gemv-rows.pto -o - 2>&1 | FileCheck %t/gemv-rows.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/acc-alias.pto -o - 2>&1 | FileCheck %t/acc-alias.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/acc-capacity.pto -o - 2>&1 | FileCheck %t/acc-capacity.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/bias-dtype.pto -o - 2>&1 | FileCheck %t/bias-dtype.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/matrix-dtype.pto -o - 2>&1 | FileCheck %t/matrix-dtype.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/mx-primary.pto -o - 2>&1 | FileCheck %t/mx-primary.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/mx-scale-dtype.pto -o - 2>&1 | FileCheck %t/mx-scale-dtype.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/mx-scale-shape.pto -o - 2>&1 | FileCheck %t/mx-scale-shape.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/mx-scale-uninitialized.pto -o - 2>&1 | FileCheck %t/mx-scale-uninitialized.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/bias-uninitialized.pto -o - 2>&1 | FileCheck %t/bias-uninitialized.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/accphase.pto -o - 2>&1 | FileCheck %t/accphase.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/tmatmul-mx-too-wide.pto -o - 2>&1 | FileCheck %t/tmatmul-mx-too-wide.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/tgemv-mx-too-wide.pto -o - 2>&1 | FileCheck %t/tgemv-mx-too-wide.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/matmul-mx-bias-dtype.pto -o - 2>&1 | FileCheck %t/matmul-mx-bias-dtype.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/gemv-bias-shape.pto -o - 2>&1 | FileCheck %t/gemv-bias-shape.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/gemv-bias-uninitialized.pto -o - 2>&1 | FileCheck %t/gemv-bias-uninitialized.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/gemv-mx-bias-dtype.pto -o - 2>&1 | FileCheck %t/gemv-mx-bias-dtype.pto
+
+//--- bias-layout.pto
+!A = !pto.tcore.tile_buf<local, 3x5xf32, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 5x7xf32, blayout=n8>
+!C = !pto.tcore.tile_buf<local, 1x7xf32, blayout=m16>
+!D = !pto.tcore.tile_buf<local, 3x7xf32, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %c = pto.tcore.alloc_tile : !C
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tmatmul.bias ins(%a, %b, %c : !A, !B, !C) outs(%d : !D)
+    return
+  }
+}
+// CHECK: requires bias with n8 layout
+
+//--- gemv-rows.pto
+!A = !pto.tcore.tile_buf<local, 3x5xf32, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 5x7xf32, blayout=n8>
+!D = !pto.tcore.tile_buf<local, 3x7xf32, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tgemv ins(%a, %b : !A, !B) outs(%d : !D)
+    return
+  }
+}
+// CHECK: requires lhs 1xK and dst 1xN valid shapes for GEMV
+
+//--- acc-alias.pto
+!A = !pto.tcore.tile_buf<local, 3x7xf32, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 3x5xf32, blayout=m16>
+!C = !pto.tcore.tile_buf<local, 5x7xf32, blayout=n8>
+!D = !pto.tcore.tile_buf<local, 3x7xf32, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %c = pto.tcore.alloc_tile : !C
+    pto.tcore.tmatmul.acc ins(%a, %b, %c : !A, !B, !C) outs(%a : !A)
+    return
+  }
+}
+// CHECK: destination must not alias any matrix input
+
+//--- acc-capacity.pto
+!A = !pto.tcore.tile_buf<local, 3x17xf32, valid=3x7, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 3x5xf32, blayout=m16>
+!C = !pto.tcore.tile_buf<local, 5x7xf32, blayout=n8>
+!D = !pto.tcore.tile_buf<local, 3x7xf32, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %c = pto.tcore.alloc_tile : !C
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tmatmul.acc ins(%a, %b, %c : !A, !B, !C) outs(%d : !D)
+    return
+  }
+}
+// CHECK: requires a local accumulator with matching M layout, accumulator dtype, valid shape
+
+//--- bias-dtype.pto
+!A = !pto.tcore.tile_buf<local, 3x5xf32, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 5x7xf32, blayout=n8>
+!C = !pto.tcore.tile_buf<local, 1x7xi32, blayout=n8>
+!D = !pto.tcore.tile_buf<local, 3x7xf32, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %c = pto.tcore.alloc_tile : !C
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tmatmul.bias ins(%a, %b, %c : !A, !B, !C) outs(%d : !D)
+    return
+  }
+}
+// CHECK: requires bias with n8 layout, accumulator dtype
+
+//--- matrix-dtype.pto
+!A = !pto.tcore.tile_buf<local, 3x5xf32, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 5x7xi8, blayout=n8>
+!C = !pto.tcore.tile_buf<local, 1x7xf32, blayout=n8>
+!D = !pto.tcore.tile_buf<local, 3x7xf32, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %c = pto.tcore.alloc_tile : !C
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tmatmul.bias ins(%a, %b, %c : !A, !B, !C) outs(%d : !D)
+    return
+  }
+}
+// CHECK: requires matrix inputs in the same numeric class
+
+//--- mx-primary.pto
+!A = !pto.tcore.tile_buf<local, 3x35xf32, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 3x2x!pto.tcore.f8E8M0, blayout=m32>
+!C = !pto.tcore.tile_buf<local, 35x7xf8E5M2, blayout=n8>
+!S = !pto.tcore.tile_buf<local, 7x2x!pto.tcore.f8E8M0, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 3x7xf32, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %c = pto.tcore.alloc_tile : !C
+    %s = pto.tcore.alloc_tile : !S
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tmatmul.mx ins(%a, %b, %c, %s : !A, !B, !C, !S) outs(%d : !D)
+    return
+  }
+}
+// CHECK: requires matrix inputs in the same numeric class supported by the matrix form
+
+//--- mx-scale-dtype.pto
+!A = !pto.tcore.tile_buf<local, 3x35xf8E4M3FN, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 3x2xf8E4M3FN, blayout=m32>
+!C = !pto.tcore.tile_buf<local, 35x7xf8E5M2, blayout=n8>
+!S = !pto.tcore.tile_buf<local, 7x2x!pto.tcore.f8E8M0, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 3x7xf32, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %c = pto.tcore.alloc_tile : !C
+    %s = pto.tcore.alloc_tile : !S
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tmatmul.mx ins(%a, %b, %c, %s : !A, !B, !C, !S) outs(%d : !D)
+    return
+  }
+}
+// CHECK: requires an E8M0 MX scale
+
+//--- mx-scale-shape.pto
+!A = !pto.tcore.tile_buf<local, 3x35xf8E4M3FN, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 3x2x!pto.tcore.f8E8M0, blayout=m32>
+!C = !pto.tcore.tile_buf<local, 35x7xf8E5M2, blayout=n8>
+!S = !pto.tcore.tile_buf<local, 2x7x!pto.tcore.f8E8M0, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 3x7xf32, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %c = pto.tcore.alloc_tile : !C
+    %s = pto.tcore.alloc_tile : !S
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tmatmul.mx ins(%a, %b, %c, %s : !A, !B, !C, !S) outs(%d : !D)
+    return
+  }
+}
+// CHECK: requires A scale Mxceil(K/group) and B scale Nxceil(K/group) valid shapes
+
+//--- mx-scale-uninitialized.pto
+!A = !pto.tcore.tile_buf<local, 3x35xf8E4M3FN, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 3x2x!pto.tcore.f8E8M0, blayout=m32>
+!C = !pto.tcore.tile_buf<local, 35x7xf8E5M2, blayout=n8>
+!S = !pto.tcore.tile_buf<local, 7x2x!pto.tcore.f8E8M0, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 3x7xf32, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%ga: !pto.tcore.partition_tensor_view<3x35xf8E4M3FN>, %gb: !pto.tcore.partition_tensor_view<3x2x!pto.tcore.f8E8M0>, %gc: !pto.tcore.partition_tensor_view<35x7xf8E5M2>) {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %c = pto.tcore.alloc_tile : !C
+    %s = pto.tcore.alloc_tile : !S
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tload ins(%ga : !pto.tcore.partition_tensor_view<3x35xf8E4M3FN>) outs(%a : !A)
+    pto.tcore.tload ins(%gb : !pto.tcore.partition_tensor_view<3x2x!pto.tcore.f8E8M0>) outs(%b : !B)
+    pto.tcore.tload ins(%gc : !pto.tcore.partition_tensor_view<35x7xf8E5M2>) outs(%c : !C)
+    pto.tcore.tmatmul.mx ins(%a, %b, %c, %s : !A, !B, !C, !S) outs(%d : !D)
+    return
+  }
+}
+// CHECK: reads an uninitialized TCore tile
+
+//--- bias-uninitialized.pto
+!A = !pto.tcore.tile_buf<local, 3x5xf32, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 5x7xf32, blayout=n8>
+!C = !pto.tcore.tile_buf<local, 1x7xf32, blayout=n8>
+!D = !pto.tcore.tile_buf<local, 3x7xf32, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%ga: !pto.tcore.partition_tensor_view<3x5xf32>, %gb: !pto.tcore.partition_tensor_view<5x7xf32>) {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %c = pto.tcore.alloc_tile : !C
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tload ins(%ga : !pto.tcore.partition_tensor_view<3x5xf32>) outs(%a : !A)
+    pto.tcore.tload ins(%gb : !pto.tcore.partition_tensor_view<5x7xf32>) outs(%b : !B)
+    pto.tcore.tmatmul.bias ins(%a, %b, %c : !A, !B, !C) outs(%d : !D)
+    return
+  }
+}
+// CHECK: reads an uninitialized TCore tile
+
+//--- accphase.pto
+!A = !pto.tcore.tile_buf<local, 3x5xf32, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 5x7xf32, blayout=n8>
+!C = !pto.tcore.tile_buf<local, 1x7xf32, blayout=n8>
+!D = !pto.tcore.tile_buf<local, 3x7xf32, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %c = pto.tcore.alloc_tile : !C
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tmatmul.bias ins(%a, %b, %c : !A, !B, !C) outs(%d : !D) {accPhase = "final"}
+    return
+  }
+}
+// CHECK: unsupported TCore operation attribute: accPhase
+
+//--- transfer-dtype.pto
+!GM = !pto.tcore.partition_tensor_view<3x5xf32>
+!T = !pto.tcore.tile_buf<local, 3x5xf16, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%src: !GM) {
+    %dst = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%src : !GM) outs(%dst : !T)
+    return
+  }
+}
+// CHECK: requires matching TCore tile and GM view element types
+
+//--- transfer-n8-64.pto
+!GM = !pto.tcore.partition_tensor_view<1x8xui64>
+!T = !pto.tcore.tile_buf<local, 1x8xui64, blayout=n8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%dst: !GM) {
+    %src = pto.tcore.alloc_tile : !T
+    pto.tcore.tstore ins(%src : !T) outs(%dst : !GM)
+    return
+  }
+}
+// CHECK: 64-bit n8 tiles do not support TCore TSTORE
+
+//--- tmatmul-mx-too-wide.pto
+!A = !pto.tcore.tile_buf<local, 3x35xf8E4M3FN, blayout=m16>
+!SA = !pto.tcore.tile_buf<local, 3x2x!pto.tcore.f8E8M0, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 35x33xf8E5M2, blayout=n8>
+!SB = !pto.tcore.tile_buf<local, 32x2x!pto.tcore.f8E8M0, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 3x33xf32, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !A
+    %sa = pto.tcore.alloc_tile : !SA
+    %b = pto.tcore.alloc_tile : !B
+    %sb = pto.tcore.alloc_tile : !SB
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tmatmul.mx ins(%a, %sa, %b, %sb : !A, !SA, !B, !SB) outs(%d : !D)
+    return
+  }
+}
+// CHECK: requires N <= 32 for a local MX B scale
+
+//--- tgemv-mx-too-wide.pto
+!A = !pto.tcore.tile_buf<local, 1x35xf8E4M3FN, blayout=m16>
+!SA = !pto.tcore.tile_buf<local, 1x2x!pto.tcore.f8E8M0, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 35x33xf8E5M2, blayout=n8>
+!SB = !pto.tcore.tile_buf<local, 32x2x!pto.tcore.f8E8M0, blayout=m32>
+!D = !pto.tcore.tile_buf<local, 1x33xf32, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !A
+    %sa = pto.tcore.alloc_tile : !SA
+    %b = pto.tcore.alloc_tile : !B
+    %sb = pto.tcore.alloc_tile : !SB
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tgemv.mx ins(%a, %sa, %b, %sb : !A, !SA, !B, !SB) outs(%d : !D)
+    return
+  }
+}
+// CHECK: requires N <= 32 for a local MX B scale
+
+//--- fp6-mx.pto
+!A = !pto.tcore.tile_buf<local, 1x4x!pto.tcore.f6E3M2, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 4x3xf16, blayout=n8>
+!D = !pto.tcore.tile_buf<local, 1x3xf32, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tgemv.mx ins(%a, %b : !A, !B) outs(%d : !D) {scale_mask = 0 : i32}
+    return
+  }
+}
+// CHECK: requires matrix inputs in the same numeric class supported by the matrix form
+
+//--- u4-signed.pto
+!A = !pto.tcore.tile_buf<local, 1x4x!pto.tcore.u4x2, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 4x3xi8, blayout=n8>
+!D = !pto.tcore.tile_buf<local, 1x3xui32, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tmatmul ins(%a, %b : !A, !B) outs(%d : !D)
+    return
+  }
+}
+// CHECK: requires matrix inputs in the same numeric class supported by the matrix form
+
+//--- matmul-mx-bias-dtype.pto
+!A = !pto.tcore.tile_buf<local, 16x32xf8E4M3FN, blayout=m16>
+!SA = !pto.tcore.tile_buf<local, 16x1x!pto.tcore.f8E8M0, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 32x4xf8E5M2, blayout=n8>
+!SB = !pto.tcore.tile_buf<local, 4x1x!pto.tcore.f8E8M0, blayout=m32>
+!BIAS = !pto.tcore.tile_buf<local, 1x4xf16, blayout=n8>
+!DST = !pto.tcore.tile_buf<local, 16x4xf32, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !A
+    %sa = pto.tcore.alloc_tile : !SA
+    %b = pto.tcore.alloc_tile : !B
+    %sb = pto.tcore.alloc_tile : !SB
+    %bias = pto.tcore.alloc_tile : !BIAS
+    %dst = pto.tcore.alloc_tile : !DST
+    pto.tcore.tmatmul.mx.bias ins(%a, %sa, %b, %sb, %bias : !A, !SA, !B, !SB, !BIAS)
+      outs(%dst : !DST)
+    return
+  }
+}
+// CHECK: requires bias with n8 layout, accumulator dtype and local 1xN valid shape
+
+//--- gemv-bias-shape.pto
+!A = !pto.tcore.tile_buf<local, 1x8xf32, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 8x4xf32, blayout=n8>
+!BIAS = !pto.tcore.tile_buf<local, 2x4xf32, blayout=n8>
+!DST = !pto.tcore.tile_buf<local, 1x4xf32, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %bias = pto.tcore.alloc_tile : !BIAS
+    %dst = pto.tcore.alloc_tile : !DST
+    pto.tcore.tgemv.bias ins(%a, %b, %bias : !A, !B, !BIAS)
+      outs(%dst : !DST)
+    return
+  }
+}
+// CHECK: requires bias with n8 layout, accumulator dtype and local 1xN valid shape
+
+//--- gemv-bias-uninitialized.pto
+!A = !pto.tcore.tile_buf<local, 1x8xf32, blayout=m16>
+!B = !pto.tcore.tile_buf<local, 8x4xf32, blayout=n8>
+!BIAS = !pto.tcore.tile_buf<local, 1x4xf32, blayout=n8>
+!DST = !pto.tcore.tile_buf<local, 1x4xf32, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%ga: !pto.tcore.partition_tensor_view<1x8xf32>, %gb: !pto.tcore.partition_tensor_view<8x4xf32>) {
+    %a = pto.tcore.alloc_tile : !A
+    %b = pto.tcore.alloc_tile : !B
+    %bias = pto.tcore.alloc_tile : !BIAS
+    %dst = pto.tcore.alloc_tile : !DST
+    pto.tcore.tload ins(%ga : !pto.tcore.partition_tensor_view<1x8xf32>) outs(%a : !A)
+    pto.tcore.tload ins(%gb : !pto.tcore.partition_tensor_view<8x4xf32>) outs(%b : !B)
+    pto.tcore.tgemv.bias ins(%a, %b, %bias : !A, !B, !BIAS)
+      outs(%dst : !DST)
+    return
+  }
+}
+// CHECK: error: reads an uninitialized TCore tile on PE0: requires 1 valid rows, but only 0 defined
+
+//--- gemv-mx-bias-dtype.pto
+!A = !pto.tcore.tile_buf<local, 1x32xf8E4M3FN, blayout=m16>
+!SA = !pto.tcore.tile_buf<local, 1x1x!pto.tcore.f8E8M0, blayout=m32>
+!B = !pto.tcore.tile_buf<local, 32x4xf8E5M2, blayout=n8>
+!SB = !pto.tcore.tile_buf<local, 4x1x!pto.tcore.f8E8M0, blayout=m32>
+!BIAS = !pto.tcore.tile_buf<local, 1x4xf16, blayout=n8>
+!DST = !pto.tcore.tile_buf<local, 1x4xf32, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %a = pto.tcore.alloc_tile : !A
+    %sa = pto.tcore.alloc_tile : !SA
+    %b = pto.tcore.alloc_tile : !B
+    %sb = pto.tcore.alloc_tile : !SB
+    %bias = pto.tcore.alloc_tile : !BIAS
+    %dst = pto.tcore.alloc_tile : !DST
+    pto.tcore.tgemv.mx.bias ins(%a, %sa, %b, %sb, %bias : !A, !SA, !B, !SB, !BIAS)
+      outs(%dst : !DST)
+    return
+  }
+}
+// CHECK: requires bias with n8 layout, accumulator dtype and local 1xN valid shape

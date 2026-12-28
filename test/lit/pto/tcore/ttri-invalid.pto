@@ -1,0 +1,111 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/layout-m32.pto -o - 2>&1 | FileCheck %t/layout-m32.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/layout-n8.pto -o - 2>&1 | FileCheck %t/layout-n8.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/layout-col-major.pto -o - 2>&1 | FileCheck %t/layout-col-major.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/dtype-i8.pto -o - 2>&1 | FileCheck %t/dtype-i8.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/dtype-ui8.pto -o - 2>&1 | FileCheck %t/dtype-ui8.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/dtype-f8e4m3fn.pto -o - 2>&1 | FileCheck %t/dtype-f8e4m3fn.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/dtype-s4x2.pto -o - 2>&1 | FileCheck %t/dtype-s4x2.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/read-view.pto -o - 2>&1 | FileCheck %t/read-view.pto
+
+//--- layout-m32.pto
+// CHECK: requires a local row_major destination tile
+!T = !pto.tcore.tile_buf<local, 4x8xi32, blayout=m32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %dst = pto.tcore.alloc_tile : !T
+    pto.tcore.ttri outs(%dst : !T)
+    return
+  }
+}
+
+//--- layout-n8.pto
+// CHECK: requires a local row_major destination tile
+!T = !pto.tcore.tile_buf<local, 4x8xi32, blayout=n8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %dst = pto.tcore.alloc_tile : !T
+    pto.tcore.ttri outs(%dst : !T)
+    return
+  }
+}
+
+//--- layout-col-major.pto
+// CHECK: expected TCore layout row_major, m16, m32 or n8
+!T = !pto.tcore.tile_buf<local, 4x8xi32, blayout=col_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %dst = pto.tcore.alloc_tile : !T
+    pto.tcore.ttri outs(%dst : !T)
+    return
+  }
+}
+
+//--- dtype-i8.pto
+// CHECK: requires f16, f32, f64, i16, i32, i64, ui16, ui32 or ui64 elements
+!T = !pto.tcore.tile_buf<local, 4x8xi8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %dst = pto.tcore.alloc_tile : !T
+    pto.tcore.ttri outs(%dst : !T)
+    return
+  }
+}
+
+//--- dtype-ui8.pto
+// CHECK: requires f16, f32, f64, i16, i32, i64, ui16, ui32 or ui64 elements
+!T = !pto.tcore.tile_buf<local, 4x8xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %dst = pto.tcore.alloc_tile : !T
+    pto.tcore.ttri outs(%dst : !T)
+    return
+  }
+}
+
+//--- dtype-f8e4m3fn.pto
+// CHECK: requires f16, f32, f64, i16, i32, i64, ui16, ui32 or ui64 elements
+!T = !pto.tcore.tile_buf<local, 4x8xf8E4M3FN>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %dst = pto.tcore.alloc_tile : !T
+    pto.tcore.ttri outs(%dst : !T)
+    return
+  }
+}
+
+//--- dtype-s4x2.pto
+// CHECK: requires f16, f32, f64, i16, i32, i64, ui16, ui32 or ui64 elements
+!T = !pto.tcore.tile_buf<local, 4x8x!pto.tcore.s4x2>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %dst = pto.tcore.alloc_tile : !T
+    pto.tcore.ttri outs(%dst : !T)
+    return
+  }
+}
+
+//--- read-view.pto
+// CHECK: 'pto.tcore.ttri' op operand #0 must be
+!T = !pto.tcore.tile_buf<local, 1x32xi32>
+!R = !pto.tcore.reader<!T>
+!View = !pto.tcore.read_view<!T, !T>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %zero = arith.constant 0 : i64
+    %src = pto.tcore.alloc_tile : !T
+    pto.tcore.ttri outs(%src : !T)
+    %reader = pto.tcore.tile_reader %src : !T -> !R
+    %part = pto.tcore.tile_read %reader[%zero] : !R -> !View
+    pto.tcore.ttri outs(%part : !View)
+    return
+  }
+}

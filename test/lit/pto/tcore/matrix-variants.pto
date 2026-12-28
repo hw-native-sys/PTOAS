@@ -1,0 +1,375 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=tcore %s -o - | FileCheck %s
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %s -o %t.pto
+// RUN: ptoas --pto-arch=tcore %t.pto -o - | FileCheck %s
+
+!GM3x5xf32 = !pto.tcore.partition_tensor_view<3x5xf32>
+!GM5x7xf32 = !pto.tcore.partition_tensor_view<5x7xf32>
+!GM3x7xf32 = !pto.tcore.partition_tensor_view<3x7xf32>
+!GM1x7xf32 = !pto.tcore.partition_tensor_view<1x7xf32>
+!Tile3x5xf32_m16 = !pto.tcore.tile_buf<local, 3x5xf32, blayout=m16>
+!Tile5x7xf32_n8 = !pto.tcore.tile_buf<local, 5x7xf32, blayout=n8>
+!Tile3x7xf32_m16 = !pto.tcore.tile_buf<local, 3x7xf32, blayout=m16>
+!Tile1x7xf32_n8 = !pto.tcore.tile_buf<local, 1x7xf32, blayout=n8>
+!GM1x5xf16 = !pto.tcore.partition_tensor_view<1x5xf16>
+!GM5x7xbf16 = !pto.tcore.partition_tensor_view<5x7xbf16>
+!Tile1x5xf16_m32 = !pto.tcore.tile_buf<local, 1x5xf16, blayout=m32>
+!Tile5x7xbf16_n8 = !pto.tcore.tile_buf<local, 5x7xbf16, blayout=n8>
+!Tile1x7xf32_m32 = !pto.tcore.tile_buf<local, 1x7xf32, blayout=m32>
+!GM3x35xf8E4M3FN = !pto.tcore.partition_tensor_view<3x35xf8E4M3FN>
+!GM35x7x_f4E2M1x2 = !pto.tcore.partition_tensor_view<35x7x!pto.tcore.f4E2M1x2>
+!GM3x2x_f8E8M0 = !pto.tcore.partition_tensor_view<3x2x!pto.tcore.f8E8M0>
+!GM7x2x_f8E8M0 = !pto.tcore.partition_tensor_view<7x2x!pto.tcore.f8E8M0>
+!Tile3x35xf8E4M3FN_m32 = !pto.tcore.tile_buf<local, 3x35xf8E4M3FN, blayout=m32>
+!Tile35x7x_f4E2M1x2_n8 = !pto.tcore.tile_buf<local, 35x7x!pto.tcore.f4E2M1x2, blayout=n8>
+!Tile3x7xf32_m32 = !pto.tcore.tile_buf<local, 3x7xf32, blayout=m32>
+!Tile3x2x_f8E8M0_m32 = !pto.tcore.tile_buf<local, 3x2x!pto.tcore.f8E8M0, blayout=m32>
+!Tile7x2x_f8E8M0_m32 = !pto.tcore.tile_buf<local, 7x2x!pto.tcore.f8E8M0, blayout=m32>
+!GM1x35x_f4E1M2x2 = !pto.tcore.partition_tensor_view<1x35x!pto.tcore.f4E1M2x2>
+!GM35x7xf8E5M2 = !pto.tcore.partition_tensor_view<35x7xf8E5M2>
+!GM1x2x_f8E8M0 = !pto.tcore.partition_tensor_view<1x2x!pto.tcore.f8E8M0>
+!Tile1x35x_f4E1M2x2_m16 = !pto.tcore.tile_buf<local, 1x35x!pto.tcore.f4E1M2x2, blayout=m16>
+!Tile35x7xf8E5M2_n8 = !pto.tcore.tile_buf<local, 35x7xf8E5M2, blayout=n8>
+!Tile1x7xf32_m16 = !pto.tcore.tile_buf<local, 1x7xf32, blayout=m16>
+!Tile1x2x_f8E8M0_m32 = !pto.tcore.tile_buf<local, 1x2x!pto.tcore.f8E8M0, blayout=m32>
+!GM3x5xi8 = !pto.tcore.partition_tensor_view<3x5xi8>
+!GM5x7xi16 = !pto.tcore.partition_tensor_view<5x7xi16>
+!GM3x7xi32 = !pto.tcore.partition_tensor_view<3x7xi32>
+!GM1x7xi32 = !pto.tcore.partition_tensor_view<1x7xi32>
+!Tile3x5xi8_m32 = !pto.tcore.tile_buf<local, 3x5xi8, blayout=m32>
+!Tile5x7xi16_n8 = !pto.tcore.tile_buf<local, 5x7xi16, blayout=n8>
+!Tile3x7xi32_m32 = !pto.tcore.tile_buf<local, 3x7xi32, blayout=m32>
+!Tile1x7xi32_n8 = !pto.tcore.tile_buf<local, 1x7xi32, blayout=n8>
+!GM1x5xui8 = !pto.tcore.partition_tensor_view<1x5xui8>
+!GM5x7xui16 = !pto.tcore.partition_tensor_view<5x7xui16>
+!GM1x7xui32 = !pto.tcore.partition_tensor_view<1x7xui32>
+!Tile1x5xui8_m16 = !pto.tcore.tile_buf<local, 1x5xui8, blayout=m16>
+!Tile5x7xui16_n8 = !pto.tcore.tile_buf<local, 5x7xui16, blayout=n8>
+!Tile1x7xui32_m16 = !pto.tcore.tile_buf<local, 1x7xui32, blayout=m16>
+!Tile1x7xui32_n8 = !pto.tcore.tile_buf<local, 1x7xui32, blayout=n8>
+!GM3x5xHiF8 = !pto.tcore.partition_tensor_view<3x5x!pto.tcore.hif8>
+!Tile3x5xHiF8_m16 = !pto.tcore.tile_buf<local, 3x5x!pto.tcore.hif8, blayout=m16>
+
+!GM1x4xtf32 = !pto.tcore.partition_tensor_view<1x4xtf32>
+!Tile1x4xtf32m16 = !pto.tcore.tile_buf<local, 1x4xtf32, blayout=m16>
+!GM4x3xhf32 = !pto.tcore.partition_tensor_view<4x3x!pto.tcore.hf32>
+!Tile4x3xhf32n8 = !pto.tcore.tile_buf<local, 4x3x!pto.tcore.hf32, blayout=n8>
+!GM1x3xf32 = !pto.tcore.partition_tensor_view<1x3xf32>
+!Tile1x3xf32m16 = !pto.tcore.tile_buf<local, 1x3xf32, blayout=m16>
+!GM1x4xf6E3M2 = !pto.tcore.partition_tensor_view<1x4x!pto.tcore.f6E3M2>
+!Tile1x4xf6E3M2m16 = !pto.tcore.tile_buf<local, 1x4x!pto.tcore.f6E3M2, blayout=m16>
+!GM4x3xf6E2M3 = !pto.tcore.partition_tensor_view<4x3x!pto.tcore.f6E2M3>
+!Tile4x3xf6E2M3n8 = !pto.tcore.tile_buf<local, 4x3x!pto.tcore.f6E2M3, blayout=n8>
+!GM1x4xu4x2 = !pto.tcore.partition_tensor_view<1x4x!pto.tcore.u4x2>
+!Tile1x4xu4x2m16 = !pto.tcore.tile_buf<local, 1x4x!pto.tcore.u4x2, blayout=m16>
+!GM4x3xu4x2 = !pto.tcore.partition_tensor_view<4x3x!pto.tcore.u4x2>
+!Tile4x3xu4x2n8 = !pto.tcore.tile_buf<local, 4x3x!pto.tcore.u4x2, blayout=n8>
+!GM1x3xui32 = !pto.tcore.partition_tensor_view<1x3xui32>
+!Tile1x3xui32m16 = !pto.tcore.tile_buf<local, 1x3xui32, blayout=m16>
+
+module attributes {pto.target_arch = "tcore"} {
+  func.func @matmul_variants(
+      %ga: !GM3x5xf32,
+      %gb: !GM5x7xf32,
+      %gc: !GM3x7xf32,
+      %gbias: !GM1x7xf32,
+      %gacc: !GM3x7xf32,
+      %gbiased: !GM3x7xf32) {
+    %a = pto.tcore.alloc_tile : !Tile3x5xf32_m16
+    %b = pto.tcore.alloc_tile : !Tile5x7xf32_n8
+    %c = pto.tcore.alloc_tile : !Tile3x7xf32_m16
+    %bias = pto.tcore.alloc_tile : !Tile1x7xf32_n8
+    %d = pto.tcore.alloc_tile : !Tile3x7xf32_m16
+    pto.tcore.tload ins(%ga : !GM3x5xf32) outs(%a : !Tile3x5xf32_m16)
+    pto.tcore.tload ins(%gb : !GM5x7xf32) outs(%b : !Tile5x7xf32_n8)
+    pto.tcore.tload ins(%gc : !GM3x7xf32) outs(%c : !Tile3x7xf32_m16)
+    pto.tcore.tload ins(%gbias : !GM1x7xf32) outs(%bias : !Tile1x7xf32_n8)
+    pto.tcore.tmatmul.acc ins(%c, %a, %b : !Tile3x7xf32_m16, !Tile3x5xf32_m16, !Tile5x7xf32_n8)
+      outs(%d : !Tile3x7xf32_m16)
+    pto.tcore.tstore ins(%d : !Tile3x7xf32_m16) outs(%gacc : !GM3x7xf32)
+    pto.tcore.tmatmul.bias ins(%a, %b, %bias : !Tile3x5xf32_m16, !Tile5x7xf32_n8, !Tile1x7xf32_n8)
+      outs(%d : !Tile3x7xf32_m16)
+    pto.tcore.tstore ins(%d : !Tile3x7xf32_m16) outs(%gbiased : !GM3x7xf32)
+    return
+  }
+  func.func @gemv_variants(
+      %ga: !GM1x5xf16,
+      %gb: !GM5x7xbf16,
+      %gc: !GM1x7xf32,
+      %gbias: !GM1x7xf32,
+      %gplain: !GM1x7xf32,
+      %gacc: !GM1x7xf32,
+      %gbiased: !GM1x7xf32) {
+    %a = pto.tcore.alloc_tile : !Tile1x5xf16_m32
+    %b = pto.tcore.alloc_tile : !Tile5x7xbf16_n8
+    %c = pto.tcore.alloc_tile : !Tile1x7xf32_m32
+    %bias = pto.tcore.alloc_tile : !Tile1x7xf32_n8
+    %d = pto.tcore.alloc_tile : !Tile1x7xf32_m32
+    pto.tcore.tload ins(%ga : !GM1x5xf16) outs(%a : !Tile1x5xf16_m32)
+    pto.tcore.tload ins(%gb : !GM5x7xbf16) outs(%b : !Tile5x7xbf16_n8)
+    pto.tcore.tload ins(%gc : !GM1x7xf32) outs(%c : !Tile1x7xf32_m32)
+    pto.tcore.tload ins(%gbias : !GM1x7xf32) outs(%bias : !Tile1x7xf32_n8)
+    pto.tcore.tgemv ins(%a, %b : !Tile1x5xf16_m32, !Tile5x7xbf16_n8)
+      outs(%d : !Tile1x7xf32_m32)
+    pto.tcore.tstore ins(%d : !Tile1x7xf32_m32) outs(%gplain : !GM1x7xf32)
+    pto.tcore.tgemv.acc ins(%c, %a, %b : !Tile1x7xf32_m32, !Tile1x5xf16_m32, !Tile5x7xbf16_n8)
+      outs(%d : !Tile1x7xf32_m32)
+    pto.tcore.tstore ins(%d : !Tile1x7xf32_m32) outs(%gacc : !GM1x7xf32)
+    pto.tcore.tgemv.bias ins(%a, %b, %bias : !Tile1x5xf16_m32, !Tile5x7xbf16_n8, !Tile1x7xf32_n8)
+      outs(%d : !Tile1x7xf32_m32)
+    pto.tcore.tstore ins(%d : !Tile1x7xf32_m32) outs(%gbiased : !GM1x7xf32)
+    return
+  }
+  func.func @matmul_mx_variants(
+      %ga: !GM3x35xf8E4M3FN,
+      %gb: !GM35x7x_f4E2M1x2,
+      %gc: !GM3x7xf32,
+      %gbias: !GM1x7xf32,
+      %gsa: !GM3x2x_f8E8M0,
+      %gsb: !GM7x2x_f8E8M0,
+      %gplain: !GM3x7xf32,
+      %gacc: !GM3x7xf32,
+      %gbiased: !GM3x7xf32) {
+    %a = pto.tcore.alloc_tile : !Tile3x35xf8E4M3FN_m32
+    %b = pto.tcore.alloc_tile : !Tile35x7x_f4E2M1x2_n8
+    %c = pto.tcore.alloc_tile : !Tile3x7xf32_m32
+    %bias = pto.tcore.alloc_tile : !Tile1x7xf32_n8
+    %sa = pto.tcore.alloc_tile : !Tile3x2x_f8E8M0_m32
+    %sb = pto.tcore.alloc_tile : !Tile7x2x_f8E8M0_m32
+    %d = pto.tcore.alloc_tile : !Tile3x7xf32_m32
+    pto.tcore.tload ins(%ga : !GM3x35xf8E4M3FN) outs(%a : !Tile3x35xf8E4M3FN_m32)
+    pto.tcore.tload ins(%gb : !GM35x7x_f4E2M1x2) outs(%b : !Tile35x7x_f4E2M1x2_n8)
+    pto.tcore.tload ins(%gc : !GM3x7xf32) outs(%c : !Tile3x7xf32_m32)
+    pto.tcore.tload ins(%gbias : !GM1x7xf32) outs(%bias : !Tile1x7xf32_n8)
+    pto.tcore.tload ins(%gsa : !GM3x2x_f8E8M0) outs(%sa : !Tile3x2x_f8E8M0_m32)
+    pto.tcore.tload ins(%gsb : !GM7x2x_f8E8M0) outs(%sb : !Tile7x2x_f8E8M0_m32)
+    pto.tcore.tmatmul.mx ins(%a, %sa, %b, %sb : !Tile3x35xf8E4M3FN_m32, !Tile3x2x_f8E8M0_m32, !Tile35x7x_f4E2M1x2_n8, !Tile7x2x_f8E8M0_m32)
+      outs(%d : !Tile3x7xf32_m32)
+    pto.tcore.tstore ins(%d : !Tile3x7xf32_m32) outs(%gplain : !GM3x7xf32)
+    pto.tcore.tmatmul.mx.acc ins(%c, %a, %sa, %b, %sb : !Tile3x7xf32_m32, !Tile3x35xf8E4M3FN_m32, !Tile3x2x_f8E8M0_m32, !Tile35x7x_f4E2M1x2_n8, !Tile7x2x_f8E8M0_m32)
+      outs(%d : !Tile3x7xf32_m32)
+    pto.tcore.tstore ins(%d : !Tile3x7xf32_m32) outs(%gacc : !GM3x7xf32)
+    pto.tcore.tmatmul.mx.bias ins(%a, %sa, %b, %sb, %bias : !Tile3x35xf8E4M3FN_m32, !Tile3x2x_f8E8M0_m32, !Tile35x7x_f4E2M1x2_n8, !Tile7x2x_f8E8M0_m32, !Tile1x7xf32_n8)
+      outs(%d : !Tile3x7xf32_m32)
+    pto.tcore.tstore ins(%d : !Tile3x7xf32_m32) outs(%gbiased : !GM3x7xf32)
+    return
+  }
+  func.func @gemv_mx_variants(
+      %ga: !GM1x35x_f4E1M2x2,
+      %gb: !GM35x7xf8E5M2,
+      %gc: !GM1x7xf32,
+      %gbias: !GM1x7xf32,
+      %gsa: !GM1x2x_f8E8M0,
+      %gsb: !GM7x2x_f8E8M0,
+      %gplain: !GM1x7xf32,
+      %gacc: !GM1x7xf32,
+      %gbiased: !GM1x7xf32) {
+    %a = pto.tcore.alloc_tile : !Tile1x35x_f4E1M2x2_m16
+    %b = pto.tcore.alloc_tile : !Tile35x7xf8E5M2_n8
+    %c = pto.tcore.alloc_tile : !Tile1x7xf32_m16
+    %bias = pto.tcore.alloc_tile : !Tile1x7xf32_n8
+    %sa = pto.tcore.alloc_tile : !Tile1x2x_f8E8M0_m32
+    %sb = pto.tcore.alloc_tile : !Tile7x2x_f8E8M0_m32
+    %d = pto.tcore.alloc_tile : !Tile1x7xf32_m16
+    pto.tcore.tload ins(%ga : !GM1x35x_f4E1M2x2) outs(%a : !Tile1x35x_f4E1M2x2_m16)
+    pto.tcore.tload ins(%gb : !GM35x7xf8E5M2) outs(%b : !Tile35x7xf8E5M2_n8)
+    pto.tcore.tload ins(%gc : !GM1x7xf32) outs(%c : !Tile1x7xf32_m16)
+    pto.tcore.tload ins(%gbias : !GM1x7xf32) outs(%bias : !Tile1x7xf32_n8)
+    pto.tcore.tload ins(%gsa : !GM1x2x_f8E8M0) outs(%sa : !Tile1x2x_f8E8M0_m32)
+    pto.tcore.tload ins(%gsb : !GM7x2x_f8E8M0) outs(%sb : !Tile7x2x_f8E8M0_m32)
+    pto.tcore.tgemv.mx ins(%a, %sa, %b, %sb : !Tile1x35x_f4E1M2x2_m16, !Tile1x2x_f8E8M0_m32, !Tile35x7xf8E5M2_n8, !Tile7x2x_f8E8M0_m32)
+      outs(%d : !Tile1x7xf32_m16)
+    pto.tcore.tstore ins(%d : !Tile1x7xf32_m16) outs(%gplain : !GM1x7xf32)
+    pto.tcore.tgemv.mx.acc ins(%c, %a, %sa, %b, %sb : !Tile1x7xf32_m16, !Tile1x35x_f4E1M2x2_m16, !Tile1x2x_f8E8M0_m32, !Tile35x7xf8E5M2_n8, !Tile7x2x_f8E8M0_m32)
+      outs(%d : !Tile1x7xf32_m16)
+    pto.tcore.tstore ins(%d : !Tile1x7xf32_m16) outs(%gacc : !GM1x7xf32)
+    pto.tcore.tgemv.mx.bias ins(%a, %sa, %b, %sb, %bias : !Tile1x35x_f4E1M2x2_m16, !Tile1x2x_f8E8M0_m32, !Tile35x7xf8E5M2_n8, !Tile7x2x_f8E8M0_m32, !Tile1x7xf32_n8)
+      outs(%d : !Tile1x7xf32_m16)
+    pto.tcore.tstore ins(%d : !Tile1x7xf32_m16) outs(%gbiased : !GM1x7xf32)
+    return
+  }
+  func.func @matmul_signed(
+      %ga: !GM3x5xi8,
+      %gb: !GM5x7xi16,
+      %gc: !GM3x7xi32,
+      %gbias: !GM1x7xi32,
+      %gplain: !GM3x7xi32,
+      %gacc: !GM3x7xi32,
+      %gbiased: !GM3x7xi32) {
+    %a = pto.tcore.alloc_tile : !Tile3x5xi8_m32
+    %b = pto.tcore.alloc_tile : !Tile5x7xi16_n8
+    %c = pto.tcore.alloc_tile : !Tile3x7xi32_m32
+    %bias = pto.tcore.alloc_tile : !Tile1x7xi32_n8
+    %d = pto.tcore.alloc_tile : !Tile3x7xi32_m32
+    pto.tcore.tload ins(%ga : !GM3x5xi8) outs(%a : !Tile3x5xi8_m32)
+    pto.tcore.tload ins(%gb : !GM5x7xi16) outs(%b : !Tile5x7xi16_n8)
+    pto.tcore.tload ins(%gc : !GM3x7xi32) outs(%c : !Tile3x7xi32_m32)
+    pto.tcore.tload ins(%gbias : !GM1x7xi32) outs(%bias : !Tile1x7xi32_n8)
+    pto.tcore.tmatmul ins(%a, %b : !Tile3x5xi8_m32, !Tile5x7xi16_n8)
+      outs(%d : !Tile3x7xi32_m32)
+    pto.tcore.tstore ins(%d : !Tile3x7xi32_m32) outs(%gplain : !GM3x7xi32)
+    pto.tcore.tmatmul.acc ins(%c, %a, %b : !Tile3x7xi32_m32, !Tile3x5xi8_m32, !Tile5x7xi16_n8)
+      outs(%d : !Tile3x7xi32_m32)
+    pto.tcore.tstore ins(%d : !Tile3x7xi32_m32) outs(%gacc : !GM3x7xi32)
+    pto.tcore.tmatmul.bias ins(%a, %b, %bias : !Tile3x5xi8_m32, !Tile5x7xi16_n8, !Tile1x7xi32_n8)
+      outs(%d : !Tile3x7xi32_m32)
+    pto.tcore.tstore ins(%d : !Tile3x7xi32_m32) outs(%gbiased : !GM3x7xi32)
+    return
+  }
+  func.func @gemv_unsigned(
+      %ga: !GM1x5xui8,
+      %gb: !GM5x7xui16,
+      %gc: !GM1x7xui32,
+      %gbias: !GM1x7xui32,
+      %gplain: !GM1x7xui32,
+      %gacc: !GM1x7xui32,
+      %gbiased: !GM1x7xui32) {
+    %a = pto.tcore.alloc_tile : !Tile1x5xui8_m16
+    %b = pto.tcore.alloc_tile : !Tile5x7xui16_n8
+    %c = pto.tcore.alloc_tile : !Tile1x7xui32_m16
+    %bias = pto.tcore.alloc_tile : !Tile1x7xui32_n8
+    %d = pto.tcore.alloc_tile : !Tile1x7xui32_m16
+    pto.tcore.tload ins(%ga : !GM1x5xui8) outs(%a : !Tile1x5xui8_m16)
+    pto.tcore.tload ins(%gb : !GM5x7xui16) outs(%b : !Tile5x7xui16_n8)
+    pto.tcore.tload ins(%gc : !GM1x7xui32) outs(%c : !Tile1x7xui32_m16)
+    pto.tcore.tload ins(%gbias : !GM1x7xui32) outs(%bias : !Tile1x7xui32_n8)
+    pto.tcore.tgemv ins(%a, %b : !Tile1x5xui8_m16, !Tile5x7xui16_n8)
+      outs(%d : !Tile1x7xui32_m16)
+    pto.tcore.tstore ins(%d : !Tile1x7xui32_m16) outs(%gplain : !GM1x7xui32)
+    pto.tcore.tgemv.acc ins(%c, %a, %b : !Tile1x7xui32_m16, !Tile1x5xui8_m16, !Tile5x7xui16_n8)
+      outs(%d : !Tile1x7xui32_m16)
+    pto.tcore.tstore ins(%d : !Tile1x7xui32_m16) outs(%gacc : !GM1x7xui32)
+    pto.tcore.tgemv.bias ins(%a, %b, %bias : !Tile1x5xui8_m16, !Tile5x7xui16_n8, !Tile1x7xui32_n8)
+      outs(%d : !Tile1x7xui32_m16)
+    pto.tcore.tstore ins(%d : !Tile1x7xui32_m16) outs(%gbiased : !GM1x7xui32)
+    return
+  }
+  func.func @matmul_hif8(%ga: !GM3x5xHiF8, %gb: !GM5x7xf32, %gd: !GM3x7xf32) {
+    %a = pto.tcore.alloc_tile : !Tile3x5xHiF8_m16
+    %b = pto.tcore.alloc_tile : !Tile5x7xf32_n8
+    %d = pto.tcore.alloc_tile : !Tile3x7xf32_m16
+    pto.tcore.tload ins(%ga : !GM3x5xHiF8) outs(%a : !Tile3x5xHiF8_m16)
+    pto.tcore.tload ins(%gb : !GM5x7xf32) outs(%b : !Tile5x7xf32_n8)
+    pto.tcore.tmatmul ins(%a, %b : !Tile3x5xHiF8_m16, !Tile5x7xf32_n8) outs(%d : !Tile3x7xf32_m16)
+    pto.tcore.tstore ins(%d : !Tile3x7xf32_m16) outs(%gd : !GM3x7xf32)
+    return
+  }
+  func.func @wide_float(%ga: !GM1x4xtf32, %gb: !GM4x3xhf32, %gd: !GM1x3xf32) {
+    %a = pto.tcore.alloc_tile : !Tile1x4xtf32m16
+    %b = pto.tcore.alloc_tile : !Tile4x3xhf32n8
+    %d = pto.tcore.alloc_tile : !Tile1x3xf32m16
+    pto.tcore.tload ins(%ga : !GM1x4xtf32) outs(%a : !Tile1x4xtf32m16)
+    pto.tcore.tload ins(%gb : !GM4x3xhf32) outs(%b : !Tile4x3xhf32n8)
+    pto.tcore.tmatmul ins(%a, %b : !Tile1x4xtf32m16, !Tile4x3xhf32n8) outs(%d : !Tile1x3xf32m16)
+    pto.tcore.tstore ins(%d : !Tile1x3xf32m16) outs(%gd : !GM1x3xf32)
+    return
+  }
+  func.func @six_bit(%ga: !GM1x4xf6E3M2, %gb: !GM4x3xf6E2M3, %gd: !GM1x3xf32) {
+    %a = pto.tcore.alloc_tile : !Tile1x4xf6E3M2m16
+    %b = pto.tcore.alloc_tile : !Tile4x3xf6E2M3n8
+    %d = pto.tcore.alloc_tile : !Tile1x3xf32m16
+    pto.tcore.tload ins(%ga : !GM1x4xf6E3M2) outs(%a : !Tile1x4xf6E3M2m16)
+    pto.tcore.tload ins(%gb : !GM4x3xf6E2M3) outs(%b : !Tile4x3xf6E2M3n8)
+    pto.tcore.tgemv ins(%a, %b : !Tile1x4xf6E3M2m16, !Tile4x3xf6E2M3n8) outs(%d : !Tile1x3xf32m16)
+    pto.tcore.tstore ins(%d : !Tile1x3xf32m16) outs(%gd : !GM1x3xf32)
+    return
+  }
+  func.func @packed_unsigned(%ga: !GM1x4xu4x2, %gb: !GM4x3xu4x2, %gd: !GM1x3xui32) {
+    %a = pto.tcore.alloc_tile : !Tile1x4xu4x2m16
+    %b = pto.tcore.alloc_tile : !Tile4x3xu4x2n8
+    %d = pto.tcore.alloc_tile : !Tile1x3xui32m16
+    pto.tcore.tload ins(%ga : !GM1x4xu4x2) outs(%a : !Tile1x4xu4x2m16)
+    pto.tcore.tload ins(%gb : !GM4x3xu4x2) outs(%b : !Tile4x3xu4x2n8)
+    pto.tcore.tmatmul ins(%a, %b : !Tile1x4xu4x2m16, !Tile4x3xu4x2n8) outs(%d : !Tile1x3xui32m16)
+    pto.tcore.tstore ins(%d : !Tile1x3xui32m16) outs(%gd : !GM1x3xui32)
+    return
+  }
+}
+
+// CHECK-LABEL: extern "C" void matmul_variants(
+// CHECK: pto::Tile<pto::TileType::Left, float, 3, 5, pto::BLayout::CubeM16, 3, 5, {{.*}}> [[A:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Right, float, 5, 7, pto::BLayout::CubeN8, 5, 7, {{.*}}> [[B:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Vec, float, 3, 7, pto::BLayout::CubeM16, 3, 7, {{.*}}> [[C:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Vec, float, 4, 7, pto::BLayout::CubeN8, 1, 7, {{.*}}> [[BIAS:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Vec, float, 3, 7, pto::BLayout::CubeM16, 3, 7, {{.*}}> [[D:v[0-9]+]];
+// CHECK: TMATMUL_ACC([[D]], [[C]], [[A]], [[B]]);
+// CHECK: TMATMUL_BIAS([[D]], [[A]], [[B]], [[BIAS]]);
+
+// CHECK-LABEL: extern "C" void gemv_variants(
+// CHECK: pto::Tile<pto::TileType::Left, __half, 1, 5, pto::BLayout::CubeM32, 1, 5, {{.*}}> [[A:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Right, __bf16, 5, 7, pto::BLayout::CubeN8, 5, 7, {{.*}}> [[B:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Vec, float, 1, 7, pto::BLayout::CubeM32, 1, 7, {{.*}}> [[C:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Vec, float, 4, 7, pto::BLayout::CubeN8, 1, 7, {{.*}}> [[BIAS:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Vec, float, 1, 7, pto::BLayout::CubeM32, 1, 7, {{.*}}> [[D:v[0-9]+]];
+// CHECK: TGEMV([[D]], [[B]], [[A]]);
+// CHECK: TGEMV_ACC([[D]], [[C]], [[B]], [[A]]);
+// CHECK: TGEMV_BIAS([[D]], [[B]], [[A]], [[BIAS]]);
+
+// CHECK-LABEL: extern "C" void matmul_mx_variants(
+// CHECK: pto::Tile<pto::TileType::Left, __fp8_e4m3, 3, 35, pto::BLayout::CubeM32, 3, 35, {{.*}}> [[A:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Right, __fp4_e2m1x2, 35, 7, pto::BLayout::CubeN8, 35, 7, {{.*}}> [[B:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Vec, float, 3, 7, pto::BLayout::CubeM32, 3, 7, {{.*}}> [[C:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Vec, float, 4, 7, pto::BLayout::CubeN8, 1, 7, {{.*}}> [[BIAS:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Vec, __fp8_e8m0, 3, 2, pto::BLayout::CubeM32, 3, 2, {{.*}}> [[SA:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Vec, __fp8_e8m0, 7, 2, pto::BLayout::CubeM32, 7, 2, {{.*}}> [[SB:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Vec, float, 3, 7, pto::BLayout::CubeM32, 3, 7, {{.*}}> [[D:v[0-9]+]];
+// CHECK: TMATMUL_MX([[D]], [[A]], [[SA]], [[B]], [[SB]]);
+// CHECK: TMATMUL_MX_ACC([[D]], [[C]], [[A]], [[SA]], [[B]], [[SB]]);
+// CHECK: TMATMUL_MX_BIAS([[D]], [[A]], [[SA]], [[B]], [[SB]], [[BIAS]]);
+
+// CHECK-LABEL: extern "C" void gemv_mx_variants(
+// CHECK: pto::Tile<pto::TileType::Left, __fp4_e1m2x2, 1, 35, pto::BLayout::CubeM16, 1, 35, {{.*}}> [[A:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Right, __fp8_e5m2, 35, 7, pto::BLayout::CubeN8, 35, 7, {{.*}}> [[B:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Vec, float, 1, 7, pto::BLayout::CubeM16, 1, 7, {{.*}}> [[C:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Vec, float, 4, 7, pto::BLayout::CubeN8, 1, 7, {{.*}}> [[BIAS:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Vec, __fp8_e8m0, 1, 2, pto::BLayout::CubeM32, 1, 2, {{.*}}> [[SA:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Vec, __fp8_e8m0, 7, 2, pto::BLayout::CubeM32, 7, 2, {{.*}}> [[SB:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Vec, float, 1, 7, pto::BLayout::CubeM16, 1, 7, {{.*}}> [[D:v[0-9]+]];
+// CHECK: TGEMV_MX([[D]], [[B]], [[SB]], [[A]], [[SA]]);
+// CHECK: TGEMV_MX_ACC([[D]], [[C]], [[B]], [[SB]], [[A]], [[SA]]);
+// CHECK: TGEMV_MX_BIAS([[D]], [[B]], [[SB]], [[A]], [[SA]], [[BIAS]]);
+
+// CHECK-LABEL: extern "C" void matmul_signed(
+// CHECK: pto::Tile<pto::TileType::Left, int8_t, 3, 5, pto::BLayout::CubeM32, 3, 5, {{.*}}> [[A:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Right, int16_t, 5, 7, pto::BLayout::CubeN8, 5, 7, {{.*}}> [[B:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Vec, int32_t, 3, 7, pto::BLayout::CubeM32, 3, 7, {{.*}}> [[C:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Vec, int32_t, 4, 7, pto::BLayout::CubeN8, 1, 7, {{.*}}> [[BIAS:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Vec, int32_t, 3, 7, pto::BLayout::CubeM32, 3, 7, {{.*}}> [[D:v[0-9]+]];
+// CHECK: TMATMUL([[D]], [[A]], [[B]]);
+// CHECK: TMATMUL_ACC([[D]], [[C]], [[A]], [[B]]);
+// CHECK: TMATMUL_BIAS([[D]], [[A]], [[B]], [[BIAS]]);
+
+// CHECK-LABEL: extern "C" void gemv_unsigned(
+// CHECK: pto::Tile<pto::TileType::Left, uint8_t, 1, 5, pto::BLayout::CubeM16, 1, 5, {{.*}}> [[A:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Right, uint16_t, 5, 7, pto::BLayout::CubeN8, 5, 7, {{.*}}> [[B:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Vec, uint32_t, 1, 7, pto::BLayout::CubeM16, 1, 7, {{.*}}> [[C:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Vec, uint32_t, 4, 7, pto::BLayout::CubeN8, 1, 7, {{.*}}> [[BIAS:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Vec, uint32_t, 1, 7, pto::BLayout::CubeM16, 1, 7, {{.*}}> [[D:v[0-9]+]];
+// CHECK: TGEMV([[D]], [[B]], [[A]]);
+// CHECK: TGEMV_ACC([[D]], [[C]], [[B]], [[A]]);
+// CHECK: TGEMV_BIAS([[D]], [[B]], [[A]], [[BIAS]]);
+
+// CHECK-LABEL: extern "C" void matmul_hif8(__hif8*
+// CHECK: pto::Tile<pto::TileType::Left, __hif8, 3, 5, pto::BLayout::CubeM16, 3, 5, {{.*}}> [[A:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Right, float, 5, 7, pto::BLayout::CubeN8, 5, 7, {{.*}}> [[B:v[0-9]+]];
+// CHECK: pto::Tile<pto::TileType::Vec, float, 3, 7, pto::BLayout::CubeM16, 3, 7, {{.*}}> [[D:v[0-9]+]];
+// CHECK: TMATMUL([[D]], [[A]], [[B]]);
+
+// CHECK-LABEL: extern "C" void wide_float(__tf32*
+// CHECK-SAME: __hf32*
+// CHECK: TMATMUL(
+
+// CHECK-LABEL: extern "C" void six_bit(__fp6_e3m2*
+// CHECK-SAME: __fp6_e2m3*
+// CHECK: TGEMV(
+
+// CHECK-LABEL: extern "C" void packed_unsigned(__uint4x2*
+// CHECK-SAME: __uint4x2*
+// CHECK: TMATMUL(

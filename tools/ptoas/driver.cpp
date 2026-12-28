@@ -14,8 +14,9 @@
 #include <vector>
 #include "ObjectEmission.h"
 #include "PTO/IR/PTO.h"
-#include "PTO/IR/Linx/LinxDialect.h"
-#include "PTO/Conversion/Linx/LinxToEmitC.h"
+#include "PTO/IR/TCore/TCoreDialect.h"
+#include "PTO/Analysis/TCore/TCoreTileRoleAnalysis.h"
+#include "PTO/Conversion/TCore/TCoreToEmitC.h"
 #include "PTO/Support/CodeConstants.h"
 #include "PTO/Transforms/Passes.h"
 #include "VPTOHostStubEmission.h"
@@ -23,6 +24,7 @@
 #include "ptobc/ptobc_decode.h"
 #include "mlir/AsmParser/AsmParser.h"
 #include "mlir/AsmParser/AsmParserState.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/AsmState.h"
 #include "mlir/IR/Builders.h"
@@ -130,7 +132,7 @@ static bool resolveTextInputArch(llvm::StringRef buffer, bool cliArchSpecified, 
     if (cliArchSpecified) {
         if (!isSupportedPTOASArch(arch)) {
             llvm::errs() << "Error: invalid --pto-arch='" << mlir::pto::ptoTargetArch
-                         << "'. Expected 'a2', 'a3', or 'a5'.\n";
+                         << "'. Expected 'a2', 'a3', 'a5', or 'tcore'.\n";
             return false;
         }
         return true;
@@ -1432,7 +1434,7 @@ static FailureOr<DriverInvocationOptions> parseDriverInvocation(
                         "--enable-bisheng-vec-misched cannot be combined.\n";
         return failure();
     }
-    if (mlir::pto::ptoTargetArch != "linx") {
+    if (mlir::pto::ptoTargetArch != "tcore") {
         mlir::pto::registerPTOASDialects(registry);
         if (borrowedContext) {
             borrowedContext->appendDialectRegistry(registry);
@@ -1754,38 +1756,42 @@ static LogicalResult printPTOASWarningDiagnostic(Diagnostic& diagnostic)
     return success();
 }
 
-// Linx text compilation owns a separate context even when the CLI supplies a
-// Python-owned context. No Linx bindings are installed into that context.
-static int runLinxDriver()
+// TCore text compilation owns a separate context even when the CLI supplies a
+// Python-owned context. No TCore bindings are installed into that context.
+static int runTCoreDriver()
 {
     if (mlir::pto::ptoBackend != "emitc" || mlir::pto::emitVPTO ||
         mlir::pto::emitVPTOLLVMDialect || mlir::pto::emitVPTODeviceObject) {
-        llvm::errs() << "Linx requires --pto-backend=emitc\n";
+        llvm::errs() << "TCore requires --pto-backend=emitc\n";
         return 1;
     }
     DialectRegistry registry;
-    registry.insert<mlir::pto::linx::PTODialect, func::FuncDialect>();
+    registry.insert<mlir::pto::tcore::PTODialect, func::FuncDialect, arith::ArithDialect>();
     MLIRContext context(registry);
     auto buffer = readInputBuffer();
     if (!buffer) {
         return 1;
     }
     if (isPTOBCBuffer(buffer->getBuffer()) || buffer->getBuffer().starts_with("ML\xefR")) {
-        llvm::errs() << "Linx currently accepts textual .pto input only; bytecode is unsupported\n";
+        llvm::errs() << "TCore currently accepts textual .pto input only; bytecode is unsupported\n";
         return 1;
     }
     llvm::SourceMgr source;
     source.AddNewSourceBuffer(std::move(buffer), llvm::SMLoc());
     auto module = parseSourceFile<ModuleOp>(source, &context);
-    if (!module || failed(mlir::pto::linx::verifyModule(*module))) {
+    if (!module) {
         return 1;
     }
     std::string text;
     llvm::raw_string_ostream output(text);
     if (mlir::pto::emitMlirIR) {
+        mlir::pto::tcore::TCoreTileRoleAnalysis roles;
+        if (failed(roles.verify(*module))) {
+            return 1;
+        }
         module->print(output);
         output << "\n";
-    } else if (failed(mlir::pto::linx::emitCpp(*module, output))) {
+    } else if (failed(mlir::pto::tcore::emitCpp(*module, output))) {
         return 1;
     }
     output.flush();
@@ -1808,8 +1814,8 @@ static int runPTOASDriver(const std::vector<std::string>& args, MLIRContext* bor
     if (failed(options)) {
         return 1;
     }
-    if (mlir::pto::ptoTargetArch == "linx") {
-        return runLinxDriver();
+    if (mlir::pto::ptoTargetArch == "tcore") {
+        return runTCoreDriver();
     }
     std::unique_ptr<PTOASContext> context = createDriverContext(registry, borrowedContext, *options);
     ScopedDiagnosticHandler warningHandler(&context->getMLIRContext(), printPTOASWarningDiagnostic);

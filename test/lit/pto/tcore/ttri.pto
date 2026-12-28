@@ -1,0 +1,131 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=tcore %s -o - | FileCheck %s
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %s -o %t.pto
+// RUN: ptoas --pto-arch=tcore %t.pto -o - | FileCheck %s
+
+!Parent = !pto.tcore.tile_buf<local, 4x32xi32>
+!Head = !pto.tcore.tile_buf<local, 1x32xi32>
+!Tail = !pto.tcore.tile_buf<local, 2x32xi32>
+!W = !pto.tcore.writer<!Parent>
+!HeadView = !pto.tcore.write_view<!Parent, !Head>
+!TailView = !pto.tcore.write_view<!Parent, !Tail>
+!Gm = !pto.tcore.partition_tensor_view<4x32xi32>
+
+module attributes {pto.target_arch = "tcore"} {
+  // CHECK-LABEL: extern "C" void triangle_i32_tall(
+  // CHECK: pto::Tile<pto::TileType::Vec, int32_t, 8, 5, pto::BLayout::RowMajor, 6, 3, {{.*}}> [[D:v[0-9]+]];
+  // CHECK: TTRI([[D]]);
+  // CHECK: TSTORE({{v[0-9]+}}, [[D]]);
+  func.func @triangle_i32_tall(%out: !pto.tcore.partition_tensor_view<6x3xi32>) {
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 8x5xi32, valid=6x3>
+    pto.tcore.ttri outs(%dst : !pto.tcore.tile_buf<local, 8x5xi32, valid=6x3>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 8x5xi32, valid=6x3>) outs(%out : !pto.tcore.partition_tensor_view<6x3xi32>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void triangle_i16_row(
+  // CHECK: pto::Tile<pto::TileType::Vec, int16_t, 1, 19, pto::BLayout::RowMajor, 1, 19, {{.*}}> [[D:v[0-9]+]];
+  // CHECK: TTRI([[D]]);
+  // CHECK: TSTORE({{v[0-9]+}}, [[D]]);
+  func.func @triangle_i16_row(%out: !pto.tcore.partition_tensor_view<1x19xi16>) {
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 1x19xi16>
+    pto.tcore.ttri outs(%dst : !pto.tcore.tile_buf<local, 1x19xi16>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 1x19xi16>) outs(%out : !pto.tcore.partition_tensor_view<1x19xi16>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void triangle_ui32_column(
+  // CHECK: pto::Tile<pto::TileType::Vec, uint32_t, 13, 1, pto::BLayout::RowMajor, 13, 1, {{.*}}> [[D:v[0-9]+]];
+  // CHECK: TTRI([[D]]);
+  // CHECK: TSTORE({{v[0-9]+}}, [[D]]);
+  func.func @triangle_ui32_column(%out: !pto.tcore.partition_tensor_view<13x1xui32>) {
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 13x1xui32>
+    pto.tcore.ttri outs(%dst : !pto.tcore.tile_buf<local, 13x1xui32>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 13x1xui32>) outs(%out : !pto.tcore.partition_tensor_view<13x1xui32>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void triangle_ui16_large(
+  // CHECK: pto::Tile<pto::TileType::Vec, uint16_t, 32, 17, pto::BLayout::RowMajor, 32, 17, {{.*}}> [[D:v[0-9]+]];
+  // CHECK: TTRI([[D]]);
+  // CHECK: TSTORE({{v[0-9]+}}, [[D]]);
+  func.func @triangle_ui16_large(%out: !pto.tcore.partition_tensor_view<32x17xui16>) {
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 32x17xui16>
+    pto.tcore.ttri outs(%dst : !pto.tcore.tile_buf<local, 32x17xui16>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 32x17xui16>) outs(%out : !pto.tcore.partition_tensor_view<32x17xui16>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void triangle_ui32_single(
+  // CHECK: pto::Tile<pto::TileType::Vec, uint32_t, 1, 1, pto::BLayout::RowMajor, 1, 1, {{.*}}> [[D:v[0-9]+]];
+  // CHECK: TTRI([[D]]);
+  // CHECK: TSTORE({{v[0-9]+}}, [[D]]);
+  func.func @triangle_ui32_single(%out: !pto.tcore.partition_tensor_view<1x1xui32>) {
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 1x1xui32>
+    pto.tcore.ttri outs(%dst : !pto.tcore.tile_buf<local, 1x1xui32>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 1x1xui32>) outs(%out : !pto.tcore.partition_tensor_view<1x1xui32>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void triangle_i64(
+  // CHECK: TTRI(
+  // CHECK: TSTORE(
+  func.func @triangle_i64(%out: !pto.tcore.partition_tensor_view<6x3xi64>) {
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 8x5xi64, valid=6x3>
+    pto.tcore.ttri outs(%dst : !pto.tcore.tile_buf<local, 8x5xi64, valid=6x3>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 8x5xi64, valid=6x3>) outs(%out : !pto.tcore.partition_tensor_view<6x3xi64>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void triangle_ui64(
+  // CHECK: TTRI(
+  // CHECK: TSTORE(
+  func.func @triangle_ui64(%out: !pto.tcore.partition_tensor_view<6x3xui64>) {
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 8x5xui64, valid=6x3>
+    pto.tcore.ttri outs(%dst : !pto.tcore.tile_buf<local, 8x5xui64, valid=6x3>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 8x5xui64, valid=6x3>) outs(%out : !pto.tcore.partition_tensor_view<6x3xui64>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void triangle_f64(
+  // CHECK: TTRI(
+  // CHECK: TSTORE(
+  func.func @triangle_f64(%out: !pto.tcore.partition_tensor_view<6x3xf64>) {
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 8x5xf64, valid=6x3>
+    pto.tcore.ttri outs(%dst : !pto.tcore.tile_buf<local, 8x5xf64, valid=6x3>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 8x5xf64, valid=6x3>) outs(%out : !pto.tcore.partition_tensor_view<6x3xf64>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void triangle_fragments(
+  // CHECK: = ptoas_tcore::first<
+  // CHECK: TTRI(
+  // CHECK: = ptoas_tcore::middle<
+  // CHECK: TTRI(
+  // CHECK: = ptoas_tcore::last<
+  // CHECK: TTRI(
+  // CHECK: = ptoas_tcore::finish(
+  // CHECK: TSTORE(
+  func.func @triangle_fragments(%out: !Gm) {
+    %zero = arith.constant 0 : i64
+    %one = arith.constant 1 : i64
+    %two = arith.constant 2 : i64
+    %w = pto.tcore.tile_writer : !W
+    %bottom = pto.tcore.writer_first %w[%two] : !W -> !TailView
+    pto.tcore.ttri outs(%bottom : !TailView)
+    %middle = pto.tcore.writer_middle %w[%one] : !W -> !HeadView
+    pto.tcore.ttri outs(%middle : !HeadView)
+    %top = pto.tcore.writer_last %w[%zero] : !W -> !HeadView
+    pto.tcore.ttri outs(%top : !HeadView)
+    %done = pto.tcore.writer_finish %w : !W -> !Parent
+    pto.tcore.tstore ins(%done : !Parent) outs(%out : !Gm)
+    return
+  }
+}

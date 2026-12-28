@@ -1,0 +1,166 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/reinterpret-fp4-to-byte.pto -o - 2>&1 | FileCheck %t/reinterpret-fp4-to-byte.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/reinterpret-shared.pto -o - 2>&1 | FileCheck %t/reinterpret-shared.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/width.pto -o - 2>&1 | FileCheck %t/width.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/backing-mismatch.pto -o - 2>&1 | FileCheck %t/backing-mismatch.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/nested.pto -o - 2>&1 | FileCheck %t/nested.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/packed-target.pto -o - 2>&1 | FileCheck %t/packed-target.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shared-reader.pto -o - 2>&1 | FileCheck %t/shared-reader.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/predicate-reader.pto -o - 2>&1 | FileCheck %t/predicate-reader.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/uninitialized.pto -o - 2>&1 | FileCheck %t/uninitialized.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/alias.pto -o - 2>&1 | FileCheck %t/alias.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/unknown-attribute.pto -o - 2>&1 | FileCheck %t/unknown-attribute.pto
+
+//--- backing-mismatch.pto
+// CHECK: reinterpret backing type must match the source
+!T = !pto.tcore.tile_buf<local, 1x32xi32>
+!S = !pto.tcore.tile_buf<local, 1x16xi32>
+!V = !pto.tcore.reinterpret_view<!T, f32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %t = pto.tcore.alloc_tile : !S
+    %v = pto.tcore.reinterpret_tile %t : !S -> !V
+    return
+  }
+}
+
+//--- nested.pto
+// CHECK: reinterpret requires a Local numeric tile or reader fragment
+!T = !pto.tcore.tile_buf<local, 1x32xi32>
+!V = !pto.tcore.reinterpret_view<!T, f32>
+!X = !pto.tcore.reinterpret_view<!V, ui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %t = pto.tcore.alloc_tile : !T
+    %v = pto.tcore.reinterpret_tile %t : !T -> !V
+    %x = pto.tcore.reinterpret_tile %v : !V -> !X
+    return
+  }
+}
+
+//--- packed-target.pto
+// CHECK: reinterpret requires matching element widths
+!T = !pto.tcore.tile_buf<local, 1x32xui8>
+!V = !pto.tcore.reinterpret_view<!T, !pto.tcore.f4E2M1x2>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %t = pto.tcore.alloc_tile : !T
+    %v = pto.tcore.reinterpret_tile %t : !T -> !V
+    return
+  }
+}
+
+//--- shared-reader.pto
+// CHECK: reinterpret requires a Local numeric tile or reader fragment
+!T = !pto.tcore.tile_buf<local, 1x32xi32>
+!P = !pto.tcore.tile_buf<shared, 1x32xi32>
+!R = !pto.tcore.reader<!P>
+!RV = !pto.tcore.read_view<!P, !T>
+!V = !pto.tcore.reinterpret_view<!RV, f32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%parent: !P) {
+    %zero = arith.constant 0 : i64
+    %r = pto.tcore.tile_reader %parent : !P -> !R
+    %v = pto.tcore.tile_read %r[%zero] : !R -> !RV
+    %f = pto.tcore.reinterpret_tile %v : !RV -> !V
+    return
+  }
+}
+
+//--- predicate-reader.pto
+// CHECK: reinterpret requires a Local numeric tile or reader fragment
+!T = !pto.tcore.tile_buf<local, 1x32xi32>
+!P = !pto.tcore.predicate_ref<!T>
+!R = !pto.tcore.reader<!P>
+!RV = !pto.tcore.read_view<!P, !P>
+!V = !pto.tcore.reinterpret_view<!RV, f32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%parent: !P) {
+    %zero = arith.constant 0 : i64
+    %r = pto.tcore.tile_reader %parent : !P -> !R
+    %v = pto.tcore.tile_read %r[%zero] : !R -> !RV
+    %f = pto.tcore.reinterpret_tile %v : !RV -> !V
+    return
+  }
+}
+
+//--- uninitialized.pto
+// CHECK: reads an uninitialized TCore tile
+!T = !pto.tcore.tile_buf<local, 1x32xi32>
+!V = !pto.tcore.reinterpret_view<!T, f32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !pto.tcore.partition_tensor_view<1x32xf32>) {
+    %t = pto.tcore.alloc_tile : !T
+    %v = pto.tcore.reinterpret_tile %t : !T -> !V
+    pto.tcore.tstore ins(%v : !V) outs(%gm : !pto.tcore.partition_tensor_view<1x32xf32>)
+    return
+  }
+}
+
+//--- alias.pto
+// CHECK: in-place TADD is not supported
+!T = !pto.tcore.tile_buf<local, 1x32xi32>
+!V = !pto.tcore.reinterpret_view<!T, i32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %t = pto.tcore.alloc_tile : !T
+    %v = pto.tcore.reinterpret_tile %t : !T -> !V
+    pto.tcore.tadd ins(%v, %v : !V, !V) outs(%t : !T)
+    return
+  }
+}
+
+//--- unknown-attribute.pto
+// CHECK: unsupported TCore operation attribute: unexpected
+!T = !pto.tcore.tile_buf<local, 1x32xi32>
+!V = !pto.tcore.reinterpret_view<!T, f32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %t = pto.tcore.alloc_tile : !T
+    %v = pto.tcore.reinterpret_tile %t {unexpected} : !T -> !V
+    return
+  }
+}
+
+//--- width.pto
+// CHECK: reinterpret requires matching element widths
+!T = !pto.tcore.tile_buf<local, 2x4xi32>
+!G = !pto.tcore.partition_tensor_view<2x4xi32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @check(%a: !G) {
+    %t = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%a : !G) outs(%t : !T)
+    %v = pto.tcore.reinterpret_tile %t : !T -> !pto.tcore.reinterpret_view<!T, f64>
+    return
+  }
+}
+
+//--- reinterpret-shared.pto
+!T = !pto.tcore.tile_buf<shared, 1x32xi32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %tile = pto.tcore.alloc_tile : !T
+    %v = pto.tcore.reinterpret_tile %tile : !T -> !pto.tcore.reinterpret_view<!T, f32>
+    return
+  }
+}
+// CHECK: reinterpret requires a Local numeric tile
+
+//--- reinterpret-fp4-to-byte.pto
+!T = !pto.tcore.tile_buf<local, 1x32x!pto.tcore.f4E2M1x2>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %tile = pto.tcore.alloc_tile : !T
+    %v = pto.tcore.reinterpret_tile %tile : !T -> !pto.tcore.reinterpret_view<!T, ui8>
+    return
+  }
+}
+// CHECK: reinterpret requires matching element widths

@@ -1,0 +1,372 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=tcore %s -o - | FileCheck %s
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %s -o %t.pto && FileCheck %s --check-prefix=IR < %t.pto
+// RUN: ptoas --pto-arch=tcore %t.pto -o - | FileCheck %s
+
+!WideGM = !pto.tcore.partition_tensor_view<32x2xui64>
+!WideShared = !pto.tcore.tile_buf<shared, 32x2xui64>
+!WideCube = !pto.tcore.tile_buf<local, 32x2xui64, blayout=m32>
+!C32 = !pto.tcore.tile_buf<local, 32x4xf32, blayout=m32>
+!C16 = !pto.tcore.tile_buf<local, 16x8xf32, blayout=m16>
+!S32 = !pto.tcore.tile_buf<shared, 32x4xf32>
+!S128 = !pto.tcore.tile_buf<shared, 128x4xf32>
+!WeightB = !pto.tcore.tile_buf<shared, 8x8xf32>
+!G32 = !pto.tcore.partition_tensor_view<32x4xf32>
+!Weights = !pto.tcore.weight_view<24, f32>
+!Out = !pto.tcore.partition_tensor_view<16x8xf32>
+
+!Part = !pto.tcore.tile_buf<local, 32x4xf32>
+!W = !pto.tcore.writer<!S128>
+!R = !pto.tcore.reader<!S128>
+!RV = !pto.tcore.read_view<!S128, !Part>
+!WV = !pto.tcore.write_view<!S128, !Part>
+!PanelGM = !pto.tcore.partition_tensor_view<64x8xf32>
+!Panel = !pto.tcore.tile_buf<shared, 64x8xf32>
+!PanelPart = !pto.tcore.tile_buf<local, 16x8xf32>
+!PanelWriter = !pto.tcore.writer<!Panel>
+!PanelView = !pto.tcore.write_view<!Panel, !PanelPart>
+
+!MoveSource = !pto.tcore.tile_buf<local, 16x8xf32, valid=8x8>
+!MoveShared = !pto.tcore.tile_buf<shared, 16x8xf32>
+!MoveLocal = !pto.tcore.tile_buf<local, 8x8xf32>
+!MovePart = !pto.tcore.tile_buf<local, 4x8xf32>
+!MoveSharedWriter = !pto.tcore.writer<!MoveShared>
+!MoveLocalWriter = !pto.tcore.writer<!MoveLocal>
+!MoveReader = !pto.tcore.reader<!MoveShared>
+!MoveSharedWrite = !pto.tcore.write_view<!MoveShared, !MovePart>
+!MoveLocalWrite = !pto.tcore.write_view<!MoveLocal, !MovePart>
+!MoveRead = !pto.tcore.read_view<!MoveShared, !MovePart>
+!MoveWideRead = !pto.tcore.read_view<!MoveShared, !MoveLocal>
+!MoveInput = !pto.tcore.partition_tensor_view<8x8xf32>
+!MoveFullOutput = !pto.tcore.partition_tensor_view<16x8xf32>
+!MoveLocalOutput = !pto.tcore.partition_tensor_view<8x8xf32>
+
+!Core4Parent = !pto.tcore.tile_buf<shared, 512x4xf32>
+!Core4Writer = !pto.tcore.writer<!Core4Parent>
+!Core4View = !pto.tcore.write_view<!Core4Parent, !Part>
+!Core4Output = !pto.tcore.partition_tensor_view<512x4xf32>
+
+module attributes {pto.target_arch = "tcore"} {
+  // CHECK-LABEL: extern "C" void shared_unpack(
+  // CHECK: TLOAD<
+  // CHECK-NOT: copyStorage
+  // CHECK: TMOV(
+  // CHECK: #ifdef PTOAS_TCORE_DEVICE
+  // CHECK-NEXT: TUNPACK(
+  // CHECK: #endif
+  // CHECK: TSTORE(
+  // IR-LABEL: func.func @shared_unpack(
+  // IR: pto.tcore.tmov
+  // IR: pto.tcore.tunpack
+  func.func @shared_unpack(%input: !WideGM, %out: !WideGM) {
+    %ctrl = arith.constant 1024 : i64
+    %shared = pto.tcore.tload.shared ins(%input : !WideGM) {pe_mask = 8 : i32} -> !WideShared
+    %a = pto.tcore.alloc_tile : !WideCube
+    %b = pto.tcore.alloc_tile : !WideCube
+    pto.tcore.tmov ins(%shared : !WideShared) outs(%a : !WideCube)
+    pto.tcore.tunpack ins(%a, %ctrl : !WideCube, i64) outs(%b : !WideCube)
+    pto.tcore.tstore ins(%b : !WideCube) outs(%out : !WideGM)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void masked_word_writes(
+  // CHECK: ptoas_tcore::loadWords(
+  // CHECK: TUNPACK(
+  // CHECK: TMOV<0>(
+  // CHECK: ptoas_tcore::storeWords(
+  // CHECK: TLOAD(
+  // CHECK: #ifdef PTOAS_TCORE_DEVICE
+  // CHECK-NEXT: TUNPACK(
+  // CHECK: #endif
+  // CHECK: TMOV<4>(
+  // CHECK: TADD(
+  // CHECK: TSTORE(
+  // IR-LABEL: func.func @masked_word_writes(
+  // IR: pto.tcore.tmov{{.*}}pe_mask = 0
+  // IR: pto.tcore.tmov{{.*}}pe_mask = 4
+  func.func @masked_word_writes(%input: !WideGM, %unchanged: !WideGM, %out: !WideGM) {
+    %ctrl = arith.constant 1024 : i64
+    %shared = pto.tcore.tload.shared ins(%input : !WideGM) {pe_mask = 8 : i32} -> !WideShared
+    %a = pto.tcore.alloc_tile : !WideCube
+    %b = pto.tcore.alloc_tile : !WideCube
+    pto.tcore.tload ins(%input : !WideGM) outs(%a : !WideCube)
+    pto.tcore.tunpack ins(%a, %ctrl : !WideCube, i64) outs(%b : !WideCube)
+    pto.tcore.tmov ins(%shared : !WideShared) outs(%b : !WideCube) {pe_mask = 0 : i32}
+    pto.tcore.tstore ins(%b : !WideCube) outs(%unchanged : !WideGM)
+    pto.tcore.tload ins(%input : !WideGM) outs(%a : !WideCube)
+    pto.tcore.tunpack ins(%a, %ctrl : !WideCube, i64) outs(%b : !WideCube)
+    pto.tcore.tmov ins(%shared : !WideShared) outs(%b : !WideCube) {pe_mask = 4 : i32}
+    pto.tcore.tadd ins(%b, %b : !WideCube, !WideCube) outs(%a : !WideCube)
+    pto.tcore.tstore ins(%a : !WideCube) outs(%out : !WideGM)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void shared_nd_whole(
+  // CHECK: TMOV<8>(
+  // CHECK: TMOV<15>(
+  // IR-LABEL: func.func @shared_nd_whole(
+  // IR-COUNT-2: pto.tcore.tmov ins(
+  func.func @shared_nd_whole(%in: !G32, %out: !G32) {
+    %src = pto.tcore.alloc_tile : !C32
+    %shared = pto.tcore.alloc_tile : !S32
+    %dst = pto.tcore.alloc_tile : !C32
+    pto.tcore.tload ins(%in : !G32) outs(%src : !C32)
+    pto.tcore.tmov ins(%src : !C32) outs(%shared : !S32) {pe_mask = 8 : i32}
+    pto.tcore.tmov ins(%shared : !S32) outs(%dst : !C32) {pe_mask = 15 : i32}
+    pto.tcore.tstore ins(%dst : !C32) outs(%out : !G32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void shared_nd_assembly(
+  // CHECK: switch (ptoas_tcore::corePe())
+  // CHECK: TMOV<15>
+  // CHECK: ptoas_tcore::finish(
+  // CHECK: TMOV<15>
+  // IR-LABEL: func.func @shared_nd_assembly(
+  // IR: pto.tcore.writer_core4
+  // IR: pto.tcore.writer_finish
+  // IR: pto.tcore.tile_read
+  func.func @shared_nd_assembly(%in: !G32, %base: i64, %dynamicOut: !G32, %staticOut: !G32, %originOut: !G32) {
+    %src = pto.tcore.alloc_tile : !C32
+    %dst = pto.tcore.alloc_tile : !C32
+    pto.tcore.tload ins(%in : !G32) outs(%src : !C32)
+    %writer = pto.tcore.tile_writer : !W
+    %fragment = pto.tcore.writer_core4 %writer {stages = ["single", "single", "single", "single"], cell_offsets = array<i64: 0, 4, 8, 12>} : !W -> !WV
+    pto.tcore.tmov ins(%src : !C32) outs(%fragment : !WV) {pe_mask = 15 : i32}
+    %shared = pto.tcore.writer_finish %writer : !W -> !S128
+    %reader = pto.tcore.tile_reader %shared : !S128 -> !R
+    %offset = arith.constant 4 : i64
+    %zero = arith.constant 0 : i64
+    %dynamic = pto.tcore.tile_read %reader[%base] : !R -> !RV
+    pto.tcore.tmov ins(%dynamic : !RV) outs(%dst : !C32) {pe_mask = 15 : i32}
+    pto.tcore.tstore ins(%dst : !C32) outs(%dynamicOut : !G32)
+    %fixed = pto.tcore.tile_read %reader[%offset] : !R -> !RV
+    pto.tcore.tmov ins(%fixed : !RV) outs(%dst : !C32) {pe_mask = 15 : i32}
+    pto.tcore.tstore ins(%dst : !C32) outs(%staticOut : !G32)
+    %origin = pto.tcore.tile_read %reader[%zero] : !R -> !RV
+    pto.tcore.tmov ins(%origin : !RV) outs(%dst : !C32) {pe_mask = 15 : i32}
+    pto.tcore.tstore ins(%dst : !C32) outs(%originOut : !G32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void shared_masked_parts(
+  // CHECK: TMOV<12>(
+  // CHECK: TMOV<12>(
+  // CHECK: ptoas_tcore::finish(
+  func.func @shared_masked_parts(%in: !G32, %out: !G32) {
+    %src = pto.tcore.alloc_tile : !C32
+    %dst = pto.tcore.alloc_tile : !C32
+    pto.tcore.tload ins(%in : !G32) outs(%src : !C32)
+    %w = pto.tcore.tile_writer : !W
+    %first = pto.tcore.writer_core4 %w {stages = ["first", "first", "single", "single"],
+      cell_offsets = array<i64: 0, 4, 0, 0>} : !W -> !WV
+    pto.tcore.tmov ins(%src : !C32) outs(%first : !WV) {pe_mask = 12 : i32}
+    %last = pto.tcore.writer_core4 %w {stages = ["last", "last", "last", "last"],
+      cell_offsets = array<i64: 8, 12, 0, 0>} : !W -> !WV
+    pto.tcore.tmov ins(%src : !C32) outs(%last : !WV) {pe_mask = 12 : i32}
+    %shared = pto.tcore.writer_finish %w : !W -> !S128
+    %reader = pto.tcore.tile_reader %shared : !S128 -> !R
+    %offset = arith.constant 12 : i64
+    %part = pto.tcore.tile_read %reader[%offset] : !R -> !RV
+    pto.tcore.tmov ins(%part : !RV) outs(%dst : !C32) {pe_mask = 15 : i32}
+    pto.tcore.tstore ins(%dst : !C32) outs(%out : !G32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void shared_mixed_parts(
+  // CHECK: ptoas_tcore::writerOffset<12, 0>(
+  // CHECK: TMOV<12>(
+  // CHECK: TMOV<12>(
+  // CHECK: ptoas_tcore::finish(
+  func.func @shared_mixed_parts(%in: !G32, %out: !G32, %base: i64) {
+    %src = pto.tcore.alloc_tile : !C32
+    %dst = pto.tcore.alloc_tile : !C32
+    pto.tcore.tload ins(%in : !G32) outs(%src : !C32)
+    %w = pto.tcore.tile_writer : !W
+    %first = pto.tcore.writer_first %w[%base] : !W -> !WV
+    pto.tcore.tmov ins(%src : !C32) outs(%first : !WV) {pe_mask = 12 : i32}
+    %last = pto.tcore.writer_core4 %w {stages = ["last", "last", "last", "last"],
+      cell_offsets = array<i64: 8, 12, 0, 0>} : !W -> !WV
+    pto.tcore.tmov ins(%src : !C32) outs(%last : !WV) {pe_mask = 12 : i32}
+    %shared = pto.tcore.writer_finish %w : !W -> !S128
+    %reader = pto.tcore.tile_reader %shared : !S128 -> !R
+    %offset = arith.constant 12 : i64
+    %part = pto.tcore.tile_read %reader[%offset] : !R -> !RV
+    pto.tcore.tmov ins(%part : !RV) outs(%dst : !C32) {pe_mask = 15 : i32}
+    pto.tcore.tstore ins(%dst : !C32) outs(%out : !G32)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void shared_pipeline(
+  // CHECK: TLOAD<8>([[A:v[0-9]+]],
+  // CHECK: TLOAD<pto::OIHW2NK, 8>([[B:v[0-9]+]],
+  // CHECK: switch (ptoas_tcore::corePe())
+  // CHECK: TLOAD<15>(
+  // CHECK: [[AN:v[0-9]+]] = ptoas_tcore::finish(
+  // CHECK: TLOAD<pto::OHWI2NK, 8>([[BN:v[0-9]+]],
+  // CHECK: TMATMUL({{v[0-9]+}}, [[A]], [[B]])
+  // CHECK: TMATMUL({{v[0-9]+}}, [[AN]], [[BN]])
+  // IR-LABEL: func.func @shared_pipeline(
+  // IR: pto.tcore.writer_core4
+  // IR: pto.tcore.writer_finish
+  // IR-COUNT-2: pto.tcore.tmatmul
+  func.func @shared_pipeline(%input: !PanelGM, %nextInput: !PanelGM, %weights: !Weights, %nextWeights: !Weights,
+                            %ws: ui64, %wb: ui64, %out: !Out, %nextOut: !Out) {
+    %a = pto.tcore.alloc_tile : !Panel
+    %b = pto.tcore.alloc_tile : !WeightB
+    %bn = pto.tcore.alloc_tile : !WeightB
+    %dst = pto.tcore.alloc_tile : !C16
+    pto.tcore.tload ins(%input : !PanelGM) outs(%a : !Panel) {pe_mask = 8 : i32}
+    pto.tcore.tload ins(%weights : !Weights) weight(%ws, %wb : ui64, ui64) outs(%b : !WeightB)
+      {pe_mask = 8 : i32, weight_layout = #pto.tcore<oihw2nk>}
+    %writer = pto.tcore.tile_writer : !PanelWriter
+    %stripe = pto.tcore.writer_core4 %writer {stages = ["single", "single", "single", "single"],
+      cell_offsets = array<i64: 0, 4, 8, 12>} : !PanelWriter -> !PanelView
+    pto.tcore.tload ins(%nextInput : !PanelGM) outs(%stripe : !PanelView) {pe_mask = 15 : i32}
+    %an = pto.tcore.writer_finish %writer : !PanelWriter -> !Panel
+    pto.tcore.tload ins(%nextWeights : !Weights) weight(%ws, %wb : ui64, ui64) outs(%bn : !WeightB)
+      {pe_mask = 8 : i32, weight_layout = #pto.tcore<ohwi2nk>}
+    pto.tcore.tmatmul ins(%a, %b : !Panel, !WeightB) outs(%dst : !C16)
+    pto.tcore.tstore ins(%dst : !C16) outs(%out : !Out)
+    pto.tcore.tmatmul ins(%an, %bn : !Panel, !WeightB) outs(%dst : !C16)
+    pto.tcore.tstore ins(%dst : !C16) outs(%nextOut : !Out)
+    return
+  }
+
+  // CHECK-LABEL: void shared_rowmajor_moves(
+  // CHECK: switch (ptoas_tcore::corePe())
+  // CHECK: TMOV<15>(
+  // CHECK: ptoas_tcore::finish(
+  // CHECK: ptoas_tcore::first<
+  // CHECK: TMOV<15>(
+  // CHECK: ptoas_tcore::last<
+  // CHECK: TMOV<15>(
+  // CHECK: [[ASSEMBLED:v[0-9]+]] = ptoas_tcore::finish(
+  // CHECK: TMOV<0>([[ASSEMBLED]], {{v[0-9]+}});
+  // CHECK: TSTORE({{v[0-9]+}}, [[ASSEMBLED]]);
+  // IR-LABEL: func.func @shared_rowmajor_moves(
+  // IR: pto.tcore.writer_core4
+  // IR: pto.tcore.tmov{{.*}}!pto.tcore.write_view<
+  // IR: pto.tcore.writer_first
+  // IR: pto.tcore.tmov{{.*}}!pto.tcore.write_view<
+  // IR: pto.tcore.writer_last
+  // IR: pto.tcore.tmov{{.*}}!pto.tcore.write_view<
+  // IR: pto.tcore.tmov{{.*}} {pe_mask = 0 : i32}
+  func.func @shared_rowmajor_moves(%input: !MoveInput, %full: !MoveFullOutput, %result: !MoveLocalOutput) {
+    %zero = arith.constant 0 : i64
+    %one = arith.constant 1 : i64
+    %two = arith.constant 2 : i64
+    %three = arith.constant 3 : i64
+    %local = pto.tcore.alloc_tile : !MoveSource
+    pto.tcore.tload ins(%input : !MoveInput) outs(%local : !MoveSource)
+    %sw = pto.tcore.tile_writer : !MoveSharedWriter
+    %fragment = pto.tcore.writer_core4 %sw {stages = ["single", "single", "single", "single"], cell_offsets = array<i64: 2, 0, 3, 1>} : !MoveSharedWriter -> !MoveSharedWrite
+    pto.tcore.tmov ins(%local : !MoveSource) outs(%fragment : !MoveSharedWrite) {pe_mask = 15 : i32}
+    %shared = pto.tcore.writer_finish %sw : !MoveSharedWriter -> !MoveShared
+    pto.tcore.tstore ins(%shared : !MoveShared) outs(%full : !MoveFullOutput)
+    %reader = pto.tcore.tile_reader %shared : !MoveShared -> !MoveReader
+    %top = pto.tcore.tile_read %reader[%three] : !MoveReader -> !MoveRead
+    %bottom = pto.tcore.tile_read %reader[%two] : !MoveReader -> !MoveRead
+    %lw = pto.tcore.tile_writer : !MoveLocalWriter
+    %first = pto.tcore.writer_first %lw[%zero] : !MoveLocalWriter -> !MoveLocalWrite
+    pto.tcore.tmov ins(%top : !MoveRead) outs(%first : !MoveLocalWrite) {pe_mask = 15 : i32}
+    %last = pto.tcore.writer_last %lw[%one] : !MoveLocalWriter -> !MoveLocalWrite
+    pto.tcore.tmov ins(%bottom : !MoveRead) outs(%last : !MoveLocalWrite) {pe_mask = 15 : i32}
+    %assembled = pto.tcore.writer_finish %lw : !MoveLocalWriter -> !MoveLocal
+    %ignored = pto.tcore.tile_read %reader[%zero] : !MoveReader -> !MoveWideRead
+    pto.tcore.tmov ins(%ignored : !MoveWideRead) outs(%assembled : !MoveLocal) {pe_mask = 0 : i32}
+    pto.tcore.tstore ins(%assembled : !MoveLocal) outs(%result : !MoveLocalOutput)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void core4_multistage(
+  // CHECK: switch (ptoas_tcore::corePe()) {{.*}}writer.template first<
+  // CHECK: TMOV<15>
+  // CHECK: switch (ptoas_tcore::corePe()) {{.*}}writer.template middle<
+  // CHECK: TMOV<15>
+  // CHECK: switch (ptoas_tcore::corePe()) {{.*}}writer.template middle<
+  // CHECK: TMOV<15>
+  // CHECK: switch (ptoas_tcore::corePe()) {{.*}}writer.template last<
+  // CHECK: TMOV<15>
+  // CHECK: ptoas_tcore::finish(
+  // CHECK: TSTORE<8>(
+  // IR-LABEL: func.func @core4_multistage(
+  // IR: pto.tcore.writer_core4
+  // IR: pto.tcore.writer_core4
+  // IR: pto.tcore.writer_core4
+  // IR: pto.tcore.writer_core4
+  // IR: pto.tcore.writer_finish
+  func.func @core4_multistage(%a: !G32, %b: !G32, %c: !G32, %dGM: !G32, %out: !Core4Output) {
+    %src = pto.tcore.alloc_tile : !C32
+    %w = pto.tcore.tile_writer : !Core4Writer
+    pto.tcore.tload ins(%a : !G32) outs(%src : !C32)
+    %first = pto.tcore.writer_core4 %w {stages = ["first", "first", "first", "first"], cell_offsets = array<i64: 0, 4, 8, 12>}
+      : !Core4Writer -> !Core4View
+    pto.tcore.tmov ins(%src : !C32) outs(%first : !Core4View) {pe_mask = 15 : i32}
+    pto.tcore.tload ins(%b : !G32) outs(%src : !C32)
+    %middle = pto.tcore.writer_core4 %w {stages = ["middle", "middle", "middle", "middle"], cell_offsets = array<i64: 16, 20, 24, 28>}
+      : !Core4Writer -> !Core4View
+    pto.tcore.tmov ins(%src : !C32) outs(%middle : !Core4View) {pe_mask = 15 : i32}
+    pto.tcore.tload ins(%c : !G32) outs(%src : !C32)
+    %middle2 = pto.tcore.writer_core4 %w {stages = ["middle", "middle", "middle", "middle"], cell_offsets = array<i64: 32, 36, 40, 44>}
+      : !Core4Writer -> !Core4View
+    pto.tcore.tmov ins(%src : !C32) outs(%middle2 : !Core4View) {pe_mask = 15 : i32}
+    pto.tcore.tload ins(%dGM : !G32) outs(%src : !C32)
+    %last = pto.tcore.writer_core4 %w {stages = ["last", "last", "last", "last"], cell_offsets = array<i64: 48, 52, 56, 60>}
+      : !Core4Writer -> !Core4View
+    pto.tcore.tmov ins(%src : !C32) outs(%last : !Core4View) {pe_mask = 15 : i32}
+    %done = pto.tcore.writer_finish %w : !Core4Writer -> !Core4Parent
+    pto.tcore.tstore ins(%done : !Core4Parent) outs(%out : !Core4Output) {pe_mask = 8 : i32}
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void shared_writer_stages(
+  // CHECK: ptoas_tcore::first<
+  // CHECK: TMOV<8>(
+  // CHECK: ptoas_tcore::middle<
+  // CHECK: TMOV<8>(
+  // CHECK: ptoas_tcore::last<
+  // CHECK: TMOV<8>(
+  // CHECK: ptoas_tcore::finish(
+  // CHECK: TSTORE<8>(
+  // IR-LABEL: func.func @shared_writer_stages(
+  // IR: pto.tcore.writer_first
+  // IR: pto.tcore.writer_middle
+  // IR: pto.tcore.writer_last
+  func.func @shared_writer_stages(%a: !G32, %b: !G32, %c: !G32, %dGM: !G32, %out: !pto.tcore.partition_tensor_view<128x4xf32>) {
+    %zero = arith.constant 0 : i64
+    %four = arith.constant 4 : i64
+    %eight = arith.constant 8 : i64
+    %twelve = arith.constant 12 : i64
+    %src = pto.tcore.alloc_tile : !C32
+    %w = pto.tcore.tile_writer : !pto.tcore.writer<!pto.tcore.tile_buf<shared, 128x4xf32>>
+    %a0 = pto.tcore.writer_first %w[%zero] : !pto.tcore.writer<!pto.tcore.tile_buf<shared, 128x4xf32>>
+      -> !pto.tcore.write_view<!pto.tcore.tile_buf<shared, 128x4xf32>, !Part>
+    pto.tcore.tload ins(%a : !G32) outs(%src : !C32)
+    pto.tcore.tmov ins(%src : !C32) outs(%a0 : !pto.tcore.write_view<!pto.tcore.tile_buf<shared, 128x4xf32>, !Part>) {pe_mask = 8 : i32}
+    %a1 = pto.tcore.writer_middle %w[%four] : !pto.tcore.writer<!pto.tcore.tile_buf<shared, 128x4xf32>>
+      -> !pto.tcore.write_view<!pto.tcore.tile_buf<shared, 128x4xf32>, !Part>
+    pto.tcore.tload ins(%b : !G32) outs(%src : !C32)
+    pto.tcore.tmov ins(%src : !C32) outs(%a1 : !pto.tcore.write_view<!pto.tcore.tile_buf<shared, 128x4xf32>, !Part>) {pe_mask = 8 : i32}
+    %a2 = pto.tcore.writer_middle %w[%eight] : !pto.tcore.writer<!pto.tcore.tile_buf<shared, 128x4xf32>>
+      -> !pto.tcore.write_view<!pto.tcore.tile_buf<shared, 128x4xf32>, !Part>
+    pto.tcore.tload ins(%c : !G32) outs(%src : !C32)
+    pto.tcore.tmov ins(%src : !C32) outs(%a2 : !pto.tcore.write_view<!pto.tcore.tile_buf<shared, 128x4xf32>, !Part>) {pe_mask = 8 : i32}
+    %a3 = pto.tcore.writer_last %w[%twelve] : !pto.tcore.writer<!pto.tcore.tile_buf<shared, 128x4xf32>>
+      -> !pto.tcore.write_view<!pto.tcore.tile_buf<shared, 128x4xf32>, !Part>
+    pto.tcore.tload ins(%dGM : !G32) outs(%src : !C32)
+    pto.tcore.tmov ins(%src : !C32) outs(%a3 : !pto.tcore.write_view<!pto.tcore.tile_buf<shared, 128x4xf32>, !Part>) {pe_mask = 8 : i32}
+    %d = pto.tcore.writer_finish %w : !pto.tcore.writer<!pto.tcore.tile_buf<shared, 128x4xf32>>
+      -> !pto.tcore.tile_buf<shared, 128x4xf32>
+    pto.tcore.tstore ins(%d : !pto.tcore.tile_buf<shared, 128x4xf32>) outs(%out : !pto.tcore.partition_tensor_view<128x4xf32>)
+      {pe_mask = 8 : i32}
+    return
+  }
+}

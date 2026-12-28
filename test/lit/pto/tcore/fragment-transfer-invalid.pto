@@ -1,0 +1,210 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/move-short.pto -o - 2>&1 | FileCheck %t/move-short.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/move-dynamic.pto -o - 2>&1 | FileCheck %t/move-dynamic.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/load-wide.pto -o - 2>&1 | FileCheck %t/load-wide.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/store-tall.pto -o - 2>&1 | FileCheck %t/store-tall.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/overlap.pto -o - 2>&1 | FileCheck %t/overlap.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/triangle-window.pto -o - 2>&1 | FileCheck %t/triangle-window.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/mixed-tail.pto -o - 2>&1 | FileCheck %t/mixed-tail.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/short-indices.pto -o - 2>&1 | FileCheck %t/short-indices.pto
+// RUN: sed 's/tile_read %r\[%zero\]/tile_read %r[%one]/' %t/mixed-tail.pto > %t/padded-tail.pto
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %t/padded-tail.pto -o %t/valid.pto
+
+//--- move-short.pto
+// CHECK: 'pto.tcore.tmov' op requires matching effective fragment dimensions
+!T = !pto.tcore.tile_buf<local, 1x4xi32>
+!G = !pto.tcore.partition_tensor_view<1x4xi32>
+!R = !pto.tcore.reader<!T>
+!V = !pto.tcore.read_view<!T, !T>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @short_copy(%src: !G, %out: !G) {
+    %z = arith.constant 0 : i64
+    %one = arith.constant 1 : i64
+    %width = arith.constant 2 : i64
+    %s = pto.tcore.alloc_tile : !T
+    %d = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%src : !G) outs(%s : !T)
+    %r = pto.tcore.tile_reader %s : !T -> !R
+    %v = pto.tcore.tile_read %r[%z, %one, %width] : !R -> !V
+    pto.tcore.tmov ins(%v : !V) outs(%d : !T)
+    pto.tcore.tstore ins(%d : !T) outs(%out : !G)
+    return
+  }
+}
+
+//--- move-dynamic.pto
+// CHECK: 'pto.tcore.tmov' op requires matching effective fragment dimensions
+!T = !pto.tcore.tile_buf<local, 2x4xi32>
+!R = !pto.tcore.reader<!T>
+!V = !pto.tcore.read_view<!T, !T>
+!W = !pto.tcore.writer<!T>
+!D = !pto.tcore.write_view<!T, !T>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @different_rows(%inRows: i64, %outRows: i64) {
+    %z = arith.constant 0 : i64
+    %cols = arith.constant 4 : i64
+    %s = pto.tcore.alloc_tile : !T
+    pto.tcore.ttri outs(%s : !T)
+    %r = pto.tcore.tile_reader %s : !T -> !R
+    %v = pto.tcore.tile_read %r[%z, %inRows, %cols] : !R -> !V
+    %w = pto.tcore.tile_writer : !W
+    %d = pto.tcore.writer_single %w[%z, %outRows, %cols] : !W -> !D
+    pto.tcore.tmov ins(%v : !V) outs(%d : !D)
+    %result = pto.tcore.writer_finish %w : !W -> !T
+    return
+  }
+}
+
+//--- load-wide.pto
+// CHECK: 'pto.tcore.tload' op effective fragment dimensions exceed the GM view
+!T = !pto.tcore.tile_buf<local, 1x4xi32, valid=1x2>
+!G = !pto.tcore.partition_tensor_view<1x2xi32>
+!W = !pto.tcore.writer<!T>
+!V = !pto.tcore.write_view<!T, !T>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @load_wide(%src: !G) {
+    %z = arith.constant 0 : i64
+    %one = arith.constant 1 : i64
+    %width = arith.constant 3 : i64
+    %w = pto.tcore.tile_writer : !W
+    %v = pto.tcore.writer_single %w[%z, %one, %width] : !W -> !V
+    pto.tcore.tload ins(%src : !G) outs(%v : !V)
+    %d = pto.tcore.writer_finish %w : !W -> !T
+    return
+  }
+}
+
+//--- store-tall.pto
+// CHECK: 'pto.tcore.tstore' op effective fragment dimensions exceed the GM view
+!T = !pto.tcore.tile_buf<local, 2x2xi32>
+!Part = !pto.tcore.tile_buf<local, 2x2xi32, valid=1x2>
+!G = !pto.tcore.partition_tensor_view<1x2xf32>
+!R = !pto.tcore.reader<!T>
+!V = !pto.tcore.read_view<!T, !Part>
+!F = !pto.tcore.reinterpret_view<!V, f32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @store_tall(%out: !G, %cols: i64) {
+    %z = arith.constant 0 : i64
+    %rows = arith.constant 2 : i64
+    %s = pto.tcore.alloc_tile : !T
+    pto.tcore.ttri outs(%s : !T)
+    %r = pto.tcore.tile_reader %s : !T -> !R
+    %v = pto.tcore.tile_read %r[%z, %rows, %cols] : !R -> !V
+    %f = pto.tcore.reinterpret_tile %v : !V -> !F
+    pto.tcore.tstore ins(%f : !F) outs(%out : !G)
+    return
+  }
+}
+
+//--- overlap.pto
+// CHECK: overlapping writer CELL ranges at the same dynamic offset
+!T = !pto.tcore.tile_buf<local, 4x32xi32>
+!P = !pto.tcore.tile_buf<local, 1x32xi32>
+!W = !pto.tcore.writer<!T>
+!V = !pto.tcore.write_view<!T, !P>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @overlap(%off: i64) {
+    %two = arith.constant 2 : i64
+    %w = pto.tcore.tile_writer : !W
+    %x = pto.tcore.writer_first %w[%off] : !W -> !V
+    pto.tcore.ttri outs(%x : !V)
+    %y = pto.tcore.writer_middle %w[%off] : !W -> !V
+    pto.tcore.ttri outs(%y : !V)
+    %z = pto.tcore.writer_last %w[%two] : !W -> !V
+    pto.tcore.ttri outs(%z : !V)
+    %d = pto.tcore.writer_finish %w : !W -> !T
+    return
+  }
+}
+
+//--- triangle-window.pto
+// CHECK: 'pto.tcore.tstore' op reads outside the defined Local fragment footprint
+!T = !pto.tcore.tile_buf<local, 1x4xi32>
+!G = !pto.tcore.partition_tensor_view<1x4xi32>
+!W = !pto.tcore.writer<!T>
+!V = !pto.tcore.write_view<!T, !T>
+!R = !pto.tcore.reader<!T>
+!U = !pto.tcore.read_view<!T, !T>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @different_windows(%out: !G, %cols: i64, %other: i64) {
+    %z = arith.constant 0 : i64
+    %one = arith.constant 1 : i64
+    %w = pto.tcore.tile_writer : !W
+    %v = pto.tcore.writer_single %w[%z, %one, %cols] : !W -> !V
+    pto.tcore.ttri outs(%v : !V)
+    %d = pto.tcore.writer_finish %w : !W -> !T
+    %r = pto.tcore.tile_reader %d : !T -> !R
+    %u = pto.tcore.tile_read %r[%z, %one, %other] : !R -> !U
+    pto.tcore.tstore ins(%u : !U) outs(%out : !G)
+    return
+  }
+}
+
+//--- mixed-tail.pto
+// CHECK: 'pto.tcore.tpermute' op can select an undefined source CELL tail
+!T = !pto.tcore.tile_buf<local, 1x2xui8, blayout=m16>
+!P = !pto.tcore.tile_buf<local, 16x16xui8, blayout=m16>
+!G = !pto.tcore.partition_tensor_view<1x2xui8>
+!W = !pto.tcore.writer<!P>
+!V = !pto.tcore.write_view<!P, !T>
+!R = !pto.tcore.reader<!P>
+!U = !pto.tcore.read_view<!P, !T>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @mixed_tail(%in: !G, %indices: !G) {
+    %zero = arith.constant 0 : i64
+    %one = arith.constant 1 : i64
+    %s = pto.tcore.alloc_tile : !T
+    %i = pto.tcore.alloc_tile : !T
+    %d = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%in : !G) outs(%s : !T)
+    pto.tcore.tload ins(%indices : !G) outs(%i : !T)
+    %w = pto.tcore.tile_writer : !W
+    %x = pto.tcore.writer_first %w[%zero] : !W -> !V
+    pto.tcore.tmov ins(%s : !T) outs(%x : !V)
+    %y = pto.tcore.writer_last %w[%one] : !W -> !V
+    pto.tcore.tload ins(%in : !G) outs(%y : !V)
+    %parent = pto.tcore.writer_finish %w : !W -> !P
+    %r = pto.tcore.tile_reader %parent : !P -> !R
+    %u = pto.tcore.tile_read %r[%zero] : !R -> !U
+    pto.tcore.tpermute ins(%s, %u, %i : !T, !U, !T) outs(%d : !T)
+    return
+  }
+}
+
+//--- short-indices.pto
+// CHECK: 'pto.tcore.tpermute' op reads outside the defined Local fragment footprint
+!T = !pto.tcore.tile_buf<local, 1x8xui8, blayout=m16>
+!G = !pto.tcore.partition_tensor_view<1x8xui8>
+!R = !pto.tcore.reader<!T>
+!V = !pto.tcore.read_view<!T, !T>
+!W = !pto.tcore.writer<!T>
+!D = !pto.tcore.write_view<!T, !T>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @short_indices(%in: !G, %idx: !G, %cols: i64) {
+    %zero = arith.constant 0 : i64
+    %one = arith.constant 1 : i64
+    %s = pto.tcore.alloc_tile : !T
+    %i = pto.tcore.alloc_tile : !T
+    %d = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%in : !G) outs(%s : !T)
+    pto.tcore.tload ins(%idx : !G) outs(%i : !T)
+    %ir = pto.tcore.tile_reader %i : !T -> !R
+    %iv = pto.tcore.tile_read %ir[%zero, %one, %cols] : !R -> !V
+    %w = pto.tcore.tile_writer : !W
+    %f = pto.tcore.writer_single %w[%zero, %one, %cols] : !W -> !D
+    pto.tcore.tmov ins(%iv : !V) outs(%f : !D)
+    %tile = pto.tcore.writer_finish %w : !W -> !T
+    %r = pto.tcore.tile_reader %tile : !T -> !R
+    %v = pto.tcore.tile_read %r[%zero, %one, %cols] : !R -> !V
+    pto.tcore.tpermute ins(%s, %s, %v : !T, !T, !V) outs(%d : !T)
+    return
+  }
+}

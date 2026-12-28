@@ -1,0 +1,254 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=tcore %s -o - | FileCheck %s
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %s -o %t.pto && FileCheck %s --check-prefix=IR < %t.pto
+// RUN: ptoas --pto-arch=tcore %t.pto -o - | FileCheck %s
+
+!Tile = !pto.tcore.tile_buf<local, 32x4xf32>
+!Shared = !pto.tcore.tile_buf<shared, 32x4xf32>
+!Cube = !pto.tcore.tile_buf<local, 32x4xf32, blayout=m32>
+!G = !pto.tcore.partition_tensor_view<32x4xf32>
+!Bits = !pto.tcore.tile_buf<local, 32x4xui32>
+!FloatView = !pto.tcore.reinterpret_view<!Bits, f32>
+
+!Part = !pto.tcore.tile_buf<local, 8x4xf32>
+!Reader = !pto.tcore.reader<!Shared>
+!Writer = !pto.tcore.writer<!Shared>
+!Write = !pto.tcore.write_view<!Shared, !Part>
+!Read = !pto.tcore.read_view<!Shared, !Part>
+!GP = !pto.tcore.partition_tensor_view<8x4xf32>
+
+!PeerSrc = !pto.tcore.tile_buf<local, 8x8xi32>
+!PeerIntPart = !pto.tcore.tile_buf<local, 4x8xi32>
+!PeerDest = !pto.tcore.tile_buf<local, 4x8xf32>
+!PeerReader = !pto.tcore.reader<!PeerSrc>
+!PeerRead = !pto.tcore.read_view<!PeerSrc, !PeerIntPart>
+!PeerAlias = !pto.tcore.reinterpret_view<!PeerRead, f32>
+!PeerWriter = !pto.tcore.writer<!PeerDest>
+!PeerWrite = !pto.tcore.write_view<!PeerDest, !PeerDest>
+!PeerInGM = !pto.tcore.partition_tensor_view<8x8xi32>
+!PeerOutGM = !pto.tcore.partition_tensor_view<4x8xf32>
+
+module attributes {pto.target_arch = "tcore"} {
+  // CHECK-LABEL: extern "C" void skip_shared_publish(
+  // CHECK-NOT: ptoas_tcore::readView
+  // CHECK-NOT: TMOV
+  // CHECK: return;
+  // IR-LABEL: func.func @skip_shared_publish(
+  // IR: pto.tcore.tmov ins({{.*}}pe_mask = 0 : i32
+  func.func @skip_shared_publish() {
+    %bits = pto.tcore.alloc_tile : !Bits
+    %view = pto.tcore.reinterpret_tile %bits : !Bits -> !FloatView
+    %dst = pto.tcore.alloc_tile : !Shared
+    pto.tcore.tmov ins(%view : !FloatView) outs(%dst : !Shared) {pe_mask = 0 : i32}
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void collective_peer(
+  // CHECK: TLOAD([[SRC:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[DST:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: GMOV<14>([[DST]], {{v[0-9]+}}, [[SRC]]);
+  // IR-LABEL: func.func @collective_peer(
+  // IR: pto.tcore.gmov ins(
+  // IR-SAME: pe_mask = 14 : i32
+  func.func @collective_peer(%in: !G, %peer: ui64, %out: !G) {
+    %src = pto.tcore.alloc_tile : !Cube
+    %dst = pto.tcore.alloc_tile : !Cube
+    pto.tcore.tload ins(%in : !G) outs(%src : !Cube)
+    pto.tcore.tload ins(%in : !G) outs(%dst : !Cube)
+    pto.tcore.gmov ins(%src, %peer : !Cube, ui64) outs(%dst : !Cube) {pe_mask = 14 : i32}
+    pto.tcore.tstore ins(%dst : !Cube) outs(%out : !G)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void collective_shared(
+  // CHECK: pto::SharedTile<pto::Tile<pto::TileType::Vec, float, 32, 4,
+  // CHECK: TLOAD([[INPUT:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TLOAD([[EXTRACTED:v[0-9]+]], {{v[0-9]+}});
+  // CHECK: TMOV<8>([[SHARED:v[0-9]+]], [[INPUT]]);
+  // CHECK: TMOV<15>([[BROADCAST:v[0-9]+]], [[SHARED]]);
+  // CHECK: TMOV<12>([[EXTRACTED]], [[SHARED]]);
+  // CHECK: TSTORE<1>({{v[0-9]+}}, [[SHARED]]);
+  // IR-LABEL: func.func @collective_shared(
+  // IR: pto.tcore.tmov ins(
+  // IR: pto.tcore.tmov ins(
+  // IR: pto.tcore.tmov ins(
+  // IR: pto.tcore.tstore ins(
+  func.func @collective_shared(%in: !G, %broadcastOut: !G, %extractOut: !G, %partOut: !G) {
+    %src = pto.tcore.alloc_tile : !Tile
+    %shared = pto.tcore.alloc_tile : !Shared
+    %broadcast = pto.tcore.alloc_tile : !Tile
+    %extracted = pto.tcore.alloc_tile : !Tile
+    pto.tcore.tload ins(%in : !G) outs(%src : !Tile)
+    pto.tcore.tload ins(%in : !G) outs(%extracted : !Tile)
+    pto.tcore.tmov ins(%src : !Tile) outs(%shared : !Shared) {pe_mask = 8 : i32}
+    pto.tcore.tmov ins(%shared : !Shared) outs(%broadcast : !Tile) {pe_mask = 15 : i32}
+    pto.tcore.tmov ins(%shared : !Shared) outs(%extracted : !Tile) {pe_mask = 12 : i32}
+    pto.tcore.tstore ins(%broadcast : !Tile) outs(%broadcastOut : !G)
+    pto.tcore.tstore ins(%extracted : !Tile) outs(%extractOut : !G)
+    pto.tcore.tstore ins(%shared : !Shared) outs(%partOut : !G) {pe_mask = 1 : i32}
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void collective_mask_union(
+  // CHECK: TMOV<12>(
+  // CHECK: TMOV<2>(
+  // CHECK: TMOV<1>(
+  // CHECK: TSTORE(
+  // IR-LABEL: func.func @collective_mask_union(
+  // IR-COUNT-3: pto.tcore.tmov ins(
+  func.func @collective_mask_union(%in: !G, %out: !G) {
+    %src = pto.tcore.alloc_tile : !Tile
+    %shared = pto.tcore.alloc_tile : !Shared
+    %dst = pto.tcore.alloc_tile : !Tile
+    pto.tcore.tload ins(%in : !G) outs(%src : !Tile)
+    pto.tcore.tmov ins(%src : !Tile) outs(%shared : !Shared) {pe_mask = 8 : i32}
+    pto.tcore.tmov ins(%shared : !Shared) outs(%dst : !Tile) {pe_mask = 12 : i32}
+    pto.tcore.tmov ins(%shared : !Shared) outs(%dst : !Tile) {pe_mask = 2 : i32}
+    pto.tcore.tmov ins(%shared : !Shared) outs(%dst : !Tile) {pe_mask = 1 : i32}
+    pto.tcore.tstore ins(%dst : !Tile) outs(%out : !G)
+    return
+  }
+
+  // CHECK-LABEL: void last_peer(
+  // CHECK: GMOV<15>
+  func.func @last_peer(%in: !G) {
+    %src = pto.tcore.alloc_tile : !Cube
+    %dst = pto.tcore.alloc_tile : !Cube
+    %peer = arith.constant 3 : i64
+    pto.tcore.tload ins(%in : !G) outs(%src : !Cube)
+    pto.tcore.gmov ins(%src, %peer : !Cube, i64) outs(%dst : !Cube) {pe_mask = 15 : i32}
+    return
+  }
+  // CHECK-LABEL: void shared_fragments(
+  // CHECK: pto::TileWriter<pto::SharedTile<
+  // CHECK: TLOAD<15>(
+  // CHECK: pto::TileReader<pto::SharedTile<
+  // CHECK: TMOV<15>(
+  // IR-LABEL: @shared_fragments(
+  // IR: pto.tcore.writer_finish
+  func.func @shared_fragments(%gm: !G, %cell: i64, %out: !GP) {
+    %w = pto.tcore.tile_writer : !Writer
+    %part = pto.tcore.writer_single %w[%cell] : !Writer -> !Write
+    pto.tcore.tload ins(%gm : !G) outs(%part : !Write) {pe_mask = 15 : i32}
+    %s = pto.tcore.writer_finish %w : !Writer -> !Shared
+    %r = pto.tcore.tile_reader %s : !Shared -> !Reader
+    %read = pto.tcore.tile_read %r[%cell] : !Reader -> !Read
+    %t = pto.tcore.alloc_tile : !Part
+    pto.tcore.tmov ins(%read : !Read) outs(%t : !Part) {pe_mask = 15 : i32}
+    pto.tcore.tstore ins(%t : !Part) outs(%out : !GP)
+    return
+  }
+
+  // CHECK-LABEL: void peer_row(
+  // CHECK-SAME: uint64_t [[PEER_TID:v[0-9]+]],
+  // CHECK: pto::Tile<pto::TileType::Vec, float, {{.*}}pto::BLayout::RowMajor, {{.*}}> [[PEER_SRC:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, float, {{.*}}pto::BLayout::RowMajor, {{.*}}> [[PEER_DST:v[0-9]+]];
+  // CHECK: GMOV([[PEER_DST]], [[PEER_TID]], [[PEER_SRC]]);
+  // IR-LABEL: func.func @peer_row(
+  // IR: pto.tcore.gmov
+  func.func @peer_row(%input: !pto.tcore.partition_tensor_view<4x8xf32>, %peer: ui64, %out: !pto.tcore.partition_tensor_view<4x8xf32>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 4x8xf32>
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 4x8xf32>
+    pto.tcore.tload ins(%input : !pto.tcore.partition_tensor_view<4x8xf32>) outs(%src : !pto.tcore.tile_buf<local, 4x8xf32>)
+    pto.tcore.gmov ins(%src, %peer : !pto.tcore.tile_buf<local, 4x8xf32>, ui64) outs(%dst : !pto.tcore.tile_buf<local, 4x8xf32>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 4x8xf32>) outs(%out : !pto.tcore.partition_tensor_view<4x8xf32>)
+    return
+  }
+
+  // CHECK-LABEL: void peer_m16(
+  // CHECK-SAME: uint64_t [[PEER_TID:v[0-9]+]],
+  // CHECK: pto::Tile<pto::TileType::Vec, __half, {{.*}}pto::BLayout::CubeM16, {{.*}}> [[PEER_SRC:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, __half, {{.*}}pto::BLayout::CubeM16, {{.*}}> [[PEER_DST:v[0-9]+]];
+  // CHECK: GMOV([[PEER_DST]], [[PEER_TID]], [[PEER_SRC]]);
+  // IR-LABEL: func.func @peer_m16(
+  // IR: pto.tcore.gmov
+  func.func @peer_m16(%input: !pto.tcore.partition_tensor_view<4x8xf16>, %peer: ui64, %out: !pto.tcore.partition_tensor_view<4x8xf16>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 16x8xf16, valid=4x8, blayout=m16>
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 16x8xf16, valid=4x8, blayout=m16>
+    pto.tcore.tload ins(%input : !pto.tcore.partition_tensor_view<4x8xf16>) outs(%src : !pto.tcore.tile_buf<local, 16x8xf16, valid=4x8, blayout=m16>)
+    pto.tcore.gmov ins(%src, %peer : !pto.tcore.tile_buf<local, 16x8xf16, valid=4x8, blayout=m16>, ui64) outs(%dst : !pto.tcore.tile_buf<local, 16x8xf16, valid=4x8, blayout=m16>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 16x8xf16, valid=4x8, blayout=m16>) outs(%out : !pto.tcore.partition_tensor_view<4x8xf16>)
+    return
+  }
+
+  // CHECK-LABEL: void peer_f64(
+  // CHECK-SAME: uint64_t [[PEER_TID:v[0-9]+]],
+  // CHECK: pto::Tile<pto::TileType::Vec, double, {{.*}}pto::BLayout::RowMajor, {{.*}}> [[PEER_SRC:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, double, {{.*}}pto::BLayout::RowMajor, {{.*}}> [[PEER_DST:v[0-9]+]];
+  // CHECK: GMOV([[PEER_DST]], [[PEER_TID]], [[PEER_SRC]]);
+  // IR-LABEL: func.func @peer_f64(
+  // IR: pto.tcore.gmov
+  func.func @peer_f64(%input: !pto.tcore.partition_tensor_view<4x8xf64>, %peer: ui64, %out: !pto.tcore.partition_tensor_view<4x8xf64>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 4x8xf64>
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 4x8xf64>
+    pto.tcore.tload ins(%input : !pto.tcore.partition_tensor_view<4x8xf64>) outs(%src : !pto.tcore.tile_buf<local, 4x8xf64>)
+    pto.tcore.gmov ins(%src, %peer : !pto.tcore.tile_buf<local, 4x8xf64>, ui64) outs(%dst : !pto.tcore.tile_buf<local, 4x8xf64>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 4x8xf64>) outs(%out : !pto.tcore.partition_tensor_view<4x8xf64>)
+    return
+  }
+
+  // CHECK-LABEL: void peer_packed(
+  // CHECK-SAME: uint64_t [[PEER_TID:v[0-9]+]],
+  // CHECK: pto::Tile<pto::TileType::Vec, __fp4_e2m1x2, {{.*}}pto::BLayout::RowMajor, {{.*}}> [[PEER_SRC:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, __fp4_e2m1x2, {{.*}}pto::BLayout::RowMajor, {{.*}}> [[PEER_DST:v[0-9]+]];
+  // CHECK: GMOV([[PEER_DST]], [[PEER_TID]], [[PEER_SRC]]);
+  // IR-LABEL: func.func @peer_packed(
+  // IR: pto.tcore.gmov
+  func.func @peer_packed(%input: !pto.tcore.partition_tensor_view<4x8x!pto.tcore.f4E2M1x2>, %peer: ui64, %out: !pto.tcore.partition_tensor_view<4x8x!pto.tcore.f4E2M1x2>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 4x8x!pto.tcore.f4E2M1x2>
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 4x8x!pto.tcore.f4E2M1x2>
+    pto.tcore.tload ins(%input : !pto.tcore.partition_tensor_view<4x8x!pto.tcore.f4E2M1x2>) outs(%src : !pto.tcore.tile_buf<local, 4x8x!pto.tcore.f4E2M1x2>)
+    pto.tcore.gmov ins(%src, %peer : !pto.tcore.tile_buf<local, 4x8x!pto.tcore.f4E2M1x2>, ui64) outs(%dst : !pto.tcore.tile_buf<local, 4x8x!pto.tcore.f4E2M1x2>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 4x8x!pto.tcore.f4E2M1x2>) outs(%out : !pto.tcore.partition_tensor_view<4x8x!pto.tcore.f4E2M1x2>)
+    return
+  }
+
+  // CHECK-LABEL: void peer_zero(
+  // CHECK-SAME: uint64_t [[PEER_TID:v[0-9]+]],
+  // CHECK: pto::Tile<pto::TileType::Vec, float, {{.*}}pto::BLayout::RowMajor, {{.*}}> [[PEER_SRC:v[0-9]+]];
+  // CHECK: pto::Tile<pto::TileType::Vec, float, {{.*}}pto::BLayout::RowMajor, {{.*}}> [[PEER_DST:v[0-9]+]];
+  // CHECK: GMOV<0>([[PEER_DST]], [[PEER_TID]], [[PEER_SRC]]);
+  // IR-LABEL: func.func @peer_zero(
+  // IR: pto.tcore.gmov
+  func.func @peer_zero(%input: !pto.tcore.partition_tensor_view<4x8xf32>, %peer: ui64, %out: !pto.tcore.partition_tensor_view<4x8xf32>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 4x8xf32>
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_buf<local, 4x8xf32>
+    pto.tcore.tload ins(%input : !pto.tcore.partition_tensor_view<4x8xf32>) outs(%src : !pto.tcore.tile_buf<local, 4x8xf32>)
+    pto.tcore.tload ins(%input : !pto.tcore.partition_tensor_view<4x8xf32>) outs(%dst : !pto.tcore.tile_buf<local, 4x8xf32>)
+    pto.tcore.gmov ins(%src, %peer : !pto.tcore.tile_buf<local, 4x8xf32>, ui64) outs(%dst : !pto.tcore.tile_buf<local, 4x8xf32>) {pe_mask = 0 : i32}
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_buf<local, 4x8xf32>) outs(%out : !pto.tcore.partition_tensor_view<4x8xf32>)
+    return
+  }
+
+  // CHECK-LABEL: void peer_fragment(
+  // CHECK: [[READ:v[0-9]+]] = ptoas_tcore::read<
+  // CHECK: [[ALIAS:v[0-9]+]] = pto::reinterpret_tile<float>([[READ]]);
+  // CHECK: [[WRITE:v[0-9]+]] = ptoas_tcore::single<
+  // CHECK: [[VIEW:v[0-9]+]] = ptoas_tcore::readView<{{.*}}>([[ALIAS]]);
+  // CHECK: GMOV([[WRITE]], {{v[0-9]+}}, [[VIEW]]);
+  // CHECK: ptoas_tcore::finish(
+  // IR-LABEL: func.func @peer_fragment(
+  // IR: pto.tcore.gmov{{.*}}!pto.tcore.reinterpret_view<{{.*}}!pto.tcore.write_view<
+  func.func @peer_fragment(%input: !PeerInGM, %peer: ui64, %out: !PeerOutGM) {
+    %zero = arith.constant 0 : i64
+    %one = arith.constant 1 : i64
+    %src = pto.tcore.alloc_tile : !PeerSrc
+    pto.tcore.tload ins(%input : !PeerInGM) outs(%src : !PeerSrc)
+    %reader = pto.tcore.tile_reader %src : !PeerSrc -> !PeerReader
+    %fragment = pto.tcore.tile_read %reader[%one] : !PeerReader -> !PeerRead
+    %alias = pto.tcore.reinterpret_tile %fragment : !PeerRead -> !PeerAlias
+    %writer = pto.tcore.tile_writer : !PeerWriter
+    %part = pto.tcore.writer_single %writer[%zero] : !PeerWriter -> !PeerWrite
+    pto.tcore.gmov ins(%alias, %peer : !PeerAlias, ui64) outs(%part : !PeerWrite)
+    %dst = pto.tcore.writer_finish %writer : !PeerWriter -> !PeerDest
+    pto.tcore.tstore ins(%dst : !PeerDest) outs(%out : !PeerOutGM)
+    return
+  }
+}

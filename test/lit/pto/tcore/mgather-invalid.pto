@@ -1,0 +1,1172 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/row-major.pto -o - 2>&1 | FileCheck %t/row-major.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shared.pto -o - 2>&1 | FileCheck %t/shared.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/packed.pto -o - 2>&1 | FileCheck %t/packed.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/index-width.pto -o - 2>&1 | FileCheck %t/index-width.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/gm-dtype.pto -o - 2>&1 | FileCheck %t/gm-dtype.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/valid-shape.pto -o - 2>&1 | FileCheck %t/valid-shape.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/gather-alias.pto -o - 2>&1 | FileCheck %t/gather-alias.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/mask-dtype.pto -o - 2>&1 | FileCheck %t/mask-dtype.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/mask-valid.pto -o - 2>&1 | FileCheck %t/mask-valid.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/mask-alias.pto -o - 2>&1 | FileCheck %t/mask-alias.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/atomic-n8.pto -o - 2>&1 | FileCheck %t/atomic-n8.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/atomic-shared.pto -o - 2>&1 | FileCheck %t/atomic-shared.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/atomic-layout.pto -o - 2>&1 | FileCheck %t/atomic-layout.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/atomic-valid.pto -o - 2>&1 | FileCheck %t/atomic-valid.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/atomic-index-alias.pto -o - 2>&1 | FileCheck %t/atomic-index-alias.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/atomic-value-alias.pto -o - 2>&1 | FileCheck %t/atomic-value-alias.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/atomic-expected-alias.pto -o - 2>&1 | FileCheck %t/atomic-expected-alias.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/atomic-replacement-alias.pto -o - 2>&1 | FileCheck %t/atomic-replacement-alias.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/cas-data-dtype.pto -o - 2>&1 | FileCheck %t/cas-data-dtype.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/uninitialized.pto -o - 2>&1 | FileCheck %t/uninitialized.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/attribute.pto -o - 2>&1 | FileCheck %t/attribute.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/cas-i32.pto -o - 2>&1 | FileCheck %t/cas-i32.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/add-i64.pto -o - 2>&1 | FileCheck %t/add-i64.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/min-f32.pto -o - 2>&1 | FileCheck %t/min-f32.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/max-f32.pto -o - 2>&1 | FileCheck %t/max-f32.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/exch-i32.pto -o - 2>&1 | FileCheck %t/exch-i32.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/and-i32.pto -o - 2>&1 | FileCheck %t/and-i32.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/or-i32.pto -o - 2>&1 | FileCheck %t/or-i32.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/xor-i32.pto -o - 2>&1 | FileCheck %t/xor-i32.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/inc-ui64.pto -o - 2>&1 | FileCheck %t/inc-ui64.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/dec-i32.pto -o - 2>&1 | FileCheck %t/dec-i32.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/cas-replacement-dtype.pto -o - 2>&1 | FileCheck %t/cas-replacement-dtype.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/cas-expected-uninitialized.pto -o - 2>&1 | FileCheck %t/cas-expected-uninitialized.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/cas-replacement-uninitialized.pto -o - 2>&1 | FileCheck %t/cas-replacement-uninitialized.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/plain-n8.pto -o - 2>&1 | FileCheck %t/plain-n8.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/plain-packed-pair.pto -o - 2>&1 | FileCheck %t/plain-packed-pair.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/plain-uninitialized-index.pto -o - 2>&1 | FileCheck %t/plain-uninitialized-index.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/plain-unknown-attribute.pto -o - 2>&1 | FileCheck %t/plain-unknown-attribute.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/plain-fragment-alias.pto -o - 2>&1 | FileCheck %t/plain-fragment-alias.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/plain-shared-fragment.pto -o - 2>&1 | FileCheck %t/plain-shared-fragment.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/cas-pad.pto -o - 2>&1 | FileCheck %t/cas-pad.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/exch-pad.pto -o - 2>&1 | FileCheck %t/exch-pad.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/exch-uninitialized.pto -o - 2>&1 | FileCheck %t/exch-uninitialized.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/exch-alias.pto -o - 2>&1 | FileCheck %t/exch-alias.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/add-pad.pto -o - 2>&1 | FileCheck %t/add-pad.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/min-pad.pto -o - 2>&1 | FileCheck %t/min-pad.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/min-uninitialized.pto -o - 2>&1 | FileCheck %t/min-uninitialized.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/min-alias.pto -o - 2>&1 | FileCheck %t/min-alias.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/max-pad.pto -o - 2>&1 | FileCheck %t/max-pad.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/max-uninitialized.pto -o - 2>&1 | FileCheck %t/max-uninitialized.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/max-alias.pto -o - 2>&1 | FileCheck %t/max-alias.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/and-pad.pto -o - 2>&1 | FileCheck %t/and-pad.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/and-uninitialized.pto -o - 2>&1 | FileCheck %t/and-uninitialized.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/and-alias.pto -o - 2>&1 | FileCheck %t/and-alias.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/or-pad.pto -o - 2>&1 | FileCheck %t/or-pad.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/or-uninitialized.pto -o - 2>&1 | FileCheck %t/or-uninitialized.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/or-alias.pto -o - 2>&1 | FileCheck %t/or-alias.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/xor-pad.pto -o - 2>&1 | FileCheck %t/xor-pad.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/xor-uninitialized.pto -o - 2>&1 | FileCheck %t/xor-uninitialized.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/xor-alias.pto -o - 2>&1 | FileCheck %t/xor-alias.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/inc-pad.pto -o - 2>&1 | FileCheck %t/inc-pad.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/dec-pad.pto -o - 2>&1 | FileCheck %t/dec-pad.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/dec-uninitialized.pto -o - 2>&1 | FileCheck %t/dec-uninitialized.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/dec-alias.pto -o - 2>&1 | FileCheck %t/dec-alias.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/plain-mask-uninitialized.pto -o - 2>&1 | FileCheck %t/plain-mask-uninitialized.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/plain-mask-shared.pto -o - 2>&1 | FileCheck %t/plain-mask-shared.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/plain-mask-layout.pto -o - 2>&1 | FileCheck %t/plain-mask-layout.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/plain-mask-pad.pto -o - 2>&1 | FileCheck %t/plain-mask-pad.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/plain-mask-row-major-predicate.pto -o - 2>&1 | FileCheck %t/plain-mask-row-major-predicate.pto
+
+//--- row-major.pto
+!G = !pto.tcore.partition_tensor_view<1x7xui32>
+!idx = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!result = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5, blayout=m16>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %result = pto.tcore.alloc_tile : !result
+    pto.tcore.mgather ins(%gm, %idx : !G, !idx) outs(%result : !result)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather' op requires matching tile layouts
+
+//--- shared.pto
+!G = !pto.tcore.partition_tensor_view<1x7xui32>
+!idx = !pto.tcore.tile_buf<shared, 4x8xi32, valid=2x5, blayout=row_major>
+!result = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %result = pto.tcore.alloc_tile : !result
+    pto.tcore.mgather ins(%gm, %idx : !G, !idx) outs(%result : !result)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather' op requires local tile operands
+
+//--- packed.pto
+!G = !pto.tcore.partition_tensor_view<1x7x!pto.tcore.f4E2M1x2>
+!idx = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!result = !pto.tcore.tile_buf<local, 4x8x!pto.tcore.f4E2M1x2, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %result = pto.tcore.alloc_tile : !result
+    pto.tcore.mgather ins(%gm, %idx : !G, !idx) outs(%result : !result)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather' op packed indexed payload must have an even valid column count
+
+//--- index-width.pto
+!G = !pto.tcore.partition_tensor_view<1x7xui32>
+!idx = !pto.tcore.tile_buf<local, 4x8xi16, valid=2x5, blayout=row_major>
+!result = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %result = pto.tcore.alloc_tile : !result
+    pto.tcore.mgather ins(%gm, %idx : !G, !idx) outs(%result : !result)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather' op requires i32, ui32, i64 or ui64 indices
+
+//--- gm-dtype.pto
+!G = !pto.tcore.partition_tensor_view<1x7xf32>
+!idx = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!result = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %result = pto.tcore.alloc_tile : !result
+    pto.tcore.mgather ins(%gm, %idx : !G, !idx) outs(%result : !result)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather' op requires matching GM and destination element types
+
+//--- valid-shape.pto
+!G = !pto.tcore.partition_tensor_view<1x7xui32>
+!idx = !pto.tcore.tile_buf<local, 4x8xi32, valid=3x5, blayout=row_major>
+!result = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %result = pto.tcore.alloc_tile : !result
+    pto.tcore.mgather ins(%gm, %idx : !G, !idx) outs(%result : !result)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather' op requires matching valid tile shapes
+
+//--- gather-alias.pto
+!G = !pto.tcore.partition_tensor_view<1x7xi32>
+!idx = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    pto.tcore.mgather ins(%gm, %idx : !G, !idx) outs(%idx : !idx)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather' op destination must not alias an input tile
+
+//--- mask-dtype.pto
+!G = !pto.tcore.partition_tensor_view<1x7xui32>
+!idx = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!mask = !pto.tcore.tile_buf<local, 4x8xi8, valid=2x5, blayout=row_major>
+!result = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %mask = pto.tcore.alloc_tile : !mask
+    %result = pto.tcore.alloc_tile : !result
+    pto.tcore.mgather.mask ins(%gm, %idx, %mask : !G, !idx, !mask) outs(%result : !result)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather.mask' op requires a ui8 mask
+
+//--- mask-valid.pto
+!G = !pto.tcore.partition_tensor_view<1x7xui32>
+!idx = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!mask = !pto.tcore.tile_buf<local, 4x8xui8, valid=3x5, blayout=row_major>
+!result = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %mask = pto.tcore.alloc_tile : !mask
+    %result = pto.tcore.alloc_tile : !result
+    pto.tcore.mgather.mask ins(%gm, %idx, %mask : !G, !idx, !mask) outs(%result : !result)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather.mask' op requires matching valid tile shapes
+
+//--- mask-alias.pto
+!G = !pto.tcore.partition_tensor_view<1x7xui8>
+!idx = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!mask = !pto.tcore.tile_buf<local, 4x8xui8, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %mask = pto.tcore.alloc_tile : !mask
+    pto.tcore.mgather.mask ins(%gm, %idx, %mask : !G, !idx, !mask) outs(%mask : !mask)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather.mask' op destination must not alias an input tile
+
+//--- atomic-n8.pto
+!G = !pto.tcore.partition_tensor_view<1x7xui32>
+!idx = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!value = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5, blayout=row_major>
+!result = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5, blayout=n8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %value = pto.tcore.alloc_tile : !value
+    %result = pto.tcore.alloc_tile : !result
+    pto.tcore.mgather.add ins(%gm, %idx, %value : !G, !idx, !value) outs(%result : !result)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather.add' op requires row_major, m16 or m32 layout for MGATHER
+
+//--- atomic-shared.pto
+!G = !pto.tcore.partition_tensor_view<1x7xui32>
+!idx = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!value = !pto.tcore.tile_buf<shared, 4x8xui32, valid=2x5, blayout=row_major>
+!result = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %value = pto.tcore.alloc_tile : !value
+    %result = pto.tcore.alloc_tile : !result
+    pto.tcore.mgather.add ins(%gm, %idx, %value : !G, !idx, !value) outs(%result : !result)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather.add' op requires local tile operands
+
+//--- atomic-layout.pto
+!G = !pto.tcore.partition_tensor_view<1x7xui32>
+!idx = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!value = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5, blayout=m16>
+!result = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %value = pto.tcore.alloc_tile : !value
+    %result = pto.tcore.alloc_tile : !result
+    pto.tcore.mgather.add ins(%gm, %idx, %value : !G, !idx, !value) outs(%result : !result)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather.add' op requires matching tile layouts
+
+//--- atomic-valid.pto
+!G = !pto.tcore.partition_tensor_view<1x7xui32>
+!idx = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!value = !pto.tcore.tile_buf<local, 4x8xui32, valid=3x5, blayout=row_major>
+!result = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %value = pto.tcore.alloc_tile : !value
+    %result = pto.tcore.alloc_tile : !result
+    pto.tcore.mgather.add ins(%gm, %idx, %value : !G, !idx, !value) outs(%result : !result)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather.add' op requires matching valid tile shapes
+
+//--- atomic-index-alias.pto
+!G = !pto.tcore.partition_tensor_view<1x7xui32>
+!idx = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5, blayout=row_major>
+!value = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %value = pto.tcore.alloc_tile : !value
+    %idx = pto.tcore.alloc_tile : !idx
+    pto.tcore.mgather.inc ins(%gm, %idx, %value : !G, !idx, !value) outs(%idx : !idx)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather.inc' op destination must not alias an input tile
+
+//--- atomic-value-alias.pto
+!G = !pto.tcore.partition_tensor_view<1x7xui32>
+!idx = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!value = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %value = pto.tcore.alloc_tile : !value
+    pto.tcore.mgather.add ins(%gm, %idx, %value : !G, !idx, !value) outs(%value : !value)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather.add' op destination must not alias an input tile
+
+//--- atomic-expected-alias.pto
+!G = !pto.tcore.partition_tensor_view<1x7xui32>
+!idx = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!expected = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5, blayout=row_major>
+!replacement = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %replacement = pto.tcore.alloc_tile : !replacement
+    %expected = pto.tcore.alloc_tile : !expected
+    pto.tcore.mgather.cas ins(%gm, %idx, %expected, %replacement : !G, !idx, !expected, !replacement) outs(%expected : !expected)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather.cas' op destination must not alias an input tile
+
+//--- atomic-replacement-alias.pto
+!G = !pto.tcore.partition_tensor_view<1x7xui32>
+!idx = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!expected = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5, blayout=row_major>
+!replacement = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %expected = pto.tcore.alloc_tile : !expected
+    %replacement = pto.tcore.alloc_tile : !replacement
+    pto.tcore.mgather.cas ins(%gm, %idx, %expected, %replacement : !G, !idx, !expected, !replacement) outs(%replacement : !replacement)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather.cas' op destination must not alias an input tile
+
+//--- cas-data-dtype.pto
+!G = !pto.tcore.partition_tensor_view<1x7xui16>
+!idx = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!expected = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5, blayout=row_major>
+!replacement = !pto.tcore.tile_buf<local, 4x8xui16, valid=2x5, blayout=row_major>
+!result = !pto.tcore.tile_buf<local, 4x8xui16, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %expected = pto.tcore.alloc_tile : !expected
+    %replacement = pto.tcore.alloc_tile : !replacement
+    %result = pto.tcore.alloc_tile : !result
+    pto.tcore.mgather.cas ins(%gm, %idx, %expected, %replacement : !G, !idx, !expected, !replacement) outs(%result : !result)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather.cas' op requires matching GM, data and destination element types
+
+//--- uninitialized.pto
+!G = !pto.tcore.partition_tensor_view<1x7xui32>
+!idx = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!value = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5, blayout=row_major>
+!result = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %value = pto.tcore.alloc_tile : !value
+    %result = pto.tcore.alloc_tile : !result
+    pto.tcore.mgather.add ins(%gm, %idx, %value : !G, !idx, !value) outs(%result : !result)
+    return
+  }
+}
+// CHECK: error: reads an uninitialized TCore tile
+
+//--- attribute.pto
+!G = !pto.tcore.partition_tensor_view<1x7xui32>
+!idx = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!value = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5, blayout=row_major>
+!result = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %value = pto.tcore.alloc_tile : !value
+    %result = pto.tcore.alloc_tile : !result
+    pto.tcore.mgather.add ins(%gm, %idx, %value : !G, !idx, !value) outs(%result : !result) {byte_range = 0 : i32}
+    return
+  }
+}
+// CHECK: error: unsupported TCore operation attribute: byte_range
+
+//--- cas-i32.pto
+!G = !pto.tcore.partition_tensor_view<1x7xi32>
+!idx = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!expected = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!replacement = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!result = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %expected = pto.tcore.alloc_tile : !expected
+    %replacement = pto.tcore.alloc_tile : !replacement
+    %result = pto.tcore.alloc_tile : !result
+    pto.tcore.mgather.cas ins(%gm, %idx, %expected, %replacement : !G, !idx, !expected, !replacement) outs(%result : !result)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather.cas' op does not support element type 'i32'
+
+//--- add-i64.pto
+!G = !pto.tcore.partition_tensor_view<1x7xi64>
+!idx = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!value = !pto.tcore.tile_buf<local, 4x8xi64, valid=2x5, blayout=row_major>
+!result = !pto.tcore.tile_buf<local, 4x8xi64, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %value = pto.tcore.alloc_tile : !value
+    %result = pto.tcore.alloc_tile : !result
+    pto.tcore.mgather.add ins(%gm, %idx, %value : !G, !idx, !value) outs(%result : !result)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather.add' op does not support element type 'i64'
+
+//--- min-f32.pto
+!G = !pto.tcore.partition_tensor_view<1x7xf32>
+!idx = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!value = !pto.tcore.tile_buf<local, 4x8xf32, valid=2x5, blayout=row_major>
+!result = !pto.tcore.tile_buf<local, 4x8xf32, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %value = pto.tcore.alloc_tile : !value
+    %result = pto.tcore.alloc_tile : !result
+    pto.tcore.mgather.min ins(%gm, %idx, %value : !G, !idx, !value) outs(%result : !result)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather.min' op does not support element type 'f32'
+
+//--- max-f32.pto
+!G = !pto.tcore.partition_tensor_view<1x7xf32>
+!idx = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!value = !pto.tcore.tile_buf<local, 4x8xf32, valid=2x5, blayout=row_major>
+!result = !pto.tcore.tile_buf<local, 4x8xf32, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %value = pto.tcore.alloc_tile : !value
+    %result = pto.tcore.alloc_tile : !result
+    pto.tcore.mgather.max ins(%gm, %idx, %value : !G, !idx, !value) outs(%result : !result)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather.max' op does not support element type 'f32'
+
+//--- exch-i32.pto
+!G = !pto.tcore.partition_tensor_view<1x7xi32>
+!idx = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!value = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!result = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %value = pto.tcore.alloc_tile : !value
+    %result = pto.tcore.alloc_tile : !result
+    pto.tcore.mgather.exch ins(%gm, %idx, %value : !G, !idx, !value) outs(%result : !result)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather.exch' op does not support element type 'i32'
+
+//--- and-i32.pto
+!G = !pto.tcore.partition_tensor_view<1x7xi32>
+!idx = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!value = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!result = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %value = pto.tcore.alloc_tile : !value
+    %result = pto.tcore.alloc_tile : !result
+    pto.tcore.mgather.and ins(%gm, %idx, %value : !G, !idx, !value) outs(%result : !result)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather.and' op does not support element type 'i32'
+
+//--- or-i32.pto
+!G = !pto.tcore.partition_tensor_view<1x7xi32>
+!idx = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!value = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!result = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %value = pto.tcore.alloc_tile : !value
+    %result = pto.tcore.alloc_tile : !result
+    pto.tcore.mgather.or ins(%gm, %idx, %value : !G, !idx, !value) outs(%result : !result)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather.or' op does not support element type 'i32'
+
+//--- xor-i32.pto
+!G = !pto.tcore.partition_tensor_view<1x7xi32>
+!idx = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!value = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!result = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %value = pto.tcore.alloc_tile : !value
+    %result = pto.tcore.alloc_tile : !result
+    pto.tcore.mgather.xor ins(%gm, %idx, %value : !G, !idx, !value) outs(%result : !result)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather.xor' op does not support element type 'i32'
+
+//--- inc-ui64.pto
+!G = !pto.tcore.partition_tensor_view<1x7xui64>
+!idx = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!value = !pto.tcore.tile_buf<local, 4x8xui64, valid=2x5, blayout=row_major>
+!result = !pto.tcore.tile_buf<local, 4x8xui64, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %value = pto.tcore.alloc_tile : !value
+    %result = pto.tcore.alloc_tile : !result
+    pto.tcore.mgather.inc ins(%gm, %idx, %value : !G, !idx, !value) outs(%result : !result)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather.inc' op does not support element type 'ui64'
+
+//--- dec-i32.pto
+!G = !pto.tcore.partition_tensor_view<1x7xi32>
+!idx = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!value = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!result = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %idx = pto.tcore.alloc_tile : !idx
+    %value = pto.tcore.alloc_tile : !value
+    %result = pto.tcore.alloc_tile : !result
+    pto.tcore.mgather.dec ins(%gm, %idx, %value : !G, !idx, !value) outs(%result : !result)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather.dec' op does not support element type 'i32'
+
+//--- cas-replacement-dtype.pto
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+!I = !pto.tcore.partition_tensor_view<2x5xi32>
+!Index = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5>
+!U = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5>
+!R = !pto.tcore.tile_buf<local, 4x8xui16, valid=2x5>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %indices: !I, %data: !G) {
+    %idx = pto.tcore.alloc_tile : !Index
+    %expected = pto.tcore.alloc_tile : !U
+    %replacement = pto.tcore.alloc_tile : !R
+    %old = pto.tcore.alloc_tile : !U
+    pto.tcore.tload ins(%indices : !I) outs(%idx : !Index)
+    pto.tcore.mgather.cas ins(%gm, %idx, %expected, %replacement : !G, !Index, !U, !R) outs(%old : !U)
+    return
+  }
+}
+// CHECK: 'pto.tcore.mgather.cas' op requires matching GM, data and destination element types
+
+//--- cas-expected-uninitialized.pto
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+!I = !pto.tcore.partition_tensor_view<2x5xi32>
+!Index = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5>
+!U = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5>
+!R = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %indices: !I, %data: !G) {
+    %idx = pto.tcore.alloc_tile : !Index
+    %expected = pto.tcore.alloc_tile : !U
+    %replacement = pto.tcore.alloc_tile : !R
+    %old = pto.tcore.alloc_tile : !U
+    pto.tcore.tload ins(%indices : !I) outs(%idx : !Index)
+    pto.tcore.tload ins(%data : !G) outs(%replacement : !R)
+    pto.tcore.mgather.cas ins(%gm, %idx, %expected, %replacement : !G, !Index, !U, !R) outs(%old : !U)
+    return
+  }
+}
+// CHECK: error: reads an uninitialized TCore tile
+
+//--- cas-replacement-uninitialized.pto
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+!I = !pto.tcore.partition_tensor_view<2x5xi32>
+!Index = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5>
+!U = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5>
+!R = !pto.tcore.tile_buf<local, 4x8xui32, valid=2x5>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %indices: !I, %data: !G) {
+    %idx = pto.tcore.alloc_tile : !Index
+    %expected = pto.tcore.alloc_tile : !U
+    %replacement = pto.tcore.alloc_tile : !R
+    %old = pto.tcore.alloc_tile : !U
+    pto.tcore.tload ins(%indices : !I) outs(%idx : !Index)
+    pto.tcore.tload ins(%data : !G) outs(%expected : !U)
+    pto.tcore.mgather.cas ins(%gm, %idx, %expected, %replacement : !G, !Index, !U, !R) outs(%old : !U)
+    return
+  }
+}
+// CHECK: error: reads an uninitialized TCore tile
+
+//--- plain-n8.pto
+// CHECK: requires row_major, m16 or m32 layout for MGATHER
+!G = !pto.tcore.partition_tensor_view<1x14xf32>
+!I = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=n8>
+!D = !pto.tcore.tile_buf<local, 4x8xf32, valid=2x5, blayout=n8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %idxGM: !pto.tcore.partition_tensor_view<2x5xi32>) {
+    %idx = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.mgather ins(%gm, %idx : !G, !I) outs(%d : !D)
+    return
+  }
+}
+
+//--- plain-packed-pair.pto
+// CHECK: requires matching valid tile shapes for offsets, masks and payload lanes
+!G = !pto.tcore.partition_tensor_view<1x14x!pto.tcore.f4E2M1x2>
+!I = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!D = !pto.tcore.tile_buf<local, 4x8x!pto.tcore.f4E2M1x2, valid=2x8, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %idxGM: !pto.tcore.partition_tensor_view<2x5xi32>) {
+    %idx = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.mgather ins(%gm, %idx : !G, !I) outs(%d : !D)
+    return
+  }
+}
+
+//--- plain-uninitialized-index.pto
+// CHECK: reads an uninitialized TCore tile
+!G = !pto.tcore.partition_tensor_view<1x14xf32>
+!I = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!D = !pto.tcore.tile_buf<local, 4x8xf32, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %idxGM: !pto.tcore.partition_tensor_view<2x5xi32>) {
+    %idx = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.mgather ins(%gm, %idx : !G, !I) outs(%d : !D)
+    return
+  }
+}
+
+//--- plain-unknown-attribute.pto
+// CHECK: unsupported TCore operation attribute: unexpected
+!G = !pto.tcore.partition_tensor_view<1x14xf32>
+!I = !pto.tcore.tile_buf<local, 4x8xi32, valid=2x5, blayout=row_major>
+!D = !pto.tcore.tile_buf<local, 4x8xf32, valid=2x5, blayout=row_major>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %idxGM: !pto.tcore.partition_tensor_view<2x5xi32>) {
+    %idx = pto.tcore.alloc_tile : !I
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tload ins(%idxGM : !pto.tcore.partition_tensor_view<2x5xi32>) outs(%idx : !I)
+    pto.tcore.mgather ins(%gm, %idx : !G, !I) outs(%d : !D) {unexpected}
+    return
+  }
+}
+
+//--- plain-fragment-alias.pto
+// CHECK: destination must not alias an input tile
+!Parent = !pto.tcore.tile_buf<local, 2x32xi32, valid=2x5>
+!Part = !pto.tcore.tile_buf<local, 2x32xi32, valid=2x5>
+!R = !pto.tcore.reader<!Parent>
+!V = !pto.tcore.read_view<!Parent, !Part>
+!Gm = !pto.tcore.partition_tensor_view<1x7xi32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !Gm) {
+    %zero = arith.constant 0 : i64
+    %parent = pto.tcore.alloc_tile : !Parent
+    %dest = pto.tcore.alloc_tile : !Part
+    %reader = pto.tcore.tile_reader %parent : !Parent -> !R
+    %index = pto.tcore.tile_read %reader[%zero] : !R -> !V
+    pto.tcore.mgather ins(%gm, %index : !Gm, !V) outs(%parent : !Part)
+    return
+  }
+}
+
+//--- plain-shared-fragment.pto
+// CHECK: requires local tile operands
+!Parent = !pto.tcore.tile_buf<shared, 2x32xi32, valid=2x5>
+!Part = !pto.tcore.tile_buf<local, 2x32xi32, valid=2x5>
+!R = !pto.tcore.reader<!Parent>
+!V = !pto.tcore.read_view<!Parent, !Part>
+!Gm = !pto.tcore.partition_tensor_view<1x7xi32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !Gm) {
+    %zero = arith.constant 0 : i64
+    %parent = pto.tcore.alloc_tile : !Parent
+    %dest = pto.tcore.alloc_tile : !Part
+    %reader = pto.tcore.tile_reader %parent : !Parent -> !R
+    %index = pto.tcore.tile_read %reader[%zero] : !R -> !V
+    pto.tcore.mgather ins(%gm, %index : !Gm, !V) outs(%dest : !Part)
+    return
+  }
+}
+
+//--- cas-pad.pto
+// CHECK: unsupported TCore operation attribute: pad
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %i = pto.tcore.alloc_tile : !T
+    %val = pto.tcore.alloc_tile : !T
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.tload ins(%gm : !G) outs(%val : !T)
+    pto.tcore.mgather.cas ins(%gm, %i, %val, %val : !G, !T, !T, !T) outs(%out : !T) {pad = #pto.tcore<zero>}
+    return
+  }
+}
+
+//--- exch-pad.pto
+// CHECK: unsupported TCore operation attribute: pad
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %i = pto.tcore.alloc_tile : !T
+    %val = pto.tcore.alloc_tile : !T
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.tload ins(%gm : !G) outs(%val : !T)
+    pto.tcore.mgather.exch ins(%gm, %i, %val : !G, !T, !T) outs(%out : !T) {pad = #pto.tcore<zero>}
+    return
+  }
+}
+
+//--- exch-uninitialized.pto
+// CHECK: reads an uninitialized TCore tile
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %i = pto.tcore.alloc_tile : !T
+    %val = pto.tcore.alloc_tile : !T
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.mgather.exch ins(%gm, %i, %val : !G, !T, !T) outs(%out : !T)
+    return
+  }
+}
+
+//--- exch-alias.pto
+// CHECK: destination must not alias an input tile
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %i = pto.tcore.alloc_tile : !T
+    %val = pto.tcore.alloc_tile : !T
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.tload ins(%gm : !G) outs(%val : !T)
+    pto.tcore.mgather.exch ins(%gm, %i, %val : !G, !T, !T) outs(%val : !T)
+    return
+  }
+}
+
+//--- add-pad.pto
+// CHECK: unsupported TCore operation attribute: pad
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %i = pto.tcore.alloc_tile : !T
+    %val = pto.tcore.alloc_tile : !T
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.tload ins(%gm : !G) outs(%val : !T)
+    pto.tcore.mgather.add ins(%gm, %i, %val : !G, !T, !T) outs(%out : !T) {pad = #pto.tcore<zero>}
+    return
+  }
+}
+
+//--- min-pad.pto
+// CHECK: unsupported TCore operation attribute: pad
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %i = pto.tcore.alloc_tile : !T
+    %val = pto.tcore.alloc_tile : !T
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.tload ins(%gm : !G) outs(%val : !T)
+    pto.tcore.mgather.min ins(%gm, %i, %val : !G, !T, !T) outs(%out : !T) {pad = #pto.tcore<zero>}
+    return
+  }
+}
+
+//--- min-uninitialized.pto
+// CHECK: reads an uninitialized TCore tile
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %i = pto.tcore.alloc_tile : !T
+    %val = pto.tcore.alloc_tile : !T
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.mgather.min ins(%gm, %i, %val : !G, !T, !T) outs(%out : !T)
+    return
+  }
+}
+
+//--- min-alias.pto
+// CHECK: destination must not alias an input tile
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %i = pto.tcore.alloc_tile : !T
+    %val = pto.tcore.alloc_tile : !T
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.tload ins(%gm : !G) outs(%val : !T)
+    pto.tcore.mgather.min ins(%gm, %i, %val : !G, !T, !T) outs(%val : !T)
+    return
+  }
+}
+
+//--- max-pad.pto
+// CHECK: unsupported TCore operation attribute: pad
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %i = pto.tcore.alloc_tile : !T
+    %val = pto.tcore.alloc_tile : !T
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.tload ins(%gm : !G) outs(%val : !T)
+    pto.tcore.mgather.max ins(%gm, %i, %val : !G, !T, !T) outs(%out : !T) {pad = #pto.tcore<zero>}
+    return
+  }
+}
+
+//--- max-uninitialized.pto
+// CHECK: reads an uninitialized TCore tile
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %i = pto.tcore.alloc_tile : !T
+    %val = pto.tcore.alloc_tile : !T
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.mgather.max ins(%gm, %i, %val : !G, !T, !T) outs(%out : !T)
+    return
+  }
+}
+
+//--- max-alias.pto
+// CHECK: destination must not alias an input tile
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %i = pto.tcore.alloc_tile : !T
+    %val = pto.tcore.alloc_tile : !T
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.tload ins(%gm : !G) outs(%val : !T)
+    pto.tcore.mgather.max ins(%gm, %i, %val : !G, !T, !T) outs(%val : !T)
+    return
+  }
+}
+
+//--- and-pad.pto
+// CHECK: unsupported TCore operation attribute: pad
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %i = pto.tcore.alloc_tile : !T
+    %val = pto.tcore.alloc_tile : !T
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.tload ins(%gm : !G) outs(%val : !T)
+    pto.tcore.mgather.and ins(%gm, %i, %val : !G, !T, !T) outs(%out : !T) {pad = #pto.tcore<zero>}
+    return
+  }
+}
+
+//--- and-uninitialized.pto
+// CHECK: reads an uninitialized TCore tile
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %i = pto.tcore.alloc_tile : !T
+    %val = pto.tcore.alloc_tile : !T
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.mgather.and ins(%gm, %i, %val : !G, !T, !T) outs(%out : !T)
+    return
+  }
+}
+
+//--- and-alias.pto
+// CHECK: destination must not alias an input tile
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %i = pto.tcore.alloc_tile : !T
+    %val = pto.tcore.alloc_tile : !T
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.tload ins(%gm : !G) outs(%val : !T)
+    pto.tcore.mgather.and ins(%gm, %i, %val : !G, !T, !T) outs(%val : !T)
+    return
+  }
+}
+
+//--- or-pad.pto
+// CHECK: unsupported TCore operation attribute: pad
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %i = pto.tcore.alloc_tile : !T
+    %val = pto.tcore.alloc_tile : !T
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.tload ins(%gm : !G) outs(%val : !T)
+    pto.tcore.mgather.or ins(%gm, %i, %val : !G, !T, !T) outs(%out : !T) {pad = #pto.tcore<zero>}
+    return
+  }
+}
+
+//--- or-uninitialized.pto
+// CHECK: reads an uninitialized TCore tile
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %i = pto.tcore.alloc_tile : !T
+    %val = pto.tcore.alloc_tile : !T
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.mgather.or ins(%gm, %i, %val : !G, !T, !T) outs(%out : !T)
+    return
+  }
+}
+
+//--- or-alias.pto
+// CHECK: destination must not alias an input tile
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %i = pto.tcore.alloc_tile : !T
+    %val = pto.tcore.alloc_tile : !T
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.tload ins(%gm : !G) outs(%val : !T)
+    pto.tcore.mgather.or ins(%gm, %i, %val : !G, !T, !T) outs(%val : !T)
+    return
+  }
+}
+
+//--- xor-pad.pto
+// CHECK: unsupported TCore operation attribute: pad
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %i = pto.tcore.alloc_tile : !T
+    %val = pto.tcore.alloc_tile : !T
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.tload ins(%gm : !G) outs(%val : !T)
+    pto.tcore.mgather.xor ins(%gm, %i, %val : !G, !T, !T) outs(%out : !T) {pad = #pto.tcore<zero>}
+    return
+  }
+}
+
+//--- xor-uninitialized.pto
+// CHECK: reads an uninitialized TCore tile
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %i = pto.tcore.alloc_tile : !T
+    %val = pto.tcore.alloc_tile : !T
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.mgather.xor ins(%gm, %i, %val : !G, !T, !T) outs(%out : !T)
+    return
+  }
+}
+
+//--- xor-alias.pto
+// CHECK: destination must not alias an input tile
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %i = pto.tcore.alloc_tile : !T
+    %val = pto.tcore.alloc_tile : !T
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.tload ins(%gm : !G) outs(%val : !T)
+    pto.tcore.mgather.xor ins(%gm, %i, %val : !G, !T, !T) outs(%val : !T)
+    return
+  }
+}
+
+//--- inc-pad.pto
+// CHECK: unsupported TCore operation attribute: pad
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %i = pto.tcore.alloc_tile : !T
+    %val = pto.tcore.alloc_tile : !T
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.tload ins(%gm : !G) outs(%val : !T)
+    pto.tcore.mgather.inc ins(%gm, %i, %val : !G, !T, !T) outs(%out : !T) {pad = #pto.tcore<zero>}
+    return
+  }
+}
+
+//--- dec-pad.pto
+// CHECK: unsupported TCore operation attribute: pad
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %i = pto.tcore.alloc_tile : !T
+    %val = pto.tcore.alloc_tile : !T
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.tload ins(%gm : !G) outs(%val : !T)
+    pto.tcore.mgather.dec ins(%gm, %i, %val : !G, !T, !T) outs(%out : !T) {pad = #pto.tcore<zero>}
+    return
+  }
+}
+
+//--- dec-uninitialized.pto
+// CHECK: reads an uninitialized TCore tile
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %i = pto.tcore.alloc_tile : !T
+    %val = pto.tcore.alloc_tile : !T
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.mgather.dec ins(%gm, %i, %val : !G, !T, !T) outs(%out : !T)
+    return
+  }
+}
+
+//--- dec-alias.pto
+// CHECK: destination must not alias an input tile
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G) {
+    %i = pto.tcore.alloc_tile : !T
+    %val = pto.tcore.alloc_tile : !T
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.tload ins(%gm : !G) outs(%val : !T)
+    pto.tcore.mgather.dec ins(%gm, %i, %val : !G, !T, !T) outs(%val : !T)
+    return
+  }
+}
+
+//--- plain-mask-uninitialized.pto
+// CHECK: reads an uninitialized TCore tile
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!M = !pto.tcore.tile_buf<local, 2x5xui8>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+!MaskGM = !pto.tcore.partition_tensor_view<2x5xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %maskGM: !MaskGM) {
+    %i = pto.tcore.alloc_tile : !T
+    %mask = pto.tcore.alloc_tile : !M
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.mgather.mask ins(%gm, %i, %mask : !G, !T, !M) outs(%out : !T)
+    return
+  }
+}
+
+//--- plain-mask-shared.pto
+// CHECK: requires local tile operands
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!M = !pto.tcore.tile_buf<shared, 2x5xui8>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+!MaskGM = !pto.tcore.partition_tensor_view<2x5xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %maskGM: !MaskGM) {
+    %i = pto.tcore.alloc_tile : !T
+    %mask = pto.tcore.alloc_tile : !M
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.mgather.mask ins(%gm, %i, %mask : !G, !T, !M) outs(%out : !T)
+    return
+  }
+}
+
+//--- plain-mask-layout.pto
+// CHECK: requires matching tile layouts
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!M = !pto.tcore.tile_buf<local, 16x5xui8, valid=2x5, blayout=m16>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+!MaskGM = !pto.tcore.partition_tensor_view<2x5xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %maskGM: !MaskGM) {
+    %i = pto.tcore.alloc_tile : !T
+    %mask = pto.tcore.alloc_tile : !M
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.mgather.mask ins(%gm, %i, %mask : !G, !T, !M) outs(%out : !T)
+    return
+  }
+}
+
+//--- plain-mask-pad.pto
+// CHECK: attribute 'pad' failed to satisfy constraint: TCore transfer padding
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!M = !pto.tcore.tile_buf<local, 2x5xui8>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+!MaskGM = !pto.tcore.partition_tensor_view<2x5xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %maskGM: !MaskGM) {
+    %i = pto.tcore.alloc_tile : !T
+    %mask = pto.tcore.alloc_tile : !M
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.tload ins(%maskGM : !MaskGM) outs(%mask : !M)
+    pto.tcore.mgather.mask ins(%gm, %i, %mask : !G, !T, !M) outs(%out : !T) {pad = "bad"}
+    return
+  }
+}
+
+//--- plain-mask-row-major-predicate.pto
+// CHECK: requires a ui8 mask or a CUBE predicate
+!T = !pto.tcore.tile_buf<local, 2x5xui32>
+!M = !pto.tcore.predicate_ref<!T>
+!G = !pto.tcore.partition_tensor_view<2x5xui32>
+!MaskGM = !pto.tcore.partition_tensor_view<2x5xui8>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !G, %mask: !M) {
+    %i = pto.tcore.alloc_tile : !T
+    %out = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%gm : !G) outs(%i : !T)
+    pto.tcore.mgather.mask ins(%gm, %i, %mask : !G, !T, !M) outs(%out : !T)
+    return
+  }
+}
