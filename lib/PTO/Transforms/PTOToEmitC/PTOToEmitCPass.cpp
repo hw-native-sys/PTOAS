@@ -17,6 +17,7 @@
 
 #include "mlir/Target/Cpp/CppEmitter.h"
 
+#include "mlir/Analysis/Liveness.h"
 #include "mlir/Conversion/SCFToControlFlow/SCFToControlFlow.h"
 #include "mlir/Conversion/SCFToEmitC/SCFToEmitC.h"
 #include "mlir/Dialect/Func/Transforms/FuncConversions.h"
@@ -521,6 +522,278 @@ struct CFSwitchToCondBr : public OpRewritePattern<cf::SwitchOp> {
   }
 };
 
+constexpr llvm::StringLiteral kDeferredPipeHelperSnippet = R"cpp(
+struct PtoasPipePlacementTag {};
+AICORE inline void* operator new(decltype(sizeof(0)), void* ptr, PtoasPipePlacementTag) noexcept
+{
+    return ptr;
+}
+
+template <typename PipeT>
+struct PtoasDeferredPipe {
+    alignas(PipeT) unsigned char storage[sizeof(PipeT)];
+    PipeT* active = nullptr;
+
+    AICORE PtoasDeferredPipe() = default;
+    PtoasDeferredPipe(const PtoasDeferredPipe&) = delete;
+    PtoasDeferredPipe& operator=(const PtoasDeferredPipe&) = delete;
+    PtoasDeferredPipe(PtoasDeferredPipe&&) = delete;
+    PtoasDeferredPipe& operator=(PtoasDeferredPipe&&) = delete;
+
+    AICORE ~PtoasDeferredPipe()
+    {
+        reset();
+    }
+
+    AICORE void reset()
+    {
+        if (active != nullptr) {
+            active->~PipeT();
+            active = nullptr;
+        }
+    }
+
+    template <typename C2VT, typename V2CT>
+    AICORE void emplace(__gm__ void* gmBuf, C2VT c2vBuf, V2CT v2cBuf)
+    {
+        reset();
+        active = ::new (static_cast<void*>(storage), PtoasPipePlacementTag{})
+            PipeT(gmBuf, static_cast<uint32_t>(c2vBuf), static_cast<uint32_t>(v2cBuf));
+    }
+
+    AICORE PipeT& get()
+    {
+        return *active;
+    }
+};
+)cpp";
+
+static bool isTPipeInitOperation(Operation* op)
+{
+    return op != nullptr && isa<pto::InitializeL2LPipeOp, pto::InitializeL2G2LPipeOp>(op);
+}
+
+static bool isPreprocessorOnlySectionOp(Operation* op)
+{
+    return isa_and_nonnull<pto::SectionCubeOp, pto::SectionVectorOp>(op);
+}
+
+static Block* findEnclosingFuncCfgBlock(Operation* op, func::FuncOp func)
+{
+    Operation* cur = op;
+    while (cur && cur->getParentOp() != func.getOperation()) {
+        cur = cur->getParentOp();
+    }
+    return cur ? cur->getBlock() : nullptr;
+}
+
+static bool isInsideCppScopedChildRegion(Operation* op, func::FuncOp func)
+{
+    Operation* funcOp = func.getOperation();
+    for (Operation* cur = op->getParentOp(); cur && cur != funcOp; cur = cur->getParentOp()) {
+        if (!isPreprocessorOnlySectionOp(cur)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool areAllPipeUsersWithinBlock(Operation* initOp, Block& block)
+{
+    if (!initOp || initOp->getNumResults() != 1 || block.empty()) {
+        return false;
+    }
+    Operation* terminator = block.back().hasTrait<OpTrait::IsTerminator>() ? &block.back() : nullptr;
+    return llvm::all_of(initOp->getResult(0).getUsers(), [&block, terminator](Operation* user) {
+        Operation* ancestor = block.findAncestorOpInBlock(*user);
+        return ancestor != nullptr && ancestor != terminator;
+    });
+}
+
+static SmallVector<std::pair<unsigned, unsigned>> collectMergedLocalPipeSpans(
+    Block& block, const SmallVector<Operation*>& ops, const DenseMap<Operation*, unsigned>& opIndex)
+{
+    SmallVector<std::pair<unsigned, unsigned>> rawSpans;
+    for (Operation* op : ops) {
+        if (!isTPipeInitOperation(op) || !areAllPipeUsersWithinBlock(op, block)) {
+            continue;
+        }
+        unsigned startIdx = opIndex.lookup(op);
+        unsigned endIdx = startIdx;
+        for (Operation* user : op->getResult(0).getUsers()) {
+            Operation* ancestor = block.findAncestorOpInBlock(*user);
+            if (ancestor) {
+                endIdx = std::max(endIdx, opIndex.lookup(ancestor));
+            }
+        }
+        rawSpans.push_back({startIdx, endIdx});
+    }
+    llvm::sort(rawSpans);
+    SmallVector<std::pair<unsigned, unsigned>> merged;
+    for (const auto& span : rawSpans) {
+        if (merged.empty() || span.first > merged.back().second) {
+            merged.push_back(span);
+        } else {
+            merged.back().second = std::max(merged.back().second, span.second);
+        }
+    }
+    return merged;
+}
+
+static void wrapBlockLocalPipesInCfgBlock(Block& block)
+{
+    if (block.empty()) {
+        return;
+    }
+    SmallVector<Operation*> ops;
+    DenseMap<Operation*, unsigned> opIndex;
+    for (Operation& op : block) {
+        if (op.hasTrait<OpTrait::IsTerminator>()) {
+            continue;
+        }
+        unsigned idx = static_cast<unsigned>(ops.size());
+        ops.push_back(&op);
+        opIndex[&op] = idx;
+    }
+    SmallVector<std::pair<unsigned, unsigned>> mergedSpans = collectMergedLocalPipeSpans(block, ops, opIndex);
+    for (const auto& span : mergedSpans) {
+        Operation* firstOp = ops[span.first];
+        Operation* lastOp = ops[span.second];
+        OpBuilder builder(firstOp);
+        builder.create<emitc::VerbatimOp>(firstOp->getLoc(), "{");
+        builder.setInsertionPointAfter(lastOp);
+        builder.create<emitc::VerbatimOp>(lastOp->getLoc(), "}");
+    }
+}
+
+static void wrapLocalPipesInSectionTree(Block& block)
+{
+    wrapBlockLocalPipesInCfgBlock(block);
+    SmallVector<Operation*> sectionOps;
+    for (Operation& op : block) {
+        if (isPreprocessorOnlySectionOp(&op)) {
+            sectionOps.push_back(&op);
+        }
+    }
+    for (Operation* sectionOp : sectionOps) {
+        for (Region& region : sectionOp->getRegions()) {
+            for (Block& subBlock : region) {
+                wrapLocalPipesInSectionTree(subBlock);
+            }
+        }
+    }
+}
+
+static void emitDeferredPipeExitResets(Operation* initOp, int64_t pipeId, func::FuncOp func, const Liveness& liveness)
+{
+    Value pipeVal = initOp->getResult(0);
+    Block* defBlock = findEnclosingFuncCfgBlock(initOp, func);
+    std::string resetStmt = "v_pipe_holder" + std::to_string(pipeId) + ".reset();";
+    DenseSet<Block*> resetAtEnd;
+    DenseSet<Block*> resetAtStart;
+
+    for (Block& blk : func.getBlocks()) {
+        const bool isEngaged = (&blk == defBlock) || liveness.getLiveIn(&blk).contains(pipeVal);
+        if (!isEngaged || blk.empty()) {
+            continue;
+        }
+        if (!liveness.getLiveOut(&blk).contains(pipeVal)) {
+            if (resetAtEnd.insert(&blk).second) {
+                OpBuilder endBuilder(blk.getTerminator());
+                endBuilder.create<emitc::VerbatimOp>(initOp->getLoc(), resetStmt);
+            }
+            continue;
+        }
+        for (Block* succ : blk.getSuccessors()) {
+            if (!liveness.getLiveIn(succ).contains(pipeVal) && resetAtStart.insert(succ).second) {
+                OpBuilder startBuilder(succ, succ->begin());
+                startBuilder.create<emitc::VerbatimOp>(initOp->getLoc(), resetStmt);
+            }
+        }
+    }
+}
+
+static LogicalResult promotePipeToDeferredHolder(
+    Operation* initOp, int64_t pipeId, PTOArch targetArch, func::FuncOp func, Operation*& lastHolderOp)
+{
+    auto tpipeTok = pto::buildTPipeTokenFromInitOp(initOp, targetArch);
+    if (failed(tpipeTok)) {
+        return initOp->emitError("failed to build TPipe token for deferred multi-block pipe");
+    }
+    Block& entryBlock = func.getBody().front();
+    OpBuilder builder(func.getContext());
+    initOp->setAttr(pto::kEmitCPipeDeferredAttr, builder.getUnitAttr());
+    if (lastHolderOp) {
+        builder.setInsertionPointAfter(lastHolderOp);
+    } else {
+        builder.setInsertionPointToStart(&entryBlock);
+    }
+    std::string decl = "PtoasDeferredPipe<" + *tpipeTok + "> v_pipe_holder" + std::to_string(pipeId) + ";";
+    lastHolderOp = builder.create<emitc::VerbatimOp>(initOp->getLoc(), decl).getOperation();
+    return success();
+}
+
+static LogicalResult classifyAndAnnotateMultiBlockFuncPipes(
+    func::FuncOp func, PTOArch targetArch, bool& needsDeferredHelper)
+{
+    if (func.getBlocks().size() <= 1) {
+        return success();
+    }
+    for (Block& block : llvm::drop_begin(func.getBlocks())) {
+        wrapLocalPipesInSectionTree(block);
+    }
+
+    Liveness liveness(func);
+    Block& entryBlock = func.getBody().front();
+    int64_t nextPipeId = 0;
+    Operation* lastHolderOp = nullptr;
+    OpBuilder attrBuilder(func.getContext());
+    SmallVector<Operation*> pipeInits;
+    func.walk([&pipeInits](Operation* op) {
+        if (isTPipeInitOperation(op)) {
+            pipeInits.push_back(op);
+        }
+    });
+
+    for (Operation* initOp : pipeInits) {
+        const int64_t pipeId = nextPipeId++;
+        initOp->setAttr(pto::kEmitCPipeVarIdAttr, attrBuilder.getI64IntegerAttr(pipeId));
+        const bool inCppScopedChild = isInsideCppScopedChildRegion(initOp, func);
+        const bool inEntryCfgBlock = (findEnclosingFuncCfgBlock(initOp, func) == &entryBlock);
+        if (inCppScopedChild || inEntryCfgBlock || areAllPipeUsersWithinBlock(initOp, *initOp->getBlock())) {
+            continue;
+        }
+        if (failed(promotePipeToDeferredHolder(initOp, pipeId, targetArch, func, lastHolderOp))) {
+            return failure();
+        }
+        emitDeferredPipeExitResets(initOp, pipeId, func, liveness);
+        needsDeferredHelper = true;
+    }
+    return success();
+}
+
+static LogicalResult prepareMultiBlockPipesAfterCFG(ModuleOp mop, PTOArch targetArch)
+{
+    bool needsDeferredHelper = false;
+    for (func::FuncOp func : mop.getOps<func::FuncOp>()) {
+        if (failed(classifyAndAnnotateMultiBlockFuncPipes(func, targetArch, needsDeferredHelper))) {
+            return failure();
+        }
+    }
+    if (!needsDeferredHelper) {
+        return success();
+    }
+    OpBuilder builder(mop.getContext());
+    auto firstFunc = mop.getOps<func::FuncOp>().begin();
+    if (firstFunc != mop.getOps<func::FuncOp>().end()) {
+        builder.setInsertionPoint(*firstFunc);
+    } else {
+        builder.setInsertionPointToEnd(mop.getBody());
+    }
+    builder.create<emitc::VerbatimOp>(mop.getLoc(), builder.getStringAttr(kDeferredPipeHelperSnippet));
+    return success();
+}
+
 } // namespace
 
 namespace mlir {
@@ -733,6 +1006,9 @@ struct EmitPTOManualPass
 
     if (failed(preLowerSCF(mop, ctx)))
       return signalPassFailure();
+    if (failed(prepareMultiBlockPipesAfterCFG(mop, targetArch))) {
+        return signalPassFailure();
+    }
 
     PTOToEmitCTypeConverter typeConverter(ctx, targetArch);
     if (failed(convertStructuralTypes(mop, ctx, typeConverter)))

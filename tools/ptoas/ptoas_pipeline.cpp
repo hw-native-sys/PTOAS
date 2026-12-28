@@ -798,11 +798,26 @@ static std::unique_ptr<Pass> createSerialFrontendPipeLoweringPass()
     return std::make_unique<SerialFrontendPipeLoweringPass>();
 }
 
-static bool shouldDeclareVariablesAtTop(ModuleOp module)
+static bool shouldDeclareVariablesAtTopForOp(Operation& op)
 {
-    auto hasMultiBlockFunc = [](auto func) { return func.getBlocks().size() > 1; };
-    return llvm::any_of(module.getOps<func::FuncOp>(), hasMultiBlockFunc) ||
-           llvm::any_of(module.getOps<emitc::FuncOp>(), hasMultiBlockFunc);
+    if (auto func = dyn_cast<func::FuncOp>(op)) {
+        return func.getBlocks().size() > 1;
+    }
+    if (auto emitcFunc = dyn_cast<emitc::FuncOp>(op)) {
+        return emitcFunc.getBlocks().size() > 1;
+    }
+    return false;
+}
+
+static LogicalResult translateModuleToCppPerFunction(ModuleOp module, llvm::raw_ostream& os)
+{
+    for (Operation& topOp : module.getBody()->getOperations()) {
+        if (failed(emitc::translateToCpp(&topOp, os, shouldDeclareVariablesAtTopForOp(topOp)))) {
+            return failure();
+        }
+    }
+    os << "\n";
+    return success();
 }
 
 static void appendVMISemanticPipeline(OpPassManager& pm, pto::VMILoadSafetyPolicy loadSafety);
@@ -2000,11 +2015,10 @@ static int runEmitCTextEmission(
     // Emit C++ to string, then post-process, then hand the text to the caller.
     std::string cppOutput;
     llvm::raw_string_ostream cppOS(cppOutput);
-    // CFG-style lowering (e.g. scf.while -> cf.br/cf.cond_br) may introduce
-    // multiple blocks, requiring variables to be declared at the top for valid
-    // C++ emission.
-    const bool declareVariablesAtTop = shouldDeclareVariablesAtTop(*module);
-    if (failed(emitc::translateToCpp(*module, cppOS, declareVariablesAtTop))) {
+    // CFG-style lowering (e.g. scf.while -> cf.br/cf.cond_br) introduces
+    // multiple blocks only in the affected functions; scope variable hoisting
+    // per function so straight-line peer functions stay unaffected.
+    if (failed(translateModuleToCppPerFunction(*module, cppOS))) {
         llvm::errs() << "Error: Failed to emit C++.\n";
         return 1;
     }

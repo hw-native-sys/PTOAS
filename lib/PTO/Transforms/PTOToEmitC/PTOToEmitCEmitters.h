@@ -504,5 +504,8 @@ private:
   void registerFunctionAndMaterializations();
 };;
 
+inline constexpr llvm::StringLiteral kEmitCPipeVarIdAttr = "pto.emitc_pipe_var_id";
+inline constexpr llvm::StringLiteral kEmitCPipeDeferredAttr = "pto.emitc_pipe_deferred";
+
 } // namespace pto
 } // namespace mlir

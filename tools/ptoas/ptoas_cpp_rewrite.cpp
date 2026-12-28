@@ -588,12 +588,13 @@ void rewritePtrScalarMarkers(std::string &cpp) {
   rewriteMarkerCallsToSubscripts(cpp, kPtrMarkerRewrites);
 }
 
-static std::string getLineIndent(llvm::StringRef line) {
-  size_t firstNonSpace = line.find_first_not_of(" \t");
-  if (firstNonSpace == llvm::StringRef::npos) {
-    return line.str();
-  }
-  return line.take_front(firstNonSpace).str();
+static std::string getLineIndent(llvm::StringRef line)
+{
+    size_t firstNonSpace = line.find_first_not_of(" \t");
+    if (firstNonSpace == llvm::StringRef::npos) {
+        return line.str();
+    }
+    return line.take_front(firstNonSpace).str();
 }
 
 static bool isAICOREFunctionStart(llvm::StringRef trimmed)
@@ -605,246 +606,276 @@ static bool isAICOREFunctionStart(llvm::StringRef trimmed)
     if (!trimmed.contains("AICORE") && !trimmed.contains("__aicore__")) {
         return false;
     }
+    if (!trimmed.contains("{") && trimmed.ends_with(";")) {
+        return false;
+    }
     return trimmed.contains("(");
 }
 
-static int countBraceDelta(llvm::StringRef line) {
-  int delta = 0;
-  for (char c : line) {
-    if (c == '{') {
-      ++delta;
-    } else if (c == '}') {
-      --delta;
+static int countBraceDelta(llvm::StringRef line)
+{
+    int delta = 0;
+    for (char c : line) {
+        if (c == '{') {
+            ++delta;
+        } else if (c == '}') {
+            --delta;
+        }
     }
-  }
-  return delta;
+    return delta;
 }
 
-static void appendScalarGMFlush(std::string &out, llvm::StringRef indent) {
-  out.append(indent.str());
-  out.append("pipe_barrier(PIPE_ALL);\n");
-  out.append(indent.str());
-  out.append("dcci((__gm__ void*)0, cache_line_t::ENTIRE_DATA_CACHE);\n");
-  out.append(indent.str());
-  out.append("dsb((mem_dsb_t)0);\n");
+static void appendScalarGMFlush(std::string& out, llvm::StringRef indent)
+{
+    out.append(indent.str());
+    out.append("pipe_barrier(PIPE_ALL);\n");
+    out.append(indent.str());
+    out.append("dcci((__gm__ void*)0, cache_line_t::ENTIRE_DATA_CACHE);\n");
+    out.append(indent.str());
+    out.append("dsb((mem_dsb_t)0);\n");
 }
 
-static bool stripScalarGMFlushMarkersFromLine(std::string &line) {
-  static constexpr llvm::StringLiteral kMarker =
-      "PTOAS__SCALAR_GM_STORE_FLUSH";
+static bool isHorizontalSpace(char ch)
+{
+    return ch == ' ' || ch == '\t';
+}
 
-  bool changed = false;
-  size_t searchPos = 0;
-  while (true) {
-    auto call = findNextMarkerCall(line, kMarker, searchPos);
-    if (!call) {
-      break;
-    }
-    if (call->rparenPos == std::string::npos) {
-      searchPos = call->markerPos + kMarker.size();
-      continue;
+static void eraseMatchedScalarGMFlushCall(std::string& line, size_t markerPos, size_t rparenPos, size_t& nextPos)
+{
+    size_t eraseBegin = markerPos;
+    while (eraseBegin > 0 && isHorizontalSpace(line[eraseBegin - 1])) {
+        --eraseBegin;
     }
 
-    size_t eraseBegin = call->markerPos;
-    while (eraseBegin > 0 &&
-           (line[eraseBegin - 1] == ' ' || line[eraseBegin - 1] == '\t'))
-      --eraseBegin;
-
-    size_t eraseEnd = call->rparenPos + 1;
-    while (eraseEnd < line.size() &&
-           (line[eraseEnd] == ' ' || line[eraseEnd] == '\t')) {
-      ++eraseEnd;
+    size_t eraseEnd = rparenPos + 1;
+    while (eraseEnd < line.size() && isHorizontalSpace(line[eraseEnd])) {
+        ++eraseEnd;
     }
     if (eraseEnd < line.size() && line[eraseEnd] == ';') {
-      ++eraseEnd;
+        ++eraseEnd;
     }
-    while (eraseEnd < line.size() &&
-           (line[eraseEnd] == ' ' || line[eraseEnd] == '\t')) {
-      ++eraseEnd;
+    while (eraseEnd < line.size() && isHorizontalSpace(line[eraseEnd])) {
+        ++eraseEnd;
     }
 
     line.erase(eraseBegin, eraseEnd - eraseBegin);
-    changed = true;
-    searchPos = eraseBegin;
-  }
-  return changed;
+    nextPos = eraseBegin;
 }
 
-static bool previousSignificantLineIsTailFlushPoint(
-    llvm::ArrayRef<std::string> lines, size_t index) {
-  for (size_t i = index; i > 0; --i) {
-    llvm::StringRef prev = llvm::StringRef(lines[i - 1]).trim();
-    if (prev.empty()) {
-      continue;
+static bool stripScalarGMFlushMarkersFromLine(std::string& line)
+{
+    static constexpr llvm::StringLiteral kMarker = "PTOAS__SCALAR_GM_STORE_FLUSH";
+
+    bool changed = false;
+    size_t searchPos = 0;
+    while (true) {
+        auto call = findNextMarkerCall(line, kMarker, searchPos);
+        if (!call) {
+            break;
+        }
+        if (call->rparenPos == std::string::npos) {
+            searchPos = call->markerPos + kMarker.size();
+            continue;
+        }
+        eraseMatchedScalarGMFlushCall(line, call->markerPos, call->rparenPos, searchPos);
+        changed = true;
     }
-    return prev.starts_with("#endif // __DAV_") ||
-           prev.starts_with("ptoas_auto_sync_tail(");
-  }
-  return false;
+    return changed;
 }
 
-static bool previousSignificantLineIsExitOrTailFlushPoint(
-    llvm::ArrayRef<std::string> lines, size_t index) {
-  for (size_t i = index; i > 0; --i) {
-    llvm::StringRef prev = llvm::StringRef(lines[i - 1]).trim();
-    if (prev.empty()) {
-      continue;
+static bool previousSignificantLineIsTailFlushPoint(llvm::ArrayRef<std::string> lines, size_t index)
+{
+    for (size_t i = index; i > 0; --i) {
+        llvm::StringRef prev = llvm::StringRef(lines[i - 1]).trim();
+        if (prev.empty()) {
+            continue;
+        }
+        return prev.starts_with("#endif // __DAV_") || prev.starts_with("ptoas_auto_sync_tail(");
     }
-    return prev.starts_with("return") ||
-           prev.starts_with("#endif // __DAV_") ||
-           prev.starts_with("ptoas_auto_sync_tail(");
-  }
-  return false;
+    return false;
+}
+
+static bool previousSignificantLineIsExitOrTailFlushPoint(llvm::ArrayRef<std::string> lines, size_t index)
+{
+    for (size_t i = index; i > 0; --i) {
+        llvm::StringRef prev = llvm::StringRef(lines[i - 1]).trim();
+        if (prev.empty()) {
+            continue;
+        }
+        return prev.starts_with("return") || prev.starts_with("#endif // __DAV_") ||
+            prev.starts_with("ptoas_auto_sync_tail(");
+    }
+    return false;
 }
 
 static llvm::SmallVector<std::string, kFunctionLineInlineCapacity>
-stripScalarGMFlushMarkers(llvm::ArrayRef<std::string> functionLines,
-                          bool &needsScalarGMFlush) {
-  llvm::SmallVector<std::string, kFunctionLineInlineCapacity> lines;
-  lines.reserve(functionLines.size());
-  for (const std::string &rawLine : functionLines) {
-    std::string line = rawLine;
-    const bool hadMarker = stripScalarGMFlushMarkersFromLine(line);
-    needsScalarGMFlush = needsScalarGMFlush || hadMarker;
-    if (hadMarker && llvm::StringRef(line).trim().empty()) {
-      continue;
+stripScalarGMFlushMarkers(llvm::ArrayRef<std::string> functionLines, bool& needsScalarGMFlush)
+{
+    llvm::SmallVector<std::string, kFunctionLineInlineCapacity> lines;
+    lines.reserve(functionLines.size());
+    for (const std::string& rawLine : functionLines) {
+        std::string line = rawLine;
+        const bool hadMarker = stripScalarGMFlushMarkersFromLine(line);
+        needsScalarGMFlush = needsScalarGMFlush || hadMarker;
+        if (hadMarker && llvm::StringRef(line).trim().empty()) {
+            continue;
+        }
+        lines.push_back(std::move(line));
     }
-    lines.push_back(std::move(line));
-  }
-  return lines;
+    return lines;
 }
 
-static std::string joinScalarGMFlushLines(llvm::ArrayRef<std::string> lines,
-                                          bool hasTrailingNewline) {
-  std::string output;
-  output.reserve(kRewriteOutputReserveExtra);
-  for (size_t i = 0; i < lines.size(); ++i) {
-    output.append(lines[i]);
-    const bool needsNewline = i + 1 < lines.size() || hasTrailingNewline;
-    if (needsNewline) {
-      output.push_back('\n');
+static std::string joinScalarGMFlushLines(llvm::ArrayRef<std::string> lines, bool hasTrailingNewline)
+{
+    std::string output;
+    output.reserve(kRewriteOutputReserveExtra);
+    for (size_t i = 0; i < lines.size(); ++i) {
+        output.append(lines[i]);
+        const bool needsNewline = i + 1 < lines.size() || hasTrailingNewline;
+        if (needsNewline) {
+            output.push_back('\n');
+        }
     }
-  }
-  return output;
+    return output;
 }
 
-static size_t findScalarGMFlushFallbackIndex(
-    llvm::ArrayRef<std::string> lines) {
-  for (size_t i = lines.size(); i > 0; --i) {
-    llvm::StringRef trimmed = llvm::StringRef(lines[i - 1]).trim();
-    if (trimmed.empty()) {
-      continue;
+static size_t findScalarGMFlushFallbackIndex(llvm::ArrayRef<std::string> lines)
+{
+    for (size_t i = lines.size(); i > 0; --i) {
+        llvm::StringRef trimmed = llvm::StringRef(lines[i - 1]).trim();
+        if (trimmed.empty()) {
+            continue;
+        }
+        return trimmed.starts_with("}") ? i - 1 : lines.size();
     }
-    return trimmed.starts_with("}") ? i - 1 : lines.size();
-  }
-  return lines.size();
+    return lines.size();
 }
 
-static bool shouldInsertScalarGMFlush(llvm::ArrayRef<std::string> lines,
-                                       size_t index, size_t fallbackIndex) {
-  llvm::StringRef trimmed = llvm::StringRef(lines[index]).trim();
-  bool insertHere = false;
-  if (trimmed.starts_with("return")) {
-    insertHere = !previousSignificantLineIsTailFlushPoint(lines, index);
-  } else {
-    insertHere = trimmed.starts_with("#endif // __DAV_") ||
-                 trimmed.starts_with("ptoas_auto_sync_tail(");
-  }
-  if (index == fallbackIndex &&
-      !previousSignificantLineIsExitOrTailFlushPoint(lines, index)) {
-    insertHere = true;
-  }
-  return insertHere;
+static bool shouldInsertScalarGMFlush(llvm::ArrayRef<std::string> lines, size_t index, size_t fallbackIndex)
+{
+    llvm::StringRef trimmed = llvm::StringRef(lines[index]).trim();
+    bool insertHere = false;
+    if (trimmed.starts_with("return")) {
+        insertHere = !previousSignificantLineIsTailFlushPoint(lines, index);
+    } else {
+        insertHere = trimmed.starts_with("#endif // __DAV_") || trimmed.starts_with("ptoas_auto_sync_tail(");
+    }
+    const bool isUnflushedFallback =
+        index == fallbackIndex && !previousSignificantLineIsExitOrTailFlushPoint(lines, index);
+    if (isUnflushedFallback) {
+        insertHere = true;
+    }
+    return insertHere;
 }
 
 static std::string rewriteScalarGMStoreFlushMarkersInFunction(
-    llvm::ArrayRef<std::string> functionLines, bool hasTrailingNewline) {
-  bool needsScalarGMFlush = false;
-  llvm::SmallVector<std::string, kFunctionLineInlineCapacity> lines =
-      stripScalarGMFlushMarkers(functionLines, needsScalarGMFlush);
+    llvm::ArrayRef<std::string> functionLines, bool hasTrailingNewline)
+{
+    bool needsScalarGMFlush = false;
+    llvm::SmallVector<std::string, kFunctionLineInlineCapacity> lines =
+        stripScalarGMFlushMarkers(functionLines, needsScalarGMFlush);
 
-  if (!needsScalarGMFlush) {
-    return joinScalarGMFlushLines(lines, hasTrailingNewline);
-  }
-
-  std::string out;
-  out.reserve(kRewriteOutputReserveExtra);
-  bool inserted = false;
-  const size_t fallbackIndex = findScalarGMFlushFallbackIndex(lines);
-
-  for (size_t i = 0; i < lines.size(); ++i) {
-    llvm::StringRef lineRef(lines[i]);
-    if (shouldInsertScalarGMFlush(lines, i, fallbackIndex)) {
-      appendScalarGMFlush(out, getLineIndent(lineRef));
-      inserted = true;
+    if (!needsScalarGMFlush) {
+        return joinScalarGMFlushLines(lines, hasTrailingNewline);
     }
-    out.append(lines[i]);
-    if (i + 1 < lines.size() || hasTrailingNewline) {
-      out.push_back('\n');
-    }
-  }
 
-  if (!inserted) {
-    appendScalarGMFlush(out, "  ");
-  }
-  return out;
+    std::string out;
+    out.reserve(kRewriteOutputReserveExtra);
+    bool inserted = false;
+    const size_t fallbackIndex = findScalarGMFlushFallbackIndex(lines);
+
+    for (size_t i = 0; i < lines.size(); ++i) {
+        llvm::StringRef lineRef(lines[i]);
+        if (shouldInsertScalarGMFlush(lines, i, fallbackIndex)) {
+            appendScalarGMFlush(out, getLineIndent(lineRef));
+            inserted = true;
+        }
+        out.append(lines[i]);
+        if (i + 1 < lines.size() || hasTrailingNewline) {
+            out.push_back('\n');
+        }
+    }
+
+    if (!inserted) {
+        appendScalarGMFlush(out, "    ");
+    }
+    return out;
 }
 
-void rewriteScalarGMStoreFlushMarkers(std::string &cpp) {
-  std::string out;
-  out.reserve(cpp.size() + kRewriteOutputReserveExtra);
+struct ScalarGMFlushScanState {
+    std::string out;
+    llvm::SmallVector<std::string, kFunctionLineInlineCapacity> functionLines;
+    bool inFunction = false;
+    bool sawFunctionBrace = false;
+    int braceDepth = 0;
 
-  llvm::SmallVector<std::string, kFunctionLineInlineCapacity> functionLines;
-  bool inFunction = false;
-  bool sawFunctionBrace = false;
-  int braceDepth = 0;
+    void flush(bool hasTrailingNewline)
+    {
+        out.append(rewriteScalarGMStoreFlushMarkersInFunction(functionLines, hasTrailingNewline));
+        functionLines.clear();
+        inFunction = false;
+        sawFunctionBrace = false;
+        braceDepth = 0;
+    }
+};
 
-  auto flushFunction = [&out, &functionLines, &inFunction,
-                        &sawFunctionBrace,
-                        &braceDepth](bool hasTrailingNewline) {
-    out.append(rewriteScalarGMStoreFlushMarkersInFunction(functionLines,
-                                                         hasTrailingNewline));
-    functionLines.clear();
-    inFunction = false;
-    sawFunctionBrace = false;
-    braceDepth = 0;
-  };
+static bool shouldFlushBufferedAICOREFunction(const ScalarGMFlushScanState& state, bool endsDeclaration)
+{
+    if (endsDeclaration || state.braceDepth < 0) {
+        return true;
+    }
+    return state.sawFunctionBrace && state.braceDepth <= 0;
+}
 
-  llvm::StringRef ref(cpp);
-  while (!ref.empty()) {
-    auto split = ref.split('\n');
-    std::string line = split.first.str();
-    bool hadNewline = !split.second.empty();
-    ref = split.second;
+static void consumeActiveAICORELine(std::string line, llvm::StringRef trimmed, bool hadNewline,
+                                    ScalarGMFlushScanState& state)
+{
+    const bool hasOpenBrace = line.find('{') != std::string::npos;
+    const bool endsDeclaration = !hasOpenBrace && !state.sawFunctionBrace && trimmed.ends_with(";");
+    state.functionLines.push_back(std::move(line));
+    if (hasOpenBrace) {
+        state.sawFunctionBrace = true;
+    }
+    state.braceDepth += countBraceDelta(state.functionLines.back());
+    if (shouldFlushBufferedAICOREFunction(state, endsDeclaration)) {
+        state.flush(hadNewline);
+    }
+}
 
+static void consumeScalarGMFlushLine(std::string line, bool hadNewline, ScalarGMFlushScanState& state)
+{
     llvm::StringRef trimmed = llvm::StringRef(line).trim();
-    if (!inFunction && isAICOREFunctionStart(trimmed)) {
-      inFunction = true;
+    if (!state.inFunction && isAICOREFunctionStart(trimmed)) {
+        state.inFunction = true;
+    }
+    if (!state.inFunction) {
+        state.out.append(line);
+        if (hadNewline) {
+            state.out.push_back('\n');
+        }
+        return;
+    }
+    consumeActiveAICORELine(std::move(line), trimmed, hadNewline, state);
+}
+
+void rewriteScalarGMStoreFlushMarkers(std::string& cpp)
+{
+    ScalarGMFlushScanState state;
+    state.out.reserve(cpp.size() + kRewriteOutputReserveExtra);
+
+    llvm::StringRef ref(cpp);
+    while (!ref.empty()) {
+        auto split = ref.split('\n');
+        std::string line = split.first.str();
+        const bool hadNewline = !split.second.empty();
+        ref = split.second;
+        consumeScalarGMFlushLine(std::move(line), hadNewline, state);
     }
 
-    if (!inFunction) {
-      out.append(line);
-      if (hadNewline) {
-        out.push_back('\n');
-      }
-      continue;
+    if (!state.functionLines.empty()) {
+        state.flush(false);
     }
-
-    functionLines.push_back(std::move(line));
-    int delta = countBraceDelta(functionLines.back());
-    if (delta != 0) {
-      sawFunctionBrace = true;
-    }
-    braceDepth += delta;
-    if (sawFunctionBrace && braceDepth == 0) {
-      flushFunction(hadNewline);
-    }
-  }
-
-  if (!functionLines.empty()) {
-    flushFunction(false);
-  }
-  cpp.swap(out);
+    cpp.swap(state.out);
 }
 
 void rewriteEventIdArrayMarkers(std::string &cpp) {

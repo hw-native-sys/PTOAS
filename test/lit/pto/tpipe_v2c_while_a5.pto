@@ -1,0 +1,236 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// #1864. The AIC loop must use one pipe constructed before the first branch.
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 %s | FileCheck %s --implicit-check-not='auto {{v[0-9]+}};' --implicit-check-not=PTOAS__SCALAR_GM_STORE_FLUSH --implicit-check-not=reinterpret_cast
+
+!mat = !pto.tile_buf<loc=mat, dtype=f32, rows=16, cols=16, v_row=16, v_col=16, blayout=col_major, slayout=row_major, fractal=512, pad=0>
+!vec = !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=16, v_row=16, v_col=16, blayout=col_major, slayout=row_major, fractal=512, pad=0>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func private @ext_peer_decl(!pto.ptr<f32, gm>)
+
+  func.func @pipe_loop(%n: index, %out: !pto.ptr<i32, gm>) attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %id = arith.constant 0 : i32
+    %fifo = pto.reserve_buffer {name = "fifo", size = 4096, location = #pto.address_space<mat>, auto = false, base = 0} -> i32
+    pto.aic_initialize_pipe {dir_mask = 2, slot_size = 2048, slot_num = 2}
+      (c2v_consumer_buf = %id : i32, v2c_consumer_buf = %fifo : i32)
+    %end = scf.while (%i = %zero) : (index) -> (index) {
+      %go = arith.cmpi slt, %i, %n : index
+      scf.condition(%go) %i : index
+    } do {
+    ^bb0(%j : index):
+      %tile = pto.tpop_from_aiv {split = 0} -> !mat
+      pto.tfree_from_aiv {split = 0}
+      %next = arith.addi %j, %one : index
+      scf.yield %next : index
+    }
+    pto.store %id, %out[%zero] : !pto.ptr<i32, gm>, index, i32
+    return
+  }
+
+  func.func @push(%n: index) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %id = arith.constant 0 : i32
+    %addr = arith.constant 0 : i64
+    %peer = pto.import_reserved_buffer {name = "fifo", peer_func = @pipe_loop} -> i32
+    pto.aiv_initialize_pipe {dir_mask = 2, slot_size = 2048, slot_num = 2}
+      (c2v_consumer_buf = %id : i32, v2c_consumer_buf = %peer : i32)
+    %tile = pto.alloc_tile addr = %addr : !vec
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    scf.for %i = %zero to %n step %one {
+      pto.tpush_to_aic(%tile : !vec) {split = 0}
+    }
+    return
+  }
+
+  // A loop-local initialization must also be safe to skip on zero trips.
+  func.func @local_pipe(%n: index, %fifo: i32) attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %end = scf.while (%i = %zero) : (index) -> (index) {
+      %go = arith.cmpi slt, %i, %n : index
+      scf.condition(%go) %i : index
+    } do {
+    ^bb0(%j : index):
+      %pipe = pto.initialize_l2l_pipe {dir_mask = 2, slot_size = 2048, slot_num = 2, flag_base = 0}
+        (%fifo : i32) -> !pto.pipe
+      %tile = pto.declare_tile -> !mat
+      pto.tpop(%tile, %pipe : !mat, !pto.pipe) {split = 0}
+      pto.tfree(%pipe : !pto.pipe) {split = 0}
+      %next = arith.addi %j, %one : index
+      scf.yield %next : index
+    }
+    return
+  }
+
+  // A local pipe inside an scf.while condition block must stay scoped within
+  // the condition block before the conditional branch.
+  func.func @while_cond_local_pipe(%n: index, %fifo: i32) attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %end = scf.while (%i = %zero) : (index) -> (index) {
+      %go = arith.cmpi slt, %i, %n : index
+      %pipe = pto.initialize_l2l_pipe {dir_mask = 2, slot_size = 2048, slot_num = 2, flag_base = 0}
+        (%fifo : i32) -> !pto.pipe
+      %tile = pto.declare_tile -> !mat
+      pto.tpop(%tile, %pipe : !mat, !pto.pipe) {split = 0}
+      pto.tfree(%pipe : !pto.pipe) {split = 0}
+      scf.condition(%go) %i : index
+    } do {
+    ^bb0(%j : index):
+      %next = arith.addi %j, %one : index
+      scf.yield %next : index
+    }
+    return
+  }
+
+  // A pipe initialized in an outer scf.for and consumed inside an inner
+  // scf.while crosses multiple non-entry CFG blocks and must use deferred RAII
+  // storage so zero-trip branches never jump across an auto variable with a
+  // non-trivial destructor.
+  func.func @outer_for_inner_while_pipe(%m: index, %n: index, %fifo: i32) attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    scf.for %outer = %zero to %m step %one {
+      %pipe = pto.initialize_l2l_pipe {dir_mask = 2, slot_size = 2048, slot_num = 2, flag_base = 0}
+        (%fifo : i32) -> !pto.pipe
+      %end = scf.while (%i = %zero) : (index) -> (index) {
+        %go = arith.cmpi slt, %i, %n : index
+        scf.condition(%go) %i : index
+      } do {
+      ^bb0(%j : index):
+        %tile = pto.declare_tile -> !mat
+        pto.tpop(%tile, %pipe : !mat, !pto.pipe) {split = 0}
+        pto.tfree(%pipe : !pto.pipe) {split = 0}
+        %next = arith.addi %j, %one : index
+        scf.yield %next : index
+      }
+    }
+    return
+  }
+
+  // Two non-overlapping local pipes in the same loop block must be wrapped in
+  // separate C++ scopes so the first ~TPipe() drains before the second opens.
+  func.func @sequential_local_pipes(%n: index, %fifo0: i32, %fifo1: i32) attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %end = scf.while (%i = %zero) : (index) -> (index) {
+      %go = arith.cmpi slt, %i, %n : index
+      scf.condition(%go) %i : index
+    } do {
+    ^bb0(%j : index):
+      %pipe0 = pto.initialize_l2l_pipe {dir_mask = 2, slot_size = 2048, slot_num = 2, flag_base = 0}
+        (%fifo0 : i32) -> !pto.pipe
+      %tile0 = pto.declare_tile -> !mat
+      pto.tpop(%tile0, %pipe0 : !mat, !pto.pipe) {split = 0}
+      pto.tfree(%pipe0 : !pto.pipe) {split = 0}
+      %pipe1 = pto.initialize_l2l_pipe {dir_mask = 2, slot_size = 2048, slot_num = 2, flag_base = 2}
+        (%fifo1 : i32) -> !pto.pipe
+      %tile1 = pto.declare_tile -> !mat
+      pto.tpop(%tile1, %pipe1 : !mat, !pto.pipe) {split = 0}
+      pto.tfree(%pipe1 : !pto.pipe) {split = 0}
+      %next = arith.addi %j, %one : index
+      scf.yield %next : index
+    }
+    return
+  }
+
+  // pto.section.cube inside a non-entry CFG block only emits preprocessor
+  // guards (#if/#endif), so a local pipe inside it must still receive { ... }.
+  func.func @section_cube_local_pipe(%n: index, %fifo: i32) {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %end = scf.while (%i = %zero) : (index) -> (index) {
+      %go = arith.cmpi slt, %i, %n : index
+      scf.condition(%go) %i : index
+    } do {
+    ^bb0(%j : index):
+      pto.section.cube {
+        %pipe = pto.initialize_l2l_pipe {dir_mask = 2, slot_size = 2048, slot_num = 2, flag_base = 0}
+          (%fifo : i32) -> !pto.pipe
+        %tile = pto.declare_tile -> !mat
+        pto.tpop(%tile, %pipe : !mat, !pto.pipe) {split = 0}
+        pto.tfree(%pipe : !pto.pipe) {split = 0}
+      }
+      %next = arith.addi %j, %one : index
+      scf.yield %next : index
+    }
+    return
+  }
+}
+
+// CHECK: struct PtoasDeferredPipe
+// CHECK: AICORE ~PtoasDeferredPipe()
+// CHECK: AICORE void reset()
+// CHECK-LABEL: AICORE void pipe_loop(
+// CHECK: #if defined(__DAV_CUBE__)
+// CHECK: [[GM:v[0-9]+]] = nullptr;
+// CHECK-NOT: goto
+// CHECK: auto [[RX:v_pipe[0-9]+]] = TPipe<0, Direction::DIR_V2C, 2048, 2, 2, true>([[GM]],
+// CHECK: goto [[HEADER:label[0-9]+]];
+// CHECK: [[HEADER]]:
+// CHECK: TPOP<{{.*}}>([[RX]],
+// CHECK: TFREE<{{.*}}>([[RX]]);
+// CHECK: goto [[HEADER]];
+// CHECK: dcci((__gm__ void*)0, cache_line_t::ENTIRE_DATA_CACHE);
+// CHECK-NEXT: dsb((mem_dsb_t)0);
+// CHECK-LABEL: AICORE void push(
+// CHECK: #if defined(__DAV_VEC__)
+// CHECK: if (get_subblockid() == 0) {
+// CHECK: auto [[TX:v[0-9]+]] = TPipe<0, Direction::DIR_V2C, 2048, 2, 2, true>(
+// CHECK: TPUSH<{{.*}}>([[TX]],
+// CHECK-LABEL: AICORE void local_pipe(
+// CHECK: goto [[LOOP:label[0-9]+]];
+// CHECK: goto [[BODY:label[0-9]+]];
+// CHECK: goto [[EXIT:label[0-9]+]];
+// CHECK: [[BODY]]:
+// CHECK: {{^ *\{ *$}}
+// CHECK: auto [[LOCAL:v_pipe[0-9]+]] = TPipe<0, Direction::DIR_V2C, 2048, 2, 2, true>(
+// CHECK: TPOP<{{.*}}>([[LOCAL]],
+// CHECK: TFREE<{{.*}}>([[LOCAL]]);
+// CHECK: {{^ *\} *$}}
+// CHECK: goto [[LOOP]];
+// CHECK: [[EXIT]]:
+// CHECK-LABEL: AICORE void while_cond_local_pipe(
+// CHECK: goto [[COND:label[0-9]+]];
+// CHECK: [[COND]]:
+// CHECK: {{^ *\{ *$}}
+// CHECK: auto [[CLOCAL:v_pipe[0-9]+]] = TPipe<0, Direction::DIR_V2C, 2048, 2, 2, true>(
+// CHECK: TPOP<{{.*}}>([[CLOCAL]],
+// CHECK: TFREE<{{.*}}>([[CLOCAL]]);
+// CHECK: {{^ *\} *$}}
+// CHECK: if (
+// CHECK-LABEL: AICORE void outer_for_inner_while_pipe(
+// CHECK: #if defined(__DAV_CUBE__)
+// CHECK: PtoasDeferredPipe<TPipe<0, Direction::DIR_V2C, 2048, 2, 2, true>> [[HOLDER:v_pipe_holder[0-9]+]];
+// CHECK: [[HOLDER]].emplace(
+// CHECK: TPOP<{{.*}}>([[HOLDER]].get(),
+// CHECK: TFREE<{{.*}}>([[HOLDER]].get());
+// CHECK: [[HOLDER]].reset();
+// CHECK-LABEL: AICORE void sequential_local_pipes(
+// CHECK: {{^ *\{ *$}}
+// CHECK: auto [[SEQ0:v_pipe[0-9]+]] = TPipe<0, Direction::DIR_V2C, 2048, 2, 2, true>(
+// CHECK: TPOP<{{.*}}>([[SEQ0]],
+// CHECK: TFREE<{{.*}}>([[SEQ0]]);
+// CHECK: {{^ *\} *$}}
+// CHECK: {{^ *\{ *$}}
+// CHECK: auto [[SEQ1:v_pipe[0-9]+]] = TPipe<2, Direction::DIR_V2C, 2048, 2, 2, true>(
+// CHECK: TPOP<{{.*}}>([[SEQ1]],
+// CHECK: TFREE<{{.*}}>([[SEQ1]]);
+// CHECK: {{^ *\} *$}}
+// CHECK-LABEL: AICORE void section_cube_local_pipe(
+// CHECK: #if defined(__DAV_CUBE__)
+// CHECK: {{^ *\{ *$}}
+// CHECK: auto [[SECLOCAL:v_pipe[0-9]+]] = TPipe<0, Direction::DIR_V2C, 2048, 2, 2, true>(
+// CHECK: TPOP<{{.*}}>([[SECLOCAL]],
+// CHECK: TFREE<{{.*}}>([[SECLOCAL]]);
+// CHECK: {{^ *\} *$}}
+// CHECK: #endif // __DAV_CUBE__

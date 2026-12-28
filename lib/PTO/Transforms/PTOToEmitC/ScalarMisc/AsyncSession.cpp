@@ -20,6 +20,32 @@ using namespace mlir::pto;
 namespace mlir {
 namespace pto {
 
+static void emitLoweredTPipeInit(
+    Operation* op, ConversionPatternRewriter& rewriter, Type emitPipeTy, StringRef tpipeTok, ValueRange initOperands)
+{
+    auto pipeIdAttr = op->getAttrOfType<IntegerAttr>(kEmitCPipeVarIdAttr);
+    if (!pipeIdAttr) {
+        rewriter.replaceOpWithNewOp<emitc::CallOpaqueOp>(
+            op, TypeRange{emitPipeTy}, tpipeTok, ArrayAttr{}, ArrayAttr{}, initOperands);
+        return;
+    }
+
+    const int64_t pipeId = pipeIdAttr.getInt();
+    Location loc = op->getLoc();
+    if (op->hasAttr(kEmitCPipeDeferredAttr)) {
+        std::string holderName = "v_pipe_holder" + std::to_string(pipeId);
+        rewriter.create<emitc::CallOpaqueOp>(
+            loc, TypeRange{}, holderName + ".emplace", ArrayAttr{}, ArrayAttr{}, initOperands);
+        rewriter.replaceOpWithNewOp<emitc::LiteralOp>(op, emitPipeTy, holderName + ".get()");
+        return;
+    }
+
+    std::string pipeName = "v_pipe" + std::to_string(pipeId);
+    std::string declCallee = ("auto " + pipeName + " = " + tpipeTok).str();
+    rewriter.create<emitc::CallOpaqueOp>(loc, TypeRange{}, declCallee, ArrayAttr{}, ArrayAttr{}, initOperands);
+    rewriter.replaceOpWithNewOp<emitc::LiteralOp>(op, emitPipeTy, pipeName);
+}
+
 struct PTOInitializeL2G2LPipeToEmitC
     : public OpConversionPattern<mlir::pto::InitializeL2G2LPipeOp> {
   PTOInitializeL2G2LPipeToEmitC(TypeConverter &typeConverter, MLIRContext *ctx,
@@ -65,9 +91,8 @@ struct PTOInitializeL2G2LPipeToEmitC
       return rewriter.notifyMatchFailure(op, "unsupported dir_mask");
     }
 
-    rewriter.replaceOpWithNewOp<emitc::CallOpaqueOp>(
-        op, TypeRange{emitPipeTy}, *tpipeTok, ArrayAttr{}, ArrayAttr{},
-        ValueRange{gmAddr, c2vBuf, v2cBuf});
+    emitLoweredTPipeInit(
+        op.getOperation(), rewriter, emitPipeTy, *tpipeTok, ValueRange{gmAddr, c2vBuf, v2cBuf});
     return success();
   }
 
@@ -113,9 +138,8 @@ struct PTOInitializeL2LPipeToEmitC
       return rewriter.notifyMatchFailure(op, "unsupported dir_mask");
     }
 
-    rewriter.replaceOpWithNewOp<emitc::CallOpaqueOp>(
-        op, TypeRange{emitPipeTy}, *tpipeTok, ArrayAttr{}, ArrayAttr{},
-        ValueRange{nullGm, c2vBuf, v2cBuf});
+    emitLoweredTPipeInit(
+        op.getOperation(), rewriter, emitPipeTy, *tpipeTok, ValueRange{nullGm, c2vBuf, v2cBuf});
     return success();
   }
 

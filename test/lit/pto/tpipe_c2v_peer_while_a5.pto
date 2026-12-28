@@ -1,0 +1,63 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// #1870. Only the AIV consumer has a while loop. EmitC nevertheless hoists
+// declarations in both functions, including the straight-line AIC producer.
+// RUN: ptoas --pto-arch=a5 --pto-level=level3 --enable-insert-sync %s | FileCheck %s --implicit-check-not='auto {{v[0-9]+}};'
+
+!acc = !pto.tile_buf<loc=acc, dtype=f32, rows=16, cols=128, v_row=16, v_col=128, blayout=col_major, slayout=row_major, fractal=1024, pad=0>
+!vec = !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=64, v_row=16, v_col=64, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @mixed_loop_aic() attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %id = arith.constant 0 : i32
+    %addr = arith.constant 0 : i64
+    %peer = pto.import_reserved_buffer {name = "fifo", peer_func = @mixed_loop_aiv} -> i32
+    pto.aic_initialize_pipe {dir_mask = 1, slot_size = 8192, slot_num = 2}
+      (c2v_consumer_buf = %peer : i32, v2c_consumer_buf = %id : i32)
+    %tile = pto.alloc_tile addr = %addr : !acc
+    pto.tpush_to_aiv(%tile : !acc) {split = 2}
+    return
+  }
+
+  func.func @mixed_loop_aiv(%n: index, %out: !pto.ptr<i32>) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %zero = arith.constant 0 : index
+    %one = arith.constant 1 : index
+    %id = arith.constant 0 : i32
+    %fifo = pto.reserve_buffer {name = "fifo", size = 16384, location = #pto.address_space<vec>, auto = false, base = 0} -> i32
+    pto.aiv_initialize_pipe {dir_mask = 1, slot_size = 8192, slot_num = 2}
+      (c2v_consumer_buf = %fifo : i32, v2c_consumer_buf = %id : i32)
+    %end = scf.while (%i = %zero) : (index) -> (index) {
+      %go = arith.cmpi slt, %i, %n : index
+      scf.condition(%go) %i : index
+    } do {
+    ^bb0(%j : index):
+      %next = arith.addi %j, %one : index
+      scf.yield %next : index
+    }
+    %count = arith.index_cast %end : index to i32
+    pto.store %count, %out[%zero] : !pto.ptr<i32>, index, i32
+    %tile = pto.tpop_from_aic {split = 2} -> !vec
+    pto.tfree_from_aic {split = 2}
+    return
+  }
+}
+
+// CHECK-LABEL: AICORE void mixed_loop_aic(
+// CHECK: #if defined(__DAV_CUBE__)
+// CHECK: auto [[TX:v[0-9]+]] = TPipe<0, Direction::DIR_C2V, 8192, 2, 2, false>(
+// CHECK: TPUSH<{{.*}}>([[TX]],
+// CHECK-LABEL: AICORE void mixed_loop_aiv(
+// CHECK: #if defined(__DAV_VEC__)
+// CHECK-NOT: goto
+// CHECK: auto [[RX:v_pipe[0-9]+]] = TPipe<0, Direction::DIR_C2V, 8192, 2, 2, false>(
+// CHECK: goto [[HEADER:label[0-9]+]];
+// CHECK: [[HEADER]]:
+// CHECK: goto [[HEADER]];
+// CHECK: TPOP<{{.*}}>([[RX]],
+// CHECK: TFREE<{{.*}}>([[RX]]);
