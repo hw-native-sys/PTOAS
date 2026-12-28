@@ -132,13 +132,13 @@ static LogicalResult verifyMakeTensorViewLayout(
     mlir::pto::MakeTensorViewOp op, mlir::pto::TensorViewType resultType)
 {
     auto opLayoutAttr = op.getLayoutAttr();
-    auto typeLayoutAttr = resultType.getLayoutAttr();
+    auto typeLayoutAttr = resultType.getLayout();
     if (opLayoutAttr && typeLayoutAttr && opLayoutAttr != typeLayoutAttr) {
         return op.emitOpError() << "layout attribute " << opLayoutAttr
                                 << " does not match result type layout " << typeLayoutAttr;
     }
 
-    auto layoutAttr = opLayoutAttr ? opLayoutAttr : typeLayoutAttr;
+    auto layoutAttr = opLayoutAttr ? opLayoutAttr : resultType.getLayoutAttr();
     if (!layoutAttr) {
         return success();
     }
@@ -190,6 +190,9 @@ LogicalResult mlir::pto::MakeTensorViewOp::verify()
     }
 
     int64_t rank = tvTy.getRank();
+    if (failed(verifyConvViewRank(*this, pto::getViewConvLayout(getResult()), rank))) {
+        return failure();
+    }
     if (static_cast<int64_t>(getShape().size()) != rank ||
         static_cast<int64_t>(getStrides().size()) != rank) {
         return emitOpError() << "shape/strides operand counts must match tensor_view rank=" << rank;
@@ -201,30 +204,8 @@ struct PartitionSourceInfo {
     Type elementType;
     int64_t rank;
     SmallVector<int64_t> shape;
-    mlir::pto::LayoutAttr layout;
+    Attribute layout;
 };
-
-static mlir::pto::LayoutAttr getViewLayoutAttr(Value value)
-{
-    if (auto viewType = dyn_cast<TensorViewType>(value.getType())) {
-        if (auto layout = viewType.getLayoutAttr()) {
-            return layout;
-        }
-    } else if (auto viewType = dyn_cast<PartitionTensorViewType>(value.getType())) {
-        if (auto layout = viewType.getLayoutAttr()) {
-            return layout;
-        }
-    }
-
-    Operation* def = value.getDefiningOp();
-    if (auto makeView = dyn_cast_or_null<MakeTensorViewOp>(def)) {
-        return makeView.getLayoutAttr();
-    }
-    if (auto partition = dyn_cast_or_null<PartitionViewOp>(def)) {
-        return getViewLayoutAttr(partition.getSource());
-    }
-    return {};
-}
 
 static FailureOr<PartitionSourceInfo> getPartitionSourceInfo(mlir::pto::PartitionViewOp op)
 {
@@ -239,7 +220,7 @@ static FailureOr<PartitionSourceInfo> getPartitionSourceInfo(mlir::pto::Partitio
         op.emitOpError("expects tensor_view or partition_tensor_view source");
         return failure();
     }
-    info.layout = getViewLayoutAttr(op.getSource());
+    info.layout = pto::getExplicitViewLayout(op.getSource());
     info.shape = pto::getLogicalViewShape(op.getSource());
     return info;
 }
@@ -252,7 +233,7 @@ static LogicalResult verifyPartitionSignature(mlir::pto::PartitionViewOp op,
         return op.emitOpError() << "element type mismatch between source and result: src=" << source.elementType
                                 << " result=" << resultType.getElementType();
     }
-    mlir::pto::LayoutAttr resultLayout = resultType.getLayoutAttr();
+    Attribute resultLayout = resultType.getLayout();
     if (source.layout && resultLayout && source.layout != resultLayout) {
         return op.emitOpError() << "layout mismatch between source and result: src=" << source.layout
                                 << " result=" << resultLayout;
@@ -337,10 +318,11 @@ static LogicalResult verifyNZPartition(mlir::pto::PartitionViewOp op, const Part
 static LogicalResult verifyPackedMxPartition(PartitionViewOp op, PartitionTensorViewType resultType,
                                              const PartitionSourceInfo& source)
 {
-    if (!source.layout) {
+    auto layoutAttr = dyn_cast_or_null<pto::LayoutAttr>(source.layout);
+    if (!layoutAttr) {
         return success();
     }
-    Layout layout = source.layout.getLayout();
+    Layout layout = layoutAttr.getLayout();
     if (layout != Layout::MX_A_ZZ && layout != Layout::MX_B_NN) {
         return success();
     }
@@ -368,7 +350,7 @@ static LogicalResult verifyPackedMxPartition(PartitionViewOp op, PartitionTensor
 static LogicalResult verifyNonPackedMxPartition(PartitionViewOp op, PartitionTensorViewType resultType,
                                                 const PartitionSourceInfo& source)
 {
-    auto layoutAttr = source.layout ? source.layout : resultType.getLayoutAttr();
+    auto layoutAttr = dyn_cast_or_null<pto::LayoutAttr>(source.layout ? source.layout : resultType.getLayout());
     if (!layoutAttr) {
         return success();
     }
@@ -404,7 +386,8 @@ LogicalResult mlir::pto::PartitionViewOp::verify()
     if (failed(source)) {
         return failure();
     }
-    if (failed(verifyPartitionSignature(*this, resultType, *source)) ||
+    if (failed(verifyConvViewRank(*this, pto::getViewConvLayout(getResult()), resultType.getRank())) ||
+        failed(verifyPartitionSignature(*this, resultType, *source)) ||
         failed(verifyPartitionBounds(*this, resultType, *source))) {
         return failure();
     }

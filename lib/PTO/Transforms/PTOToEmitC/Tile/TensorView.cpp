@@ -19,48 +19,47 @@ using namespace mlir::pto;
 namespace mlir {
 namespace pto {
 
-struct PTOMakeTensorViewToEmitC
-    : public OpConversionPattern<mlir::pto::MakeTensorViewOp> {
-  using OpConversionPattern<mlir::pto::MakeTensorViewOp>::OpConversionPattern;
+struct PTOMakeTensorViewToEmitC : public OpConversionPattern<mlir::pto::MakeTensorViewOp> {
+    using OpConversionPattern<mlir::pto::MakeTensorViewOp>::OpConversionPattern;
 
-  LogicalResult matchAndRewrite(mlir::pto::MakeTensorViewOp op,
-                                OpAdaptor adaptor,
-                                ConversionPatternRewriter &rewriter) const override {
-    if (op->use_empty()) {
-      rewriter.eraseOp(op);
-      return success();
-    }
-
-    auto resultType = dyn_cast<pto::TensorViewType>(op.getResult().getType());
-    if (!resultType)
-      return rewriter.notifyMatchFailure(op, "expected tensor_view result");
-    std::string layout = "pto::Layout::ND";
-    if (auto convLayout = getConvLayoutFromViewType(resultType)) {
-      // The view describes GM data already stored in a conv layout.
-      layout = convLayoutToEmitCString(*convLayout);
-    } else if (auto attr = op.getLayoutAttr()) {
-      layout = layoutToEmitCString(attr.getLayout());
-    } else if (auto attr = resultType.getLayoutAttr()) {
-      layout = layoutToEmitCString(attr.getLayout());
-    }
-    if (auto mapping = getNonPackedMxStrideMapping(layout)) {
-        auto strides = llvm::map_to_vector(op.getStrides(), [](Value stride) {
-            return getStaticIndexLikeValue(stride).value_or(ShapedType::kDynamic);
-        });
-        if (!isValidNonPackedMxDescriptor(getLogicalViewShape(op.getResult()), strides, *mapping)) {
-            return rewriter.notifyMatchFailure(op, "invalid MX tensor view shape or stride");
+    LogicalResult matchAndRewrite(
+        mlir::pto::MakeTensorViewOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter) const override
+    {
+        if (op->use_empty()) {
+            rewriter.eraseOp(op);
+            return success();
         }
+
+        auto resultType = dyn_cast<pto::TensorViewType>(op.getResult().getType());
+        if (!resultType) {
+            return rewriter.notifyMatchFailure(op, "expected tensor_view result");
+        }
+        std::string layout = "pto::Layout::ND";
+        if (auto convLayout = getViewConvLayout(op.getResult())) {
+            // The view describes GM data already stored in a conv layout.
+            layout = convLayoutToEmitCString(convLayout.getValue());
+        } else if (auto attr = op.getLayoutAttr()) {
+            layout = layoutToEmitCString(attr.getLayout());
+        } else if (auto attr = resultType.getLayoutAttr()) {
+            layout = layoutToEmitCString(attr.getLayout());
+        }
+        if (auto mapping = getNonPackedMxStrideMapping(layout)) {
+            auto strides = llvm::map_to_vector(op.getStrides(), [](Value stride) {
+                return getStaticIndexLikeValue(stride).value_or(ShapedType::kDynamic);
+            });
+            if (!isValidNonPackedMxDescriptor(getLogicalViewShape(op.getResult()), strides, *mapping)) {
+                return rewriter.notifyMatchFailure(op, "invalid MX tensor view shape or stride");
+            }
+        }
+        auto result = buildRuntimeGlobalTensor(
+            rewriter, op.getLoc(), adaptor.getPtr(), resultType.getElementType(), resultType.getShape(),
+            adaptor.getShape(), adaptor.getStrides(), layout);
+        if (failed(result)) {
+            return rewriter.notifyMatchFailure(op, "failed to build runtime GlobalTensor descriptor");
+        }
+        rewriter.replaceOp(op, *result);
+        return success();
     }
-    auto result = buildRuntimeGlobalTensor(
-        rewriter, op.getLoc(), adaptor.getPtr(),
-        resultType.getElementType(), resultType.getShape(), adaptor.getShape(),
-        adaptor.getStrides(), layout);
-    if (failed(result))
-      return rewriter.notifyMatchFailure(
-          op, "failed to build runtime GlobalTensor descriptor");
-    rewriter.replaceOp(op, *result);
-    return success();
-  }
 };
 
 template <typename OpTy, bool IsStride>

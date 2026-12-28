@@ -40,6 +40,186 @@ static LogicalResult verifyPhasedFpStore(TStoreOp op, Type src, Type dst, bool i
     return success();
 }
 
+static LogicalResult verifyNDC1HWC0Conversion(TStoreOp op, Type src, Type dst)
+{
+    const bool fromInt = src.isInteger(kI32ElemBitWidth) && !src.isUnsignedInteger(kI32ElemBitWidth);
+    const bool quantized = op.getPreQuantScalar() || op.getFp();
+    if (fromInt && dst.isF16() && !quantized) {
+        return op.emitOpError("ndc1hwc0 i32 to f16 requires preQuantScalar or fp");
+    }
+    // Match GetCastPreQuantMode, GetScalarPreQuantMode and GetVectorPreQuantMode.
+    const bool canQuantize = ((fromInt || src.isF32()) && dst.isInteger(kByteElemBitWidth)) ||
+                             (fromInt && dst.isF16());
+    const bool canStore = (fromInt && dst.isInteger(kI32ElemBitWidth)) ||
+                          (src.isF32() && (dst.isF32() || dst.isF16() || dst.isBF16()));
+    if (!(quantized ? canQuantize : canStore)) {
+        return op.emitOpError() << "unsupported ndc1hwc0 conversion from " << src << " to " << dst
+                                << (quantized ? " with quantization" : " without quantization");
+    }
+    return success();
+}
+
+namespace {
+struct NDC1HWC0View {
+    enum Axis { N, D, C1, H, W };
+    SmallVector<int64_t> shape;
+    SmallVector<int64_t> strides;
+    int64_t c0;
+
+    LogicalResult checkStride(TStoreOp op, Axis axis, StringRef name, std::optional<int64_t> expected) const
+    {
+        // A singleton axis makes no address step.
+        if (shape[axis] > 1 && expected && !ShapedType::isDynamic(strides[axis]) && strides[axis] != *expected) {
+            return op.emitOpError() << "ndc1hwc0 single FIX writeback requires " << name << " stride " << *expected
+                                    << ", got " << strides[axis];
+        }
+        return success();
+    }
+
+    LogicalResult verifyChannelStrides(TStoreOp op) const;
+    LogicalResult verifyStrides(TStoreOp op) const;
+    LogicalResult verifyTile(TStoreOp op, pto::TileBufType src) const;
+};
+
+LogicalResult NDC1HWC0View::verifyChannelStrides(TStoreOp op) const
+{
+    // TStoreAccNz2NDC1HWC0 divides by strideW even when W is one. Its only
+    // programmable pitch advances one C0 block group along flattened D*C1.
+    if (ShapedType::isDynamic(strides[W])) {
+        return success();
+    }
+    if (strides[W] <= 0) {
+        return op.emitOpError("ndc1hwc0 requires a positive W stride");
+    }
+    if (ShapedType::isDynamic(strides[C1]) || ShapedType::isDynamic(shape[N]) || (shape[C1] <= 1 && shape[D] <= 1)) {
+        return success();
+    }
+    auto numerator = getStaticElemCount({shape[N], strides[C1]});
+    if (!numerator) {
+        return op.emitOpError("ndc1hwc0 requires a positive, representable N * strideC1");
+    }
+    auto pitch = getStaticElemCount({*numerator / strides[W], c0});
+    auto span = getStaticElemCount({shape[N], shape[H], shape[W], c0});
+    if (!pitch || (span && *pitch < *span)) {
+        return op.emitOpError("ndc1hwc0 FIX channel stride must cover N * H * W * C0 elements");
+    }
+    if (failed(checkStride(op, C1, "C1", pitch))) {
+        return failure();
+    }
+    return checkStride(op, D, "D", getStaticElemCount({shape[C1], *pitch}));
+}
+
+LogicalResult NDC1HWC0View::verifyStrides(TStoreOp op) const
+{
+    if (strides.size() != pto::kPTOLayoutRank) {
+        return success();
+    }
+    // FIX walks N*H*W consecutive C0 blocks.
+    if (failed(checkStride(op, W, "W", c0)) || failed(checkStride(op, H, "H", getStaticElemCount({shape[W], c0}))) ||
+        failed(checkStride(op, N, "N", getStaticElemCount({shape[H], shape[W], c0})))) {
+        return failure();
+    }
+    return verifyChannelStrides(op);
+}
+
+static bool exceedsTileExtent(std::optional<int64_t> required, int64_t physical)
+{
+    return required && !ShapedType::isDynamic(physical) && *required > physical;
+}
+
+static bool isInvalidStoreExtent(std::optional<int64_t> extent, int64_t limit)
+{
+    return extent && (*extent < 1 || *extent > limit);
+}
+
+static LogicalResult verifyNDC1HWC0Capacity(
+    TStoreOp op, ArrayRef<int64_t> physical, std::optional<int64_t> rows, std::optional<int64_t> cols)
+{
+    if ((!ShapedType::isDynamic(physical[0]) && isInvalidStoreExtent(physical[0], pto::kValue65535)) ||
+        (!ShapedType::isDynamic(physical[1]) && physical[1] % pto::kValue16 != 0)) {
+        return op.emitOpError("ndc1hwc0 requires ACC rows in [1, 65535] and cols divisible by 16");
+    }
+    if (isInvalidStoreExtent(rows, pto::kValue65535) || isInvalidStoreExtent(cols, kA2A3AccStoreMaxCols)) {
+        return op.emitOpError("ndc1hwc0 requires validRow in [1, 65535] and validCol in [1, 4095]");
+    }
+    if (exceedsTileExtent(rows, physical[0]) || exceedsTileExtent(cols, physical[1])) {
+        return op.emitOpError("ndc1hwc0 writeback exceeds the physical ACC tile");
+    }
+    return success();
+}
+
+// TStoreAccNz2NDC1HWC0 maps the five GM dimensions to two independent
+// tile axes. A dynamic extent only prevents checking its own axis.
+LogicalResult NDC1HWC0View::verifyTile(TStoreOp op, pto::TileBufType src) const
+{
+    const auto [validRow, validCol] = pto::getKnownTileValidShapeAt(op.getSrc(), op);
+    const auto rows = getStaticElemCount({shape[N], shape[H], shape[W]});
+    const auto cols = getStaticElemCount({shape[D], shape[C1], c0});
+    if (validRow && rows && *validRow != *rows) {
+        return op.emitOpError() << "ndc1hwc0 expects validRow (" << *validRow << ") to equal N * H * W (" << *rows
+                                << ")";
+    }
+    if (validCol && cols && *validCol != *cols) {
+        return op.emitOpError() << "ndc1hwc0 expects validCol (" << *validCol << ") to equal D * C1 * C0 (" << *cols
+                                << ") with implicit C0 = " << c0;
+    }
+    // Even if the tile descriptor is dynamic, a known destination fixes its required extent.
+    return verifyNDC1HWC0Capacity(op, src.getShape(), validRow ? validRow : rows, validCol ? validCol : cols);
+}
+} // namespace
+
+static LogicalResult verifyTStoreNDC1HWC0(TStoreOp op, pto::TileBufType src, pto::PartitionTensorViewType dstPart)
+{
+    Type elem = dstPart.getElementType();
+    if (elem.isUnsignedInteger(kI32ElemBitWidth)) {
+        return op.emitOpError("ndc1hwc0 does not support ui32 dst elements");
+    }
+    // FIX uses 16 elements for int32_t even though a 32-byte block holds 8.
+    auto c0 = pto::convC0ForElemBytes(getPTOStorageElemByteSize(elem));
+    if (elem.isInteger(kI32ElemBitWidth)) {
+        c0 = pto::kValue16;
+    }
+    if (!c0) {
+        return op.emitOpError() << "cannot determine implicit C0 for ndc1hwc0 dst element type " << elem;
+    }
+
+    const NDC1HWC0View view{pto::getLogicalViewShape(op.getDst()), pto::getLogicalViewStrides(op.getDst()), *c0};
+    if (failed(view.verifyTile(op, src))) {
+        return failure();
+    }
+    if (failed(verifyNDC1HWC0Conversion(op, src.getElementType(), elem))) {
+        return failure();
+    }
+    return view.verifyStrides(op);
+}
+
+static LogicalResult verifyTStoreA2A3Layout(
+    TStoreOp op, pto::TileBufType srcTile, pto::PartitionTensorViewType dstPart, pto::AddressSpace space)
+{
+    auto layout = pto::getViewConvLayout(op.getDst());
+    if (layout) {
+        if (failed(verifyConvViewRank(op, layout, dstPart.getRank()))) {
+            return failure();
+        }
+        if (space != pto::AddressSpace::ACC) {
+            // CheckStaticForVecAndMat permits a single row or column for non-64-bit data.
+            auto shape = srcTile.getShape();
+            if ((shape[0] != 1 && shape[1] != 1) || getElemByteSize(srcTile.getElementType()) == pto::kValue8) {
+                return op.emitOpError("A2/A3 vec/mat store to a convolution layout requires a single row or column "
+                                      "of non-64-bit elements");
+            }
+            return verifyTStoreFootprint(op, srcTile, dstPart);
+        }
+        if (layout.getValue() == pto::ConvLayout::NDC1HWC0) {
+            return verifyTStoreNDC1HWC0(op, srcTile, dstPart);
+        }
+        if (layout.getValue() != pto::ConvLayout::NC1HWC0) {
+            return op.emitOpError() << "A2/A3 acc tstore does not support " << stringifyConvLayout(layout.getValue());
+        }
+    }
+    return verifyTStoreFootprint(op, srcTile, dstPart);
+}
+
 static LogicalResult verifyTStoreA2Acc(TStoreOp op, pto::TileBufType srcTile, Type dstElem)
 {
     if (failed(verifyTStoreA2AccTypes(op, srcTile.getElementType(), dstElem))) {
@@ -64,22 +244,30 @@ static LogicalResult verifyTStoreA2Acc(TStoreOp op, pto::TileBufType srcTile, Ty
     return success();
 }
 
-static LogicalResult verifyTStoreA2A3(TStoreOp op) {
-  auto common = verifyTStoreCommon(op, /*allowLowPrecision=*/false);
-  if (failed(common))
-    return failure();
-  auto [srcTile, dstPart] = *common;
-  auto space = getPTOMemorySpaceEnum(srcTile);
-  if (!space || (*space != pto::AddressSpace::VEC &&
-                 *space != pto::AddressSpace::MAT &&
-                 *space != pto::AddressSpace::ACC))
-    return op.emitOpError(
-        "expects A2/A3 tstore src to use loc=vec, loc=mat, or loc=acc");
-  if (failed(verifyTStoreForms(op, *space)))
-    return failure();
-  if (*space == pto::AddressSpace::ACC)
-    return verifyTStoreA2Acc(op, srcTile, dstPart.getElementType());
-  return verifyTStoreA2VecMat(op, srcTile, dstPart.getElementType());
+static LogicalResult verifyTStoreA2A3(TStoreOp op)
+{
+    constexpr bool allowLowPrecision = false;
+    auto common = verifyTStoreCommon(op, allowLowPrecision);
+    if (failed(common)) {
+        return failure();
+    }
+    auto [srcTile, dstPart] = *common;
+    auto space = getPTOMemorySpaceEnum(srcTile);
+    const bool hasSupportedSpace = space && (*space == pto::AddressSpace::VEC || *space == pto::AddressSpace::MAT ||
+                                             *space == pto::AddressSpace::ACC);
+    if (!hasSupportedSpace) {
+        return op.emitOpError("expects A2/A3 tstore src to use loc=vec, loc=mat, or loc=acc");
+    }
+    if (failed(verifyTStoreForms(op, *space))) {
+        return failure();
+    }
+    if (failed(verifyTStoreA2A3Layout(op, srcTile, dstPart, *space))) {
+        return failure();
+    }
+    if (*space == pto::AddressSpace::ACC) {
+        return verifyTStoreA2Acc(op, srcTile, dstPart.getElementType());
+    }
+    return verifyTStoreA2VecMat(op, srcTile, dstPart.getElementType());
 }
 
 static LogicalResult verifyTStoreA5Vec(TStoreOp op,
@@ -129,21 +317,35 @@ static LogicalResult verifyTStoreA5Acc(TStoreOp op, Type srcElem, Type dstElem)
     return success();
 }
 
-static LogicalResult verifyTStoreA5(TStoreOp op) {
-  auto common = verifyTStoreCommon(op, /*allowLowPrecision=*/true);
-  if (failed(common))
-    return failure();
-  auto [srcTile, dstPart] = *common;
-  auto space = getPTOMemorySpaceEnum(srcTile);
-  if (!space || (*space != pto::AddressSpace::VEC &&
-                 *space != pto::AddressSpace::ACC))
-    return op.emitOpError("expects A5 tstore src to use loc=vec or loc=acc");
-  if (failed(verifyTStoreForms(op, *space)))
-    return failure();
-  if (*space == pto::AddressSpace::VEC)
-    return verifyTStoreA5Vec(op, srcTile, dstPart.getElementType());
-  return verifyTStoreA5Acc(op, srcTile.getElementType(),
-                           dstPart.getElementType());
+static LogicalResult verifyTStoreA5(TStoreOp op)
+{
+    constexpr bool allowLowPrecision = true;
+    auto common = verifyTStoreCommon(op, allowLowPrecision);
+    if (failed(common)) {
+        return failure();
+    }
+    auto [srcTile, dstPart] = *common;
+    auto space = getPTOMemorySpaceEnum(srcTile);
+    if (!space || (*space != pto::AddressSpace::VEC && *space != pto::AddressSpace::ACC)) {
+        return op.emitOpError("expects A5 tstore src to use loc=vec or loc=acc");
+    }
+    if (auto layout = pto::getViewConvLayout(op.getDst())) {
+        using CL = pto::ConvLayout;
+        auto dst = layout.getValue();
+        if (*space != pto::AddressSpace::ACC || (dst != CL::NHWC && dst != CL::NCHW && dst != CL::NCDHW)) {
+            return op.emitOpError() << "A5 tstore does not support " << stringifyConvLayout(dst) << " dst for this src";
+        }
+    }
+    if (failed(verifyTStoreForms(op, *space))) {
+        return failure();
+    }
+    if (failed(verifyTStoreFootprint(op, srcTile, dstPart))) {
+        return failure();
+    }
+    if (*space == pto::AddressSpace::VEC) {
+        return verifyTStoreA5Vec(op, srcTile, dstPart.getElementType());
+    }
+    return verifyTStoreA5Acc(op, srcTile.getElementType(), dstPart.getElementType());
 }
 
 static LogicalResult verifyTStoreNZC0(TStoreOp op)

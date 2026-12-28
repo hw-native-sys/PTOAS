@@ -293,48 +293,41 @@ verifyTLoadConvA5ConvertShapes(TLoadOp op,
                               pto::PartitionTensorViewType srcPart,
                               pto::ConvTileBufType dstCT, pto::ConvLayout src);
 
-static LogicalResult
-verifyTLoadConvTileLayoutPair(TLoadOp op, PTOArch arch,
-                              pto::PartitionTensorViewType srcPart,
-                              Type dstTile) {
-  auto dstCT = dyn_cast<pto::ConvTileBufType>(dstTile);
-  if (!dstCT) {
-    return success();
-  }
-  auto srcLayout =
-      dyn_cast_or_null<pto::ConvLayoutAttr>(srcPart.getLayout());
-  auto dstLayout = dyn_cast_or_null<pto::ConvLayoutAttr>(dstCT.getLayout());
-  if (!srcLayout || !dstLayout) {
-    return op.emitOpError(
-        "expects tload into a conv_tile to have conv layouts on both the "
-        "source view and the destination tile");
-  }
-  using CL = pto::ConvLayout;
-  auto same = [&srcLayout, &dstLayout](CL gm, CL tile) {
-    return srcLayout.getValue() == gm && dstLayout.getValue() == tile;
-  };
-  const bool legal =
-      same(CL::NC1HWC0, CL::NC1HWC0) || same(CL::FRACTAL_Z, CL::FRACTAL_Z) ||
-      (arch == PTOArch::A5 &&
-       (same(CL::NHWC, CL::NC1HWC0) || same(CL::NCHW, CL::NC1HWC0) ||
-        same(CL::NCHW, CL::FRACTAL_Z) || same(CL::NCDHW, CL::FRACTAL_Z_3D) ||
-        same(CL::NCDHW, CL::NDC1HWC0))) ||
-      (arch != PTOArch::A5 &&
-       (same(CL::FRACTAL_Z_3D, CL::FRACTAL_Z_3D) ||
-        same(CL::NDC1HWC0, CL::NDC1HWC0)));
-  if (!legal) {
-    return op.emitOpError()
-           << "tload conv layout pair "
-           << stringifyConvLayout(srcLayout.getValue()) << " -> "
-           << stringifyConvLayout(dstLayout.getValue())
-           << " is not supported on this arch";
-  }
-  if (arch == PTOArch::A5 &&
-      failed(verifyTLoadConvA5ConvertShapes(op, srcPart, dstCT,
-                                            srcLayout.getValue()))) {
-    return failure();
-  }
-  return verifyTLoadConvFractalZTrailingDims(op, dstCT, dstLayout);
+static LogicalResult verifyTLoadConvTileLayoutPair(
+    TLoadOp op, PTOArch arch, pto::PartitionTensorViewType srcPart, Type dstTile)
+{
+    auto dstCT = dyn_cast<pto::ConvTileBufType>(dstTile);
+    if (!dstCT) {
+        return success();
+    }
+    auto srcLayout = pto::getViewConvLayout(op.getSrc());
+    if (failed(verifyConvViewRank(op, srcLayout, srcPart.getRank()))) {
+        return failure();
+    }
+    auto dstLayout = dyn_cast_or_null<pto::ConvLayoutAttr>(dstCT.getLayout());
+    if (!srcLayout || !dstLayout) {
+        return op.emitOpError(
+            "expects tload into a conv_tile to have conv layouts on both the "
+            "source view and the destination tile");
+    }
+    using CL = pto::ConvLayout;
+    auto same = [&srcLayout, &dstLayout](CL gm, CL tile) {
+        return srcLayout.getValue() == gm && dstLayout.getValue() == tile;
+    };
+    const bool legal =
+        same(CL::NC1HWC0, CL::NC1HWC0) || same(CL::FRACTAL_Z, CL::FRACTAL_Z) ||
+        (arch == PTOArch::A5 &&
+         (same(CL::NHWC, CL::NC1HWC0) || same(CL::NCHW, CL::NC1HWC0) || same(CL::NCHW, CL::FRACTAL_Z) ||
+          same(CL::NCDHW, CL::FRACTAL_Z_3D) || same(CL::NCDHW, CL::NDC1HWC0))) ||
+        (arch != PTOArch::A5 && (same(CL::FRACTAL_Z_3D, CL::FRACTAL_Z_3D) || same(CL::NDC1HWC0, CL::NDC1HWC0)));
+    if (!legal) {
+        return op.emitOpError() << "tload conv layout pair " << stringifyConvLayout(srcLayout.getValue()) << " -> "
+                                << stringifyConvLayout(dstLayout.getValue()) << " is not supported on this arch";
+    }
+    if (arch == PTOArch::A5 && failed(verifyTLoadConvA5ConvertShapes(op, srcPart, dstCT, srcLayout.getValue()))) {
+        return failure();
+    }
+    return verifyTLoadConvFractalZTrailingDims(op, dstCT, dstLayout);
 }
 
 // The A5 conversion pairs (raw GM layouts -> fractal tile) assert shape

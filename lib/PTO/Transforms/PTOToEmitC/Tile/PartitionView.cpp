@@ -298,11 +298,8 @@ struct PTOPartitionViewToEmitC
                          .getResult(0);
         Value ptr = rewriter.create<emitc::AddOp>(loc, ptrType, data, linearOffset);
 
-        auto convLayout = getConvLayoutFromViewType(resultType);
-        if (!convLayout) {
-            convLayout = resolveConvLayoutForGlobalTensor(op.getSource());
-        }
-        std::string layoutString = convLayout ? convLayoutToEmitCString(*convLayout) : layoutEnum.str();
+        auto convLayout = getViewConvLayout(op.getResult());
+        std::string layoutString = convLayout ? convLayoutToEmitCString(convLayout.getValue()) : layoutEnum.str();
         auto result = buildRuntimeGlobalTensor(
             rewriter, loc, ptr, resultType.getElementType(), resultType.getShape(), adaptor.getSizes(),
             sourceStrides, layoutString);
@@ -434,10 +431,7 @@ struct PTOPartitionViewStaticToEmitC
         PartitionViewOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter, PartitionTensorViewType resTy,
         Type srcElemTy, const StaticPartitionInputs& inputs, std::optional<Layout> layout) const
     {
-        auto convLayout = getConvLayoutFromViewType(resTy);
-        if (!convLayout) {
-            convLayout = resolveConvLayoutForGlobalTensor(op.getSource());
-        }
+        auto convLayout = getViewConvLayout(op.getResult());
         std::string layoutEnum = layout ? layoutToEmitCString(*layout) : "pto::Layout::ND";
         auto specialSpec = getSpecialGlobalTensorTypeSpecForLayout(
             layout, resTy.getShape(), resTy.getElementType(), inputs.srcStrides);
@@ -458,7 +452,7 @@ struct PTOPartitionViewStaticToEmitC
         Value ptr = applyPartitionOffsetTerms(rewriter, loc, data, inputs);
         auto resultOr = buildGlobalTensorViewFromPointer(
             rewriter, loc, ptr, resTy.getElementType(), resTy.getShape(), inputs.srcStrides, specialSpec,
-            convLayout ? convLayoutToEmitCString(*convLayout) : layoutEnum);
+            convLayout ? convLayoutToEmitCString(convLayout.getValue()) : layoutEnum);
         if (failed(resultOr)) {
             return rewriter.notifyMatchFailure(op, "failed to materialize partition GlobalTensor");
         }

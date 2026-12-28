@@ -470,8 +470,6 @@ void replaceOrEraseWithOpaqueCallAndReturnDst(Operation *op, Value dst, StringRe
 FailureOr<TileBufType> resolveFixpipeConsumerTileType(Value pipeHandle) ;
 std::string resolveGlobalTensorLayout(Operation *anchor, Value basePtr, ArrayRef<int64_t> shape, ArrayRef<int64_t> strides, Type elemTy) ;
 std::optional<mlir::pto::Layout> resolveLayoutForGlobalTensor(Operation *anchor, Value basePtr) ;
-std::optional<mlir::pto::ConvLayout> resolveConvLayoutForGlobalTensor(Value basePtr) ;
-std::optional<mlir::pto::ConvLayout> getConvLayoutFromViewType(Type type) ;
 std::optional<mlir::pto::Layout> resolveLayoutFromValueChain(Value v) ;
 std::string sanitizeIdentifier(std::string s) ;
 const char *scalingRoleToken(Type elemTy, pto::TileBufConfigAttr configAttr) ;

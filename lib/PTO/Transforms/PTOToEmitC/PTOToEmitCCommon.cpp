@@ -1159,43 +1159,6 @@ std::optional<mlir::pto::Layout> getLayoutAttrFromOp(Operation *op) {
   return std::nullopt;
 }
 
-std::optional<mlir::pto::ConvLayout> getConvLayoutFromViewType(Type type) {
-  // A GM view may declare that its data already sits in a conv storage
-  // layout, which lets pto.tload move it straight into a conv tile.
-  if (auto partitionView = dyn_cast<pto::PartitionTensorViewType>(type)) {
-    if (auto convLayout =
-            dyn_cast_or_null<pto::ConvLayoutAttr>(partitionView.getLayout())) {
-      return convLayout.getValue();
-    }
-  }
-  if (auto tensorView = dyn_cast<pto::TensorViewType>(type)) {
-    if (auto convLayout =
-            dyn_cast_or_null<pto::ConvLayoutAttr>(tensorView.getLayout())) {
-      return convLayout.getValue();
-    }
-  }
-  return std::nullopt;
-}
-
-std::optional<mlir::pto::ConvLayout> resolveConvLayoutForGlobalTensor(Value basePtr) {
-  basePtr = peelUnrealized(basePtr);
-  while (basePtr) {
-    if (auto convLayout = getConvLayoutFromViewType(basePtr.getType())) {
-      return convLayout;
-    }
-    Operation *def = basePtr.getDefiningOp();
-    if (!def) {
-      break;
-    }
-    if (auto partition = dyn_cast<pto::PartitionViewOp>(def)) {
-      basePtr = peelUnrealized(partition.getSource());
-      continue;
-    }
-    break;
-  }
-  return std::nullopt;
-}
-
 std::optional<mlir::pto::Layout> getLayoutAttrFromViewType(Type type) {
   if (auto tensorView = dyn_cast<pto::TensorViewType>(type)) {
     if (auto layout = tensorView.getLayoutAttr()) {

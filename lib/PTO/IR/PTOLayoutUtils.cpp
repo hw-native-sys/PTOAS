@@ -187,6 +187,51 @@ SmallVector<int64_t> mlir::pto::getLogicalViewShape(Value view)
     return shape;
 }
 
+Attribute mlir::pto::getExplicitViewLayout(Value view)
+{
+    while (view) {
+        if (auto tensor = dyn_cast<TensorViewType>(view.getType())) {
+            if (auto layout = tensor.getLayout()) {
+                return layout;
+            }
+        } else if (auto part = dyn_cast<PartitionTensorViewType>(view.getType())) {
+            if (auto layout = part.getLayout()) {
+                return layout;
+            }
+        }
+        if (auto make = view.getDefiningOp<MakeTensorViewOp>()) {
+            return make.getLayoutAttr();
+        }
+        if (auto partition = view.getDefiningOp<PartitionViewOp>()) {
+            view = partition.getSource();
+        } else if (auto cast = view.getDefiningOp<UnrealizedConversionCastOp>(); cast && cast->getNumOperands() == 1) {
+            view = cast->getOperand(0);
+        } else {
+            break;
+        }
+    }
+    return {};
+}
+
+ConvLayoutAttr mlir::pto::getViewConvLayout(Value view)
+{
+    return dyn_cast_or_null<ConvLayoutAttr>(getExplicitViewLayout(view));
+}
+
+SmallVector<int64_t> mlir::pto::getLogicalViewStrides(Value view)
+{
+    // Partition sizes change the logical extents, but never the parent pitches.
+    while (auto partition = view.getDefiningOp<PartitionViewOp>()) {
+        view = partition.getSource();
+    }
+    if (auto make = view.getDefiningOp<MakeTensorViewOp>()) {
+        return llvm::map_to_vector(make.getStrides(), [](Value stride) {
+            return getConstantIntValue(stride).value_or(ShapedType::kDynamic);
+        });
+    }
+    return {};
+}
+
 bool mlir::pto::isMxLayout(Layout layout)
 {
   switch (layout) {

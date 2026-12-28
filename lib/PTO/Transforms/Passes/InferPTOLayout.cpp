@@ -72,25 +72,10 @@ static bool isViewType(Type type) {
   return isa<TensorViewType, PartitionTensorViewType>(type);
 }
 
-static Attribute getViewConvLayoutAttr(Type type) {
-  if (auto tensorView = dyn_cast<TensorViewType>(type)) {
-    return dyn_cast_or_null<ConvLayoutAttr>(tensorView.getLayout());
-  }
-  if (auto partitionView = dyn_cast<PartitionTensorViewType>(type)) {
-    return dyn_cast_or_null<ConvLayoutAttr>(partitionView.getLayout());
-  }
-  return {};
-}
-
 static Type getViewTypeWithLayout(Type type, Layout layout) {
   Attribute layoutAttr;
   if (layout != Layout::ND) {
     layoutAttr = LayoutAttr::get(type.getContext(), layout);
-  }
-  // A conv storage layout declared on the view describes how the GM data is
-  // laid out; layout inference reasons about ND/NZ/DN only, so keep it.
-  if (Attribute convLayoutAttr = getViewConvLayoutAttr(type)) {
-    layoutAttr = convLayoutAttr;
   }
   if (auto tensorView = dyn_cast<TensorViewType>(type)) {
     return TensorViewType::get(type.getContext(), tensorView.getShape(),
@@ -768,36 +753,55 @@ static bool verifyNZMemRefSubview(memref::SubViewOp op) {
   return true;
 }
 
-template <typename SignalFailureFn>
-static void inferMakeTensorViewLayoutAttr(MakeTensorViewOp op,
-                                          SignalFailureFn signalFailure) {
-  SmallVector<int64_t> shape;
-  SmallVector<int64_t> strides;
-  bool allStatic = false;
-  if (!getShapeAndStride(op, shape, strides, allStatic)) {
-    return;
-  }
-
-  if (!op.getLayoutAttr()) {
-    if (auto typeLayout = getViewTypeLayoutAttr(op.getResult().getType())) {
-      setLayoutAttr(op.getOperation(), typeLayout.getLayout(),
-                    /*inferred=*/false);
+// A partition may be the first explicit convolution annotation in the chain.
+// Inferring ND/DN on its unannotated base would manufacture a layout conflict.
+static bool hasConvPartition(Value view)
+{
+    for (Operation* user : view.getUsers()) {
+        auto part = dyn_cast<PartitionViewOp>(user);
+        if (!part) {
+            continue;
+        }
+        auto type = cast<PartitionTensorViewType>(part.getResult().getType());
+        auto layout = type.getLayout();
+        if (isa_and_nonnull<ConvLayoutAttr>(layout) || (!layout && hasConvPartition(part.getResult()))) {
+            return true;
+        }
     }
-  }
+    return false;
+}
 
-  bool isAmbiguous = false;
-  std::optional<Layout> inferred;
-  if (allStatic) {
-    inferred = inferMakeTensorViewLayout(op, shape, strides, isAmbiguous);
-  }
-  resolveOrInferLayoutAttr(
-      op.getOperation(), shape, strides,
-      cast<TensorViewType>(op.getResult().getType()).getElementType(),
-      inferred, signalFailure);
-  if (allStatic && isAmbiguous &&
-      op->getAttrOfType<BoolAttr>(kInferredLayoutAttrName)) {
-    reconcileAmbiguousTensorViewLayout(op, shape);
-  }
+template <typename SignalFailureFn>
+static void inferMakeTensorViewLayoutAttr(MakeTensorViewOp op, SignalFailureFn signalFailure)
+{
+    if (getViewConvLayout(op.getResult()) || hasConvPartition(op.getResult())) {
+        return;
+    }
+    SmallVector<int64_t> shape;
+    SmallVector<int64_t> strides;
+    bool allStatic = false;
+    if (!getShapeAndStride(op, shape, strides, allStatic)) {
+        return;
+    }
+
+    if (!op.getLayoutAttr()) {
+        if (auto typeLayout = getViewTypeLayoutAttr(op.getResult().getType())) {
+            constexpr bool isInferred = false;
+            setLayoutAttr(op.getOperation(), typeLayout.getLayout(), isInferred);
+        }
+    }
+
+    bool isAmbiguous = false;
+    std::optional<Layout> inferred;
+    if (allStatic) {
+        inferred = inferMakeTensorViewLayout(op, shape, strides, isAmbiguous);
+    }
+    resolveOrInferLayoutAttr(
+        op.getOperation(), shape, strides, cast<TensorViewType>(op.getResult().getType()).getElementType(), inferred,
+        signalFailure);
+    if (allStatic && isAmbiguous && op->getAttrOfType<BoolAttr>(kInferredLayoutAttrName)) {
+        reconcileAmbiguousTensorViewLayout(op, shape);
+    }
 }
 
 template <typename SignalFailureFn>
@@ -865,7 +869,8 @@ public:
 
 private:
   unsigned addValue(Value value) {
-    if (!value || !isViewType(value.getType())) {
+    // An unannotated partition inherits its source's convolution layout.
+    if (!value || !isViewType(value.getType()) || getViewConvLayout(value)) {
       return ~0U;
     }
     auto [it, inserted] = ids.try_emplace(value, nodes.size());

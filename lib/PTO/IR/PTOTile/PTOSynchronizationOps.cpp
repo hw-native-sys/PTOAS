@@ -210,18 +210,19 @@ static std::optional<int64_t> getStaticElemCount(ArrayRef<int64_t> shape) {
   return total;
 }
 
-static LogicalResult verifyTStoreFootprint(TStoreOp op,
-                                           pto::TileBufType srcTile,
-                                           pto::PartitionTensorViewType dstPart) {
-  if (op.getFp())
+static LogicalResult verifyTStoreFootprint(TStoreOp op, pto::TileBufType srcTile,
+                                           pto::PartitionTensorViewType dstPart)
+{
+    if (op.getFp()) {
+        return success();
+    }
+    auto dstCount = getStaticElemCount(dstPart.getShape());
+    auto srcCount = getStaticElemCount(srcTile.getValidShape());
+    if (dstCount && srcCount && *dstCount != *srcCount) {
+        return op.emitOpError() << "expects dst static element count (" << *dstCount
+                                << ") to match src valid_shape static element count (" << *srcCount << ")";
+    }
     return success();
-  auto dstCount = getStaticElemCount(dstPart.getShape());
-  auto srcCount = getStaticElemCount(srcTile.getValidShape());
-  if (dstCount && srcCount && *dstCount != *srcCount)
-    return op.emitOpError() << "expects dst static element count (" << *dstCount
-                            << ") to match src valid_shape static element count ("
-                            << *srcCount << ")";
-  return success();
 }
 
 static FailureOr<StoreTypes> verifyTStoreCommon(TStoreOp op,
@@ -247,8 +248,7 @@ static FailureOr<StoreTypes> verifyTStoreCommon(TStoreOp op,
   }
   if (failed(verifyShapeSign(op, dstPart.getShape(), "dst shape", true)) ||
       failed(verifyShapeSign(op, srcTile.getValidShape(), "src valid_shape",
-                             false)) ||
-      failed(verifyTStoreFootprint(op, srcTile, dstPart)))
+                             false)))
     return failure();
   return StoreTypes(srcTile, dstPart);
 }

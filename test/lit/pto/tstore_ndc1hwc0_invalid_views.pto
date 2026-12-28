@@ -1,0 +1,186 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: not ptoas --pto-arch=a3 --emit-pto-ir %t/same_count.pto 2>&1 | FileCheck %s --check-prefix=SAME-COUNT
+// RUN: not ptoas --pto-arch=a3 --emit-pto-ir %t/fp_same_count.pto 2>&1 | FileCheck %s --check-prefix=FP-SAME-COUNT
+// RUN: not ptoas --pto-arch=a3 --emit-pto-ir %t/dynamic_w.pto 2>&1 | FileCheck %s --check-prefix=DYNAMIC-W
+// RUN: not ptoas --pto-arch=a3 --emit-pto-ir %t/dynamic_d.pto 2>&1 | FileCheck %s --check-prefix=DYNAMIC-D
+// RUN: not ptoas --pto-arch=a3 --emit-pto-ir %t/fp_rank.pto 2>&1 | FileCheck %s --check-prefix=FP-RANK
+// RUN: not ptoas --pto-arch=a3 --emit-pto-ir %t/unsigned.pto 2>&1 | FileCheck %s --check-prefix=UNSIGNED
+// RUN: not ptoas --pto-arch=a3 --emit-pto-ir %t/vec.pto 2>&1 | FileCheck %s --check-prefix=VEC
+// RUN: not ptoas --pto-arch=a3 --emit-pto-ir %t/mat.pto 2>&1 | FileCheck %s --check-prefix=MAT
+// RUN: not ptoas --pto-arch=a5 --emit-pto-ir %t/a5_acc.pto 2>&1 | FileCheck %s --check-prefix=A5-ACC
+// RUN: not ptoas --pto-arch=a5 --emit-pto-ir %t/a5_vec.pto 2>&1 | FileCheck %s --check-prefix=A5-VEC
+// RUN: not ptoas --pto-arch=a2 --emit-pto-ir %t/conflict.pto 2>&1 | FileCheck %s --check-prefix=CONFLICT
+// RUN: not ptoas --pto-arch=a2 --emit-pto-ir %t/no_scale.pto 2>&1 | FileCheck %s --check-prefix=NO-SCALE
+// RUN: not ptoas --pto-arch=a2 --emit-pto-ir %t/bad_fp.pto 2>&1 | FileCheck %s --check-prefix=BAD-FP
+// RUN: not ptoas --pto-arch=a2 --emit-pto-ir %t/bad_cols.pto 2>&1 | FileCheck %s --check-prefix=BAD-COLS
+// RUN: not ptoas --pto-arch=a2 --emit-pto-ir %t/gap.pto 2>&1 | FileCheck %s --check-prefix=GAP
+// RUN: not ptoas --pto-arch=a2 --emit-pto-ir %t/bad_d.pto 2>&1 | FileCheck %s --check-prefix=BAD-D
+// RUN: not ptoas --pto-arch=a3 --emit-pto-ir %t/part_rank.pto 2>&1 | FileCheck %s --check-prefix=PART-RANK
+
+//--- same_count.pto
+// SAME-COUNT: error: 'pto.tstore' op ndc1hwc0 expects validRow (32) to equal N * H * W (16)
+func.func private @same_count(%src: !pto.tile_buf<acc, 32x32xi32, blayout=col_major, slayout=row_major>, %dst: !pto.partition_tensor_view<1x1x4x1x16xf16, #pto.conv_layout<ndc1hwc0>>) {
+  pto.tstore ins(%src : !pto.tile_buf<acc, 32x32xi32, blayout=col_major, slayout=row_major>)
+             outs(%dst : !pto.partition_tensor_view<1x1x4x1x16xf16, #pto.conv_layout<ndc1hwc0>>)
+  return
+}
+
+//--- fp_same_count.pto
+// FP-SAME-COUNT: error: 'pto.tstore' op ndc1hwc0 expects validRow (32) to equal N * H * W (64)
+func.func private @fp_same_count(%src: !pto.tile_buf<acc, 32x32xi32, blayout=col_major, slayout=row_major>, %fp: !pto.tile_buf<scaling, 1x32xf16>, %dst: !pto.partition_tensor_view<1x1x1x1x64xf16, #pto.conv_layout<ndc1hwc0>>) {
+  pto.tstore ins(%src : !pto.tile_buf<acc, 32x32xi32, blayout=col_major, slayout=row_major> fp %fp : !pto.tile_buf<scaling, 1x32xf16>)
+             outs(%dst : !pto.partition_tensor_view<1x1x1x1x64xf16, #pto.conv_layout<ndc1hwc0>>)
+  return
+}
+
+//--- dynamic_w.pto
+// DYNAMIC-W: error: 'pto.tstore' op ndc1hwc0 expects validCol (32) to equal D * C1 * C0 (64)
+func.func private @dynamic_w(%src: !pto.tile_buf<acc, 32x32xi32, blayout=col_major, slayout=row_major>, %dst: !pto.partition_tensor_view<1x2x2x1x?xf16, #pto.conv_layout<ndc1hwc0>>) {
+  pto.tstore ins(%src : !pto.tile_buf<acc, 32x32xi32, blayout=col_major, slayout=row_major>)
+             outs(%dst : !pto.partition_tensor_view<1x2x2x1x?xf16, #pto.conv_layout<ndc1hwc0>>)
+  return
+}
+
+//--- dynamic_d.pto
+// DYNAMIC-D: error: 'pto.tstore' op ndc1hwc0 expects validRow (32) to equal N * H * W (48)
+func.func private @dynamic_d(%src: !pto.tile_buf<acc, 32x32xi32, blayout=col_major, slayout=row_major>, %dst: !pto.partition_tensor_view<2x?x1x3x8xf16, #pto.conv_layout<ndc1hwc0>>) {
+  pto.tstore ins(%src : !pto.tile_buf<acc, 32x32xi32, blayout=col_major, slayout=row_major>)
+             outs(%dst : !pto.partition_tensor_view<2x?x1x3x8xf16, #pto.conv_layout<ndc1hwc0>>)
+  return
+}
+
+//--- fp_rank.pto
+// FP-RANK: error: 'pto.tstore' op ndc1hwc0 requires a rank-5 GM view [N, D, C1, H, W] because C0 is implicit, but got rank 4
+func.func private @fp_rank(%src: !pto.tile_buf<acc, 32x32xi32, blayout=col_major, slayout=row_major>, %fp: !pto.tile_buf<scaling, 1x32xf16>, %dst: !pto.partition_tensor_view<1x2x1x32xf16, #pto.conv_layout<ndc1hwc0>>) {
+  pto.tstore ins(%src : !pto.tile_buf<acc, 32x32xi32, blayout=col_major, slayout=row_major> fp %fp : !pto.tile_buf<scaling, 1x32xf16>)
+             outs(%dst : !pto.partition_tensor_view<1x2x1x32xf16, #pto.conv_layout<ndc1hwc0>>)
+  return
+}
+
+//--- unsigned.pto
+// UNSIGNED: error: 'pto.tstore' op ndc1hwc0 does not support ui32 dst elements
+func.func private @unsigned(%src: !pto.tile_buf<acc, 32x32xi32, blayout=col_major, slayout=row_major>, %dst: !pto.partition_tensor_view<1x1x4x1x32xui32, #pto.conv_layout<ndc1hwc0>>) {
+  pto.tstore ins(%src : !pto.tile_buf<acc, 32x32xi32, blayout=col_major, slayout=row_major>)
+             outs(%dst : !pto.partition_tensor_view<1x1x4x1x32xui32, #pto.conv_layout<ndc1hwc0>>)
+  return
+}
+
+//--- vec.pto
+// VEC: error: 'pto.tstore' op A2/A3 vec/mat store to a convolution layout requires a single row or column
+func.func private @vec(%src: !pto.tile_buf<vec, 32x32xf16>, %dst: !pto.partition_tensor_view<1x1x2x1x32xf16, #pto.conv_layout<ndc1hwc0>>) {
+  pto.tstore ins(%src : !pto.tile_buf<vec, 32x32xf16>)
+             outs(%dst : !pto.partition_tensor_view<1x1x2x1x32xf16, #pto.conv_layout<ndc1hwc0>>)
+  return
+}
+
+//--- mat.pto
+// MAT: error: 'pto.tstore' op A2/A3 vec/mat store to a convolution layout requires a single row or column
+func.func private @mat(%src: !pto.tile_buf<mat, 32x32xf16>, %dst: !pto.partition_tensor_view<1x1x2x1x32xf16, #pto.conv_layout<ndc1hwc0>>) {
+  pto.tstore ins(%src : !pto.tile_buf<mat, 32x32xf16>)
+             outs(%dst : !pto.partition_tensor_view<1x1x2x1x32xf16, #pto.conv_layout<ndc1hwc0>>)
+  return
+}
+
+//--- a5_acc.pto
+// A5-ACC: error: 'pto.tstore' op A5 tstore does not support ndc1hwc0 dst
+func.func private @a5_acc(%src: !pto.tile_buf<acc, 32x32xi32, blayout=col_major, slayout=row_major>, %fp: !pto.tile_buf<scaling, 1x32xf16>, %dst: !pto.partition_tensor_view<1x1x2x1x32xf16, #pto.conv_layout<ndc1hwc0>>) {
+  pto.tstore ins(%src : !pto.tile_buf<acc, 32x32xi32, blayout=col_major, slayout=row_major> fp %fp : !pto.tile_buf<scaling, 1x32xf16>)
+             outs(%dst : !pto.partition_tensor_view<1x1x2x1x32xf16, #pto.conv_layout<ndc1hwc0>>)
+  return
+}
+
+//--- a5_vec.pto
+// A5-VEC: error: 'pto.tstore' op A5 tstore does not support ndc1hwc0 dst
+func.func private @a5_vec(%src: !pto.tile_buf<vec, 32x32xf16>, %dst: !pto.partition_tensor_view<1x1x2x1x32xf16, #pto.conv_layout<ndc1hwc0>>) {
+  pto.tstore ins(%src : !pto.tile_buf<vec, 32x32xf16>)
+             outs(%dst : !pto.partition_tensor_view<1x1x2x1x32xf16, #pto.conv_layout<ndc1hwc0>>)
+  return
+}
+
+//--- part_rank.pto
+// PART-RANK: error: 'pto.partition_view' op ndc1hwc0 requires a rank-5 GM view
+func.func private @part_rank(%tv: !pto.tensor_view<1x1x1x1x1xf16, #pto.conv_layout<ndc1hwc0>>) {
+  %zero = arith.constant 0 : index
+  %one = arith.constant 1 : index
+  %dst = pto.partition_view %tv, offsets = [%zero, %zero, %zero, %zero, %zero], sizes = [%one, %one, %one, %one, %one] : !pto.tensor_view<1x1x1x1x1xf16, #pto.conv_layout<ndc1hwc0>> -> !pto.partition_tensor_view<1x1x1x1xf16>
+  return
+}
+
+//--- conflict.pto
+// CONFLICT: error: 'pto.partition_view' op layout mismatch between source and result: src=#pto.conv_layout<nc1hwc0> result=#pto.layout<dn>
+func.func private @conflict(%tv: !pto.tensor_view<1x1x1x1x16xf16, #pto.conv_layout<nc1hwc0>>) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c16 = arith.constant 16 : index
+  %dst = pto.partition_view %tv, offsets = [%c0, %c0, %c0, %c0, %c0], sizes = [%c1, %c1, %c1, %c1, %c16] : !pto.tensor_view<1x1x1x1x16xf16, #pto.conv_layout<nc1hwc0>> -> !pto.partition_tensor_view<1x1x1x1x16xf16, #pto.layout<dn>>
+  return
+}
+
+//--- no_scale.pto
+// NO-SCALE: error: 'pto.tstore' op ndc1hwc0 i32 to f16 requires preQuantScalar or fp
+func.func private @no_scale(%src: !pto.tile_buf<acc, 32x32xi32, blayout=col_major, slayout=row_major>, %dst: !pto.partition_tensor_view<1x1x2x1x32xf16, #pto.conv_layout<ndc1hwc0>>) {
+  pto.tstore ins(%src : !pto.tile_buf<acc, 32x32xi32, blayout=col_major, slayout=row_major>)
+             outs(%dst : !pto.partition_tensor_view<1x1x2x1x32xf16, #pto.conv_layout<ndc1hwc0>>)
+  return
+}
+
+//--- bad_fp.pto
+// BAD-FP: error: 'pto.tstore' op unsupported ndc1hwc0 conversion from 'f32' to 'f16' with quantization
+func.func private @bad_fp(%src: !pto.tile_buf<acc, 32x32xf32, blayout=col_major, slayout=row_major>, %fp: !pto.tile_buf<scaling, 1x32xf16>, %dst: !pto.partition_tensor_view<1x1x2x1x32xf16, #pto.conv_layout<ndc1hwc0>>) {
+  pto.tstore ins(%src : !pto.tile_buf<acc, 32x32xf32, blayout=col_major, slayout=row_major> fp %fp : !pto.tile_buf<scaling, 1x32xf16>)
+             outs(%dst : !pto.partition_tensor_view<1x1x2x1x32xf16, #pto.conv_layout<ndc1hwc0>>)
+  return
+}
+
+//--- bad_cols.pto
+// BAD-COLS: error: 'pto.tstore' op ndc1hwc0 requires ACC rows in [1, 65535] and cols divisible by 16
+func.func private @bad_cols(%src: !pto.tile_buf<acc, 32x24xf32, blayout=col_major, slayout=row_major>, %dst: !pto.partition_tensor_view<1x1x3x1x32xf32, #pto.conv_layout<ndc1hwc0>>) {
+  pto.tstore ins(%src : !pto.tile_buf<acc, 32x24xf32, blayout=col_major, slayout=row_major>)
+             outs(%dst : !pto.partition_tensor_view<1x1x3x1x32xf32, #pto.conv_layout<ndc1hwc0>>)
+  return
+}
+
+//--- gap.pto
+// The two half-rows match the tile axes, but their starts are 512 elements apart.
+// GAP: error: 'pto.tstore' op ndc1hwc0 single FIX writeback requires H stride 256, got 512
+func.func private @gap(%out: !pto.ptr<f16>, %src: !pto.tile_buf<acc, 32x32xi32, blayout=col_major, slayout=row_major>, %scale: i64) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %c16 = arith.constant 16 : index
+  %c32 = arith.constant 32 : index
+  %c512 = arith.constant 512 : index
+  %c1024 = arith.constant 1024 : index
+  %c2048 = arith.constant 2048 : index
+  %tv = pto.make_tensor_view %out, shape = [%c1, %c1, %c2, %c2, %c32], strides = [%c2048, %c2048, %c1024, %c512, %c16] : !pto.tensor_view<?x?x?x?x?xf16, #pto.conv_layout<ndc1hwc0>>
+  %dst = pto.partition_view %tv, offsets = [%c0, %c0, %c0, %c0, %c0], sizes = [%c1, %c1, %c2, %c2, %c16] : !pto.tensor_view<?x?x?x?x?xf16, #pto.conv_layout<ndc1hwc0>> -> !pto.partition_tensor_view<1x1x2x2x16xf16>
+  pto.tstore ins(%src : !pto.tile_buf<acc, 32x32xi32, blayout=col_major, slayout=row_major>, %scale : i64)
+             outs(%dst : !pto.partition_tensor_view<1x1x2x2x16xf16>)
+  return
+}
+
+//--- bad_d.pto
+// BAD-D: error: 'pto.tstore' op ndc1hwc0 single FIX writeback requires D stride 512, got 1024
+func.func private @bad_d(%out: !pto.ptr<f16>, %src: !pto.tile_buf<acc, 32x32xf32, blayout=col_major, slayout=row_major>) {
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c2 = arith.constant 2 : index
+  %c16 = arith.constant 16 : index
+  %c32 = arith.constant 32 : index
+  %c512 = arith.constant 512 : index
+  %c1024 = arith.constant 1024 : index
+  %c2048 = arith.constant 2048 : index
+  %tv = pto.make_tensor_view %out, shape = [%c1, %c2, %c2, %c1, %c32], strides = [%c2048, %c1024, %c512, %c512, %c16] : !pto.tensor_view<?x?x?x?x?xf16, #pto.conv_layout<ndc1hwc0>>
+  %dst = pto.partition_view %tv, offsets = [%c0, %c0, %c0, %c0, %c0], sizes = [%c1, %c2, %c1, %c1, %c32] : !pto.tensor_view<?x?x?x?x?xf16, #pto.conv_layout<ndc1hwc0>> -> !pto.partition_tensor_view<1x2x1x1x32xf16>
+  pto.tstore ins(%src : !pto.tile_buf<acc, 32x32xf32, blayout=col_major, slayout=row_major>)
+             outs(%dst : !pto.partition_tensor_view<1x2x1x1x32xf16>)
+  return
+}

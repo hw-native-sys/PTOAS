@@ -39,6 +39,14 @@ bool isA5MxAVectorLoadTile(TileBufType tile);
 /// Resolve tensor view extents from the type and constant shape or size operands.
 SmallVector<int64_t> getLogicalViewShape(Value view);
 
+/// A partition inherits its source layout only when it has no explicit layout.
+Attribute getExplicitViewLayout(Value view);
+
+/// Return the original GM strides in elements, or an empty vector for an unknown base.
+SmallVector<int64_t> getLogicalViewStrides(Value view);
+
+ConvLayoutAttr getViewConvLayout(Value view);
+
 /// Valid extents proven by the type or a locally tracked tile descriptor.
 std::array<std::optional<int64_t>, kValue2> getKnownTileValidShapeAt(Value tile, Operation* at);
 

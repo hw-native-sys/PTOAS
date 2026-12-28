@@ -948,6 +948,10 @@ def TStoreOp: PTO_TOp<"tstore", [
   let summary = "PTO data store operation (TileBuf -> PartitionView).";
   let description = [{
     Stores data from a 2D physical tile buffer back to a high-dimensional logical partition view.
+    On A2/A3, ACC stores to NDC1HWC0 use a single FIX transfer. The GM shape
+    [N, D, C1, H, W] maps to N*H*W rows and D*C1*C0 columns with implicit C0.
+    The destination strides must allow this flattening. Storing i32 as f16
+    requires a preQuantScalar or an fp tile.
     
     DPS form:
       pto.tstore ins(%tile_buf) outs(%partition_view)

@@ -109,35 +109,37 @@ static bool isSupportedGatherElemTypeA5(Type ty)
     return false;
 }
 
+static LogicalResult verifyConvViewRank(Operation* op, pto::ConvLayoutAttr layout, int64_t rank)
+{
+    if (!layout || rank == pto::kPTOLayoutRank) {
+        return success();
+    }
+    if (layout.getValue() == pto::ConvLayout::NDC1HWC0) {
+        return op->emitOpError() << "ndc1hwc0 requires a rank-5 GM view [N, D, C1, H, W] "
+                                    "because C0 is implicit, but got rank " << rank;
+    }
+    if (layout.getValue() == pto::ConvLayout::NC1HWC0 && rank > pto::kPTOLayoutRank) {
+        return op->emitOpError() << "nc1hwc0 supports at most 5 GM dimensions, but got rank " << rank;
+    }
+    return success();
+}
+
 static std::optional<pto::Layout> getLogicalViewLayout(Value value)
 {
     if (!value) {
         return std::nullopt;
     }
-    if (auto type = dyn_cast<pto::TensorViewType>(value.getType())) {
-        if (auto layout = type.getLayoutAttr()) {
+    if (auto attr = pto::getExplicitViewLayout(value)) {
+        if (auto layout = dyn_cast<pto::LayoutAttr>(attr)) {
             return layout.getLayout();
         }
-    } else if (auto type = dyn_cast<pto::PartitionTensorViewType>(value.getType())) {
-        if (auto layout = type.getLayoutAttr()) {
-            return layout.getLayout();
-        }
+        return std::nullopt;
     }
-    if (auto part = value.getDefiningOp<pto::PartitionViewOp>()) {
-        return getLogicalViewLayout(part.getSource());
+    // Only infer a layout from strides when the entire view chain is unannotated.
+    while (auto part = value.getDefiningOp<pto::PartitionViewOp>()) {
+        value = part.getSource();
     }
     if (auto make = value.getDefiningOp<pto::MakeTensorViewOp>()) {
-        // Prefer the explicit layout attribute when available.  After rank-2 →
-        // rank-5 canonicalization, the padded leading strides satisfy the ND
-        // (row-major) recurrence even for DN (col-major) data, so inferLayout
-        // alone would misclassify DN as ND (the col-major recurrence breaks at
-        // the boundary between padded unit-extent dims and real dims).  The
-        // layout attribute carries the *intended* memory layout and is the
-        // authoritative source — inferLayout is only a fallback for views that
-        // lack an explicit layout.
-        if (auto layoutAttr = make.getLayoutAttr()) {
-            return layoutAttr.getLayout();
-        }
         auto tvTy = dyn_cast<pto::TensorViewType>(make.getResult().getType());
         if (!tvTy) {
             return std::nullopt;
