@@ -249,21 +249,37 @@ struct ArithConstantToEmitC : public OpConversionPattern<arith::ConstantOp> {
     if (auto floatAttr = dyn_cast_or_null<FloatAttr>(valueAttr)) {
       constexpr unsigned kFloatLiteralCapacity = 32;
       SmallString<kFloatLiteralCapacity> valStr;
-      floatAttr.getValue().toString(valStr);
-      llvm::StringRef s(valStr);
-      // Ensure the literal parses as a floating-point constant in C/C++.
-      // `APFloat::toString` may emit "1" for integral values; make it "1.0".
-      const bool hasFloatMarker =
-          s.contains('.') || s.contains('e') || s.contains('E') ||
-          s.contains('p') || s.contains('P') || s.starts_with("0x") ||
-          s.starts_with("0X") || s.starts_with("nan") ||
-          s.starts_with("-nan") || s.starts_with("inf") ||
-          s.starts_with("-inf");
-      if (!hasFloatMarker)
-        valStr.append(".0");
-      // Suffix: keep `f` for f16/f32; omit for f64.
-      if (!floatAttr.getType().isF64())
-        valStr.append("f");
+      const APFloat &value = floatAttr.getValue();
+      const bool isF64 = floatAttr.getType().isF64();
+      // `APFloat::toString` spells non-finite values the MLIR way ("Inf",
+      // "-Inf", "NaN"), which no C++ compiler accepts. Spell them with the
+      // clang builtins instead, like __builtin_fmod above: they need no extra
+      // header and stay constant expressions. Narrower float types take the
+      // f32 builtin through their implicit conversion.
+      if (value.isNaN()) {
+        valStr = isF64 ? "__builtin_nan(\"\")" : "__builtin_nanf(\"\")";
+      } else if (value.isInfinity()) {
+        valStr = isF64 ? "__builtin_inf()" : "__builtin_inff()";
+        if (value.isNegative()) {
+          valStr.insert(valStr.begin(), '-');
+        }
+      } else {
+        value.toString(valStr);
+        llvm::StringRef s(valStr);
+        // Ensure the literal parses as a floating-point constant in C/C++.
+        // `APFloat::toString` may emit "1" for integral values; make it "1.0".
+        const bool hasFloatMarker =
+            s.contains('.') || s.contains('e') || s.contains('E') ||
+            s.contains('p') || s.contains('P') || s.starts_with("0x") ||
+            s.starts_with("0X") || s.starts_with("nan") ||
+            s.starts_with("-nan") || s.starts_with("inf") ||
+            s.starts_with("-inf");
+        if (!hasFloatMarker)
+          valStr.append(".0");
+        // Suffix: keep `f` for f16/f32; omit for f64.
+        if (!isF64)
+          valStr.append("f");
+      }
       auto constAttr = emitc::OpaqueAttr::get(rewriter.getContext(), valStr);
       rewriter.replaceOpWithNewOp<emitc::ConstantOp>(op, newType, constAttr);
       return success();
