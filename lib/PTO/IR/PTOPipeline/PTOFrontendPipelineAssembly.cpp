@@ -19,33 +19,44 @@ static ParseResult parseFrontendInitializePipeOp(OpAsmParser &parser,
 }
 
 template <typename InitOpT>
-static void printFrontendInitAttrs(InitOpT op, OpAsmPrinter &p) {
-  p << " {";
-  bool needsComma = false;
-  auto printClause = [&p, &needsComma](StringRef keyword, auto value) {
-    if (needsComma) {
-      p << ", ";
-    }
-    p << keyword << " = " << value;
-    needsComma = true;
-  };
+static void printFrontendInitAttrs(InitOpT op, OpAsmPrinter& p)
+{
+    p << " {";
+    bool needsComma = false;
+    auto printClause = [&p, &needsComma](StringRef keyword, auto value) {
+        if (needsComma) {
+            p << ", ";
+        }
+        p << keyword << " = " << value;
+        needsComma = true;
+    };
 
-  printClause("id", op.getId());
-  printClause("dir_mask", static_cast<int32_t>(op.getDirMask()));
-  printClause("slot_size", op.getSlotSize());
-  if (auto slotNumAttr = op.getSlotNumAttr()) {
-    printClause("slot_num", slotNumAttr.getInt());
-  }
-  if (auto localSlotNumAttr = op.getLocalSlotNumAttr()) {
-    printClause("local_slot_num", localSlotNumAttr.getInt());
-  }
-  if (auto noSplitAttr = op.getNosplitAttr()) {
-    printClause("nosplit", noSplitAttr.getValue() ? "true" : "false");
-  }
-  if (auto accPushEpilogueAttr = op.getAccPushEpilogueAttr()) {
-    printClause("acc_push_epilogue", accPushEpilogueAttr);
-  }
-  p << "}";
+    printClause("id", op.getId());
+    printClause("dir_mask", static_cast<int32_t>(op.getDirMask()));
+    if (op.getCtrlAttr()) {
+        printClause("ctrl", op.getCtrlAttr());
+    } else {
+        printClause("slot_size", op.getSlotSize());
+    }
+    if (op.getChannelAttr()) {
+        printClause("channel", op.getChannelAttr());
+    }
+    if (op.getPeerFuncAttr()) {
+        printClause("peer_func", op.getPeerFuncAttr());
+    }
+    if (auto slotNumAttr = op.getSlotNumAttr()) {
+        printClause("slot_num", slotNumAttr.getInt());
+    }
+    if (auto localSlotNumAttr = op.getLocalSlotNumAttr()) {
+        printClause("local_slot_num", localSlotNumAttr.getInt());
+    }
+    if (auto noSplitAttr = op.getNosplitAttr()) {
+        printClause("nosplit", noSplitAttr.getValue() ? "true" : "false");
+    }
+    if (auto accPushEpilogueAttr = op.getAccPushEpilogueAttr()) {
+        printClause("acc_push_epilogue", accPushEpilogueAttr);
+    }
+    p << "}";
 }
 
 template <typename InitOpT>
@@ -82,7 +93,7 @@ static void printFrontendInitializePipeOp(InitOpT op, OpAsmPrinter &p) {
       op->getAttrs(),
       /*elidedAttrs=*/{"id", "dir_mask", "slot_size", "slot_num",
                        "local_slot_num", "acc_push_epilogue",
-                       "nosplit", "operandSegmentSizes"});
+                       "nosplit", "ctrl", "channel", "peer_func", "operandSegmentSizes"});
 }
 
 static std::optional<uint64_t>

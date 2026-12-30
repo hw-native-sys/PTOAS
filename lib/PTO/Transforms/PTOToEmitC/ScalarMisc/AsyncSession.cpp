@@ -20,6 +20,51 @@ using namespace mlir::pto;
 namespace mlir {
 namespace pto {
 
+struct CtrlInitToEmitC : OpConversionPattern<InitializeCtrlPipeOp> {
+    using OpConversionPattern::OpConversionPattern;
+
+    LogicalResult matchAndRewrite(
+        InitializeCtrlPipeOp op, OpAdaptor, ConversionPatternRewriter& rewriter) const override
+    {
+        auto type = buildTPipeTokenFromInitOp(op, PTOArch::A5);
+        if (failed(type)) {
+            return op.emitOpError("control pipe resources have not been assigned");
+        }
+        // The ISA pipe owns noncopyable credit state. Construct it once in its
+        // lexical scope, even when EmitC hoists SSA declarations for a CFG.
+        std::string name = "ptoas_ctrl_pipe_" + std::to_string(op.getFlagBaseAttr().getInt());
+        std::string base = std::to_string(op.getSsbufBaseAttr().getInt());
+        std::string buffers = op.getDirMask() == 1 ? base + ", 0" : "0, " + base;
+        rewriter.create<emitc::VerbatimOp>(op.getLoc(), *type + " " + name + "(nullptr, " + buffers + ");");
+        auto handle = getTypeConverter()->convertType(op.getPipe().getType());
+        rewriter.replaceOpWithNewOp<emitc::LiteralOp>(op, handle, name);
+        return success();
+    }
+};
+
+struct CtrlPushToEmitC : OpConversionPattern<TPushCtrlOp> {
+    using OpConversionPattern::OpConversionPattern;
+
+    LogicalResult matchAndRewrite(TPushCtrlOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter) const override
+    {
+        rewriter.replaceOpWithNewOp<emitc::CallOpaqueOp>(
+            op, TypeRange{}, "PTOAS_CtrlPush", ArrayAttr{}, ArrayAttr{}, adaptor.getOperands());
+        return success();
+    }
+};
+
+struct CtrlPopToEmitC : OpConversionPattern<TPopCtrlOp> {
+    using OpConversionPattern::OpConversionPattern;
+
+    LogicalResult matchAndRewrite(TPopCtrlOp op, OpAdaptor adaptor, ConversionPatternRewriter& rewriter) const override
+    {
+        Type type = getTypeConverter()->convertType(op.getValue().getType());
+        rewriter.replaceOpWithNewOp<emitc::CallOpaqueOp>(
+            op, TypeRange{type}, "PTOAS_CtrlPop", ArrayAttr{}, ArrayAttr{}, adaptor.getOperands());
+        return success();
+    }
+};
+
 static void emitLoweredTPipeInit(
     Operation* op, ConversionPatternRewriter& rewriter, Type emitPipeTy, StringRef tpipeTok, ValueRange initOperands)
 {
@@ -506,6 +551,7 @@ void populateScalarMiscAsyncSessionPatterns(RewritePatternSet &patterns,
   patterns.add<PTOAsyncEventToEmitC<pto::WaitAsyncEventOp>>(typeConverter, ctx, "PTOAS__ASYNC_EVENT_WAIT");
   patterns.add<PTOAsyncEventToEmitC<pto::TestAsyncEventOp>>(typeConverter, ctx, "PTOAS__ASYNC_EVENT_TEST");
   patterns.add<PTOInitializeL2G2LPipeToEmitC>(typeConverter, ctx, targetArch);
+  patterns.add<CtrlInitToEmitC, CtrlPushToEmitC, CtrlPopToEmitC>(typeConverter, ctx);
   patterns.add<PTOInitializeL2LPipeToEmitC>(typeConverter, ctx, targetArch);
 }
 

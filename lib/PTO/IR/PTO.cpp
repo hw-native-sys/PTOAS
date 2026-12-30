@@ -110,6 +110,7 @@
 
 // Frontend/internal pipelines, asynchronous communication, and SIMT support.
 #include "PTOPipeline/PTOFrontendPipelineAssembly.cpp"
+#include "PTOPipeline/PTOCtrlPipeline.cpp"
 #include "PTOPipeline/PTOFrontendPipelineResources.cpp"
 #include "PTOPipeline/PTOFrontendPipelineLookup.cpp"
 #include "PTOPipeline/PTOFrontendPipelineDirection.cpp"
@@ -118,20 +119,25 @@
 #include "PTOPipeline/PTOCollectiveAndPipelineVerification.cpp"
 #include "PTOPipeline/PTOAivPipelineVerification.cpp"
 
-LogicalResult mlir::pto::verifyFrontendPeerContracts(ModuleOp module) {
-  WalkResult result = module.walk([](Operation *op) {
-    LogicalResult status = success();
-    if (auto imported = dyn_cast<ImportReservedBufferOp>(op))
-      status = verifyImportedPeerBuffer(imported);
-    else if (auto producer = dyn_cast<AicInitializePipeOp>(op))
-      status = verifyAicPeerContract(producer);
-    else if (auto consumer = dyn_cast<AivInitializePipeOp>(op)) {
-      if (auto epilogue = consumer.getAccPushEpilogueAttr())
-        status = verifyAivFixpipe(consumer, epilogue);
+LogicalResult mlir::pto::verifyFrontendPeerContracts(ModuleOp module)
+{
+    if (failed(verifyCtrlPipePairs(module))) {
+        return failure();
     }
-    return failed(status) ? WalkResult::interrupt() : WalkResult::advance();
-  });
-  return failure(result.wasInterrupted());
+    WalkResult result = module.walk([](Operation* op) {
+        LogicalResult status = success();
+        if (auto imported = dyn_cast<ImportReservedBufferOp>(op)) {
+            status = verifyImportedPeerBuffer(imported);
+        } else if (auto producer = dyn_cast<AicInitializePipeOp>(op)) {
+            status = verifyAicPeerContract(producer);
+        } else if (auto consumer = dyn_cast<AivInitializePipeOp>(op)) {
+            if (auto epilogue = consumer.getAccPushEpilogueAttr()) {
+                status = verifyAivFixpipe(consumer, epilogue);
+            }
+        }
+        return failed(status) ? WalkResult::interrupt() : WalkResult::advance();
+    });
+    return failure(result.wasInterrupted());
 }
 
 #include "PTOPipeline/PTOFrontendPipelineTransferOps.cpp"

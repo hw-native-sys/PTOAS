@@ -79,6 +79,7 @@ static bool isDirectSimtOperation(Operation *op) {
 static bool isForbiddenPipeOperation(Operation *op) {
   return isa<RecordEventOp, WaitEventOp, BarrierSyncOp, AicInitializePipeOp,
              AivInitializePipeOp, InitializeL2G2LPipeOp, InitializeL2LPipeOp,
+             InitializeCtrlPipeOp, TPushCtrlOp, TPopCtrlOp,
              DeclareEventIdArrayOp, EventIdArrayGetOp, EventIdArraySetOp,
              SetFlagOp, WaitFlagOp, SetFlagDynOp, WaitFlagDynOp, GetBufOp,
              RlsBufOp, SyncSetOp, SyncWaitOp, SetCrossBlockOp, WaitCrossBlockOp,

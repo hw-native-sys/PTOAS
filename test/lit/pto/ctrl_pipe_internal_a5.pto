@@ -1,0 +1,49 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+//
+// RUN: pto-test-opt %s --pto-resolve-reserved-buffers | FileCheck %s
+// RUN: not ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto %s -o - 2>&1 | FileCheck %s --check-prefix=BACKEND
+// RUN: not ptoas --pto-arch=a3 %s -o - 2>&1 | FileCheck %s --check-prefix=A3
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @cube_outer() attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %p = pto.initialize_ctrl_pipe {channel = "outer", peer_func = @vec_outer, dir_mask = 2 : i8,
+      slot_num = 2 : i32, ctrl = #pto.ctrl_pipe<payload = i32, aivs = aiv0, merge = none>} -> !pto.pipe
+    func.call @cube_inner() : () -> ()
+    %v = pto.tpop_ctrl(%p : !pto.pipe) -> i32
+    pto.tfree(%p : !pto.pipe) {split = 0}
+    return
+  }
+  func.func @vec_outer() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %p = pto.initialize_ctrl_pipe {channel = "outer", peer_func = @cube_outer, dir_mask = 2 : i8,
+      slot_num = 2 : i32, ctrl = #pto.ctrl_pipe<payload = i32, aivs = aiv0, merge = none>} -> !pto.pipe
+    %v = arith.constant 7 : i32
+    pto.tpush_ctrl(%p, %v : !pto.pipe, i32)
+    func.call @vec_inner() : () -> ()
+    return
+  }
+  func.func @cube_inner() attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %p = pto.initialize_ctrl_pipe {channel = "inner", peer_func = @vec_inner, dir_mask = 2 : i8,
+      slot_num = 2 : i32, ctrl = #pto.ctrl_pipe<payload = i32, aivs = aiv0, merge = none>} -> !pto.pipe
+    %v = pto.tpop_ctrl(%p : !pto.pipe) -> i32
+    pto.tfree(%p : !pto.pipe) {split = 0}
+    return
+  }
+  func.func @vec_inner() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %p = pto.initialize_ctrl_pipe {channel = "inner", peer_func = @cube_inner, dir_mask = 2 : i8,
+      slot_num = 2 : i32, ctrl = #pto.ctrl_pipe<payload = i32, aivs = aiv0, merge = none>} -> !pto.pipe
+    %v = arith.constant 9 : i32
+    pto.tpush_ctrl(%p, %v : !pto.pipe, i32)
+    return
+  }
+}
+
+// CHECK-COUNT-2: channel = "outer"{{.*}}flag_base = 2{{.*}}ssbuf_base = 264
+// CHECK-COUNT-2: channel = "inner"{{.*}}flag_base = 0{{.*}}ssbuf_base = 256
+// A3: control pipes require the A5 target
+// BACKEND: scalar control pipes require --pto-backend=emitc

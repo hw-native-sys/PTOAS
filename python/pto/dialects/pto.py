@@ -21,9 +21,15 @@ from ._ods_common import (
 from ptoas import _core as _pto_mod
 
 
+_INTERNAL_CTRL_OPS = {
+    "InitializeCtrlPipeOp", "TPushCtrlOp", "TPopCtrlOp",
+    "initialize_ctrl_pipe", "tpush_ctrl", "tpop_ctrl",
+}
+
+
 def _export_generated_symbols():
     for name, obj in _pto_ops_gen.__dict__.items():
-        if name.startswith("_"):
+        if name.startswith("_") or name in _INTERNAL_CTRL_OPS:
             continue
         globals()[name] = obj
 
@@ -1114,7 +1120,7 @@ _comm_builder(WaitAsyncEventOp, comm_wait_async_event, ("event", "session"))
 def _install_op_aliases():
     added = []
     for name, obj in _pto_ops_gen.__dict__.items():
-        if not isinstance(obj, type):
+        if name in _INTERNAL_CTRL_OPS or not isinstance(obj, type):
             continue
         if not issubclass(obj, _ods_ir.OpView):
             continue
@@ -1131,6 +1137,30 @@ def _install_op_aliases():
 
 
 __all__.extend(_install_op_aliases())
+
+
+def _install_pipe_init(cls, function):
+    def build(dir_mask, slot_size=None, **kwargs):
+        return cls(dir_mask, slot_size, **kwargs).operation
+
+    globals()[function.__name__] = build
+
+    # Operation.opview uses the registered class, including for parsed data pipes.
+    # Reloading this module must not wrap the same constructor twice.
+    if cls.__init__.__module__ == __name__:
+        return
+    original_init = cls.__init__
+
+    def init(self, dir_mask, slot_size=None, **kwargs):
+        if slot_size is None and kwargs.get("ctrl") is None:
+            raise TypeError("data pipe initialization requires slot_size")
+        original_init(self, dir_mask, 4 if slot_size is None else slot_size, **kwargs)
+
+    cls.__init__ = init
+
+
+_install_pipe_init(_pto_ops_gen.AicInitializePipeOp, _pto_ops_gen.aic_initialize_pipe)
+_install_pipe_init(_pto_ops_gen.AivInitializePipeOp, _pto_ops_gen.aiv_initialize_pipe)
 
 # -----------------------------------------------------------------------------
 # Experimental VPTO Python DSL (`@pto.vkernel`)

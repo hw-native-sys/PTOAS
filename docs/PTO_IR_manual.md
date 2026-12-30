@@ -9539,6 +9539,10 @@ pto.wait_event [#pto.pipe_event_type<TVEC>, #pto.sync_op_type<TSCALAR>, #pto.eve
 - Hard mode requires no workspace operands and no `used_cores`.
 - `core_type` remains required in Hard mode because lowering selects
   `SYNCALL<SyncCoreType::...>()` from it.
+- On A5 EmitC targets, Hard `mix` uses intra-block flags 12 and 13; PTOAS
+  reserves that flag pair across the calling kernel scope when planning data
+  and control pipes, leaving seven flag pairs for pipes when no other flags
+  are occupied and diagnosing explicit data pipe `flag_base` overlaps.
 - Soft mode always requires `gm_workspace`.
 - Soft `aiv_only`, `aic_only`, and `mix` use the same operand ABI.
 - `gm_workspace` must be a GM `!pto.ptr`, `!pto.tensor_view`, or
@@ -9941,7 +9945,8 @@ frontend/framework generated IR. The detailed design document is:
   Cube-side `pto.tpop_from_aiv` describes the complete unsplit tile and, when
   its valid shape is dynamic, receives the full `valid_row` / `valid_col`.
 - `pto.tpop_from_aic` and `pto.tpop_from_aiv` are result-valued frontend ops.
-- Pipe entries support two forms:
+- A5 control pipes carry an `i32` scalar by value. See [A5 scalar control pipes](#a5-scalar-control-pipes).
+- Data pipe entries support two forms:
   - tile entry: `!pto.tile_buf<...>` or the equivalent local memref after view
     lowering.
   - global entry: `!pto.tensor_view<...>` or the equivalent GM descriptor after
@@ -9997,6 +10002,63 @@ frontend/framework generated IR. The detailed design document is:
   pipe must be identical in order on both vector cores. They do not need to
   reach each operation at the same time; only the relative order must remain
   consistent.
+
+#### A5 scalar control pipes
+
+Use an A5 PTO-ISA with `CtrlPipeConfig` and both control directions
+(e.g. `3bf08f73`). The older `bed4f813` headers lack these interfaces.
+The two functions name a channel and each other. Their local IDs may differ.
+Scalar control pipes require the EmitC backend (`--pto-backend=emitc`).
+
+```mlir
+// In @vec, each AIV publishes one predicate.
+pto.aiv_initialize_pipe {id = 7, dir_mask = 2, slot_num = 2, channel = "req", peer_func = @cube,
+  ctrl = #pto.ctrl_pipe<payload = i32, aivs = both, merge = or>} ()
+pto.tpush_to_aic(%pred : i32) {id = 7, split = 0}
+
+// In @cube, the result is a copy and remains valid after tfree.
+pto.aic_initialize_pipe {id = 20, dir_mask = 2, slot_num = 2, channel = "req", peer_func = @vec,
+  ctrl = #pto.ctrl_pipe<payload = i32, aivs = both, merge = or>} ()
+%value = pto.tpop_from_aiv {id = 20, split = 0} -> i32
+pto.tfree_from_aiv {id = 20, split = 0}
+```
+
+- V2C (`dir_mask = 2`) uses `aivs = aiv0`, `aiv1` or `both`. Logical
+  `or` and `and` reduce nonzero predicates to 0 or 1. A single producer
+  may use `none` to preserve all bits.
+- C2V (`dir_mask = 1`) uses `merge = none` and broadcasts all 32 bits to
+  the selected AIVs. Use a separate channel for a reply. Inactive AIVs
+  do not communicate and their pop result is zero.
+- Both endpoints must agree on direction, participants, merge, depth and
+  synchronization. The optional `enable_forward` and `enable_backward`
+  fields default to true. When disabling either edge, the caller must
+  provide the corresponding publication or slot reuse ordering.
+- Use `split = 0`. Do not specify buffers, valid shape, subblock overrides,
+  `nosplit`, `local_slot_num`, or an accumulator epilogue. Control pipes
+  do not support `talloc`. With backward synchronization, match each pop
+  with one FIFO-order free in the same block. At most `slot_num` messages
+  may be outstanding. Keep initializations outside the message loop.
+- PTOAS infers a 4-byte logical slot and allocates 8 bytes per dual-AIV
+  V2C slot or 4 bytes otherwise. The initial allocation window is
+  `[0x100, 0x1c8)`, based on the A5 ISA control FIFO test. Reserve the
+  window for compiler use. Each channel also occupies one pair of flags.
+- In A5 EmitC kernels that use hard `SYNCALL<Mix>`, PTOAS reserves
+  intra-block flags 12 and 13 before allocating data and control pipes.
+  This leaves seven flag pairs for pipes when no other flags are in use.
+  Explicit data pipe flag ranges must avoid both reserved flags.
+- AIV1 traffic requires both lanes to reach the control calls. When mixing
+  with AIV0-only data traffic, explicitly guard the data portion using the
+  subblock ID. Initialize in the entry block of the enclosing scope after
+  control-flow lowering.
+- Direct callers and callees share the compiler allocation window and event
+  pool so nested channels cannot overwrite unread messages. Compile the
+  communicating kernels together. Independently compiled backend jobs
+  cannot share a resource plan and are rejected for control pipes.
+
+The PTODSL `pipe.v2c` and `pipe.c2v` factories accept `channel`, `peer_func`,
+`slot_num` and `ctrl` (an MLIR attribute or its spelling). Pass the peer
+symbol without `@`. The existing `push`, `pop` and `free` methods operate
+on the scalar channel. See [the full example](../test/lit/pto/ctrl_pipe_a5.pto).
 
 ##### `pto.reserve_buffer` - Reserve Local Consumer FIFO Buffer
 

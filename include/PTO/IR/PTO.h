@@ -426,6 +426,8 @@ ReserveBufferOp findReserveBufferByName(func::FuncOp funcOp, StringRef name);
 
 /// Verify cross-function frontend contracts while the owning module is stable.
 /// Ordinary operation verifiers must not traverse peer function bodies.
+bool isCtrlPipe(Value handle);
+LogicalResult verifyCtrlPipePairs(ModuleOp module);
 LogicalResult verifyFrontendPeerContracts(ModuleOp module);
 
 } // namespace pto

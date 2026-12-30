@@ -1,0 +1,284 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+//
+// RUN: split-file %s %t
+// RUN: sed '/channel = "p7"/d' %t/base.pto > %t/seven.pto
+// RUN: pto-test-opt %t/seven.pto --pto-resolve-reserved-buffers | FileCheck %s --check-prefix=MIX
+// RUN: ptoas --pto-arch=a5 --pto-backend=emitc %t/seven.pto -o - | FileCheck %s --check-prefix=CPP --implicit-check-not='TPipe<12,'
+// RUN: not pto-test-opt %t/base.pto --pto-resolve-reserved-buffers 2>&1 | FileCheck %s --check-prefix=FULL
+// RUN: sed '/pto.syncall/d' %t/base.pto | pto-test-opt --pto-resolve-reserved-buffers | FileCheck %s --check-prefix=FREE
+// RUN: sed 's/sync_core_type<mix>/sync_core_type<aic_only>/' %t/base.pto | pto-test-opt --pto-resolve-reserved-buffers | FileCheck %s --check-prefix=FREE
+// RUN: sed 's/sync_core_type<mix>/sync_core_type<aiv_only>/' %t/base.pto | pto-test-opt --pto-resolve-reserved-buffers | FileCheck %s --check-prefix=FREE
+// RUN: pto-test-opt %t/soft_mix.pto --pto-resolve-reserved-buffers | FileCheck %s --check-prefix=FREE
+// RUN: pto-test-opt %t/scoped_kernels.pto --pto-resolve-reserved-buffers | FileCheck %s --check-prefix=SCOPED
+// RUN: pto-test-opt %t/nested_same_name.pto --pto-resolve-reserved-buffers | FileCheck %s --check-prefix=NESTED
+
+//--- base.pto
+// The seventh V2C notification can reach the Cube before either AIV enters
+// the barrier. The two protocols must have different flag pairs.
+#policy = #pto.ctrl_pipe<payload = i32, aivs = both, merge = or>
+module attributes {pto.target_arch = "a5"} {
+  // This independent channel shares a leaf function with @cube. Its flags
+  // and SSBuffer range must stay available in the kernel below.
+  func.func private @shared() {
+    return
+  }
+  func.func @aux_cube() attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %a = pto.initialize_ctrl_pipe {channel = "aux", peer_func = @aux_vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    func.call @shared() : () -> ()
+    return
+  }
+  func.func @aux_vec() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a = pto.initialize_ctrl_pipe {channel = "aux", peer_func = @aux_cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    return
+  }
+  func.func @cube() attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %p0 = pto.initialize_ctrl_pipe {channel = "p0", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %p1 = pto.initialize_ctrl_pipe {channel = "p1", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %p2 = pto.initialize_ctrl_pipe {channel = "p2", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %p3 = pto.initialize_ctrl_pipe {channel = "p3", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %p4 = pto.initialize_ctrl_pipe {channel = "p4", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %p5 = pto.initialize_ctrl_pipe {channel = "p5", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %p6 = pto.initialize_ctrl_pipe {channel = "p6", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %p7 = pto.initialize_ctrl_pipe {channel = "p7", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    func.call @shared() : () -> ()
+    pto.syncall() mode = #pto.sync_all_mode<hard>, core_type = #pto.sync_core_type<mix>
+    %value = pto.tpop_ctrl(%p6 : !pto.pipe) -> i32
+    pto.tfree(%p6 : !pto.pipe) {split = 0}
+    return
+  }
+  func.func @vec(%value: i32) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %p0 = pto.initialize_ctrl_pipe {channel = "p0", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %p1 = pto.initialize_ctrl_pipe {channel = "p1", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %p2 = pto.initialize_ctrl_pipe {channel = "p2", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %p3 = pto.initialize_ctrl_pipe {channel = "p3", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %p4 = pto.initialize_ctrl_pipe {channel = "p4", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %p5 = pto.initialize_ctrl_pipe {channel = "p5", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %p6 = pto.initialize_ctrl_pipe {channel = "p6", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %p7 = pto.initialize_ctrl_pipe {channel = "p7", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    pto.tpush_ctrl(%p6, %value : !pto.pipe, i32)
+    pto.syncall() mode = #pto.sync_all_mode<hard>, core_type = #pto.sync_core_type<mix>
+    return
+  }
+}
+
+// MIX: channel = "aux"{{.*}}flag_base = 0{{.*}}ssbuf_base = 256
+// MIX: channel = "p0"{{.*}}flag_base = 0{{.*}}ssbuf_base = 256
+// MIX: channel = "p5"{{.*}}flag_base = 10{{.*}}ssbuf_base = 336
+// MIX-COUNT-2: channel = "p6"{{.*}}flag_base = 14{{.*}}ssbuf_base = 352
+// CPP-LABEL: AICORE void vec(
+// CPP: pto::TPipe<14, pto::Direction::DIR_V2C_CTRL
+// CPP: PTOAS_CtrlPush(ptoas_ctrl_pipe_14,
+// CPP: SYNCALL<SyncCoreType::Mix>();
+// CPP-LABEL: AICORE void cube(
+// CPP: pto::TPipe<14, pto::Direction::DIR_V2C_CTRL
+// CPP: SYNCALL<SyncCoreType::Mix>();
+// CPP: PTOAS_CtrlPop(ptoas_ctrl_pipe_14)
+// FULL: requires all pipe components in a function to fit within 16 hardware flag ids
+// FREE: channel = "p6"{{.*}}flag_base = 12
+// FREE: channel = "p7"{{.*}}flag_base = 14
+
+//--- soft_mix.pto
+#policy = #pto.ctrl_pipe<payload = i32, aivs = both, merge = or>
+module attributes {pto.target_arch = "a5"} {
+  func.func @cube(%ws: !pto.ptr<i32, gm>) attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %p0 = pto.initialize_ctrl_pipe {channel = "p0", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %p1 = pto.initialize_ctrl_pipe {channel = "p1", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %p2 = pto.initialize_ctrl_pipe {channel = "p2", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %p3 = pto.initialize_ctrl_pipe {channel = "p3", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %p4 = pto.initialize_ctrl_pipe {channel = "p4", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %p5 = pto.initialize_ctrl_pipe {channel = "p5", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %p6 = pto.initialize_ctrl_pipe {channel = "p6", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %p7 = pto.initialize_ctrl_pipe {channel = "p7", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    pto.syncall(%ws : !pto.ptr<i32, gm>) mode = #pto.sync_all_mode<soft>, core_type = #pto.sync_core_type<mix>
+    return
+  }
+  func.func @vec(%ws: !pto.ptr<i32, gm>) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %p0 = pto.initialize_ctrl_pipe {channel = "p0", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %p1 = pto.initialize_ctrl_pipe {channel = "p1", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %p2 = pto.initialize_ctrl_pipe {channel = "p2", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %p3 = pto.initialize_ctrl_pipe {channel = "p3", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %p4 = pto.initialize_ctrl_pipe {channel = "p4", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %p5 = pto.initialize_ctrl_pipe {channel = "p5", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %p6 = pto.initialize_ctrl_pipe {channel = "p6", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %p7 = pto.initialize_ctrl_pipe {channel = "p7", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    pto.syncall(%ws : !pto.ptr<i32, gm>) mode = #pto.sync_all_mode<soft>, core_type = #pto.sync_core_type<mix>
+    return
+  }
+}
+
+//--- scoped_kernels.pto
+// Kernel A invokes hard SYNCALL<Mix> twice through a sibling helper callee;
+// it reserves only one flag pair (12/13), while independent Kernel B reuses
+// all 8 pairs including 12/13.
+#policy = #pto.ctrl_pipe<payload = i32, aivs = both, merge = or>
+module attributes {pto.target_arch = "a5"} {
+  func.func @kernel_a() attributes {pto.entry} {
+    pto.section.cube {
+      func.call @cube_a() : () -> ()
+    }
+    pto.section.vector {
+      func.call @vec_a() : () -> ()
+    }
+    func.call @sync_helper() : () -> ()
+    return
+  }
+  func.func private @sync_helper() {
+    pto.syncall() mode = #pto.sync_all_mode<hard>, core_type = #pto.sync_core_type<mix>
+    pto.syncall() mode = #pto.sync_all_mode<hard>, core_type = #pto.sync_core_type<mix>
+    return
+  }
+  func.func private @cube_a() attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %a0 = pto.initialize_ctrl_pipe {channel = "a0", peer_func = @vec_a, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %a1 = pto.initialize_ctrl_pipe {channel = "a1", peer_func = @vec_a, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %a2 = pto.initialize_ctrl_pipe {channel = "a2", peer_func = @vec_a, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %a3 = pto.initialize_ctrl_pipe {channel = "a3", peer_func = @vec_a, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %a4 = pto.initialize_ctrl_pipe {channel = "a4", peer_func = @vec_a, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %a5 = pto.initialize_ctrl_pipe {channel = "a5", peer_func = @vec_a, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %a6 = pto.initialize_ctrl_pipe {channel = "a6", peer_func = @vec_a, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    return
+  }
+  func.func private @vec_a() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %a0 = pto.initialize_ctrl_pipe {channel = "a0", peer_func = @cube_a, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %a1 = pto.initialize_ctrl_pipe {channel = "a1", peer_func = @cube_a, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %a2 = pto.initialize_ctrl_pipe {channel = "a2", peer_func = @cube_a, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %a3 = pto.initialize_ctrl_pipe {channel = "a3", peer_func = @cube_a, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %a4 = pto.initialize_ctrl_pipe {channel = "a4", peer_func = @cube_a, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %a5 = pto.initialize_ctrl_pipe {channel = "a5", peer_func = @cube_a, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %a6 = pto.initialize_ctrl_pipe {channel = "a6", peer_func = @cube_a, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    return
+  }
+
+  func.func @kernel_b() attributes {pto.entry} {
+    pto.section.cube {
+      func.call @cube_b() : () -> ()
+    }
+    pto.section.vector {
+      func.call @vec_b() : () -> ()
+    }
+    return
+  }
+  func.func private @cube_b() attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %b0 = pto.initialize_ctrl_pipe {channel = "b0", peer_func = @vec_b, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %b1 = pto.initialize_ctrl_pipe {channel = "b1", peer_func = @vec_b, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %b2 = pto.initialize_ctrl_pipe {channel = "b2", peer_func = @vec_b, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %b3 = pto.initialize_ctrl_pipe {channel = "b3", peer_func = @vec_b, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %b4 = pto.initialize_ctrl_pipe {channel = "b4", peer_func = @vec_b, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %b5 = pto.initialize_ctrl_pipe {channel = "b5", peer_func = @vec_b, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %b6 = pto.initialize_ctrl_pipe {channel = "b6", peer_func = @vec_b, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %b7 = pto.initialize_ctrl_pipe {channel = "b7", peer_func = @vec_b, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    return
+  }
+  func.func private @vec_b() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %b0 = pto.initialize_ctrl_pipe {channel = "b0", peer_func = @cube_b, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %b1 = pto.initialize_ctrl_pipe {channel = "b1", peer_func = @cube_b, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %b2 = pto.initialize_ctrl_pipe {channel = "b2", peer_func = @cube_b, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %b3 = pto.initialize_ctrl_pipe {channel = "b3", peer_func = @cube_b, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %b4 = pto.initialize_ctrl_pipe {channel = "b4", peer_func = @cube_b, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %b5 = pto.initialize_ctrl_pipe {channel = "b5", peer_func = @cube_b, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %b6 = pto.initialize_ctrl_pipe {channel = "b6", peer_func = @cube_b, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    %b7 = pto.initialize_ctrl_pipe {channel = "b7", peer_func = @cube_b, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    return
+  }
+}
+
+// SCOPED-LABEL: func.func private @cube_a()
+// SCOPED: channel = "a0"{{.*}}flag_base = 0{{.*}}ssbuf_base = 256
+// SCOPED: channel = "a6"{{.*}}flag_base = 14{{.*}}ssbuf_base = 352
+// SCOPED-LABEL: func.func private @cube_b()
+// SCOPED: channel = "b0"{{.*}}flag_base = 0{{.*}}ssbuf_base = 256
+// SCOPED: channel = "b6"{{.*}}flag_base = 12{{.*}}ssbuf_base = 352
+// SCOPED: channel = "b7"{{.*}}flag_base = 14{{.*}}ssbuf_base = 368
+
+//--- nested_same_name.pto
+// Same-named functions in distinct nested modules must stay isolated across
+// call graphs, flag pools, channel keys, and SSBuffer allocations.
+#policy = #pto.ctrl_pipe<payload = i32, aivs = both, merge = or>
+module attributes {pto.target_arch = "a5"} {
+  module @m_mix {
+    func.func @entry() attributes {pto.entry} {
+      pto.section.cube {
+        func.call @cube() : () -> ()
+      }
+      pto.section.vector {
+        func.call @vec() : () -> ()
+      }
+      func.call @helper() : () -> ()
+      return
+    }
+    func.func private @helper() {
+      pto.syncall() mode = #pto.sync_all_mode<hard>, core_type = #pto.sync_core_type<mix>
+      return
+    }
+    func.func private @cube() attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+      %p0 = pto.initialize_ctrl_pipe {channel = "p0", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      %p1 = pto.initialize_ctrl_pipe {channel = "p1", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      %p2 = pto.initialize_ctrl_pipe {channel = "p2", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      %p3 = pto.initialize_ctrl_pipe {channel = "p3", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      %p4 = pto.initialize_ctrl_pipe {channel = "p4", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      %p5 = pto.initialize_ctrl_pipe {channel = "p5", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      %p6 = pto.initialize_ctrl_pipe {channel = "p6", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      return
+    }
+    func.func private @vec() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+      %p0 = pto.initialize_ctrl_pipe {channel = "p0", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      %p1 = pto.initialize_ctrl_pipe {channel = "p1", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      %p2 = pto.initialize_ctrl_pipe {channel = "p2", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      %p3 = pto.initialize_ctrl_pipe {channel = "p3", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      %p4 = pto.initialize_ctrl_pipe {channel = "p4", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      %p5 = pto.initialize_ctrl_pipe {channel = "p5", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      %p6 = pto.initialize_ctrl_pipe {channel = "p6", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      return
+    }
+  }
+  module @m_free {
+    func.func @entry() attributes {pto.entry} {
+      pto.section.cube {
+        func.call @cube() : () -> ()
+      }
+      pto.section.vector {
+        func.call @vec() : () -> ()
+      }
+      func.call @helper() : () -> ()
+      return
+    }
+    func.func private @helper() {
+      return
+    }
+    func.func private @cube() attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+      %p0 = pto.initialize_ctrl_pipe {channel = "p0", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      %p1 = pto.initialize_ctrl_pipe {channel = "p1", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      %p2 = pto.initialize_ctrl_pipe {channel = "p2", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      %p3 = pto.initialize_ctrl_pipe {channel = "p3", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      %p4 = pto.initialize_ctrl_pipe {channel = "p4", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      %p5 = pto.initialize_ctrl_pipe {channel = "p5", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      %p6 = pto.initialize_ctrl_pipe {channel = "p6", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      %p7 = pto.initialize_ctrl_pipe {channel = "p7", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      return
+    }
+    func.func private @vec() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+      %p0 = pto.initialize_ctrl_pipe {channel = "p0", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      %p1 = pto.initialize_ctrl_pipe {channel = "p1", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      %p2 = pto.initialize_ctrl_pipe {channel = "p2", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      %p3 = pto.initialize_ctrl_pipe {channel = "p3", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      %p4 = pto.initialize_ctrl_pipe {channel = "p4", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      %p5 = pto.initialize_ctrl_pipe {channel = "p5", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      %p6 = pto.initialize_ctrl_pipe {channel = "p6", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      %p7 = pto.initialize_ctrl_pipe {channel = "p7", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+      return
+    }
+  }
+}
+
+// NESTED-LABEL: module @m_mix
+// NESTED: channel = "p0"{{.*}}flag_base = 0{{.*}}ssbuf_base = 256
+// NESTED: channel = "p6"{{.*}}flag_base = 14{{.*}}ssbuf_base = 352
+// NESTED-LABEL: module @m_free
+// NESTED: channel = "p0"{{.*}}flag_base = 0{{.*}}ssbuf_base = 256
+// NESTED: channel = "p6"{{.*}}flag_base = 12{{.*}}ssbuf_base = 352
+// NESTED: channel = "p7"{{.*}}flag_base = 14{{.*}}ssbuf_base = 368

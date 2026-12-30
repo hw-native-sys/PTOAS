@@ -51,24 +51,42 @@ static LogicalResult verifyFrontendInitFixpipe(InitOpT op, PTOArch arch) {
   return success();
 }
 template <typename InitOpT>
-static LogicalResult verifyFrontendInitCommon(InitOpT op,
-                                              FunctionKernelKind expected,
-                                              StringRef kernelName) {
-  auto slotNumResult = verifyFrontendInitIdentity(op, expected, kernelName);
-  if (failed(slotNumResult))
-    return failure();
-  int32_t slotNum = *slotNumResult;
-  PTOArch arch = getTargetArch(op.getOperation());
-  auto globalOnly = verifyFrontendInitGlobalBacking(op, arch);
-  if (failed(globalOnly))
-    return failure();
-  if (*globalOnly)
-    return success();
-  if (failed(verifyFrontendInitLocalBuffers(op)) ||
-      failed(verifyFrontendInitLocalSlots(op, arch, slotNum)))
-    return failure();
+static LogicalResult verifyFrontendInitCommon(InitOpT op, FunctionKernelKind expected, StringRef kernelName)
+{
+    auto slotNumResult = verifyFrontendInitIdentity(op, expected, kernelName);
+    if (failed(slotNumResult)) {
+        return failure();
+    }
+    int32_t slotNum = *slotNumResult;
+    PTOArch arch = getTargetArch(op.getOperation());
+    if (op.getCtrlAttr()) {
+        const bool hasDataOptions =
+            op->getNumOperands() != 0 || op.getLocalSlotNumAttr() || op.getNosplitAttr() || op.getAccPushEpilogueAttr();
+        const auto slotBytes = op.getSlotSize();
+        if (hasDataOptions || slotBytes != sizeof(uint32_t)) {
+            return op.emitOpError("control pipes require scalar i32 slots and no data pipe buffers or options");
+        }
+        return verifyCtrlEndpoint(op, op.getCtrlAttr(), op.getDirMask(), slotNum);
+    }
+    const bool hasCtrlNames = op.getPeerFuncAttr() || op.getChannelAttr();
+    if (hasCtrlNames) {
+        return op.emitOpError("channel and peer_func require ctrl");
+    }
+    auto globalOnly = verifyFrontendInitGlobalBacking(op, arch);
+    if (failed(globalOnly)) {
+        return failure();
+    }
+    if (*globalOnly) {
+        return success();
+    }
+    if (failed(verifyFrontendInitLocalBuffers(op))) {
+        return failure();
+    }
+    if (failed(verifyFrontendInitLocalSlots(op, arch, slotNum))) {
+        return failure();
+    }
 
-  return verifyFrontendInitFixpipe(op, arch);
+    return verifyFrontendInitFixpipe(op, arch);
 }
 
 ParseResult AicInitializePipeOp::parse(OpAsmParser &parser,

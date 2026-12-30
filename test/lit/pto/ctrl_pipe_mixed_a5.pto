@@ -1,0 +1,53 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+//
+// RUN: pto-test-opt %s --pto-lower-frontend-pipe-ops --pto-plan-memory --pto-resolve-reserved-buffers | FileCheck %s --check-prefix=PLAN
+// RUN: not ptoas --pto-arch=a5 %s -o - 2>&1 | FileCheck %s --check-prefix=GUARD
+// RUN: sed 's/aivs = both/aivs = aiv0/g' %s > %t.pto
+// RUN: ptoas --pto-arch=a5 %t.pto -o - | FileCheck %s --check-prefix=SINGLE
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @cube() attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %fifo = pto.import_reserved_buffer {name = "data", peer_func = @vec} -> i32
+    pto.aic_initialize_pipe {id = 0, dir_mask = 1, slot_size = 1024, slot_num = 2}
+      (c2v_consumer_buf = %fifo : i32)
+    pto.aic_initialize_pipe {id = 1, dir_mask = 2, slot_num = 2, channel = "ctrl", peer_func = @vec_inner,
+      ctrl = #pto.ctrl_pipe<payload = i32, aivs = both, merge = or>} ()
+    %tile = pto.alloc_tile : !pto.tile_buf<loc=acc, dtype=f32, rows=16, cols=16, v_row=16, v_col=16, blayout=col_major, slayout=row_major, fractal=1024, pad=0>
+    pto.tpush_to_aiv(%tile : !pto.tile_buf<loc=acc, dtype=f32, rows=16, cols=16, v_row=16, v_col=16, blayout=col_major, slayout=row_major, fractal=1024, pad=0>) {id = 0, split = 0}
+    %msg = pto.tpop_from_aiv {id = 1, split = 0} -> i32
+    pto.tfree_from_aiv {id = 1, split = 0}
+    return
+  }
+  func.func @vec() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %fifo = pto.reserve_buffer {name = "data", size = 2048, location = #pto.address_space<vec>, auto = true} -> i32
+    pto.aiv_initialize_pipe {id = 0, dir_mask = 1, slot_size = 1024, slot_num = 2}
+      (c2v_consumer_buf = %fifo : i32)
+    %tile = pto.tpop_from_aic {id = 0, split = 0}
+      -> !pto.tile_buf<loc=vec, dtype=f32, rows=16, cols=16, v_row=16, v_col=16, blayout=row_major, slayout=none_box, fractal=512, pad=0>
+    pto.tfree_from_aic {id = 0, split = 0}
+    func.call @vec_inner() : () -> ()
+    return
+  }
+  func.func @vec_inner() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    pto.aiv_initialize_pipe {id = 1, dir_mask = 2, slot_num = 2, channel = "ctrl", peer_func = @cube,
+      ctrl = #pto.ctrl_pipe<payload = i32, aivs = both, merge = or>} ()
+    %one = arith.constant 1 : i32
+    pto.tpush_to_aic(%one : i32) {id = 1, split = 0}
+    return
+  }
+}
+
+// PLAN: pto.initialize_l2l_pipe{{.*}}flag_base = 0
+// PLAN: pto.initialize_ctrl_pipe {{.*}}flag_base = 2
+// PLAN: pto.initialize_l2l_pipe{{.*}}flag_base = 0
+// PLAN: pto.initialize_ctrl_pipe {{.*}}flag_base = 2
+// GUARD: AIV1 control traffic cannot share an implicit AIV0-only data pipe guard
+// SINGLE: PTOAS_CtrlPush(ptoas_ctrl_pipe_2,
+// SINGLE: if (get_subblockid() == 0)
+// SINGLE: vec_inner();

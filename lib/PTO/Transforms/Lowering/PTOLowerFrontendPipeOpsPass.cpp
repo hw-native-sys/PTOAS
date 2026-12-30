@@ -310,26 +310,33 @@ lowerBidirectionalFrontendInit(InitOpT initOp, IRRewriter &rewriter,
 }
 
 template <typename InitOpT>
-static FailureOr<FrontendPipeHandles> lowerFrontendInitOp(InitOpT initOp,
-                                                          IRRewriter &rewriter) {
-  MLIRContext *ctx = initOp.getContext();
-  FrontendPipeSpec spec{getTargetArch(initOp.getOperation()),
-                        PipeType::get(ctx),
-                        static_cast<int8_t>(initOp.getDirMask()),
-                        getFrontendSlotNum(initOp)};
+static FailureOr<FrontendPipeHandles> lowerFrontendInitOp(InitOpT initOp, IRRewriter& rewriter)
+{
+    MLIRContext* ctx = initOp.getContext();
+    FrontendPipeSpec spec{
+        getTargetArch(initOp.getOperation()), PipeType::get(ctx), static_cast<int8_t>(initOp.getDirMask()),
+        getFrontendSlotNum(initOp)};
 
-  switch (initOp.getDirMask()) {
-  case kC2VDirMask:
-    return lowerSingleDirectionFrontendInit(initOp, rewriter, spec,
-                                            initOp.getC2vConsumerBuf());
-  case kV2CDirMask:
-    return lowerSingleDirectionFrontendInit(initOp, rewriter, spec,
-                                            initOp.getV2cConsumerBuf());
-  case kBidirectionalDirMask:
-    return lowerBidirectionalFrontendInit(initOp, rewriter, spec);
-  default:
-    return FrontendPipeHandles{};
-  }
+    if (auto ctrl = initOp.getCtrlAttr()) {
+        auto pipe = rewriter.create<InitializeCtrlPipeOp>(
+            initOp.getLoc(), spec.pipeTy, initOp.getDirMaskAttr(), rewriter.getI32IntegerAttr(spec.slotNum), ctrl,
+            initOp.getChannelAttr(), initOp.getPeerFuncAttr(), IntegerAttr(), IntegerAttr());
+        FrontendPipeHandles handles;
+        handles.anchorOp = pipe;
+        (spec.dirMask == kC2VDirMask ? handles.c2vPipe : handles.v2cPipe) = pipe.getPipe();
+        return handles;
+    }
+
+    switch (initOp.getDirMask()) {
+        case kC2VDirMask:
+            return lowerSingleDirectionFrontendInit(initOp, rewriter, spec, initOp.getC2vConsumerBuf());
+        case kV2CDirMask:
+            return lowerSingleDirectionFrontendInit(initOp, rewriter, spec, initOp.getV2cConsumerBuf());
+        case kBidirectionalDirMask:
+            return lowerBidirectionalFrontendInit(initOp, rewriter, spec);
+        default:
+            return FrontendPipeHandles{};
+    }
 }
 
 template <typename InitOpT>
@@ -609,35 +616,39 @@ static LogicalResult lowerFrontendDataWithPipe(
 
 // A push lowers to a plain pipe push, with an optional subblock id.
 template <typename OpTy>
-static LogicalResult
-lowerFrontendPushOp(OpTy push, Value FrontendPipeHandles::*pipeSel,
-                    const char *dirName, Value subblockid,
-                    const FrontendDataLowering &ctx, IRRewriter &rewriter) {
-  return lowerFrontendDataWithPipe(
-      push, pipeSel, dirName, ctx,
-      [&rewriter, &push, &pipeSel, &subblockid](const FrontendPipeHandles &handles) {
-        rewriter.replaceOpWithNewOp<TPushOp>(push, push.getTile(),
-                                             handles.*pipeSel, subblockid,
-                                             push.getSplitAttr());
-        return success();
-      });
+static LogicalResult lowerFrontendPushOp(
+    OpTy push, Value FrontendPipeHandles::*pipeSel, const char* dirName, Value subblockid,
+    const FrontendDataLowering& ctx, IRRewriter& rewriter)
+{
+    return lowerFrontendDataWithPipe(
+        push, pipeSel, dirName, ctx, [&rewriter, &push, &pipeSel, &subblockid](const FrontendPipeHandles& handles) {
+            if (isCtrlPipe(handles.*pipeSel)) {
+                rewriter.replaceOpWithNewOp<TPushCtrlOp>(push, handles.*pipeSel, push.getTile());
+                return success();
+            }
+            rewriter.replaceOpWithNewOp<TPushOp>(
+                push, push.getTile(), handles.*pipeSel, subblockid, push.getSplitAttr());
+            return success();
+        });
 }
 
 // A pop allocates its destination tile, then moves it over the pipe.
 template <typename OpTy>
-static LogicalResult
-lowerFrontendPopOp(OpTy pop, Value FrontendPipeHandles::*pipeSel,
-                   const char *dirName, Value subblockid,
-                   const FrontendDataLowering &ctx, IRRewriter &rewriter) {
-  return lowerFrontendDataWithPipe(
-      pop, pipeSel, dirName, ctx,
-      [&rewriter, &pop, &pipeSel, &subblockid](const FrontendPipeHandles &handles) {
-        Value entry = createPopDestination(pop, handles, rewriter);
-        rewriter.create<TPopOp>(pop.getLoc(), entry, handles.*pipeSel,
-                                subblockid, pop.getSplitAttr());
-        rewriter.replaceOp(pop, entry);
-        return success();
-      });
+static LogicalResult lowerFrontendPopOp(
+    OpTy pop, Value FrontendPipeHandles::*pipeSel, const char* dirName, Value subblockid,
+    const FrontendDataLowering& ctx, IRRewriter& rewriter)
+{
+    return lowerFrontendDataWithPipe(
+        pop, pipeSel, dirName, ctx, [&rewriter, &pop, &pipeSel, &subblockid](const FrontendPipeHandles& handles) {
+            if (isCtrlPipe(handles.*pipeSel)) {
+                rewriter.replaceOpWithNewOp<TPopCtrlOp>(pop, pop.getTile().getType(), handles.*pipeSel);
+                return success();
+            }
+            Value entry = createPopDestination(pop, handles, rewriter);
+            rewriter.create<TPopOp>(pop.getLoc(), entry, handles.*pipeSel, subblockid, pop.getSplitAttr());
+            rewriter.replaceOp(pop, entry);
+            return success();
+        });
 }
 
 // A free releases the pipe slot backing the entry.

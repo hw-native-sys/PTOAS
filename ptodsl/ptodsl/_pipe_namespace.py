@@ -14,6 +14,8 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 from ._ops import (
+    Attribute,
+    IntegerType,
     _coerce_index,
     _element_bytewidth,
     _pto,
@@ -112,6 +114,10 @@ class _PipeDescriptor:
     v2c_consumer_buf: object | None = None
     local_slot_num: int | None = None
     nosplit: bool | None = None
+    ctrl: object | None = None
+    channel: str | None = None
+    peer_func: str | None = None
+    slot_num: int | None = None
 
 
 class _PipeSurface:
@@ -247,6 +253,7 @@ class _PipeSurface:
             "id": desc.id,
         }
 
+        init_kwargs.update(ctrl=desc.ctrl, channel=desc.channel, peer_func=desc.peer_func, slot_num=desc.slot_num)
         init_kwargs["local_slot_num"] = desc.local_slot_num
         init_kwargs["nosplit"] = desc.nosplit
         init_kwargs["gm_slot_buffer"] = desc.gm_slot_buffer
@@ -273,11 +280,59 @@ class _PipeSurface:
         )
 
 
-class _PipeNamespace:
-    def _directional_pipe(
+def _control_pipe(*, direction, pipe_id, ctrl, channel, peer_func, slot_size, slot_num, data_options):
+    if not channel or not peer_func:
+        raise ValueError("control pipes require channel and peer_func")
+    if any(option is not None for option in data_options):
+        raise ValueError("control pipes do not take data pipe buffers or options")
+    if slot_size not in (None, 4):
+        raise ValueError("control pipes use an i32 payload")
+    if isinstance(ctrl, str):
+        ctrl = Attribute.parse(ctrl)
+    descriptor = _PipeDescriptor(
+        kind="ctrl",
+        direction=direction,
+        id=pipe_id,
+        slot_size=4,
+        slot_num=slot_num,
+        entry_type=IntegerType.get_signless(32),
+        ctrl=ctrl,
+        channel=channel,
+        peer_func=peer_func,
+    )
+    return _PipeSurface(descriptor)
+
+
+def _resolve_data_slot(context, slot_size, consumer_buf, gm_slot_buffer, gm_slot_tensor, local_slot_num, nosplit):
+    entry_type = None
+    if slot_size is None:
+        if gm_slot_tensor is None:
+            raise TypeError(f"{context} requires slot_size when gm_slot_tensor is not provided")
+        slot_size = _infer_unambiguous_global_slot_size(
+            gm_slot_tensor,
+            nosplit=nosplit,
+            context=context,
+        )
+    if gm_slot_tensor is not None:
+        if consumer_buf is not None:
+            raise TypeError(f"{context} does not accept consumer_buf when gm_slot_tensor is provided")
+        if gm_slot_buffer is not None:
+            raise TypeError(f"{context} does not accept gm_slot_buffer when gm_slot_tensor is provided")
+        if local_slot_num is not None:
+            raise TypeError(f"{context} does not accept local_slot_num when gm_slot_tensor is provided")
+        entry_type = unwrap_surface_value(gm_slot_tensor).type
+    elif consumer_buf is None:
+        raise TypeError(f"{context} requires consumer_buf for local pipes")
+    return slot_size, entry_type
+
+
+def _make_directional_pipe(direction):
+    """Bind the direction without exposing it as a user-supplied keyword."""
+    context = f"pipe.{direction}(...)"
+
+    def build(
         self,
         *,
-        direction,
         slot_size=None,
         consumer_buf=None,
         gm_slot_buffer=None,
@@ -285,32 +340,34 @@ class _PipeNamespace:
         id=None,
         local_slot_num=None,
         nosplit=None,
+        ctrl=None,
+        channel=None,
+        peer_func=None,
+        slot_num=None,
     ):
-        id = _require_pipe_id(id, context=f"pipe.{direction}(...)")
-        entry_type = None
-        if slot_size is None:
-            if gm_slot_tensor is None:
-                raise TypeError(f"pipe.{direction}(...) requires slot_size when gm_slot_tensor is not provided")
-            slot_size = _infer_unambiguous_global_slot_size(
-                gm_slot_tensor,
-                nosplit=nosplit,
-                context=f"pipe.{direction}(...)",
+        pipe_id = _require_pipe_id(id, context=context)
+        if ctrl is not None:
+            return _control_pipe(
+                direction=direction,
+                pipe_id=pipe_id,
+                ctrl=ctrl,
+                channel=channel,
+                peer_func=peer_func,
+                slot_size=slot_size,
+                slot_num=slot_num,
+                data_options=(consumer_buf, gm_slot_buffer, gm_slot_tensor, local_slot_num, nosplit),
             )
-        if gm_slot_tensor is not None:
-            if consumer_buf is not None:
-                raise TypeError(f"pipe.{direction}(...) does not accept consumer_buf when gm_slot_tensor is provided")
-            if gm_slot_buffer is not None:
-                raise TypeError(f"pipe.{direction}(...) does not accept gm_slot_buffer when gm_slot_tensor is provided")
-            if local_slot_num is not None:
-                raise TypeError(f"pipe.{direction}(...) does not accept local_slot_num when gm_slot_tensor is provided")
-            entry_type = unwrap_surface_value(gm_slot_tensor).type
-        elif consumer_buf is None:
-            raise TypeError(f"pipe.{direction}(...) requires consumer_buf for local pipes")
+        if channel is not None or peer_func is not None:
+            raise ValueError("channel and peer_func require ctrl")
+        slot_size, entry_type = _resolve_data_slot(
+            context, slot_size, consumer_buf, gm_slot_buffer, gm_slot_tensor, local_slot_num, nosplit
+        )
         descriptor = _PipeDescriptor(
             kind="global" if gm_slot_tensor is not None else "local",
             direction=direction,
-            id=int(id),
+            id=pipe_id,
             slot_size=int(slot_size),
+            slot_num=slot_num,
             entry_type=entry_type,
             gm_slot_tensor=_normalize_entry_value(gm_slot_tensor),
             gm_slot_buffer=_normalize_entry_value(gm_slot_buffer),
@@ -321,49 +378,14 @@ class _PipeNamespace:
         )
         return _PipeSurface(descriptor)
 
-    def c2v(
-        self,
-        *,
-        slot_size=None,
-        consumer_buf=None,
-        gm_slot_buffer=None,
-        gm_slot_tensor=None,
-        id=None,
-        local_slot_num=None,
-        nosplit=None,
-    ):
-        return self._directional_pipe(
-            direction="c2v",
-            slot_size=slot_size,
-            consumer_buf=consumer_buf,
-            gm_slot_buffer=gm_slot_buffer,
-            gm_slot_tensor=gm_slot_tensor,
-            id=id,
-            local_slot_num=local_slot_num,
-            nosplit=nosplit,
-        )
+    build.__name__ = direction
+    build.__qualname__ = f"_PipeNamespace.{direction}"
+    return build
 
-    def v2c(
-        self,
-        *,
-        slot_size=None,
-        consumer_buf=None,
-        gm_slot_buffer=None,
-        gm_slot_tensor=None,
-        id=None,
-        local_slot_num=None,
-        nosplit=None,
-    ):
-        return self._directional_pipe(
-            direction="v2c",
-            slot_size=slot_size,
-            consumer_buf=consumer_buf,
-            gm_slot_buffer=gm_slot_buffer,
-            gm_slot_tensor=gm_slot_tensor,
-            id=id,
-            local_slot_num=local_slot_num,
-            nosplit=nosplit,
-        )
+
+class _PipeNamespace:
+    c2v = _make_directional_pipe("c2v")
+    v2c = _make_directional_pipe("v2c")
 
     def bidirectional(
         self,

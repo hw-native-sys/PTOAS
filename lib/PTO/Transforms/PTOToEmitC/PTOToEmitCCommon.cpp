@@ -12,6 +12,7 @@
 #include "PTO/IR/TileProvenance.h"
 #include "PTO/Support/CodeConstants.h"
 #include "PTOToEmitCEmitters.h"
+#include "CtrlPipeCodegen.h"
 
 using namespace mlir;
 using namespace mlir::pto;
@@ -550,41 +551,48 @@ std::string buildTPipeToken(int32_t flagBase, llvm::StringRef dirTok,
   return token;
 }
 
-FailureOr<std::string> buildTPipeTokenFromInitOp(Operation *op,
-                                                        PTOArch targetArch) {
-  if (auto initOp = dyn_cast<pto::InitializeL2G2LPipeOp>(op)) {
-    if (!initOp.getFlagBaseAttr())
-      return failure();
-    auto dirTok =
-        getTPipeDirectionToken(/*isL2G2L=*/true, initOp.getDirMask(), targetArch);
-    if (failed(dirTok))
-      return failure();
-    int32_t localSlotNum =
-        initOp.getLocalSlotNumAttr()
-            ? static_cast<int32_t>(
-                  getIntegerAttrSignedValue(initOp.getLocalSlotNumAttr()))
-            : initOp.getSlotNum();
-    return buildTPipeToken(
-        static_cast<int32_t>(getIntegerAttrSignedValue(initOp.getFlagBaseAttr())),
-        *dirTok, initOp.getSlotSize(), initOp.getSlotNum(), localSlotNum,
-        initOp.getNosplitAttr() && initOp.getNosplitAttr().getValue());
-  }
+FailureOr<std::string> buildTPipeTokenFromInitOp(Operation* op, PTOArch targetArch)
+{
+    if (auto init = dyn_cast<InitializeCtrlPipeOp>(op)) {
+        auto flag = init.getFlagBaseAttr();
+        if (!flag || !init.getSsbufBaseAttr()) {
+            return failure();
+        }
+        return ctrlPipeType(init.getCtrl(), init.getDirMask(), init.getSlotNum(), flag.getInt());
+    }
+    if (auto initOp = dyn_cast<pto::InitializeL2G2LPipeOp>(op)) {
+        if (!initOp.getFlagBaseAttr()) {
+            return failure();
+        }
+        constexpr bool kIsL2G2L = true;
+        auto dirTok = getTPipeDirectionToken(kIsL2G2L, initOp.getDirMask(), targetArch);
+        if (failed(dirTok)) {
+            return failure();
+        }
+        int32_t localSlotNum = initOp.getLocalSlotNumAttr() ?
+                                   static_cast<int32_t>(getIntegerAttrSignedValue(initOp.getLocalSlotNumAttr())) :
+                                   initOp.getSlotNum();
+        return buildTPipeToken(
+            static_cast<int32_t>(getIntegerAttrSignedValue(initOp.getFlagBaseAttr())), *dirTok, initOp.getSlotSize(),
+            initOp.getSlotNum(), localSlotNum, initOp.getNosplitAttr() && initOp.getNosplitAttr().getValue());
+    }
 
-  if (auto initOp = dyn_cast<pto::InitializeL2LPipeOp>(op)) {
-    if (!initOp.getFlagBaseAttr())
-      return failure();
-    auto dirTok =
-        getTPipeDirectionToken(/*isL2G2L=*/false, initOp.getDirMask(), targetArch);
-    if (failed(dirTok))
-      return failure();
-    return buildTPipeToken(
-        static_cast<int32_t>(getIntegerAttrSignedValue(initOp.getFlagBaseAttr())),
-        *dirTok, initOp.getSlotSize(), initOp.getSlotNum(),
-        kL2LDefaultLocalSlotNum,
-        initOp.getNosplitAttr() && initOp.getNosplitAttr().getValue());
-  }
+    if (auto initOp = dyn_cast<pto::InitializeL2LPipeOp>(op)) {
+        if (!initOp.getFlagBaseAttr()) {
+            return failure();
+        }
+        constexpr bool kIsL2G2L = false;
+        auto dirTok = getTPipeDirectionToken(kIsL2G2L, initOp.getDirMask(), targetArch);
+        if (failed(dirTok)) {
+            return failure();
+        }
+        return buildTPipeToken(
+            static_cast<int32_t>(getIntegerAttrSignedValue(initOp.getFlagBaseAttr())), *dirTok, initOp.getSlotSize(),
+            initOp.getSlotNum(), kL2LDefaultLocalSlotNum,
+            initOp.getNosplitAttr() && initOp.getNosplitAttr().getValue());
+    }
 
-  return failure();
+    return failure();
 }
 
 Value castSignlessIntToUnsignedSameWidth(ConversionPatternRewriter &rewriter,
@@ -1727,32 +1735,45 @@ int64_t multiplyOrDynamic(int64_t lhs, int64_t rhs) {
   return lhs * rhs;
 }
 
-bool isA5NoSplitPipeOp(Operation *op) {
-  if (auto talloc = dyn_cast<pto::TAllocOp>(op))
-    return talloc.getSplit() == 0;
-  if (auto tpush = dyn_cast<pto::TPushOp>(op))
-    return tpush.getSplit() == 0;
-  if (auto tpop = dyn_cast<pto::TPopOp>(op))
-    return tpop.getSplit() == 0;
-  if (auto tfree = dyn_cast<pto::TFreeOp>(op))
-    return tfree.getSplit() == 0;
-  if (auto tpush = dyn_cast<pto::TPushToAivOp>(op))
-    return tpush.getSplit() == 0;
-  if (auto tpush = dyn_cast<pto::TPushToAicOp>(op))
-    return tpush.getSplit() == 0;
-  if (auto talloc = dyn_cast<pto::TAllocToAivOp>(op))
-    return talloc.getSplit() == 0;
-  if (auto talloc = dyn_cast<pto::TAllocToAicOp>(op))
-    return talloc.getSplit() == 0;
-  if (auto tpop = dyn_cast<pto::TPopFromAicOp>(op))
-    return tpop.getSplit() == 0;
-  if (auto tpop = dyn_cast<pto::TPopFromAivOp>(op))
-    return tpop.getSplit() == 0;
-  if (auto tfree = dyn_cast<pto::TFreeFromAicOp>(op))
-    return tfree.getSplit() == 0;
-  if (auto tfree = dyn_cast<pto::TFreeFromAivOp>(op))
-    return tfree.getSplit() == 0;
-  return false;
+bool isA5NoSplitPipeOp(Operation* op)
+{
+    if (auto talloc = dyn_cast<pto::TAllocOp>(op)) {
+        return talloc.getSplit() == 0;
+    }
+    if (auto tpush = dyn_cast<pto::TPushOp>(op)) {
+        return tpush.getSplit() == 0;
+    }
+    if (auto tpop = dyn_cast<pto::TPopOp>(op)) {
+        return tpop.getSplit() == 0;
+    }
+    if (auto tfree = dyn_cast<pto::TFreeOp>(op)) {
+        return !isCtrlPipe(tfree.getPipeHandle()) && tfree.getSplit() == 0;
+    }
+    if (auto tpush = dyn_cast<pto::TPushToAivOp>(op)) {
+        return tpush.getSplit() == 0;
+    }
+    if (auto tpush = dyn_cast<pto::TPushToAicOp>(op)) {
+        return tpush.getSplit() == 0;
+    }
+    if (auto talloc = dyn_cast<pto::TAllocToAivOp>(op)) {
+        return talloc.getSplit() == 0;
+    }
+    if (auto talloc = dyn_cast<pto::TAllocToAicOp>(op)) {
+        return talloc.getSplit() == 0;
+    }
+    if (auto tpop = dyn_cast<pto::TPopFromAicOp>(op)) {
+        return tpop.getSplit() == 0;
+    }
+    if (auto tpop = dyn_cast<pto::TPopFromAivOp>(op)) {
+        return tpop.getSplit() == 0;
+    }
+    if (auto tfree = dyn_cast<pto::TFreeFromAicOp>(op)) {
+        return tfree.getSplit() == 0;
+    }
+    if (auto tfree = dyn_cast<pto::TFreeFromAivOp>(op)) {
+        return tfree.getSplit() == 0;
+    }
+    return false;
 }
 
 bool hasExplicitSubblockControl(Operation *op) {

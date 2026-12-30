@@ -1,0 +1,84 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+//
+// RUN: pto-test-opt %s | pto-test-opt --pto-lower-frontend-pipe-ops --pto-resolve-reserved-buffers | FileCheck %s --check-prefix=IR
+// RUN: ptoas %s -o - | FileCheck %s --check-prefix=CPP
+// RUN: not ptoas --pto-arch=a5 --pto-backend=vpto --emit-vpto %s -o - 2>&1 | FileCheck %s --check-prefix=BACKEND
+// RUN: sed 's/^module attributes {pto.target_arch = "a5"}/module/' %s > %t.pto
+// RUN: ptoas --pto-arch=a5 %t.pto -o - | FileCheck %s --check-prefix=CPP
+// RUN: echo 'module attributes {pto.target_arch = "a5"} {' > %t.pto
+// RUN: sed 's/^module attributes {pto.target_arch = "a5"}/module attributes {pto.backend = "emitc"}/' %s >> %t.pto
+// RUN: echo '}' >> %t.pto
+// RUN: ptoas --pto-arch=a5 %t.pto -o - | FileCheck %s --check-prefix=CPP
+// RUN: sed -e 's/slot_num = 2/slot_num = 1/g' -e 's/>} ()/, enable_backward = false>} ()/' -e '/pto.tfree_from_/d' %s > %t.pto
+// RUN: ptoas --pto-arch=a5 %t.pto -o - | FileCheck %s --check-prefix=NO-CREDIT --implicit-check-not='TFREE<'
+// RUN: not ptoas --pto-arch=a3 %s -o - 2>&1 | FileCheck %s --check-prefix=A3
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @ctrl_roundtrip(%out: !pto.ptr<i32>) attributes {pto.entry} {
+    pto.section.cube {
+      func.call @cube(%out) : (!pto.ptr<i32>) -> ()
+    }
+    pto.section.vector {
+      func.call @vec() : () -> ()
+    }
+    return
+  }
+
+  func.func private @cube(%out: !pto.ptr<i32>) attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    pto.aic_initialize_pipe {id = 20, dir_mask = 2, slot_num = 2, channel = "req", peer_func = @vec,
+      ctrl = #pto.ctrl_pipe<payload = i32, aivs = both, merge = or>} ()
+    pto.aic_initialize_pipe {id = 21, dir_mask = 1, slot_num = 2, channel = "rsp", peer_func = @vec,
+      ctrl = #pto.ctrl_pipe<payload = i32, aivs = both, merge = none>} ()
+    %zero = arith.constant 0 : index
+    %value = pto.tpop_from_aiv {id = 20, split = 0} -> i32
+    pto.tfree_from_aiv {id = 20, split = 0}
+    pto.tpush_to_aiv(%value : i32) {id = 21, split = 0}
+    pto.store %value, %out[%zero] : !pto.ptr<i32>, index, i32
+    return
+  }
+
+  func.func private @vec() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    pto.aiv_initialize_pipe {id = 8, dir_mask = 1, slot_num = 2, channel = "rsp", peer_func = @cube,
+      ctrl = #pto.ctrl_pipe<payload = i32, aivs = both, merge = none>} ()
+    pto.aiv_initialize_pipe {id = 7, dir_mask = 2, slot_num = 2, channel = "req", peer_func = @cube,
+      ctrl = #pto.ctrl_pipe<payload = i32, aivs = both, merge = or>} ()
+    %value = arith.constant 7 : i32
+    pto.tpush_to_aic(%value : i32) {id = 7, split = 0}
+    %unused = pto.tpop_from_aic {id = 8, split = 0} -> i32
+    pto.tfree_from_aic {id = 8, split = 0}
+    return
+  }
+}
+
+// IR: pto.initialize_ctrl_pipe {{.*}}channel = "req"{{.*}}flag_base = 0{{.*}}ssbuf_base = 256
+// IR: pto.initialize_ctrl_pipe {{.*}}channel = "rsp"{{.*}}flag_base = 2{{.*}}ssbuf_base = 272
+// IR-NOT: pto.declare_tile
+// IR: %[[MSG:.*]] = pto.tpop_ctrl({{.*}}) -> i32
+// IR: pto.tfree
+// IR: pto.tpush_ctrl({{.*}}, %[[MSG]] : !pto.pipe, i32)
+// IR: pto.initialize_ctrl_pipe {{.*}}channel = "rsp"{{.*}}flag_base = 2{{.*}}ssbuf_base = 272
+// IR: pto.initialize_ctrl_pipe {{.*}}channel = "req"{{.*}}flag_base = 0{{.*}}ssbuf_base = 256
+// IR: pto.tpush_ctrl
+// IR: pto.tpop_ctrl
+// IR: pto.tfree
+// CPP: pto::TPUSH<Pipe, Ctrl, pto::TileSplitAxis::TILE_NO_SPLIT>
+// CPP: pto::TPOP<Pipe, Ctrl, pto::TileSplitAxis::TILE_NO_SPLIT>
+// CPP-DAG: pto::TPipe<0, pto::Direction::DIR_V2C_CTRL, 4, 2, 2, false, false, pto::CtrlPipeConfig<pto::CtrlMergeMode::OR, pto::VecCubeRatio::V2C1_VECS, true, true>> ptoas_ctrl_pipe_0(nullptr, 0, 256);
+// CPP-DAG: pto::TPipe<2, pto::Direction::DIR_C2V_CTRL, 4, 2, 2, false, false, pto::CtrlPipeConfig<pto::CtrlMergeMode::NONE, pto::VecCubeRatio::V2C1_VECS, true, true>> ptoas_ctrl_pipe_2(nullptr, 272, 0);
+// CPP: PTOAS_CtrlPop(ptoas_ctrl_pipe_0)
+// CPP: TFREE<
+// CPP: PTOAS_CtrlPush(ptoas_ctrl_pipe_2,
+// CPP-NOT: if (get_subblockid() == 0)
+// CPP: PTOAS_CtrlPush(ptoas_ctrl_pipe_0,
+// CPP: PTOAS_CtrlPop(ptoas_ctrl_pipe_2)
+// CPP: TFREE<
+// NO-CREDIT-DAG: pto::Direction::DIR_V2C_CTRL, 4, 1, 2, false, false, pto::CtrlPipeConfig<pto::CtrlMergeMode::OR, pto::VecCubeRatio::V2C1_VECS, true, false>>
+// NO-CREDIT-DAG: pto::Direction::DIR_C2V_CTRL, 4, 1, 2, false, false, pto::CtrlPipeConfig<pto::CtrlMergeMode::NONE, pto::VecCubeRatio::V2C1_VECS, true, false>>
+// A3: control pipes require the A5 target
+// BACKEND: scalar control pipes require --pto-backend=emitc

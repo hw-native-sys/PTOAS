@@ -49,39 +49,23 @@ static LogicalResult verifyAivSubblockIdOperand(Operation *op,
   return success();
 }
 
-static FailureOr<int8_t> lookupFrontendInitDirMaskById(Operation *op,
-                                                       func::FuncOp funcOp,
-                                                       int32_t id) {
-  auto initOr = lookupFrontendInitOpById(op, funcOp, id);
-  if (failed(initOr)) {
-    return failure();
-  }
-  if (auto aic = dyn_cast<AicInitializePipeOp>(*initOr)) {
-    return aic.getDirMask();
-  }
-  return cast<AivInitializePipeOp>(*initOr).getDirMask();
-}
-
-static LogicalResult verifyFrontendDataOpDirection(Operation *op, int32_t id,
-                                                   bool expectC2V) {
-  auto funcOp = op->getParentOfType<func::FuncOp>();
-  if (!funcOp) {
-    return op->emitOpError("must be nested under a func.func");
-  }
-
-  auto dirMaskOr = lookupFrontendInitDirMaskById(op, funcOp, id);
-  if (failed(dirMaskOr)) {
-    return failure();
-  }
-
-  int8_t dirMask = *dirMaskOr;
-  if (expectC2V && dirMask != 1 && dirMask != mlir::pto::kValue3) {
-      return op->emitOpError() << "expects 'id' = " << id << " to reference initialize_pipe with dir_mask = 1 or 3";
-  }
-  if (!expectC2V && dirMask != mlir::pto::kValue2 && dirMask != mlir::pto::kValue3) {
-      return op->emitOpError() << "expects 'id' = " << id << " to reference initialize_pipe with dir_mask = 2 or 3";
-  }
-  return success();
+static LogicalResult verifyFrontendDataOpDirection(Operation* op, int32_t id, bool expectC2V)
+{
+    auto init = getRequiredFrontendInit(op, id);
+    if (failed(init)) {
+        return failure();
+    }
+    if (failed(verifyCtrlFrontendTransfer(op, *init))) {
+        return failure();
+    }
+    int8_t dirMask = (*init)->getAttrOfType<IntegerAttr>("dir_mask").getInt();
+    if (expectC2V && dirMask != 1 && dirMask != mlir::pto::kValue3) {
+        return op->emitOpError() << "expects 'id' = " << id << " to reference initialize_pipe with dir_mask = 1 or 3";
+    }
+    if (!expectC2V && dirMask != mlir::pto::kValue2 && dirMask != mlir::pto::kValue3) {
+        return op->emitOpError() << "expects 'id' = " << id << " to reference initialize_pipe with dir_mask = 2 or 3";
+    }
+    return success();
 }
 
 static Value getFrontendInitGmSlotTensor(Operation *initOp) {

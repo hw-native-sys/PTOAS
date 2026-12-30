@@ -1,0 +1,48 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+//
+// RUN: ptoas --pto-arch=a5 %s -o - | FileCheck %s
+// RUN: sed 's/slot_num = 2/slot_num = 1/g' %s > %t
+// RUN: not ptoas --pto-arch=a5 %t 2>&1 | FileCheck %s --check-prefix=DEPTH
+// RUN: sed 's/slot_num = 2/slot_num = 50/g' %s > %t
+// RUN: ptoas --pto-arch=a5 %t -o - | FileCheck %s --check-prefix=LIMIT
+// RUN: sed 's/slot_num = 2/slot_num = 51/g' %s > %t
+// RUN: not ptoas --pto-arch=a5 %t 2>&1 | FileCheck %s --check-prefix=OVER
+
+module attributes {pto.target_arch = "a5"} {
+  func.func @cube() attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    pto.aic_initialize_pipe {dir_mask = 2, slot_num = 2, channel = "raw", peer_func = @vec,
+      ctrl = #pto.ctrl_pipe<payload = i32, aivs = aiv1, merge = none, enable_forward = false>} ()
+    pto.wait_intra_block <PIPE_S>, 16
+    %first = pto.tpop_from_aiv {split = 0} -> i32
+    %second = pto.tpop_from_aiv {split = 0} -> i32
+    pto.tfree_from_aiv {split = 0}
+    pto.tfree_from_aiv {split = 0}
+    return
+  }
+  func.func @vec() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    pto.aiv_initialize_pipe {dir_mask = 2, slot_num = 2, channel = "raw", peer_func = @cube,
+      ctrl = #pto.ctrl_pipe<payload = i32, aivs = aiv1, merge = none, enable_forward = false,
+                            enable_backward = true>} ()
+    %x = arith.constant -2147483647 : i32
+    pto.tpush_to_aic(%x : i32) {split = 0}
+    pto.tpush_to_aic(%x : i32) {split = 0}
+    pto.set_intra_block <PIPE_S>, 0
+    return
+  }
+}
+
+// CHECK: pto::TPipe<2, pto::Direction::DIR_V2C_CTRL, 4, 2, 2, false, false,
+// CHECK-SAME: pto::CtrlPipeConfig<pto::CtrlMergeMode::NONE, pto::VecCubeRatio::V1C1_VEC1, false, true>>
+// CHECK-COUNT-2: PTOAS_CtrlPop(ptoas_ctrl_pipe_2)
+// CHECK-COUNT-2: TFREE<
+// CHECK-NOT: if (get_subblockid() == 0)
+// CHECK-COUNT-2: PTOAS_CtrlPush(ptoas_ctrl_pipe_2,
+// DEPTH: outstanding control messages exceed slot_num
+// LIMIT: pto::TPipe<2, pto::Direction::DIR_V2C_CTRL, 4, 50, 2,
+// OVER: control channels exceed the A5 SSBuffer allocation window

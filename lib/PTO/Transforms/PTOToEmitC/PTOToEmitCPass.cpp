@@ -12,6 +12,8 @@
 #include "PTOToEmitCPatterns.h"
 #include "PTO/Transforms/Passes.h"
 #include "PTO/Transforms/Tf32ModeSupport.h"
+#include "CtrlPipeCodegen.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/StringMap.h"
 #include <set>
 
@@ -960,6 +962,43 @@ struct CcuCallSites {
     }
 };
 
+static LogicalResult verifyCtrlPipeGuards(ModuleOp mop)
+{
+    // A data FIFO can require an AIV0-only guard around the entire scope.
+    // Reject ambiguous mixed scopes instead of dropping the second producer.
+    llvm::StringMap<SmallVector<func::CallOp>> callers;
+    mop.walk([&callers](func::CallOp call) { callers[call.getCallee()].push_back(call); });
+    auto guards = mop.walk([&callers](pto::InitializeCtrlPipeOp init) {
+        const auto participants = init.getCtrl().getAivs();
+        if (participants == pto::CtrlAivs::Aiv0) {
+            return WalkResult::advance();
+        }
+        SmallVector<Operation*> worklist{init.getOperation()};
+        llvm::SmallPtrSet<Operation*, mlir::pto::kValue8> visited;
+        while (!worklist.empty()) {
+            auto* site = worklist.pop_back_val();
+            if (!visited.insert(site).second) {
+                continue;
+            }
+            auto section = site->getParentOfType<pto::SectionVectorOp>();
+            auto func = site->getParentOfType<func::FuncOp>();
+            const bool aiv0Only =
+                (section && pto::needsA5NoSplitVectorGuard(section)) || (func && pto::needsA5NoSplitVectorGuard(func));
+            if (aiv0Only) {
+                site->emitOpError("AIV1 control traffic cannot share an implicit AIV0-only data pipe guard");
+                return WalkResult::interrupt();
+            }
+            if (func) {
+                for (auto call : callers[func.getSymName()]) {
+                    worklist.push_back(call);
+                }
+            }
+        }
+        return WalkResult::advance();
+    });
+    return failure(guards.wasInterrupted());
+}
+
 struct EmitPTOManualPass
     : public PassWrapper<EmitPTOManualPass, OperationPass<ModuleOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(EmitPTOManualPass)
@@ -1000,6 +1039,9 @@ struct EmitPTOManualPass
       return signalPassFailure();
     }
 
+    if (failed(verifyCtrlPipeGuards(mop))) {
+      return signalPassFailure();
+    }
     emitPreambleHelpers(mop, ctx);
 
     prepareTileMatmulTf32Regions(mop);
@@ -1100,6 +1142,7 @@ struct EmitPTOManualPass
 
   // Which runtime helper snippets the module needs, decided by walking ops.
   struct HelperFlags {
+    bool ctrlPipe = false;
     bool eventIdArray = false;
     bool tRandom = false;
     bool globalTensorData = false;
@@ -1112,6 +1155,9 @@ struct EmitPTOManualPass
   };
 
   static void setHelperFlagsForOp(Operation *op, HelperFlags &flags) {
+    if (isa<pto::InitializeCtrlPipeOp>(op)) {
+      flags.ctrlPipe = true;
+    }
     if (isa<pto::BuildUrmaSessionOp>(op)) {
       flags.urmaSession = true;
     }
@@ -1353,6 +1399,9 @@ static AICORE inline void PTOAS__INIT_CONVTILE_CONFIG(
   static void emitPreambleRuntimeHelpers(ModuleOp mop, OpBuilder &builder,
                                          const HelperFlags &flags) {
     Location loc = mop->getLoc();
+    if (flags.ctrlPipe) {
+      builder.create<emitc::VerbatimOp>(loc, builder.getStringAttr(mlir::pto::kCtrlPipeHelpers));
+    }
     if (flags.globalTensorData) {
       builder.create<emitc::VerbatimOp>(
           loc, builder.getStringAttr(R"cpp(
@@ -1484,6 +1533,19 @@ static AICORE inline To ptoas_bitcast(From from) {
   static LogicalResult verifyNoUnsupportedSCF(ModuleOp mop) {
     bool hasUnsupportedSCF = false;
     mop.walk([&](Operation *op) {
+      // A branch must not skip the C++ pipe constructor on its way to a later label.
+      if (isa<InitializeCtrlPipeOp>(op)) {
+        // Sections inline into their parent without introducing C++ braces.
+        Operation *scope = op;
+        while (isa<SectionCubeOp, SectionVectorOp>(scope->getParentOp())) {
+          scope = scope->getParentOp();
+        }
+        if (!scope->getBlock()->isEntryBlock()) {
+          hasUnsupportedSCF = true;
+          op->emitOpError("control pipe initialization must be in the entry block of its scope");
+          return WalkResult::interrupt();
+        }
+      }
       if (isa<scf::ExecuteRegionOp, scf::IndexSwitchOp, scf::WhileOp>(op)) {
         hasUnsupportedSCF = true;
         op->emitError() << "Unsupported SCF op remained after pre-lowering";

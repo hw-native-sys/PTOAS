@@ -167,7 +167,7 @@ struct FrontendInitParseState {
   SmallVector<OpAsmParser::UnresolvedOperand, mlir::pto::kValue4> operands =
       SmallVector<OpAsmParser::UnresolvedOperand, 4>(4);
   SmallVector<Type, mlir::pto::kValue4> types = SmallVector<Type, mlir::pto::kValue4>(mlir::pto::kValue4);
-  std::array<bool, mlir::pto::kValue7> sawAttr{};
+  std::array<bool, mlir::pto::kValue10> sawAttr{};
   std::array<bool, mlir::pto::kValue4> sawOperand{};
 };
 
@@ -180,54 +180,75 @@ static int getFrontendInitAttrIndex(StringRef keyword) {
         .Case("local_slot_num", mlir::pto::kValue4)
         .Case("nosplit", mlir::pto::kValue5)
         .Case("acc_push_epilogue", mlir::pto::kValue6)
+        .Case("ctrl", mlir::pto::kValue7)
+        .Case("channel", mlir::pto::kValue8)
+        .Case("peer_func", mlir::pto::kValue9)
         .Default(-1);
 }
 
-static ParseResult parseFrontendInitAttrClause(OpAsmParser &parser,
-                                               FrontendInitParseState &state) {
-  StringRef keyword;
-  if (parser.parseKeyword(&keyword) || parser.parseEqual())
-    return failure();
-  int index = getFrontendInitAttrIndex(keyword);
-  if (index < 0)
-    return parser.emitError(parser.getCurrentLocation())
-           << "unexpected keyword '" << keyword << "'";
-  if (state.sawAttr[index])
-    return parser.emitError(parser.getCurrentLocation())
-           << "duplicate '" << keyword << "' clause";
-  state.sawAttr[index] = true;
-  if (index <= mlir::pto::kValue4) {
-      IntegerAttr value;
-      Type type = index == 1 ? parser.getBuilder().getI8Type() : parser.getBuilder().getI32Type();
-      return parser.parseAttribute(value, type, keyword, state.attrs);
-  }
-  if (index == mlir::pto::kValue5) {
-      BoolAttr value;
-      return parser.parseAttribute(value, "nosplit", state.attrs);
-  }
-  AccPushEpilogueAttr value;
-  return parser.parseAttribute(value, "acc_push_epilogue", state.attrs);
+static ParseResult parseFrontendInitAttrClause(OpAsmParser& parser, FrontendInitParseState& state)
+{
+    StringRef keyword;
+    if (parser.parseKeyword(&keyword)) {
+        return failure();
+    }
+    if (parser.parseEqual()) {
+        return failure();
+    }
+    int index = getFrontendInitAttrIndex(keyword);
+    if (index < 0) {
+        return parser.emitError(parser.getCurrentLocation()) << "unexpected keyword '" << keyword << "'";
+    }
+    if (state.sawAttr[index]) {
+        return parser.emitError(parser.getCurrentLocation()) << "duplicate '" << keyword << "' clause";
+    }
+    state.sawAttr[index] = true;
+    if (index <= mlir::pto::kValue4) {
+        IntegerAttr value;
+        Type type = index == 1 ? parser.getBuilder().getI8Type() : parser.getBuilder().getI32Type();
+        return parser.parseAttribute(value, type, keyword, state.attrs);
+    }
+    if (index == mlir::pto::kValue5) {
+        BoolAttr value;
+        return parser.parseAttribute(value, "nosplit", state.attrs);
+    }
+    if (keyword == "acc_push_epilogue") {
+        AccPushEpilogueAttr value;
+        return parser.parseAttribute(value, keyword, state.attrs);
+    }
+    Attribute value;
+    return parser.parseAttribute(value, keyword, state.attrs);
 }
 
-static ParseResult parseFrontendInitAttrs(OpAsmParser &parser,
-                                          FrontendInitParseState &state) {
-  if (parser.parseLBrace())
-    return failure();
-  while (failed(parser.parseOptionalRBrace())) {
-    if (failed(parseFrontendInitAttrClause(parser, state)))
-      return failure();
-    if (succeeded(parser.parseOptionalRBrace()))
-      break;
-    if (parser.parseComma())
-      return failure();
-  }
-  if (!state.sawAttr[1])
-    return parser.emitError(parser.getNameLoc(), "expected 'dir_mask' clause");
-  if (!state.sawAttr[2])
-    return parser.emitError(parser.getNameLoc(), "expected 'slot_size' clause");
-  if (!state.sawAttr[0])
-    state.attrs.set("id", parser.getBuilder().getI32IntegerAttr(0));
-  return success();
+static ParseResult parseFrontendInitAttrs(OpAsmParser& parser, FrontendInitParseState& state)
+{
+    if (parser.parseLBrace()) {
+        return failure();
+    }
+    while (failed(parser.parseOptionalRBrace())) {
+        if (failed(parseFrontendInitAttrClause(parser, state))) {
+            return failure();
+        }
+        if (succeeded(parser.parseOptionalRBrace())) {
+            break;
+        }
+        if (parser.parseComma()) {
+            return failure();
+        }
+    }
+    if (!state.sawAttr[1]) {
+        return parser.emitError(parser.getNameLoc(), "expected 'dir_mask' clause");
+    }
+    if (!state.sawAttr[mlir::pto::kValue2]) {
+        if (!state.attrs.get("ctrl")) {
+            return parser.emitError(parser.getNameLoc(), "expected 'slot_size' clause");
+        }
+        state.attrs.set("slot_size", parser.getBuilder().getI32IntegerAttr(sizeof(uint32_t)));
+    }
+    if (!state.sawAttr[0]) {
+        state.attrs.set("id", parser.getBuilder().getI32IntegerAttr(0));
+    }
+    return success();
 }
 
 static int getFrontendInitOperandIndex(StringRef keyword) {

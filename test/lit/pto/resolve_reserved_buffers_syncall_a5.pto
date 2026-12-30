@@ -1,0 +1,224 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+//
+// RUN: split-file %s %t
+// RUN: sed '/initialize_ctrl_pipe/d' %t/auto.pto > %t/data.pto
+// RUN: sed '/flag_base = 14}/d' %t/data.pto | pto-test-opt --pto-lower-frontend-pipe-ops --pto-resolve-reserved-buffers | FileCheck %s --check-prefix=AUTO
+// RUN: not pto-test-opt %t/data.pto --pto-lower-frontend-pipe-ops --pto-resolve-reserved-buffers 2>&1 | FileCheck %s --check-prefix=FULL
+// RUN: sed '/flag_base = 14}/d; /id = 6,/d' %t/auto.pto | pto-test-opt --pto-lower-frontend-pipe-ops --pto-resolve-reserved-buffers | FileCheck %s --check-prefix=MIXED
+// RUN: not pto-test-opt %t/explicit.pto --pto-resolve-reserved-buffers 2>&1 | FileCheck %s --check-prefix=CONFLICT
+// RUN: sed 's/flag_base = 11/flag_base = 12/' %t/explicit.pto | not pto-test-opt --pto-resolve-reserved-buffers 2>&1 | FileCheck %s --check-prefix=CONFLICT
+// RUN: sed 's/flag_base = 11/flag_base = 13/' %t/explicit.pto | not pto-test-opt --pto-resolve-reserved-buffers 2>&1 | FileCheck %s --check-prefix=CONFLICT
+// RUN: sed 's/dir_mask = 1, slot_size = 1024, slot_num = 2, flag_base = 11}(%addr : i32)/dir_mask = 3, slot_size = 1024, slot_num = 2, flag_base = 9}(%addr : i32, %addr : i32)/' %t/explicit.pto | not pto-test-opt --pto-resolve-reserved-buffers 2>&1 | FileCheck %s --check-prefix=CONFLICT
+// RUN: sed 's/dir_mask = 1, slot_size = 1024, slot_num = 2, flag_base = 11}(%addr : i32)/dir_mask = 3, slot_size = 1024, slot_num = 2, flag_base = 10}(%addr : i32, %addr : i32)/' %t/explicit.pto | not pto-test-opt --pto-resolve-reserved-buffers 2>&1 | FileCheck %s --check-prefix=CONFLICT
+// RUN: sed 's/dir_mask = 1, slot_size = 1024, slot_num = 2, flag_base = 11}(%addr : i32)/dir_mask = 3, slot_size = 1024, slot_num = 2, flag_base = 8}(%addr : i32, %addr : i32)/' %t/explicit.pto | pto-test-opt --pto-resolve-reserved-buffers | FileCheck %s --check-prefix=OK8
+// RUN: sed 's/flag_base = 11/flag_base = 10/' %t/explicit.pto | pto-test-opt --pto-resolve-reserved-buffers | FileCheck %s --check-prefix=OK10
+// RUN: sed 's/flag_base = 11/flag_base = 14/' %t/explicit.pto | pto-test-opt --pto-resolve-reserved-buffers | FileCheck %s --check-prefix=OK14
+// RUN: sed -e 's/"a5"/"a3"/' -e 's/flag_base = 11/flag_base = 12/' %t/explicit.pto | pto-test-opt --pto-resolve-reserved-buffers | FileCheck %s --check-prefix=OK12
+// RUN: sed -e 's/"emitc"/"vpto"/' -e 's/flag_base = 11/flag_base = 12/' %t/explicit.pto | pto-test-opt --pto-resolve-reserved-buffers | FileCheck %s --check-prefix=OK12
+// RUN: not pto-test-opt %t/peer_explicit.pto --pto-resolve-reserved-buffers 2>&1 | FileCheck %s --check-prefix=CONFLICT
+// RUN: pto-test-opt %t/nested_same_name.pto --pto-resolve-reserved-buffers | FileCheck %s --check-prefix=NESTED
+
+//--- auto.pto
+#policy = #pto.ctrl_pipe<payload = i32, aivs = both, merge = or>
+module attributes {pto.target_arch = "a5"} {
+  func.func @cube(%gm: !pto.ptr<f32>, %local: i32) attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    func.call @pinned(%local) : (i32) -> ()
+    %c1 = arith.constant 1 : index
+    %c128 = arith.constant 128 : index
+    %slots = pto.make_tensor_view %gm, shape = [%c128, %c128], strides = [%c128, %c1] : !pto.tensor_view<128x128xf32>
+    pto.aic_initialize_pipe {id = 0, dir_mask = 1, slot_size = 65536} (gm_slot_tensor = %slots : !pto.tensor_view<128x128xf32>)
+    pto.aic_initialize_pipe {id = 1, dir_mask = 1, slot_size = 65536} (gm_slot_tensor = %slots : !pto.tensor_view<128x128xf32>)
+    pto.aic_initialize_pipe {id = 2, dir_mask = 1, slot_size = 65536} (gm_slot_tensor = %slots : !pto.tensor_view<128x128xf32>)
+    pto.aic_initialize_pipe {id = 3, dir_mask = 1, slot_size = 65536} (gm_slot_tensor = %slots : !pto.tensor_view<128x128xf32>)
+    pto.aic_initialize_pipe {id = 4, dir_mask = 1, slot_size = 65536} (gm_slot_tensor = %slots : !pto.tensor_view<128x128xf32>)
+    pto.aic_initialize_pipe {id = 5, dir_mask = 1, slot_size = 65536} (gm_slot_tensor = %slots : !pto.tensor_view<128x128xf32>)
+    pto.aic_initialize_pipe {id = 6, dir_mask = 1, slot_size = 65536} (gm_slot_tensor = %slots : !pto.tensor_view<128x128xf32>)
+    %c = pto.initialize_ctrl_pipe {channel = "c", peer_func = @vec, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    func.call @barrier() : () -> ()
+    func.call @shared() : () -> ()
+    return
+  }
+  func.func @vec() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %c = pto.initialize_ctrl_pipe {channel = "c", peer_func = @cube, dir_mask = 2 : i8, slot_num = 2 : i32, ctrl = #policy} -> !pto.pipe
+    func.call @barrier() : () -> ()
+    return
+  }
+  func.func private @shared() {
+    return
+  }
+  func.func private @pinned(%local: i32) attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %fixed = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2, flag_base = 14}(%local : i32) -> !pto.pipe
+    return
+  }
+  func.func private @barrier() {
+    pto.syncall() mode = #pto.sync_all_mode<hard>, core_type = #pto.sync_core_type<mix>
+    return
+  }
+  // A separate kernel using the software barrier can still use flags 12/13.
+  func.func @independent(%addr: i32, %workspace: !pto.ptr<i32, gm>) attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    func.call @shared() : () -> ()
+    %p = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2, flag_base = 12}(%addr : i32) -> !pto.pipe
+    pto.syncall(%workspace : !pto.ptr<i32, gm>) mode = #pto.sync_all_mode<soft>, core_type = #pto.sync_core_type<mix>
+    return
+  }
+}
+// AUTO-LABEL: func.func @cube
+// AUTO: pto.initialize_l2g2l_pipe{{.*}}flag_base = 10
+// AUTO: pto.initialize_l2g2l_pipe{{.*}}flag_base = 14
+// AUTO-LABEL: func.func @independent
+// AUTO: pto.initialize_l2l_pipe{{.*}}flag_base = 12
+// FULL: requires all pipe components in a function to fit within 16 hardware flag ids
+// MIXED: pto.initialize_l2g2l_pipe{{.*}}flag_base = 10
+// MIXED-COUNT-2: pto.initialize_ctrl_pipe{{.*}}flag_base = 14
+
+//--- explicit.pto
+module attributes {pto.target_arch = "a5", pto.backend = "emitc"} {
+  func.func @caller(%addr: i32) {
+    func.call @pipe(%addr) : (i32) -> ()
+    pto.syncall() mode = #pto.sync_all_mode<hard>, core_type = #pto.sync_core_type<mix>
+    return
+  }
+  func.func private @pipe(%addr: i32) attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %p = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2, flag_base = 11}(%addr : i32) -> !pto.pipe
+    return
+  }
+}
+// CONFLICT: flag_base range overlaps the pair 12/13 reserved for A5 hard SYNCALL<Mix>
+// OK8: pto.initialize_l2l_pipe{{.*}}flag_base = 8
+// OK10: pto.initialize_l2l_pipe{{.*}}flag_base = 10
+// OK12: pto.initialize_l2l_pipe{{.*}}flag_base = 12
+// OK14: pto.initialize_l2l_pipe{{.*}}flag_base = 14
+
+//--- peer_explicit.pto
+// Explicit flag_base on only the vector peer endpoint must still be diagnosed
+// as overlapping hard SYNCALL<Mix> when the cube peer invokes the barrier.
+module attributes {pto.target_arch = "a5", pto.backend = "emitc"} {
+  func.func @cube() attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+    %fifo = pto.reserve_buffer {name = "fifo", size = 2048, location = #pto.address_space<mat>, auto = false, base = 0} -> i32
+    %p = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%fifo : i32) -> !pto.pipe
+    pto.syncall() mode = #pto.sync_all_mode<hard>, core_type = #pto.sync_core_type<mix>
+    return
+  }
+  func.func @vec() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    %fifo = pto.import_reserved_buffer {name = "fifo", peer_func = @cube} -> i32
+    %p = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2, flag_base = 12}(%fifo : i32) -> !pto.pipe
+    return
+  }
+}
+
+//--- nested_same_name.pto
+// Distinct nested modules with identical function names and reserved buffer
+// names must stay isolated; innermost pto.backend overrides outer attr.
+module attributes {pto.target_arch = "a5", pto.backend = "emitc"} {
+  module @m_mix {
+    func.func @cube() attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+      %f0 = pto.reserve_buffer {name = "fifo0", size = 2048, location = #pto.address_space<mat>, auto = false, base = 0} -> i32
+      %f1 = pto.reserve_buffer {name = "fifo1", size = 2048, location = #pto.address_space<mat>, auto = false, base = 2048} -> i32
+      %f2 = pto.reserve_buffer {name = "fifo2", size = 2048, location = #pto.address_space<mat>, auto = false, base = 4096} -> i32
+      %f3 = pto.reserve_buffer {name = "fifo3", size = 2048, location = #pto.address_space<mat>, auto = false, base = 6144} -> i32
+      %f4 = pto.reserve_buffer {name = "fifo4", size = 2048, location = #pto.address_space<mat>, auto = false, base = 8192} -> i32
+      %f5 = pto.reserve_buffer {name = "fifo5", size = 2048, location = #pto.address_space<mat>, auto = false, base = 10240} -> i32
+      %f6 = pto.reserve_buffer {name = "fifo6", size = 2048, location = #pto.address_space<mat>, auto = false, base = 12288} -> i32
+      %p0 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f0 : i32) -> !pto.pipe
+      %p1 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f1 : i32) -> !pto.pipe
+      %p2 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f2 : i32) -> !pto.pipe
+      %p3 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f3 : i32) -> !pto.pipe
+      %p4 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f4 : i32) -> !pto.pipe
+      %p5 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f5 : i32) -> !pto.pipe
+      %p6 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f6 : i32) -> !pto.pipe
+      func.call @helper() : () -> ()
+      return
+    }
+    func.func @vec() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+      %f0 = pto.import_reserved_buffer {name = "fifo0", peer_func = @cube} -> i32
+      %f1 = pto.import_reserved_buffer {name = "fifo1", peer_func = @cube} -> i32
+      %f2 = pto.import_reserved_buffer {name = "fifo2", peer_func = @cube} -> i32
+      %f3 = pto.import_reserved_buffer {name = "fifo3", peer_func = @cube} -> i32
+      %f4 = pto.import_reserved_buffer {name = "fifo4", peer_func = @cube} -> i32
+      %f5 = pto.import_reserved_buffer {name = "fifo5", peer_func = @cube} -> i32
+      %f6 = pto.import_reserved_buffer {name = "fifo6", peer_func = @cube} -> i32
+      %p0 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f0 : i32) -> !pto.pipe
+      %p1 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f1 : i32) -> !pto.pipe
+      %p2 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f2 : i32) -> !pto.pipe
+      %p3 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f3 : i32) -> !pto.pipe
+      %p4 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f4 : i32) -> !pto.pipe
+      %p5 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f5 : i32) -> !pto.pipe
+      %p6 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f6 : i32) -> !pto.pipe
+      return
+    }
+    func.func private @helper() {
+      pto.syncall() mode = #pto.sync_all_mode<hard>, core_type = #pto.sync_core_type<mix>
+      return
+    }
+  }
+  module @m_free {
+    func.func @cube() attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+      %f0 = pto.reserve_buffer {name = "fifo0", size = 2048, location = #pto.address_space<mat>, auto = false, base = 0} -> i32
+      %f1 = pto.reserve_buffer {name = "fifo1", size = 2048, location = #pto.address_space<mat>, auto = false, base = 2048} -> i32
+      %f2 = pto.reserve_buffer {name = "fifo2", size = 2048, location = #pto.address_space<mat>, auto = false, base = 4096} -> i32
+      %f3 = pto.reserve_buffer {name = "fifo3", size = 2048, location = #pto.address_space<mat>, auto = false, base = 6144} -> i32
+      %f4 = pto.reserve_buffer {name = "fifo4", size = 2048, location = #pto.address_space<mat>, auto = false, base = 8192} -> i32
+      %f5 = pto.reserve_buffer {name = "fifo5", size = 2048, location = #pto.address_space<mat>, auto = false, base = 10240} -> i32
+      %f6 = pto.reserve_buffer {name = "fifo6", size = 2048, location = #pto.address_space<mat>, auto = false, base = 12288} -> i32
+      %f7 = pto.reserve_buffer {name = "fifo7", size = 2048, location = #pto.address_space<mat>, auto = false, base = 14336} -> i32
+      %p0 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f0 : i32) -> !pto.pipe
+      %p1 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f1 : i32) -> !pto.pipe
+      %p2 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f2 : i32) -> !pto.pipe
+      %p3 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f3 : i32) -> !pto.pipe
+      %p4 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f4 : i32) -> !pto.pipe
+      %p5 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f5 : i32) -> !pto.pipe
+      %p6 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f6 : i32) -> !pto.pipe
+      %p7 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f7 : i32) -> !pto.pipe
+      func.call @helper() : () -> ()
+      return
+    }
+    func.func @vec() attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+      %f0 = pto.import_reserved_buffer {name = "fifo0", peer_func = @cube} -> i32
+      %f1 = pto.import_reserved_buffer {name = "fifo1", peer_func = @cube} -> i32
+      %f2 = pto.import_reserved_buffer {name = "fifo2", peer_func = @cube} -> i32
+      %f3 = pto.import_reserved_buffer {name = "fifo3", peer_func = @cube} -> i32
+      %f4 = pto.import_reserved_buffer {name = "fifo4", peer_func = @cube} -> i32
+      %f5 = pto.import_reserved_buffer {name = "fifo5", peer_func = @cube} -> i32
+      %f6 = pto.import_reserved_buffer {name = "fifo6", peer_func = @cube} -> i32
+      %f7 = pto.import_reserved_buffer {name = "fifo7", peer_func = @cube} -> i32
+      %p0 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f0 : i32) -> !pto.pipe
+      %p1 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f1 : i32) -> !pto.pipe
+      %p2 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f2 : i32) -> !pto.pipe
+      %p3 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f3 : i32) -> !pto.pipe
+      %p4 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f4 : i32) -> !pto.pipe
+      %p5 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f5 : i32) -> !pto.pipe
+      %p6 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f6 : i32) -> !pto.pipe
+      %p7 = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2}(%f7 : i32) -> !pto.pipe
+      return
+    }
+    func.func private @helper() {
+      return
+    }
+  }
+  module @m_vpto attributes {pto.backend = "vpto"} {
+    func.func @cube(%addr: i32) attributes {pto.kernel_kind = #pto.kernel_kind<cube>} {
+      %p_explicit = pto.initialize_l2l_pipe {dir_mask = 1, slot_size = 1024, slot_num = 2, flag_base = 12}(%addr : i32) -> !pto.pipe
+      func.call @helper() : () -> ()
+      return
+    }
+    func.func private @helper() {
+      pto.syncall() mode = #pto.sync_all_mode<hard>, core_type = #pto.sync_core_type<mix>
+      return
+    }
+  }
+}
+// NESTED-LABEL: module @m_mix
+// NESTED: pto.initialize_l2l_pipe{{.*}}flag_base = 10
+// NESTED-NOT: flag_base = 12
+// NESTED: pto.initialize_l2l_pipe{{.*}}flag_base = 14
+// NESTED-LABEL: module @m_free
+// NESTED: pto.initialize_l2l_pipe{{.*}}flag_base = 12
+// NESTED: pto.initialize_l2l_pipe{{.*}}flag_base = 14
+// NESTED-LABEL: module @m_vpto
+// NESTED: pto.initialize_l2l_pipe{{.*}}flag_base = 12

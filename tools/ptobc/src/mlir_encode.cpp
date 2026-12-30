@@ -130,6 +130,13 @@ static bool requiresGenericForExtendedPipeOp(mlir::Operation &op) {
 }
 
 static bool shouldEncodeViaGenericV0CompatibilityShim(mlir::Operation &op) {
+    const bool internalCtrl =
+        llvm::isa<mlir::pto::InitializeCtrlPipeOp, mlir::pto::TPushCtrlOp, mlir::pto::TPopCtrlOp>(op);
+    const bool frontendCtrl =
+        llvm::isa<mlir::pto::AicInitializePipeOp, mlir::pto::AivInitializePipeOp>(op) && op.hasAttr("ctrl");
+    if (internalCtrl || frontendCtrl) {
+        return true;
+    }
     // The original collective opcodes have no result field. CCU stages
     // carry an event, and the group and dependency operands are new in v0.
     if (auto fn = op.getParentOfType<mlir::func::FuncOp>();

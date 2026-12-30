@@ -1,0 +1,47 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+//
+// Vary one field of the complete round trip for each negative case.
+// RUN: sed 's/merge = or/merge = none/g' %S/ctrl_pipe_a5.pto > %t
+// RUN: not ptoas --pto-arch=a5 %t 2>&1 | FileCheck %s --check-prefix=MERGE
+// RUN: sed 's/slot_num = 2, channel = "req", peer_func = @vec/slot_num = 3, channel = "req", peer_func = @vec/' %S/ctrl_pipe_a5.pto > %t
+// RUN: not ptoas --pto-arch=a5 %t 2>&1 | FileCheck %s --check-prefix=PAIR
+// RUN: sed 's/slot_num = 2/slot_size = 8, slot_num = 2/g' %S/ctrl_pipe_a5.pto > %t
+// RUN: not ptoas --pto-arch=a5 %t 2>&1 | FileCheck %s --check-prefix=SLOT
+// RUN: sed 's/payload = i32/payload = i64/g' %S/ctrl_pipe_a5.pto > %t
+// RUN: not ptoas --pto-arch=a5 %t 2>&1 | FileCheck %s --check-prefix=TYPE
+// RUN: sed 's/id = 7, split = 0/id = 7, split = 1/g' %S/ctrl_pipe_a5.pto > %t
+// RUN: not ptoas --pto-arch=a5 %t 2>&1 | FileCheck %s --check-prefix=SPLIT
+// RUN: sed '/^    pto.tfree_from_aiv/p' %S/ctrl_pipe_a5.pto > %t
+// RUN: not ptoas --pto-arch=a5 %t 2>&1 | FileCheck %s --check-prefix=EXTRA
+// RUN: sed '/pto.tfree_from_aiv/d' %S/ctrl_pipe_a5.pto > %t
+// RUN: not ptoas --pto-arch=a5 %t 2>&1 | FileCheck %s --check-prefix=FREE
+// RUN: sed 's/slot_num = 2, channel = "req"/slot_num = 25, channel = "req"/g' %S/ctrl_pipe_a5.pto > %t
+// RUN: not ptoas --pto-arch=a5 %t 2>&1 | FileCheck %s --check-prefix=SPACE
+// RUN: sed 's/peer_func = @vec/peer_func = @missing/g' %S/ctrl_pipe_a5.pto > %t
+// RUN: not ptoas --pto-arch=a5 %t 2>&1 | FileCheck %s --check-prefix=PEER
+// RUN: not ptoas --pto-arch=a5 %s 2>&1 | FileCheck %s --check-prefix=DATA
+//
+// MERGE: dual AIV V2C requires merge = or or and
+// PAIR: control pipe peers disagree on depth or message policy
+// SLOT: control pipes require scalar i32 slots and no data pipe buffers or options
+// TYPE: control pipes require positive slot_num and i32 payload
+// SPLIT: control messages require split = 0
+// EXTRA: expected a matching control pop before tfree
+// FREE: each control pop requires a matching tfree
+// SPACE: control channels exceed the A5 SSBuffer allocation window
+// PEER: requires a distinct control pipe peer function
+// DATA: scalar messages require a control pipe
+
+module {
+  func.func @vec(%buffer: i32, %pred: i32) attributes {pto.kernel_kind = #pto.kernel_kind<vector>} {
+    pto.aiv_initialize_pipe {id = 0, dir_mask = 2, slot_size = 1024} (v2c_consumer_buf = %buffer : i32)
+    pto.tpush_to_aic(%pred : i32) {id = 0, split = 0}
+    return
+  }
+}

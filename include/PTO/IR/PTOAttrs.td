@@ -435,6 +435,37 @@ def PTO_PipeAttr : PTO_Attr<"Pipe", "pipe"> {
   }];
 }
 
+def PTO_CtrlAivsEnum : PTO_I32Enum<"CtrlAivs", "control pipe participants", [
+  I32EnumAttrCase<"Aiv0", 0, "aiv0">,
+  I32EnumAttrCase<"Aiv1", 1, "aiv1">,
+  I32EnumAttrCase<"Both", 2, "both">
+]>;
+
+def PTO_CtrlMergeEnum : PTO_I32Enum<"CtrlMerge", "control pipe reduction", [
+  I32EnumAttrCase<"None", 0, "none">,
+  I32EnumAttrCase<"Or", 1, "or">,
+  I32EnumAttrCase<"And", 2, "and">
+]>;
+
+def PTO_CtrlPipeAttr : PTO_Attr<"CtrlPipe", "ctrl_pipe"> {
+  let summary = "A5 scalar message and synchronization policy";
+  let parameters = (ins
+    "::mlir::Type":$payload,
+    EnumParameter<PTO_CtrlAivsEnum>:$aivs,
+    EnumParameter<PTO_CtrlMergeEnum>:$merge,
+    OptionalParameter<"::mlir::BoolAttr">:$enable_forward,
+    OptionalParameter<"::mlir::BoolAttr">:$enable_backward
+  );
+  let assemblyFormat = "`<` struct(params) `>`";
+  let extraClassDeclaration = [{
+    bool forwardEnabled() const { return !getEnableForward() || getEnableForward().getValue(); }
+    bool backwardEnabled() const { return !getEnableBackward() || getEnableBackward().getValue(); }
+    unsigned slotBytes(unsigned direction) const {
+      return direction == 2 && getAivs() == CtrlAivs::Both ? 8 : 4;
+    }
+  }];
+}
+
 //===----------------------------------------------------------------------===//
 // MemBar
 //===----------------------------------------------------------------------===//

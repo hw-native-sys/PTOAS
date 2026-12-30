@@ -53,21 +53,26 @@ LogicalResult TPopOp::verify() {
       "tile type and target arch must map to a supported consumer pipe");
 }
 
-LogicalResult TFreeOp::verify() {
-  if (failed(verifyInternalPipeBase(getOperation(), getPipeHandle(), getSplit(),
-                                    /*producerSide=*/false)))
-    return failure();
-  if (getEntry() &&
-      failed(verifyOddSplitTileEntry(getOperation(), getSplit(),
-                                     getEntry().getType()))) {
-    return failure();
-  }
-  if (getEntry() &&
-      failed(verifyTensorEntryMatchesInternalPipeInit(
-          getOperation(), getPipeHandle(), getEntry().getType()))) {
-    return failure();
-  }
-  return success();
+LogicalResult TFreeOp::verify()
+{
+    if (isCtrlPipe(getPipeHandle())) {
+        const bool hasTileOptions = getEntry() || getSplit() != 0;
+        if (hasTileOptions) {
+            return emitOpError("control tfree takes only the pipe handle and split = 0");
+        }
+        return verifyCtrlTransfer(*this, getPipeHandle(), false);
+    }
+    constexpr bool kProducerSide = false;
+    if (failed(verifyInternalPipeBase(getOperation(), getPipeHandle(), getSplit(), kProducerSide))) {
+        return failure();
+    }
+    if (!getEntry()) {
+        return success();
+    }
+    if (failed(verifyOddSplitTileEntry(getOperation(), getSplit(), getEntry().getType()))) {
+        return failure();
+    }
+    return verifyTensorEntryMatchesInternalPipeInit(getOperation(), getPipeHandle(), getEntry().getType());
 }
 
 struct TFreeParseState {

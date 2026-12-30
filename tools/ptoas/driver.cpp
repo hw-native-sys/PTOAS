@@ -625,14 +625,28 @@ static LogicalResult importCrossChildPeerFunctions(ModuleOp outer, ModuleOp targ
     return success();
 }
 
+static bool isControlEndpoint(Operation* op)
+{
+    return isa<pto::InitializeCtrlPipeOp>(op) ||
+           (isa<pto::AicInitializePipeOp, pto::AivInitializePipeOp>(op) && op->hasAttr("ctrl"));
+}
+
 static void normalizeLocalPeerReferences(ModuleOp jobModule)
 {
-    jobModule.walk([&jobModule](pto::ImportReservedBufferOp importOp) {
-        StringRef peerRef = importOp.getPeerFuncAttr().getValue();
+    jobModule.walk([&jobModule](Operation* op) {
+        const bool usesPeer = isa<pto::ImportReservedBufferOp>(op) || isControlEndpoint(op);
+        if (!usesPeer) {
+            return;
+        }
+        auto peer = op->getAttrOfType<FlatSymbolRefAttr>("peer_func");
+        if (!peer) {
+            return;
+        }
+        StringRef peerRef = peer.getValue();
         func::FuncOp localPeer = findFunctionForPeerReference(jobModule, peerRef);
         const bool needsPeerRename = localPeer && localPeer.getSymName() != peerRef;
         if (needsPeerRename) {
-            importOp.setPeerFuncAttr(FlatSymbolRefAttr::get(jobModule.getContext(), localPeer.getSymName()));
+            op->setAttr("peer_func", FlatSymbolRefAttr::get(jobModule.getContext(), localPeer.getSymName()));
         }
     });
 }
@@ -1307,6 +1321,27 @@ static LogicalResult validateMixedBackendOutput(llvm::StringRef outputFilename)
     return success();
 }
 
+static LogicalResult validateControlPipeBackend(ModuleOp module, const mlir::pto::BackendInfo& backendInfo)
+{
+    if (backendInfo.singleBackend == mlir::pto::PTOBackend::EmitC) {
+        return success();
+    }
+    // Separate jobs cannot share the event and SSBuffer plan, even with the same backend.
+    auto control = module.walk([&backendInfo](Operation* op) {
+        if (!isControlEndpoint(op)) {
+            return WalkResult::advance();
+        }
+        if (backendInfo.singleBackend) {
+            op->emitOpError("scalar control pipes require --pto-backend=emitc");
+        } else {
+            op->emitOpError("control pipes require one jointly planned compilation unit; "
+                            "put both kernels in the same backend module");
+        }
+        return WalkResult::interrupt();
+    });
+    return failure(control.wasInterrupted());
+}
+
 static LogicalResult buildBackendInfo(ModuleOp module, bool cliBackendSpecified, mlir::pto::BackendInfo& backendInfo)
 {
     backendInfo = mlir::pto::BackendInfo();
@@ -1329,6 +1364,9 @@ static LogicalResult buildBackendInfo(ModuleOp module, bool cliBackendSpecified,
         return failure();
     }
 
+    if (failed(validateControlPipeBackend(module, backendInfo))) {
+        return failure();
+    }
     if (failed(validateDeviceObjectMode(backendInfo))) {
         return failure();
     }

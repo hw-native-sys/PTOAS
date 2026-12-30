@@ -51,6 +51,10 @@ def PTOPipeEntryType :
   AnyTypeOf<[AnyRankedTensor, TensorViewType, TileBufType],
             "TensorView, TileBuf, or Tensor">;
 
+def PTOCtrlValueType : AnyTypeOf<[I32], "control payload">;
+def PTOFrontendPipePayloadType :
+    AnyTypeOf<[PTOPipeEntryType, PTOCtrlValueType], "data entry or control payload">;
+
 def PTOCommType :
   AnyTypeOf<[AnyRankedTensor, TensorViewType, PartitionTensorViewType,
              TileBufType],
@@ -1842,7 +1846,10 @@ def AicInitializePipeOp : PTO_Op<"aic_initialize_pipe",
       Optional<PtrType>:$gm_slot_buffer,
       Optional<TensorViewType>:$gm_slot_tensor,
       Optional<I32>:$c2v_consumer_buf,
-      Optional<I32>:$v2c_consumer_buf
+      Optional<I32>:$v2c_consumer_buf,
+      OptionalAttr<PTO_CtrlPipeAttr>:$ctrl,
+      OptionalAttr<StrAttr>:$channel,
+      OptionalAttr<FlatSymbolRefAttr>:$peer_func
   );
 
   let results = (outs);
@@ -1865,7 +1872,10 @@ def AivInitializePipeOp : PTO_Op<"aiv_initialize_pipe",
       Optional<PtrType>:$gm_slot_buffer,
       Optional<TensorViewType>:$gm_slot_tensor,
       Optional<I32>:$c2v_consumer_buf,
-      Optional<I32>:$v2c_consumer_buf
+      Optional<I32>:$v2c_consumer_buf,
+      OptionalAttr<PTO_CtrlPipeAttr>:$ctrl,
+      OptionalAttr<StrAttr>:$channel,
+      OptionalAttr<FlatSymbolRefAttr>:$peer_func
   );
 
   let results = (outs);
@@ -1913,7 +1923,7 @@ def TPushToAivOp : PTO_TOp<"tpush_to_aiv", [
   let summary = "Frontend C2V producer push from Cube to Vector";
 
   let arguments = (ins
-      PTOPipeEntryType:$tile,
+      PTOFrontendPipePayloadType:$tile,
       DefaultValuedOptionalAttr<I32Attr, "0">:$id,
       I8Attr:$split
   );
@@ -1933,7 +1943,7 @@ def TPushToAicOp : PTO_TOp<"tpush_to_aic", [
   let summary = "Frontend V2C producer push from Vector to Cube";
 
   let arguments = (ins
-      PTOPipeEntryType:$tile,
+      PTOFrontendPipePayloadType:$tile,
       Optional<I64>:$aiv_subblockid,
       DefaultValuedOptionalAttr<I32Attr, "0">:$id,
       I8Attr:$split
@@ -1961,7 +1971,7 @@ def TPopFromAicOp : PTO_TOp<"tpop_from_aic", [AttrSizedOperandSegments]> {
       I8Attr:$split
   );
 
-  let results = (outs PTOPipeEntryType:$tile);
+  let results = (outs PTOFrontendPipePayloadType:$tile);
   let hasVerifier = 1;
 
   let assemblyFormat = [{
@@ -1983,7 +1993,7 @@ def TPopFromAivOp : PTO_TOp<"tpop_from_aiv", [AttrSizedOperandSegments]> {
       I8Attr:$split
   );
 
-  let results = (outs PTOPipeEntryType:$tile);
+  let results = (outs PTOFrontendPipePayloadType:$tile);
   let hasVerifier = 1;
 
   let assemblyFormat = [{
@@ -2652,6 +2662,42 @@ def InitializeL2G2LPipeOp : PTO_Op<"initialize_l2g2l_pipe", [
         (`,` $local_addr^ `:` type($local_addr))?
         (`,` $peer_local_addr^ `:` type($peer_local_addr))? `)`
     attr-dict `->` qualified(type($pipe))
+  }];
+}
+
+// Internal scalar pipes never participate in tile allocation or DPS rewriting.
+def InitializeCtrlPipeOp : PTO_Op<"initialize_ctrl_pipe", [MemoryEffects<[MemWrite]>]> {
+  let summary = "Create a logical A5 scalar FIFO endpoint";
+  let arguments = (ins I8Attr:$dir_mask, I32Attr:$slot_num, PTO_CtrlPipeAttr:$ctrl,
+                       StrAttr:$channel, FlatSymbolRefAttr:$peer_func,
+                       OptionalAttr<I32Attr>:$flag_base, OptionalAttr<I32Attr>:$ssbuf_base);
+  let results = (outs PipeType:$pipe);
+  let assemblyFormat = "attr-dict `->` qualified(type($pipe))";
+  let hasVerifier = 1;
+}
+
+class PTO_CtrlTransfer<string mnemonic> : PTO_Op<mnemonic, [
+    OpPipeInterface, MemoryEffects<[MemRead, MemWrite]>]> {
+  let hasVerifier = 1;
+  let extraClassDeclaration = [{
+    ::mlir::pto::PIPE getPipe() { return ::mlir::pto::PIPE::PIPE_S; }
+  }];
+}
+
+def TPushCtrlOp : PTO_CtrlTransfer<"tpush_ctrl"> {
+  let summary = "Publish one scalar message";
+  let arguments = (ins PipeType:$pipe_handle, PTOCtrlValueType:$value);
+  let assemblyFormat = [{
+    `(` $pipe_handle `,` $value `:` qualified(type($pipe_handle)) `,` type($value) `)` attr-dict
+  }];
+}
+
+def TPopCtrlOp : PTO_CtrlTransfer<"tpop_ctrl"> {
+  let summary = "Consume one message by value, leaving the credit for tfree";
+  let arguments = (ins PipeType:$pipe_handle);
+  let results = (outs PTOCtrlValueType:$value);
+  let assemblyFormat = [{
+    `(` $pipe_handle `:` qualified(type($pipe_handle)) `)` attr-dict `->` type($value)
   }];
 }
 
