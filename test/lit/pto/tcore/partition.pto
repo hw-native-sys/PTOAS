@@ -1,0 +1,66 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %s -o %t.pto
+// RUN: ptoas --pto-arch=tcore %t.pto -o - | FileCheck %s
+
+!Base = !pto.tcore.partition_tensor_view<8x8xf32>
+!G = !pto.tcore.partition_tensor_view<7x5xf32>
+!T = !pto.tcore.tile_reg<local, 8x8xf32, valid=7x5>
+!Output = !pto.tcore.partition_tensor_view<4x4xf32>
+!Window = !pto.tcore.partition_tensor_view<2x4xf32>
+!WindowTile = !pto.tcore.tile_reg<local, 2x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  // CHECK-LABEL: void copy_window(
+  // CHECK: ptoas_tcore::partition<8, 8, 7, 5, false>
+  // CHECK: TLOAD(
+  // CHECK: TSTORE(
+  func.func @copy_window(%in: !Base, %out: !G, %row: i64) {
+    %col = arith.constant 2 : i64
+    %h = arith.constant 7 : i64
+    %w = arith.constant 5 : i64
+    %part = pto.tcore.partition_view %in offsets(%row, %col) sizes(%h, %w) : !Base -> !G
+    %t = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%part : !G) outs(%t : !T)
+    pto.tcore.tstore ins(%t : !T) outs(%out : !G)
+    return
+  }
+  // CHECK-LABEL: void broadcast_window(
+  // CHECK: ptoas_tcore::partitionPitch(
+  // CHECK: TLOAD(
+  // CHECK: TSTORE(
+  func.func @broadcast_window(%in: !Base, %out: !G) {
+    %z = arith.constant 0 : i64
+    %r = arith.constant 1 : i64
+    %h = arith.constant 7 : i64
+    %w = arith.constant 5 : i64
+    %part = pto.tcore.partition_view %in offsets(%r, %z) sizes(%h, %w) strides(%z) : !Base -> !G
+    %t = pto.tcore.alloc_tile : !T
+    pto.tcore.tload ins(%part : !G) outs(%t : !T)
+    pto.tcore.tstore ins(%t : !T) outs(%out : !G)
+    return
+  }
+
+  // CHECK-LABEL: void copy_into_window(
+  // CHECK-SAME: int32_t [[PARENT:v[0-9]+]], int64_t [[PITCH:v[0-9]+]])
+  // CHECK: [[CHECKED:v[0-9]+]] = ptoas_tcore::partitionPitch([[PARENT]], [[PITCH]])
+  // CHECK: ptoas_tcore::partition<4, 4, 2, 4, false>({{.*}}, [[PARENT]],
+  // CHECK: pto::Stride<{{.*}}>({{.*}}, [[CHECKED]],
+  // CHECK: TSTORE(
+  func.func @copy_into_window(%in: !Window, %out: !Output, %pitch: i64) {
+    %zero = arith.constant 0 : i64
+    %h = arith.constant 2 : i64
+    %w = arith.constant 4 : i64
+    %part = pto.tcore.partition_view %out offsets(%zero, %zero) sizes(%h, %w) strides(%pitch)
+      : !Output -> !Window
+    %t = pto.tcore.alloc_tile : !WindowTile
+    pto.tcore.tload ins(%in : !Window) outs(%t : !WindowTile)
+    pto.tcore.tstore ins(%t : !WindowTile) outs(%part : !Window)
+    return
+  }
+}

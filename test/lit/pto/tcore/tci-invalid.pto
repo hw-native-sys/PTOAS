@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/unsigned.pto -o - 2>&1 | FileCheck %t/unsigned.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/wide.pto -o - 2>&1 | FileCheck %t/wide.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/type.pto -o - 2>&1 | FileCheck %t/type.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/shared.pto -o - 2>&1 | FileCheck %t/shared.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/row-step.pto -o - 2>&1 | FileCheck %t/row-step.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/col-step.pto -o - 2>&1 | FileCheck %t/col-step.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/legacy.pto -o - 2>&1 | FileCheck %t/legacy.pto
+
+//--- unsigned.pto
+// CHECK: requires optional matching
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%start: ui16) {
+    %step = arith.constant 1 : i64
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 1x8xui16>
+    pto.tcore.tci ins(%start, %step : ui16, i64) outs(%d : !pto.tcore.tile_reg<local, 1x8xui16>)
+    return
+  }
+}
+
+//--- wide.pto
+// CHECK: requires optional matching
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%start: i64) {
+    %step = arith.constant 1 : i64
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 1x8xi64>
+    pto.tcore.tci ins(%start, %step : i64, i64) outs(%d : !pto.tcore.tile_reg<local, 1x8xi64>)
+    return
+  }
+}
+
+//--- type.pto
+// CHECK: requires optional matching
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%start: i16) {
+    %step = arith.constant 1 : i64
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 1x8xi32>
+    pto.tcore.tci ins(%start, %step : i16, i64) outs(%d : !pto.tcore.tile_reg<local, 1x8xi32>)
+    return
+  }
+}
+
+//--- shared.pto
+// CHECK: requires a Local destination
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%start: i32) {
+    %step = arith.constant 1 : i64
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<shared, 1x8xi32>
+    pto.tcore.tci ins(%start, %step : i32, i64) outs(%d : !pto.tcore.tile_reg<shared, 1x8xi32>)
+    return
+  }
+}
+
+//--- row-step.pto
+// CHECK: row and column steps
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%start: i8) {
+    %step = arith.constant 8589934592 : i64
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 1x8xi8>
+    pto.tcore.tci ins(%start, %step : i8, i64) outs(%d : !pto.tcore.tile_reg<local, 1x8xi8>)
+    return
+  }
+}
+
+//--- col-step.pto
+// CHECK: row and column steps
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%start: i8) {
+    %step = arith.constant 2 : i64
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 1x8xi8>
+    pto.tcore.tci ins(%start, %step : i8, i64) outs(%d : !pto.tcore.tile_reg<local, 1x8xi8>)
+    return
+  }
+}
+
+//--- legacy.pto
+// CHECK: unsupported TCore operation attribute
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%start: i8) {
+    %step = arith.constant 0 : i64
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 1x8xi8>
+    pto.tcore.tci ins(%start, %step : i8, i64) outs(%d : !pto.tcore.tile_reg<local, 1x8xi8>) {descending = true}
+    return
+  }
+}

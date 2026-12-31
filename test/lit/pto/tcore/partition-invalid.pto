@@ -1,0 +1,93 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/offset.pto -o - 2>&1 | FileCheck %t/offset.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/size.pto -o - 2>&1 | FileCheck %t/size.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/nibble.pto -o - 2>&1 | FileCheck %t/nibble.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/short-stride.pto -o - 2>&1 | FileCheck %t/short-stride.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/nested-stride.pto -o - 2>&1 | FileCheck %t/nested-stride.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/self-reference.pto -o - 2>&1 | FileCheck %t/self-reference.pto
+
+//--- offset.pto
+// CHECK: partition offsets
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%src: !pto.tcore.partition_tensor_view<8x8xf32>) {
+    %col = arith.constant 5 : i64
+    %row = arith.constant 0 : i64
+    %size = arith.constant 4 : i64
+    %part = pto.tcore.partition_view %src offsets(%row, %col) sizes(%size, %size)
+      : !pto.tcore.partition_tensor_view<8x8xf32> -> !pto.tcore.partition_tensor_view<4x4xf32>
+    return
+  }
+}
+
+//--- size.pto
+// CHECK: partition offsets
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%src: !pto.tcore.partition_tensor_view<8x8xf32>) {
+    %col = arith.constant 0 : i64
+    %row = arith.constant 0 : i64
+    %size = arith.constant 5 : i64
+    %part = pto.tcore.partition_view %src offsets(%row, %col) sizes(%size, %size)
+      : !pto.tcore.partition_tensor_view<8x8xf32> -> !pto.tcore.partition_tensor_view<4x4xf32>
+    return
+  }
+}
+
+//--- nibble.pto
+// CHECK: byte boundary
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%src: !pto.tcore.partition_tensor_view<8x8x!pto.tcore.u4x2>) {
+    %col = arith.constant 1 : i64
+    %row = arith.constant 0 : i64
+    %size = arith.constant 4 : i64
+    %part = pto.tcore.partition_view %src offsets(%row, %col) sizes(%size, %size)
+      : !pto.tcore.partition_tensor_view<8x8x!pto.tcore.u4x2> -> !pto.tcore.partition_tensor_view<4x4x!pto.tcore.u4x2>
+    return
+  }
+}
+
+//--- short-stride.pto
+// CHECK: nonzero partition row stride must fit i32 and cover the parent GM columns
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%src: !pto.tcore.partition_tensor_view<4x8xf32>) {
+    %z = arith.constant 0 : i64
+    %four = arith.constant 4 : i64
+    %part = pto.tcore.partition_view %src offsets(%z, %z) sizes(%four, %four) strides(%four)
+      : !pto.tcore.partition_tensor_view<4x8xf32> -> !pto.tcore.partition_tensor_view<4x4xf32>
+    return
+  }
+}
+
+//--- nested-stride.pto
+// CHECK: partition row stride must be zero or match the parent GM view
+!G = !pto.tcore.partition_tensor_view<4x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%src: !G) {
+    %z = arith.constant 0 : i64
+    %four = arith.constant 4 : i64
+    %broadcast = pto.tcore.partition_view %src offsets(%z, %z) sizes(%four, %four) strides(%z) : !G -> !G
+    %inherited = pto.tcore.partition_view %broadcast offsets(%z, %z) sizes(%four, %four) : !G -> !G
+    %part = pto.tcore.partition_view %inherited offsets(%z, %z) sizes(%four, %four) strides(%four) : !G -> !G
+    return
+  }
+}
+
+//--- self-reference.pto
+// CHECK: operand #0 does not dominate this use
+!G = !pto.tcore.partition_tensor_view<4x4xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %z = arith.constant 0 : i64
+    %four = arith.constant 4 : i64
+    %parent = pto.tcore.partition_view %parent offsets(%z, %z) sizes(%four, %four) : !G -> !G
+    %part = pto.tcore.partition_view %parent offsets(%z, %z) sizes(%four, %four) strides(%four) : !G -> !G
+    return
+  }
+}

@@ -1,0 +1,23 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %s -o %t.pto
+// RUN: not ptoas --pto-arch=tcore %t.pto -o - 2>&1 | FileCheck %s
+// CHECK: PTO-C 0.60 regular transfers exclude logical 4-bit elements
+!GPack = !pto.tcore.partition_tensor_view<3x6x!pto.tcore.f4E2M1x2>
+!Packed = !pto.tcore.tile_reg<local, 3x6x!pto.tcore.f4E2M1x2>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @copy_packed(%in: !GPack, %out: !GPack) {
+    %src = pto.tcore.alloc_tile : !Packed
+    %dst = pto.tcore.alloc_tile : !Packed
+    pto.tcore.tload ins(%in : !GPack) outs(%src : !Packed)
+    pto.tcore.tmov ins(%src : !Packed) outs(%dst : !Packed)
+    pto.tcore.tstore ins(%dst : !Packed) outs(%out : !GPack)
+    return
+  }
+}

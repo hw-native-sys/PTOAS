@@ -1,0 +1,528 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=tcore %s -o - | FileCheck %s
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %s -o %t.pto && FileCheck %s --check-prefix=IR < %t.pto
+// RUN: ptoas --pto-arch=tcore %t.pto -o - | FileCheck %s
+
+!T3x4xui16_m16 = !pto.tcore.tile_reg<local, 16x8xui16, valid=3x4, blayout=m16>
+!G3x4xui16 = !pto.tcore.partition_tensor_view<3x4xui16>
+!T3x4xui32_m32 = !pto.tcore.tile_reg<local, 32x8xui32, valid=3x4, blayout=m32>
+!TightUnpackDst = !pto.tcore.tile_reg<local, 32x4xui32, valid=3x4, blayout=m32>
+!G3x4xui32 = !pto.tcore.partition_tensor_view<3x4xui32>
+!T3x8xui8_m16 = !pto.tcore.tile_reg<local, 16x16xui8, valid=3x8, blayout=m16>
+!G3x8xui8 = !pto.tcore.partition_tensor_view<3x8xui8>
+!PermuteData = !pto.tcore.tile_reg<local, 16x32xui8, valid=3x8, blayout=m16>
+!PermuteIndices = !pto.tcore.tile_reg<local, 16x24xui8, valid=3x8, blayout=m16>
+!T5x2xui16_m32 = !pto.tcore.tile_reg<local, 32x8xui16, valid=5x2, blayout=m32>
+!G5x2xui16 = !pto.tcore.partition_tensor_view<5x2xui16>
+!T5x1xui32_m32 = !pto.tcore.tile_reg<local, 32x4xui32, valid=5x1, blayout=m32>
+!G5x1xui32 = !pto.tcore.partition_tensor_view<5x1xui32>
+
+!HalfwordGM = !pto.tcore.partition_tensor_view<32x1xui16>
+!WordGM = !pto.tcore.partition_tensor_view<32x1xui32>
+!HalfwordTile = !pto.tcore.tile_reg<local, 32x1xui16, blayout=m32>
+!WordTile = !pto.tcore.tile_reg<local, 32x1xui32, blayout=m32>
+
+!ScaleData = !pto.tcore.tile_reg<local, 32x4x!pto.tcore.f8E8M0, valid=3x1, blayout=m32>
+!ScaleGm = !pto.tcore.partition_tensor_view<3x1x!pto.tcore.f8E8M0>
+!Signed64 = !pto.tcore.tile_reg<local, 32x1xi64, valid=3x1, blayout=m32>
+!Unsigned64 = !pto.tcore.tile_reg<local, 32x1xui64, valid=3x1, blayout=m32>
+!PadData = !pto.tcore.tile_reg<local, 32x4xi8, valid=3x1, blayout=m32>
+!PadIndex = !pto.tcore.tile_reg<local, 32x4xui8, valid=3x1, blayout=m32>
+!PadGm = !pto.tcore.partition_tensor_view<3x1xi8>
+!PadOffsets = !pto.tcore.partition_tensor_view<3x1xui8>
+module attributes {pto.target_arch = "tcore"} {
+  // CHECK-LABEL: void unpack_constant(
+  // IR-LABEL: func.func @unpack_constant(
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TUNPACK
+  // CHECK: TSTORE
+  func.func @unpack_constant(%srcGM: !G3x4xui32, %out: !G3x4xui32) {
+    %src = pto.tcore.alloc_tile : !T3x4xui32_m32
+    pto.tcore.tload ins(%srcGM : !G3x4xui32) outs(%src : !T3x4xui32_m32)
+    %word = arith.constant 513 : i64
+    %dst = pto.tcore.alloc_tile : !TightUnpackDst
+    pto.tcore.tunpack ins(%src, %word : !T3x4xui32_m32, i64) outs(%dst : !TightUnpackDst)
+    pto.tcore.tstore ins(%dst : !TightUnpackDst) outs(%out : !G3x4xui32)
+    return
+  }
+
+  // CHECK-LABEL: void unpack_tail(
+  // IR-LABEL: func.func @unpack_tail(
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TUNPACK
+  // CHECK: TSTORE
+  func.func @unpack_tail(%in: !HalfwordGM, %out: !WordGM) {
+    %src = pto.tcore.alloc_tile : !HalfwordTile
+    %dst = pto.tcore.alloc_tile : !WordTile
+    %word = arith.constant 512 : i64
+    pto.tcore.tload ins(%in : !HalfwordGM) outs(%src : !HalfwordTile)
+    pto.tcore.tunpack ins(%src, %word : !HalfwordTile, i64) outs(%dst : !WordTile)
+    pto.tcore.tstore ins(%dst : !WordTile) outs(%out : !WordGM)
+    return
+  }
+
+  // CHECK-LABEL: void unpack_dynamic_tail(
+  // IR-LABEL: func.func @unpack_dynamic_tail(
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TUNPACK
+  // CHECK: TSTORE
+  func.func @unpack_dynamic_tail(%in: !HalfwordGM, %word: ui64, %out: !WordGM) {
+    %src = pto.tcore.alloc_tile : !HalfwordTile
+    %dst = pto.tcore.alloc_tile : !WordTile
+    pto.tcore.tload ins(%in : !HalfwordGM) outs(%src : !HalfwordTile)
+    pto.tcore.tunpack ins(%src, %word : !HalfwordTile, ui64) outs(%dst : !WordTile)
+    pto.tcore.tstore ins(%dst : !WordTile) outs(%out : !WordGM)
+    return
+  }
+
+  // CHECK-LABEL: void permute_bytes(
+  // IR-LABEL: func.func @permute_bytes(
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TPERMUTE
+  // CHECK: TSTORE
+  func.func @permute_bytes(%aGM: !G3x4xui16, %bGM: !G3x4xui16, %idxGM: !G3x8xui8, %out: !G3x4xui16) {
+    %a = pto.tcore.alloc_tile : !T3x4xui16_m16
+    pto.tcore.tload ins(%aGM : !G3x4xui16) outs(%a : !T3x4xui16_m16) {pad = #pto.tcore<zero>}
+    %b = pto.tcore.alloc_tile : !T3x4xui16_m16
+    pto.tcore.tload ins(%bGM : !G3x4xui16) outs(%b : !T3x4xui16_m16) {pad = #pto.tcore<zero>}
+    %idx = pto.tcore.alloc_tile : !T3x8xui8_m16
+    pto.tcore.tload ins(%idxGM : !G3x8xui8) outs(%idx : !T3x8xui8_m16) {pad = #pto.tcore<zero>}
+    %dst = pto.tcore.alloc_tile : !T3x4xui16_m16
+    pto.tcore.tpermute ins(%a, %b, %idx : !T3x4xui16_m16, !T3x4xui16_m16, !T3x8xui8_m16) outs(%dst : !T3x4xui16_m16)
+    pto.tcore.tstore ins(%dst : !T3x4xui16_m16) outs(%out : !G3x4xui16)
+    return
+  }
+
+  // CHECK-LABEL: void permute_same_source(
+  // IR-LABEL: func.func @permute_same_source(
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TPERMUTE
+  // CHECK: TSTORE
+  func.func @permute_same_source(%data: !G3x8xui8, %indices: !G3x8xui8, %output: !G3x8xui8) {
+    // The index tile needs three CELLs and has a four-CELL allocation, matching the data tile.
+    %src = pto.tcore.alloc_tile : !PermuteData
+    %idx = pto.tcore.alloc_tile : !PermuteIndices
+    %dst = pto.tcore.alloc_tile : !PermuteData
+    pto.tcore.tload ins(%data : !G3x8xui8) outs(%src : !PermuteData) {pad = #pto.tcore<zero>}
+    pto.tcore.tload ins(%indices : !G3x8xui8) outs(%idx : !PermuteIndices) {pad = #pto.tcore<zero>}
+    pto.tcore.tpermute ins(%src, %src, %idx : !PermuteData, !PermuteData, !PermuteIndices) outs(%dst : !PermuteData)
+    pto.tcore.tstore ins(%dst : !PermuteData) outs(%output : !G3x8xui8)
+    return
+  }
+
+  // CHECK-LABEL: void cube_padding(
+  // IR-LABEL: func.func @cube_padding(
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TMOV
+  // CHECK: TPERMUTE
+  // CHECK: TSTORE
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TPERMUTE
+  // CHECK: TSTORE
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TSTORE
+  func.func @cube_padding(%input: !PadGm, %offsets: !PadOffsets,
+                          %limits: !PadGm, %zeros: !PadGm, %valid: !PadGm) {
+    %a = pto.tcore.alloc_tile : !PadData
+    %b = pto.tcore.alloc_tile : !PadData
+    %copy = pto.tcore.alloc_tile : !PadData
+    %index = pto.tcore.alloc_tile : !PadIndex
+    %out = pto.tcore.alloc_tile : !PadData
+    pto.tcore.tload ins(%offsets : !PadOffsets) outs(%index : !PadIndex) {pad = #pto.tcore<zero>}
+    pto.tcore.tload ins(%input : !PadGm) outs(%a : !PadData) {pad = #pto.tcore<max>}
+    pto.tcore.tload ins(%input : !PadGm) outs(%b : !PadData) {pad = #pto.tcore<min>}
+    pto.tcore.tmov ins(%a : !PadData) outs(%copy : !PadData)
+    pto.tcore.tpermute ins(%copy, %b, %index : !PadData, !PadData, !PadIndex) outs(%out : !PadData)
+    pto.tcore.tstore ins(%out : !PadData) outs(%limits : !PadGm)
+    pto.tcore.tload ins(%input : !PadGm) outs(%a : !PadData) {pad = #pto.tcore<zero>}
+    pto.tcore.tpermute ins(%a, %a, %index : !PadData, !PadData, !PadIndex) outs(%out : !PadData)
+    pto.tcore.tstore ins(%out : !PadData) outs(%zeros : !PadGm)
+    pto.tcore.tload ins(%input : !PadGm) outs(%a : !PadData) {pad = #pto.tcore<null>}
+    pto.tcore.tstore ins(%a : !PadData) outs(%valid : !PadGm)
+    return
+  }
+
+  // CHECK-LABEL: void low_precision_padding(
+  // IR-LABEL: func.func @low_precision_padding(
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TPERMUTE
+  // CHECK: TSTORE
+  func.func @low_precision_padding(%scales: !ScaleGm, %offsets: !PadOffsets, %outScale: !ScaleGm) {
+    %idx = pto.tcore.alloc_tile : !PadIndex
+    %lo = pto.tcore.alloc_tile : !ScaleData
+    %hi = pto.tcore.alloc_tile : !ScaleData
+    %s = pto.tcore.alloc_tile : !ScaleData
+    pto.tcore.tload ins(%offsets : !PadOffsets) outs(%idx : !PadIndex) {pad = #pto.tcore<zero>}
+    pto.tcore.tload ins(%scales : !ScaleGm) outs(%lo : !ScaleData) {pad = #pto.tcore<min>}
+    pto.tcore.tload ins(%scales : !ScaleGm) outs(%hi : !ScaleData) {pad = #pto.tcore<max>}
+    pto.tcore.tpermute ins(%lo, %hi, %idx : !ScaleData, !ScaleData, !PadIndex) outs(%s : !ScaleData)
+    pto.tcore.tstore ins(%s : !ScaleData) outs(%outScale : !ScaleGm)
+    return
+  }
+
+  // CHECK-LABEL: void shuffle_rows(
+  // IR-LABEL: func.func @shuffle_rows(
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TSHUFFLE
+  // CHECK: TSTORE
+  func.func @shuffle_rows(%srcGM: !G5x2xui16, %ctrlsGM: !G5x1xui32, %out: !G5x2xui16) {
+    %src = pto.tcore.alloc_tile : !T5x2xui16_m32
+    pto.tcore.tload ins(%srcGM : !G5x2xui16) outs(%src : !T5x2xui16_m32)
+    %ctrls = pto.tcore.alloc_tile : !T5x1xui32_m32
+    pto.tcore.tload ins(%ctrlsGM : !G5x1xui32) outs(%ctrls : !T5x1xui32_m32)
+    %word = arith.constant 4278190336 : i64
+    %dst = pto.tcore.alloc_tile : !T5x2xui16_m32
+    pto.tcore.tshuffle ins(%src, %ctrls, %word : !T5x2xui16_m32, !T5x1xui32_m32, i64) outs(%dst : !T5x2xui16_m32)
+    pto.tcore.tstore ins(%dst : !T5x2xui16_m32) outs(%out : !G5x2xui16)
+    return
+  }
+
+  // CHECK-LABEL: void pack_ui32(
+  // IR-LABEL: func.func @pack_ui32(
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TPACK
+  // CHECK: TSTORE
+  func.func @pack_ui32(%aGM: !pto.tcore.partition_tensor_view<3x4xf16>, %bGM: !pto.tcore.partition_tensor_view<3x2xi32>, %out: !pto.tcore.partition_tensor_view<3x2xui32>) {
+    %word = arith.constant 769 : i64
+    %a = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x4xf16, valid=3x4, blayout=m32>
+    %b = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x2xi32, valid=3x2, blayout=m32>
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x2xui32, valid=3x2, blayout=m32>
+    pto.tcore.tload ins(%aGM : !pto.tcore.partition_tensor_view<3x4xf16>) outs(%a : !pto.tcore.tile_reg<local, 32x4xf16, valid=3x4, blayout=m32>)
+    pto.tcore.tload ins(%bGM : !pto.tcore.partition_tensor_view<3x2xi32>) outs(%b : !pto.tcore.tile_reg<local, 32x2xi32, valid=3x2, blayout=m32>)
+    pto.tcore.tpack ins(%a, %b, %word : !pto.tcore.tile_reg<local, 32x4xf16, valid=3x4, blayout=m32>, !pto.tcore.tile_reg<local, 32x2xi32, valid=3x2, blayout=m32>, i64) outs(%d : !pto.tcore.tile_reg<local, 32x2xui32, valid=3x2, blayout=m32>)
+    pto.tcore.tstore ins(%d : !pto.tcore.tile_reg<local, 32x2xui32, valid=3x2, blayout=m32>) outs(%out : !pto.tcore.partition_tensor_view<3x2xui32>)
+    return
+  }
+
+  // CHECK-LABEL: void unpack_signed8(
+  // IR-LABEL: func.func @unpack_signed8(
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TUNPACK
+  // CHECK: TSTORE
+  func.func @unpack_signed8(%aGM: !pto.tcore.partition_tensor_view<3x8xi8>, %out: !pto.tcore.partition_tensor_view<3x2xui32>) {
+    %word = arith.constant 1024 : i64
+    %a = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x8xi8, valid=3x8, blayout=m32>
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x2xui32, valid=3x2, blayout=m32>
+    pto.tcore.tload ins(%aGM : !pto.tcore.partition_tensor_view<3x8xi8>) outs(%a : !pto.tcore.tile_reg<local, 32x8xi8, valid=3x8, blayout=m32>)
+    pto.tcore.tunpack ins(%a, %word : !pto.tcore.tile_reg<local, 32x8xi8, valid=3x8, blayout=m32>, i64) outs(%d : !pto.tcore.tile_reg<local, 32x2xui32, valid=3x2, blayout=m32>)
+    pto.tcore.tstore ins(%d : !pto.tcore.tile_reg<local, 32x2xui32, valid=3x2, blayout=m32>) outs(%out : !pto.tcore.partition_tensor_view<3x2xui32>)
+    return
+  }
+
+  // CHECK-LABEL: void unpack_signed32(
+  // IR-LABEL: func.func @unpack_signed32(
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TUNPACK
+  // CHECK: TSTORE
+  func.func @unpack_signed32(%aGM: !pto.tcore.partition_tensor_view<3x2xi32>, %out: !pto.tcore.partition_tensor_view<3x2xui32>) {
+    %word = arith.constant 258 : i64
+    %a = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x2xi32, valid=3x2, blayout=m32>
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x2xui32, valid=3x2, blayout=m32>
+    pto.tcore.tload ins(%aGM : !pto.tcore.partition_tensor_view<3x2xi32>) outs(%a : !pto.tcore.tile_reg<local, 32x2xi32, valid=3x2, blayout=m32>)
+    pto.tcore.tunpack ins(%a, %word : !pto.tcore.tile_reg<local, 32x2xi32, valid=3x2, blayout=m32>, i64) outs(%d : !pto.tcore.tile_reg<local, 32x2xui32, valid=3x2, blayout=m32>)
+    pto.tcore.tstore ins(%d : !pto.tcore.tile_reg<local, 32x2xui32, valid=3x2, blayout=m32>) outs(%out : !pto.tcore.partition_tensor_view<3x2xui32>)
+    return
+  }
+
+  // CHECK-LABEL: void unpack_u64_source(
+  // IR-LABEL: func.func @unpack_u64_source(
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TUNPACK
+  // CHECK: TSTORE
+  func.func @unpack_u64_source(%aGM: !pto.tcore.partition_tensor_view<3x1xui64>, %out: !pto.tcore.partition_tensor_view<3x2xui32>) {
+    %word = arith.constant 768 : i64
+    %a = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x1xui64, valid=3x1, blayout=m32>
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x2xui32, valid=3x2, blayout=m32>
+    pto.tcore.tload ins(%aGM : !pto.tcore.partition_tensor_view<3x1xui64>) outs(%a : !pto.tcore.tile_reg<local, 32x1xui64, valid=3x1, blayout=m32>)
+    pto.tcore.tunpack ins(%a, %word : !pto.tcore.tile_reg<local, 32x1xui64, valid=3x1, blayout=m32>, i64) outs(%d : !pto.tcore.tile_reg<local, 32x2xui32, valid=3x2, blayout=m32>)
+    pto.tcore.tstore ins(%d : !pto.tcore.tile_reg<local, 32x2xui32, valid=3x2, blayout=m32>) outs(%out : !pto.tcore.partition_tensor_view<3x2xui32>)
+    return
+  }
+
+  // CHECK-LABEL: void unpack_f64_source(
+  // IR-LABEL: func.func @unpack_f64_source(
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TUNPACK
+  // CHECK: TSTORE
+  func.func @unpack_f64_source(%aGM: !pto.tcore.partition_tensor_view<3x1xf64>, %out: !pto.tcore.partition_tensor_view<3x2xui32>) {
+    %word = arith.constant 259 : i64
+    %a = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x1xf64, valid=3x1, blayout=m32>
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x2xui32, valid=3x2, blayout=m32>
+    pto.tcore.tload ins(%aGM : !pto.tcore.partition_tensor_view<3x1xf64>) outs(%a : !pto.tcore.tile_reg<local, 32x1xf64, valid=3x1, blayout=m32>)
+    pto.tcore.tunpack ins(%a, %word : !pto.tcore.tile_reg<local, 32x1xf64, valid=3x1, blayout=m32>, i64) outs(%d : !pto.tcore.tile_reg<local, 32x2xui32, valid=3x2, blayout=m32>)
+    pto.tcore.tstore ins(%d : !pto.tcore.tile_reg<local, 32x2xui32, valid=3x2, blayout=m32>) outs(%out : !pto.tcore.partition_tensor_view<3x2xui32>)
+    return
+  }
+
+  // CHECK-LABEL: void unpack_tail_one(
+  // IR-LABEL: func.func @unpack_tail_one(
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TUNPACK
+  // CHECK: TSTORE
+  func.func @unpack_tail_one(%aGM: !pto.tcore.partition_tensor_view<3x5xui8>, %out: !pto.tcore.partition_tensor_view<3x2xui32>) {
+    %word = arith.constant 256 : i64
+    %a = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 16x5xui8, valid=3x5, blayout=m16>
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 16x2xui32, valid=3x2, blayout=m16>
+    pto.tcore.tload ins(%aGM : !pto.tcore.partition_tensor_view<3x5xui8>) outs(%a : !pto.tcore.tile_reg<local, 16x5xui8, valid=3x5, blayout=m16>)
+    pto.tcore.tunpack ins(%a, %word : !pto.tcore.tile_reg<local, 16x5xui8, valid=3x5, blayout=m16>, i64) outs(%d : !pto.tcore.tile_reg<local, 16x2xui32, valid=3x2, blayout=m16>)
+    pto.tcore.tstore ins(%d : !pto.tcore.tile_reg<local, 16x2xui32, valid=3x2, blayout=m16>) outs(%out : !pto.tcore.partition_tensor_view<3x2xui32>)
+    return
+  }
+
+  // CHECK-LABEL: void unpack_tail_three(
+  // IR-LABEL: func.func @unpack_tail_three(
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TUNPACK
+  // CHECK: TSTORE
+  func.func @unpack_tail_three(%aGM: !pto.tcore.partition_tensor_view<3x7xui8>, %out: !pto.tcore.partition_tensor_view<3x2xui32>) {
+    %word = arith.constant 768 : i64
+    %a = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 16x7xui8, valid=3x7, blayout=m16>
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 16x2xui32, valid=3x2, blayout=m16>
+    pto.tcore.tload ins(%aGM : !pto.tcore.partition_tensor_view<3x7xui8>) outs(%a : !pto.tcore.tile_reg<local, 16x7xui8, valid=3x7, blayout=m16>)
+    pto.tcore.tunpack ins(%a, %word : !pto.tcore.tile_reg<local, 16x7xui8, valid=3x7, blayout=m16>, i64) outs(%d : !pto.tcore.tile_reg<local, 16x2xui32, valid=3x2, blayout=m16>)
+    pto.tcore.tstore ins(%d : !pto.tcore.tile_reg<local, 16x2xui32, valid=3x2, blayout=m16>) outs(%out : !pto.tcore.partition_tensor_view<3x2xui32>)
+    return
+  }
+
+  // CHECK-LABEL: void permute_m32_ui8(
+  // IR-LABEL: func.func @permute_m32_ui8(
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TPERMUTE
+  // CHECK: TSTORE
+  func.func @permute_m32_ui8(%aGM: !pto.tcore.partition_tensor_view<3x12xui8>, %bGM: !pto.tcore.partition_tensor_view<3x12xui8>, %idxGM: !pto.tcore.partition_tensor_view<3x12xui8>, %dGM: !pto.tcore.partition_tensor_view<3x12xui8>) {
+    %a = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x16xui8, valid=3x12, blayout=m32>
+    %indices = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x16xui8, valid=3x12, blayout=m32>
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x16xui8, valid=3x12, blayout=m32>
+    pto.tcore.tload ins(%aGM : !pto.tcore.partition_tensor_view<3x12xui8>) outs(%a : !pto.tcore.tile_reg<local, 32x16xui8, valid=3x12, blayout=m32>) {pad = #pto.tcore<zero>}
+    %b = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x16xui8, valid=3x12, blayout=m32>
+    pto.tcore.tload ins(%bGM : !pto.tcore.partition_tensor_view<3x12xui8>) outs(%b : !pto.tcore.tile_reg<local, 32x16xui8, valid=3x12, blayout=m32>) {pad = #pto.tcore<zero>}
+    pto.tcore.tload ins(%idxGM : !pto.tcore.partition_tensor_view<3x12xui8>) outs(%indices : !pto.tcore.tile_reg<local, 32x16xui8, valid=3x12, blayout=m32>) {pad = #pto.tcore<zero>}
+    pto.tcore.tpermute ins(%a, %b, %indices : !pto.tcore.tile_reg<local, 32x16xui8, valid=3x12, blayout=m32>, !pto.tcore.tile_reg<local, 32x16xui8, valid=3x12, blayout=m32>, !pto.tcore.tile_reg<local, 32x16xui8, valid=3x12, blayout=m32>) outs(%d : !pto.tcore.tile_reg<local, 32x16xui8, valid=3x12, blayout=m32>)
+    pto.tcore.tstore ins(%d : !pto.tcore.tile_reg<local, 32x16xui8, valid=3x12, blayout=m32>) outs(%dGM : !pto.tcore.partition_tensor_view<3x12xui8>)
+    return
+  }
+
+  // CHECK-LABEL: void permute_m16_i8(
+  // IR-LABEL: func.func @permute_m16_i8(
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TPERMUTE
+  // CHECK: TSTORE
+  func.func @permute_m16_i8(%aGM: !pto.tcore.partition_tensor_view<3x16xi8>, %bGM: !pto.tcore.partition_tensor_view<3x16xi8>, %idxGM: !pto.tcore.partition_tensor_view<3x16xui8>, %dGM: !pto.tcore.partition_tensor_view<3x16xi8>) {
+    %a = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 16x16xi8, valid=3x16, blayout=m16>
+    %indices = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 16x16xui8, valid=3x16, blayout=m16>
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 16x16xi8, valid=3x16, blayout=m16>
+    pto.tcore.tload ins(%aGM : !pto.tcore.partition_tensor_view<3x16xi8>) outs(%a : !pto.tcore.tile_reg<local, 16x16xi8, valid=3x16, blayout=m16>) {pad = #pto.tcore<zero>}
+    %b = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 16x16xi8, valid=3x16, blayout=m16>
+    pto.tcore.tload ins(%bGM : !pto.tcore.partition_tensor_view<3x16xi8>) outs(%b : !pto.tcore.tile_reg<local, 16x16xi8, valid=3x16, blayout=m16>) {pad = #pto.tcore<zero>}
+    pto.tcore.tload ins(%idxGM : !pto.tcore.partition_tensor_view<3x16xui8>) outs(%indices : !pto.tcore.tile_reg<local, 16x16xui8, valid=3x16, blayout=m16>) {pad = #pto.tcore<zero>}
+    pto.tcore.tpermute ins(%a, %b, %indices : !pto.tcore.tile_reg<local, 16x16xi8, valid=3x16, blayout=m16>, !pto.tcore.tile_reg<local, 16x16xi8, valid=3x16, blayout=m16>, !pto.tcore.tile_reg<local, 16x16xui8, valid=3x16, blayout=m16>) outs(%d : !pto.tcore.tile_reg<local, 16x16xi8, valid=3x16, blayout=m16>)
+    pto.tcore.tstore ins(%d : !pto.tcore.tile_reg<local, 16x16xi8, valid=3x16, blayout=m16>) outs(%dGM : !pto.tcore.partition_tensor_view<3x16xi8>)
+    return
+  }
+
+  // CHECK-LABEL: void permute_f32(
+  // IR-LABEL: func.func @permute_f32(
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TPERMUTE
+  // CHECK: TSTORE
+  func.func @permute_f32(%aGM: !pto.tcore.partition_tensor_view<3x4xf32>, %bGM: !pto.tcore.partition_tensor_view<3x4xf32>, %idxGM: !pto.tcore.partition_tensor_view<3x16xui8>, %dGM: !pto.tcore.partition_tensor_view<3x4xf32>) {
+    %a = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x4xf32, valid=3x4, blayout=m32>
+    %indices = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x16xui8, valid=3x16, blayout=m32>
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x4xf32, valid=3x4, blayout=m32>
+    pto.tcore.tload ins(%aGM : !pto.tcore.partition_tensor_view<3x4xf32>) outs(%a : !pto.tcore.tile_reg<local, 32x4xf32, valid=3x4, blayout=m32>) {pad = #pto.tcore<zero>}
+    %b = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x4xf32, valid=3x4, blayout=m32>
+    pto.tcore.tload ins(%bGM : !pto.tcore.partition_tensor_view<3x4xf32>) outs(%b : !pto.tcore.tile_reg<local, 32x4xf32, valid=3x4, blayout=m32>) {pad = #pto.tcore<zero>}
+    pto.tcore.tload ins(%idxGM : !pto.tcore.partition_tensor_view<3x16xui8>) outs(%indices : !pto.tcore.tile_reg<local, 32x16xui8, valid=3x16, blayout=m32>) {pad = #pto.tcore<zero>}
+    pto.tcore.tpermute ins(%a, %b, %indices : !pto.tcore.tile_reg<local, 32x4xf32, valid=3x4, blayout=m32>, !pto.tcore.tile_reg<local, 32x4xf32, valid=3x4, blayout=m32>, !pto.tcore.tile_reg<local, 32x16xui8, valid=3x16, blayout=m32>) outs(%d : !pto.tcore.tile_reg<local, 32x4xf32, valid=3x4, blayout=m32>)
+    pto.tcore.tstore ins(%d : !pto.tcore.tile_reg<local, 32x4xf32, valid=3x4, blayout=m32>) outs(%dGM : !pto.tcore.partition_tensor_view<3x4xf32>)
+    return
+  }
+
+  // CHECK-LABEL: void permute_f16(
+  // IR-LABEL: func.func @permute_f16(
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TPERMUTE
+  // CHECK: TSTORE
+  func.func @permute_f16(%aGM: !pto.tcore.partition_tensor_view<3x8xf16>, %bGM: !pto.tcore.partition_tensor_view<3x8xf16>, %idxGM: !pto.tcore.partition_tensor_view<3x16xui8>, %dGM: !pto.tcore.partition_tensor_view<3x8xf16>) {
+    %a = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 16x8xf16, valid=3x8, blayout=m16>
+    %indices = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 16x16xui8, valid=3x16, blayout=m16>
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 16x8xf16, valid=3x8, blayout=m16>
+    pto.tcore.tload ins(%aGM : !pto.tcore.partition_tensor_view<3x8xf16>) outs(%a : !pto.tcore.tile_reg<local, 16x8xf16, valid=3x8, blayout=m16>) {pad = #pto.tcore<zero>}
+    %b = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 16x8xf16, valid=3x8, blayout=m16>
+    pto.tcore.tload ins(%bGM : !pto.tcore.partition_tensor_view<3x8xf16>) outs(%b : !pto.tcore.tile_reg<local, 16x8xf16, valid=3x8, blayout=m16>) {pad = #pto.tcore<zero>}
+    pto.tcore.tload ins(%idxGM : !pto.tcore.partition_tensor_view<3x16xui8>) outs(%indices : !pto.tcore.tile_reg<local, 16x16xui8, valid=3x16, blayout=m16>) {pad = #pto.tcore<zero>}
+    pto.tcore.tpermute ins(%a, %b, %indices : !pto.tcore.tile_reg<local, 16x8xf16, valid=3x8, blayout=m16>, !pto.tcore.tile_reg<local, 16x8xf16, valid=3x8, blayout=m16>, !pto.tcore.tile_reg<local, 16x16xui8, valid=3x16, blayout=m16>) outs(%d : !pto.tcore.tile_reg<local, 16x8xf16, valid=3x8, blayout=m16>)
+    pto.tcore.tstore ins(%d : !pto.tcore.tile_reg<local, 16x8xf16, valid=3x8, blayout=m16>) outs(%dGM : !pto.tcore.partition_tensor_view<3x8xf16>)
+    return
+  }
+
+  // CHECK-LABEL: void permute_bf16(
+  // IR-LABEL: func.func @permute_bf16(
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TPERMUTE
+  // CHECK: TSTORE
+  func.func @permute_bf16(%aGM: !pto.tcore.partition_tensor_view<3x8xbf16>, %bGM: !pto.tcore.partition_tensor_view<3x8xbf16>, %idxGM: !pto.tcore.partition_tensor_view<3x16xui8>, %dGM: !pto.tcore.partition_tensor_view<3x8xbf16>) {
+    %a = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x8xbf16, valid=3x8, blayout=m32>
+    %indices = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x16xui8, valid=3x16, blayout=m32>
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x8xbf16, valid=3x8, blayout=m32>
+    pto.tcore.tload ins(%aGM : !pto.tcore.partition_tensor_view<3x8xbf16>) outs(%a : !pto.tcore.tile_reg<local, 32x8xbf16, valid=3x8, blayout=m32>) {pad = #pto.tcore<zero>}
+    %b = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x8xbf16, valid=3x8, blayout=m32>
+    pto.tcore.tload ins(%bGM : !pto.tcore.partition_tensor_view<3x8xbf16>) outs(%b : !pto.tcore.tile_reg<local, 32x8xbf16, valid=3x8, blayout=m32>) {pad = #pto.tcore<zero>}
+    pto.tcore.tload ins(%idxGM : !pto.tcore.partition_tensor_view<3x16xui8>) outs(%indices : !pto.tcore.tile_reg<local, 32x16xui8, valid=3x16, blayout=m32>) {pad = #pto.tcore<zero>}
+    pto.tcore.tpermute ins(%a, %b, %indices : !pto.tcore.tile_reg<local, 32x8xbf16, valid=3x8, blayout=m32>, !pto.tcore.tile_reg<local, 32x8xbf16, valid=3x8, blayout=m32>, !pto.tcore.tile_reg<local, 32x16xui8, valid=3x16, blayout=m32>) outs(%d : !pto.tcore.tile_reg<local, 32x8xbf16, valid=3x8, blayout=m32>)
+    pto.tcore.tstore ins(%d : !pto.tcore.tile_reg<local, 32x8xbf16, valid=3x8, blayout=m32>) outs(%dGM : !pto.tcore.partition_tensor_view<3x8xbf16>)
+    return
+  }
+
+  // CHECK-LABEL: void permute_ui64(
+  // IR-LABEL: func.func @permute_ui64(
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TPERMUTE
+  // CHECK: TSTORE
+  func.func @permute_ui64(%aGM: !pto.tcore.partition_tensor_view<3x2xui64>, %bGM: !pto.tcore.partition_tensor_view<3x2xui64>, %idxGM: !pto.tcore.partition_tensor_view<3x16xui8>, %dGM: !pto.tcore.partition_tensor_view<3x2xui64>) {
+    %a = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x2xui64, valid=3x2, blayout=m32>
+    %indices = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x16xui8, valid=3x16, blayout=m32>
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x2xui64, valid=3x2, blayout=m32>
+    pto.tcore.tload ins(%aGM : !pto.tcore.partition_tensor_view<3x2xui64>) outs(%a : !pto.tcore.tile_reg<local, 32x2xui64, valid=3x2, blayout=m32>) {pad = #pto.tcore<zero>}
+    %b = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x2xui64, valid=3x2, blayout=m32>
+    pto.tcore.tload ins(%bGM : !pto.tcore.partition_tensor_view<3x2xui64>) outs(%b : !pto.tcore.tile_reg<local, 32x2xui64, valid=3x2, blayout=m32>) {pad = #pto.tcore<zero>}
+    pto.tcore.tload ins(%idxGM : !pto.tcore.partition_tensor_view<3x16xui8>) outs(%indices : !pto.tcore.tile_reg<local, 32x16xui8, valid=3x16, blayout=m32>) {pad = #pto.tcore<zero>}
+    pto.tcore.tpermute ins(%a, %b, %indices : !pto.tcore.tile_reg<local, 32x2xui64, valid=3x2, blayout=m32>, !pto.tcore.tile_reg<local, 32x2xui64, valid=3x2, blayout=m32>, !pto.tcore.tile_reg<local, 32x16xui8, valid=3x16, blayout=m32>) outs(%d : !pto.tcore.tile_reg<local, 32x2xui64, valid=3x2, blayout=m32>)
+    pto.tcore.tstore ins(%d : !pto.tcore.tile_reg<local, 32x2xui64, valid=3x2, blayout=m32>) outs(%dGM : !pto.tcore.partition_tensor_view<3x2xui64>)
+    return
+  }
+
+  // CHECK-LABEL: void permute_partial(
+  // IR-LABEL: func.func @permute_partial(
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TPERMUTE
+  // CHECK: TSTORE
+  func.func @permute_partial(%aGM: !pto.tcore.partition_tensor_view<3x1xui8>, %bGM: !pto.tcore.partition_tensor_view<3x1xui8>, %idxGM: !pto.tcore.partition_tensor_view<3x1xui8>, %dGM: !pto.tcore.partition_tensor_view<3x1xui8>) {
+    %a = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x4xui8, valid=3x1, blayout=m32>
+    %indices = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x4xui8, valid=3x1, blayout=m32>
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x4xui8, valid=3x1, blayout=m32>
+    pto.tcore.tload ins(%aGM : !pto.tcore.partition_tensor_view<3x1xui8>) outs(%a : !pto.tcore.tile_reg<local, 32x4xui8, valid=3x1, blayout=m32>) {pad = #pto.tcore<zero>}
+    %b = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x4xui8, valid=3x1, blayout=m32>
+    pto.tcore.tload ins(%bGM : !pto.tcore.partition_tensor_view<3x1xui8>) outs(%b : !pto.tcore.tile_reg<local, 32x4xui8, valid=3x1, blayout=m32>) {pad = #pto.tcore<zero>}
+    pto.tcore.tload ins(%idxGM : !pto.tcore.partition_tensor_view<3x1xui8>) outs(%indices : !pto.tcore.tile_reg<local, 32x4xui8, valid=3x1, blayout=m32>) {pad = #pto.tcore<zero>}
+    pto.tcore.tpermute ins(%a, %b, %indices : !pto.tcore.tile_reg<local, 32x4xui8, valid=3x1, blayout=m32>, !pto.tcore.tile_reg<local, 32x4xui8, valid=3x1, blayout=m32>, !pto.tcore.tile_reg<local, 32x4xui8, valid=3x1, blayout=m32>) outs(%d : !pto.tcore.tile_reg<local, 32x4xui8, valid=3x1, blayout=m32>)
+    pto.tcore.tstore ins(%d : !pto.tcore.tile_reg<local, 32x4xui8, valid=3x1, blayout=m32>) outs(%dGM : !pto.tcore.partition_tensor_view<3x1xui8>)
+    return
+  }
+
+  // CHECK-LABEL: void shuffle_m16_words(
+  // IR-LABEL: func.func @shuffle_m16_words(
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TSHUFFLE
+  // CHECK: TSTORE
+  func.func @shuffle_m16_words(%aGM: !pto.tcore.partition_tensor_view<15x4xi32>, %idxGM: !pto.tcore.partition_tensor_view<15x4xui32>, %word: ui64, %dGM: !pto.tcore.partition_tensor_view<15x4xi32>) {
+    %a = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 16x4xi32, valid=15x4, blayout=m16>
+    %indices = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 16x4xui32, valid=15x4, blayout=m16>
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 16x4xi32, valid=15x4, blayout=m16>
+    pto.tcore.tload ins(%aGM : !pto.tcore.partition_tensor_view<15x4xi32>) outs(%a : !pto.tcore.tile_reg<local, 16x4xi32, valid=15x4, blayout=m16>)
+    pto.tcore.tload ins(%idxGM : !pto.tcore.partition_tensor_view<15x4xui32>) outs(%indices : !pto.tcore.tile_reg<local, 16x4xui32, valid=15x4, blayout=m16>)
+    pto.tcore.tshuffle ins(%a, %indices, %word : !pto.tcore.tile_reg<local, 16x4xi32, valid=15x4, blayout=m16>, !pto.tcore.tile_reg<local, 16x4xui32, valid=15x4, blayout=m16>, ui64) outs(%d : !pto.tcore.tile_reg<local, 16x4xi32, valid=15x4, blayout=m16>)
+    pto.tcore.tstore ins(%d : !pto.tcore.tile_reg<local, 16x4xi32, valid=15x4, blayout=m16>) outs(%dGM : !pto.tcore.partition_tensor_view<15x4xi32>)
+    return
+  }
+
+  // CHECK-LABEL: void shuffle_m32_words(
+  // IR-LABEL: func.func @shuffle_m32_words(
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TSHUFFLE
+  // CHECK: TSTORE
+  func.func @shuffle_m32_words(%aGM: !pto.tcore.partition_tensor_view<31x4xf32>, %idxGM: !pto.tcore.partition_tensor_view<31x4xui32>, %word: ui64, %dGM: !pto.tcore.partition_tensor_view<31x4xf32>) {
+    %a = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x4xf32, valid=31x4, blayout=m32>
+    %indices = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x4xui32, valid=31x4, blayout=m32>
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x4xf32, valid=31x4, blayout=m32>
+    pto.tcore.tload ins(%aGM : !pto.tcore.partition_tensor_view<31x4xf32>) outs(%a : !pto.tcore.tile_reg<local, 32x4xf32, valid=31x4, blayout=m32>)
+    pto.tcore.tload ins(%idxGM : !pto.tcore.partition_tensor_view<31x4xui32>) outs(%indices : !pto.tcore.tile_reg<local, 32x4xui32, valid=31x4, blayout=m32>)
+    pto.tcore.tshuffle ins(%a, %indices, %word : !pto.tcore.tile_reg<local, 32x4xf32, valid=31x4, blayout=m32>, !pto.tcore.tile_reg<local, 32x4xui32, valid=31x4, blayout=m32>, ui64) outs(%d : !pto.tcore.tile_reg<local, 32x4xf32, valid=31x4, blayout=m32>)
+    pto.tcore.tstore ins(%d : !pto.tcore.tile_reg<local, 32x4xf32, valid=31x4, blayout=m32>) outs(%dGM : !pto.tcore.partition_tensor_view<31x4xf32>)
+    return
+  }
+
+  // CHECK-LABEL: void shuffle_f16(
+  // IR-LABEL: func.func @shuffle_f16(
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TSHUFFLE
+  // CHECK: TSTORE
+  func.func @shuffle_f16(%aGM: !pto.tcore.partition_tensor_view<15x8xf16>, %idxGM: !pto.tcore.partition_tensor_view<15x4xui32>, %word: ui64, %dGM: !pto.tcore.partition_tensor_view<15x8xf16>) {
+    %a = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 16x8xf16, valid=15x8, blayout=m16>
+    %indices = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 16x4xui32, valid=15x4, blayout=m16>
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 16x8xf16, valid=15x8, blayout=m16>
+    pto.tcore.tload ins(%aGM : !pto.tcore.partition_tensor_view<15x8xf16>) outs(%a : !pto.tcore.tile_reg<local, 16x8xf16, valid=15x8, blayout=m16>)
+    pto.tcore.tload ins(%idxGM : !pto.tcore.partition_tensor_view<15x4xui32>) outs(%indices : !pto.tcore.tile_reg<local, 16x4xui32, valid=15x4, blayout=m16>)
+    pto.tcore.tshuffle ins(%a, %indices, %word : !pto.tcore.tile_reg<local, 16x8xf16, valid=15x8, blayout=m16>, !pto.tcore.tile_reg<local, 16x4xui32, valid=15x4, blayout=m16>, ui64) outs(%d : !pto.tcore.tile_reg<local, 16x8xf16, valid=15x8, blayout=m16>)
+    pto.tcore.tstore ins(%d : !pto.tcore.tile_reg<local, 16x8xf16, valid=15x8, blayout=m16>) outs(%dGM : !pto.tcore.partition_tensor_view<15x8xf16>)
+    return
+  }
+
+  // CHECK-LABEL: void shuffle_ui8(
+  // IR-LABEL: func.func @shuffle_ui8(
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TSHUFFLE
+  // CHECK: TSTORE
+  func.func @shuffle_ui8(%aGM: !pto.tcore.partition_tensor_view<31x16xui8>, %idxGM: !pto.tcore.partition_tensor_view<31x4xui32>, %word: ui64, %dGM: !pto.tcore.partition_tensor_view<31x16xui8>) {
+    %a = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x16xui8, valid=31x16, blayout=m32>
+    %indices = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x4xui32, valid=31x4, blayout=m32>
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x16xui8, valid=31x16, blayout=m32>
+    pto.tcore.tload ins(%aGM : !pto.tcore.partition_tensor_view<31x16xui8>) outs(%a : !pto.tcore.tile_reg<local, 32x16xui8, valid=31x16, blayout=m32>)
+    pto.tcore.tload ins(%idxGM : !pto.tcore.partition_tensor_view<31x4xui32>) outs(%indices : !pto.tcore.tile_reg<local, 32x4xui32, valid=31x4, blayout=m32>)
+    pto.tcore.tshuffle ins(%a, %indices, %word : !pto.tcore.tile_reg<local, 32x16xui8, valid=31x16, blayout=m32>, !pto.tcore.tile_reg<local, 32x4xui32, valid=31x4, blayout=m32>, ui64) outs(%d : !pto.tcore.tile_reg<local, 32x16xui8, valid=31x16, blayout=m32>)
+    pto.tcore.tstore ins(%d : !pto.tcore.tile_reg<local, 32x16xui8, valid=31x16, blayout=m32>) outs(%dGM : !pto.tcore.partition_tensor_view<31x16xui8>)
+    return
+  }
+
+  // CHECK-LABEL: void shuffle_ui64(
+  // IR-LABEL: func.func @shuffle_ui64(
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: {{TLOAD|ptoas_tcore::loadCube}}
+  // CHECK: TSHUFFLE
+  // CHECK: TSTORE
+  func.func @shuffle_ui64(%aGM: !pto.tcore.partition_tensor_view<31x2xui64>, %idxGM: !pto.tcore.partition_tensor_view<31x4xui32>, %word: ui64, %dGM: !pto.tcore.partition_tensor_view<31x2xui64>) {
+    %a = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x2xui64, valid=31x2, blayout=m32>
+    %indices = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x4xui32, valid=31x4, blayout=m32>
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x2xui64, valid=31x2, blayout=m32>
+    pto.tcore.tload ins(%aGM : !pto.tcore.partition_tensor_view<31x2xui64>) outs(%a : !pto.tcore.tile_reg<local, 32x2xui64, valid=31x2, blayout=m32>)
+    pto.tcore.tload ins(%idxGM : !pto.tcore.partition_tensor_view<31x4xui32>) outs(%indices : !pto.tcore.tile_reg<local, 32x4xui32, valid=31x4, blayout=m32>)
+    pto.tcore.tshuffle ins(%a, %indices, %word : !pto.tcore.tile_reg<local, 32x2xui64, valid=31x2, blayout=m32>, !pto.tcore.tile_reg<local, 32x4xui32, valid=31x4, blayout=m32>, ui64) outs(%d : !pto.tcore.tile_reg<local, 32x2xui64, valid=31x2, blayout=m32>)
+    pto.tcore.tstore ins(%d : !pto.tcore.tile_reg<local, 32x2xui64, valid=31x2, blayout=m32>) outs(%dGM : !pto.tcore.partition_tensor_view<31x2xui64>)
+    return
+  }
+
+}

@@ -1,0 +1,13 @@
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %s -o - 2>&1 | FileCheck %s
+!L = !pto.tcore.tile_reg<local, 16x128xf32>
+!S = !pto.tcore.tile_reg<shared, 16x128xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @mismatch() {
+    %a = pto.tcore.alloc_tile : !L
+    %b = pto.tcore.alloc_tile : !S
+    %c = pto.tcore.alloc_tile : !L
+    pto.tcore.tadd ins(%a, %b : !L, !S) outs(%c : !L)
+    return
+  }
+}
+// CHECK: requires identical TCore tile types for inputs and output

@@ -1,0 +1,123 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=tcore %s -o - | FileCheck %s
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %s -o %t.pto
+// RUN: ptoas --pto-arch=tcore %t.pto -o - | FileCheck %s
+
+module attributes {pto.target_arch = "tcore"} {
+  // CHECK-LABEL: extern "C" void bits_f32(
+  // CHECK: TLOAD(
+  // CHECK: = pto::reinterpret_tile<float>(
+  // CHECK: TSTORE(
+  func.func @bits_f32(%in: !pto.tcore.partition_tensor_view<3x5xi32>, %out: !pto.tcore.partition_tensor_view<3x5xf32>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 4x32xi32, valid=3x5, blayout=row_major>
+    pto.tcore.tload ins(%in : !pto.tcore.partition_tensor_view<3x5xi32>) outs(%src : !pto.tcore.tile_reg<local, 4x32xi32, valid=3x5, blayout=row_major>)
+    %v = pto.tcore.reinterpret_tile %src : !pto.tcore.tile_reg<local, 4x32xi32, valid=3x5, blayout=row_major> -> !pto.tcore.reinterpret_view<!pto.tcore.tile_reg<local, 4x32xi32, valid=3x5, blayout=row_major>, f32>
+    pto.tcore.tstore ins(%v : !pto.tcore.reinterpret_view<!pto.tcore.tile_reg<local, 4x32xi32, valid=3x5, blayout=row_major>, f32>) outs(%out : !pto.tcore.partition_tensor_view<3x5xf32>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void bits_u32(
+  // CHECK: TLOAD(
+  // CHECK: = pto::reinterpret_tile<uint32_t>(
+  // CHECK: TSTORE(
+  func.func @bits_u32(%in: !pto.tcore.partition_tensor_view<3x5xf32>, %out: !pto.tcore.partition_tensor_view<3x5xui32>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 4x32xf32, valid=3x5, blayout=row_major>
+    pto.tcore.tload ins(%in : !pto.tcore.partition_tensor_view<3x5xf32>) outs(%src : !pto.tcore.tile_reg<local, 4x32xf32, valid=3x5, blayout=row_major>)
+    %v = pto.tcore.reinterpret_tile %src : !pto.tcore.tile_reg<local, 4x32xf32, valid=3x5, blayout=row_major> -> !pto.tcore.reinterpret_view<!pto.tcore.tile_reg<local, 4x32xf32, valid=3x5, blayout=row_major>, ui32>
+    pto.tcore.tstore ins(%v : !pto.tcore.reinterpret_view<!pto.tcore.tile_reg<local, 4x32xf32, valid=3x5, blayout=row_major>, ui32>) outs(%out : !pto.tcore.partition_tensor_view<3x5xui32>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void bits_f16(
+  // CHECK: TLOAD(
+  // CHECK: = pto::reinterpret_tile<__half>(
+  // CHECK: TSTORE(
+  func.func @bits_f16(%in: !pto.tcore.partition_tensor_view<3x5xui16>, %out: !pto.tcore.partition_tensor_view<3x5xf16>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 16x8xui16, valid=3x5, blayout=m16>
+    pto.tcore.tload ins(%in : !pto.tcore.partition_tensor_view<3x5xui16>) outs(%src : !pto.tcore.tile_reg<local, 16x8xui16, valid=3x5, blayout=m16>)
+    %v = pto.tcore.reinterpret_tile %src : !pto.tcore.tile_reg<local, 16x8xui16, valid=3x5, blayout=m16> -> !pto.tcore.reinterpret_view<!pto.tcore.tile_reg<local, 16x8xui16, valid=3x5, blayout=m16>, f16>
+    pto.tcore.tstore ins(%v : !pto.tcore.reinterpret_view<!pto.tcore.tile_reg<local, 16x8xui16, valid=3x5, blayout=m16>, f16>) outs(%out : !pto.tcore.partition_tensor_view<3x5xf16>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void bits_bf16(
+  // CHECK: TLOAD(
+  // CHECK: = pto::reinterpret_tile<__bf16>(
+  // CHECK: TSTORE(
+  func.func @bits_bf16(%in: !pto.tcore.partition_tensor_view<3x5xui16>, %out: !pto.tcore.partition_tensor_view<3x5xbf16>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 4x8xui16, valid=3x5, blayout=m16>
+    pto.tcore.tload ins(%in : !pto.tcore.partition_tensor_view<3x5xui16>) outs(%src : !pto.tcore.tile_reg<local, 4x8xui16, valid=3x5, blayout=m16>)
+    %v = pto.tcore.reinterpret_tile %src : !pto.tcore.tile_reg<local, 4x8xui16, valid=3x5, blayout=m16> -> !pto.tcore.reinterpret_view<!pto.tcore.tile_reg<local, 4x8xui16, valid=3x5, blayout=m16>, bf16>
+    pto.tcore.tstore ins(%v : !pto.tcore.reinterpret_view<!pto.tcore.tile_reg<local, 4x8xui16, valid=3x5, blayout=m16>, bf16>) outs(%out : !pto.tcore.partition_tensor_view<3x5xbf16>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void bits_i8(
+  // CHECK: TLOAD(
+  // CHECK: = pto::reinterpret_tile<int8_t>(
+  // CHECK: TSTORE(
+  func.func @bits_i8(%in: !pto.tcore.partition_tensor_view<3x5xui8>, %out: !pto.tcore.partition_tensor_view<3x5xi8>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 4x32xui8, valid=3x5, blayout=row_major>
+    pto.tcore.tload ins(%in : !pto.tcore.partition_tensor_view<3x5xui8>) outs(%src : !pto.tcore.tile_reg<local, 4x32xui8, valid=3x5, blayout=row_major>)
+    %v = pto.tcore.reinterpret_tile %src : !pto.tcore.tile_reg<local, 4x32xui8, valid=3x5, blayout=row_major> -> !pto.tcore.reinterpret_view<!pto.tcore.tile_reg<local, 4x32xui8, valid=3x5, blayout=row_major>, i8>
+    pto.tcore.tstore ins(%v : !pto.tcore.reinterpret_view<!pto.tcore.tile_reg<local, 4x32xui8, valid=3x5, blayout=row_major>, i8>) outs(%out : !pto.tcore.partition_tensor_view<3x5xi8>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void bits_e4m3(
+  // CHECK: TLOAD(
+  // CHECK: = pto::reinterpret_tile<__fp8_e4m3>(
+  // CHECK: TSTORE(
+  func.func @bits_e4m3(%in: !pto.tcore.partition_tensor_view<3x5xui8>, %out: !pto.tcore.partition_tensor_view<3x5xf8E4M3FN>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x8xui8, valid=3x5, blayout=m32>
+    pto.tcore.tload ins(%in : !pto.tcore.partition_tensor_view<3x5xui8>) outs(%src : !pto.tcore.tile_reg<local, 32x8xui8, valid=3x5, blayout=m32>)
+    %v = pto.tcore.reinterpret_tile %src : !pto.tcore.tile_reg<local, 32x8xui8, valid=3x5, blayout=m32> -> !pto.tcore.reinterpret_view<!pto.tcore.tile_reg<local, 32x8xui8, valid=3x5, blayout=m32>, f8E4M3FN>
+    pto.tcore.tstore ins(%v : !pto.tcore.reinterpret_view<!pto.tcore.tile_reg<local, 32x8xui8, valid=3x5, blayout=m32>, f8E4M3FN>) outs(%out : !pto.tcore.partition_tensor_view<3x5xf8E4M3FN>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void bits_e8m0(
+  // CHECK: TLOAD(
+  // CHECK: = pto::reinterpret_tile<__fp8_e8m0>(
+  // CHECK: TSTORE(
+  func.func @bits_e8m0(%in: !pto.tcore.partition_tensor_view<3x5xui8>, %out: !pto.tcore.partition_tensor_view<3x5x!pto.tcore.f8E8M0>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 16x8xui8, valid=3x5, blayout=m16>
+    pto.tcore.tload ins(%in : !pto.tcore.partition_tensor_view<3x5xui8>) outs(%src : !pto.tcore.tile_reg<local, 16x8xui8, valid=3x5, blayout=m16>)
+    %v = pto.tcore.reinterpret_tile %src : !pto.tcore.tile_reg<local, 16x8xui8, valid=3x5, blayout=m16> -> !pto.tcore.reinterpret_view<!pto.tcore.tile_reg<local, 16x8xui8, valid=3x5, blayout=m16>, !pto.tcore.f8E8M0>
+    pto.tcore.tstore ins(%v : !pto.tcore.reinterpret_view<!pto.tcore.tile_reg<local, 16x8xui8, valid=3x5, blayout=m16>, !pto.tcore.f8E8M0>) outs(%out : !pto.tcore.partition_tensor_view<3x5x!pto.tcore.f8E8M0>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void bits_u64(
+  // CHECK: TLOAD(
+  // CHECK: = pto::reinterpret_tile<uint64_t>(
+  // CHECK: TSTORE(
+  func.func @bits_u64(%in: !pto.tcore.partition_tensor_view<3x5xi64>, %out: !pto.tcore.partition_tensor_view<3x5xui64>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x8xi64, valid=3x5, blayout=m32>
+    pto.tcore.tload ins(%in : !pto.tcore.partition_tensor_view<3x5xi64>) outs(%src : !pto.tcore.tile_reg<local, 32x8xi64, valid=3x5, blayout=m32>)
+    %v = pto.tcore.reinterpret_tile %src : !pto.tcore.tile_reg<local, 32x8xi64, valid=3x5, blayout=m32> -> !pto.tcore.reinterpret_view<!pto.tcore.tile_reg<local, 32x8xi64, valid=3x5, blayout=m32>, ui64>
+    pto.tcore.tstore ins(%v : !pto.tcore.reinterpret_view<!pto.tcore.tile_reg<local, 32x8xi64, valid=3x5, blayout=m32>, ui64>) outs(%out : !pto.tcore.partition_tensor_view<3x5xui64>)
+    return
+  }
+
+  // CHECK-LABEL: extern "C" void bits_f64(
+  // CHECK: TLOAD(
+  // CHECK: = pto::reinterpret_tile<double>(
+  // CHECK: TSTORE(
+  func.func @bits_f64(%in: !pto.tcore.partition_tensor_view<3x5xi64>, %out: !pto.tcore.partition_tensor_view<3x5xf64>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 4x16xi64, valid=3x5, blayout=row_major>
+    pto.tcore.tload ins(%in : !pto.tcore.partition_tensor_view<3x5xi64>) outs(%src : !pto.tcore.tile_reg<local, 4x16xi64, valid=3x5, blayout=row_major>)
+    %v = pto.tcore.reinterpret_tile %src : !pto.tcore.tile_reg<local, 4x16xi64, valid=3x5, blayout=row_major> -> !pto.tcore.reinterpret_view<!pto.tcore.tile_reg<local, 4x16xi64, valid=3x5, blayout=row_major>, f64>
+    pto.tcore.tstore ins(%v : !pto.tcore.reinterpret_view<!pto.tcore.tile_reg<local, 4x16xi64, valid=3x5, blayout=row_major>, f64>) outs(%out : !pto.tcore.partition_tensor_view<3x5xf64>)
+    return
+  }
+
+
+}

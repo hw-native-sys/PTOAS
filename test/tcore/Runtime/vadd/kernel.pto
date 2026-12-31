@@ -1,0 +1,15 @@
+!T = !pto.tcore.tile_reg<local, 16x128xf32>
+!G = !pto.tcore.partition_tensor_view<16x128xf32>
+module attributes {pto.target_arch = "tcore", pto.tcore_profile = "cpu-sim"} {
+  func.func @vadd(%a: !G, %b: !G, %c: !G) {
+    %ta = pto.tcore.alloc_tile : !T
+    %tb = pto.tcore.alloc_tile : !T
+    %tc = pto.tcore.alloc_tile : !T
+    pto.tcore.tprefetch ins(%a : !G)
+    pto.tcore.tload ins(%a : !G) outs(%ta : !T)
+    pto.tcore.tload ins(%b : !G) outs(%tb : !T)
+    pto.tcore.tadd ins(%ta, %tb : !T, !T) outs(%tc : !T)
+    pto.tcore.tstore ins(%tc : !T) outs(%c : !G)
+    return
+  }
+}

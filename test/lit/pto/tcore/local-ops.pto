@@ -1,0 +1,212 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=tcore %s -o - | FileCheck %s
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %s -o %t.pto && FileCheck %s --check-prefix=IR < %t.pto
+// RUN: ptoas --pto-arch=tcore %t.pto -o - | FileCheck %s
+
+
+!G45 = !pto.tcore.partition_tensor_view<4x5xf32>
+!GLeft = !pto.tcore.partition_tensor_view<2x3xf32>
+!GRight = !pto.tcore.partition_tensor_view<3x4xf32>
+!GAcc = !pto.tcore.partition_tensor_view<2x4xf32>
+!Left = !pto.tcore.tile_reg<local, 2x3xf32, blayout=m32>
+!Right = !pto.tcore.tile_reg<local, 3x4xf32, blayout=m16>
+!Acc = !pto.tcore.tile_reg<local, 2x4xf32, blayout=m32>
+
+module attributes {pto.target_arch = "tcore"} {
+  // CHECK-LABEL: void prefetch_only(
+  // IR-LABEL: func.func @prefetch_only(
+  // CHECK: ptoas_tcore::
+  func.func @prefetch_only(%in: !G45) {
+    pto.tcore.tprefetch ins(%in : !G45)
+    return
+  }
+
+  // CHECK-LABEL: void prefetch_rect(
+  // IR-LABEL: func.func @prefetch_rect(
+  // CHECK: ptoas_tcore::
+  func.func @prefetch_rect(%in: !pto.tcore.partition_tensor_view<4x8xf32>, %cols: ui32, %rows: ui32) {
+    pto.tcore.tprefetch ins(%in, %cols, %rows : !pto.tcore.partition_tensor_view<4x8xf32>, ui32, ui32)
+    return
+  }
+
+  // CHECK-LABEL: void prefetch_wide(
+  // IR-LABEL: func.func @prefetch_wide(
+  // CHECK: ptoas_tcore::
+  func.func @prefetch_wide(%in: !pto.tcore.partition_tensor_view<1x131072xui8>) {
+    pto.tcore.tprefetch ins(%in : !pto.tcore.partition_tensor_view<1x131072xui8>)
+    return
+  }
+
+  // CHECK-LABEL: void prefetch_tall(
+  // IR-LABEL: func.func @prefetch_tall(
+  // CHECK: ptoas_tcore::
+  func.func @prefetch_tall(%in: !pto.tcore.partition_tensor_view<65536x4xui8>) {
+    pto.tcore.tprefetch ins(%in : !pto.tcore.partition_tensor_view<65536x4xui8>)
+    return
+  }
+
+  // CHECK-LABEL: void move_into_matmul(
+  // IR-LABEL: func.func @move_into_matmul(
+  // CHECK: TLOAD
+  // CHECK: TLOAD
+  // CHECK: TMOV
+  // CHECK: TMATMUL
+  // CHECK: TSTORE
+  func.func @move_into_matmul(%lhs: !GLeft, %rhs: !GRight, %out: !GAcc) {
+    %a = pto.tcore.alloc_tile : !Left
+    %moved = pto.tcore.alloc_tile : !Left
+    %b = pto.tcore.alloc_tile : !Right
+    %acc = pto.tcore.alloc_tile : !Acc
+    pto.tcore.tload ins(%lhs : !GLeft) outs(%a : !Left)
+    pto.tcore.tload ins(%rhs : !GRight) outs(%b : !Right)
+    pto.tcore.tmov ins(%a : !Left) outs(%moved : !Left)
+    pto.tcore.tmatmul ins(%moved, %b : !Left, !Right) outs(%acc : !Acc)
+    pto.tcore.tstore ins(%acc : !Acc) outs(%out : !GAcc)
+    return
+  }
+
+  // CHECK-LABEL: void local_full_capacity(
+  // IR-LABEL: func.func @local_full_capacity(
+  // CHECK: TLOAD
+  // CHECK: TSTORE
+  func.func @local_full_capacity(%in: !pto.tcore.partition_tensor_view<128x128xf32>, %out: !pto.tcore.partition_tensor_view<128x128xf32>) {
+    %tile = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 128x128xf32>
+    pto.tcore.tload ins(%in : !pto.tcore.partition_tensor_view<128x128xf32>) outs(%tile : !pto.tcore.tile_reg<local, 128x128xf32>)
+    pto.tcore.tstore ins(%tile : !pto.tcore.tile_reg<local, 128x128xf32>) outs(%out : !pto.tcore.partition_tensor_view<128x128xf32>)
+    return
+  }
+
+  // CHECK-LABEL: void copy_f8e6m2(
+  // IR-LABEL: func.func @copy_f8e6m2(
+  // CHECK: TLOAD
+  // CHECK: TSTORE
+  func.func @copy_f8e6m2(%in: !pto.tcore.partition_tensor_view<1x32x!pto.tcore.f8E6M2>, %out: !pto.tcore.partition_tensor_view<1x32x!pto.tcore.f8E6M2>) {
+    %tile = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 1x32x!pto.tcore.f8E6M2>
+    pto.tcore.tload ins(%in : !pto.tcore.partition_tensor_view<1x32x!pto.tcore.f8E6M2>) outs(%tile : !pto.tcore.tile_reg<local, 1x32x!pto.tcore.f8E6M2>)
+    pto.tcore.tstore ins(%tile : !pto.tcore.tile_reg<local, 1x32x!pto.tcore.f8E6M2>) outs(%out : !pto.tcore.partition_tensor_view<1x32x!pto.tcore.f8E6M2>)
+    return
+  }
+
+  // CHECK-LABEL: void copy_rcpe6m2(
+  // IR-LABEL: func.func @copy_rcpe6m2(
+  // CHECK: TLOAD
+  // CHECK: TSTORE
+  func.func @copy_rcpe6m2(%in: !pto.tcore.partition_tensor_view<1x32x!pto.tcore.rcpE6M2>, %out: !pto.tcore.partition_tensor_view<1x32x!pto.tcore.rcpE6M2>) {
+    %tile = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 1x32x!pto.tcore.rcpE6M2>
+    pto.tcore.tload ins(%in : !pto.tcore.partition_tensor_view<1x32x!pto.tcore.rcpE6M2>) outs(%tile : !pto.tcore.tile_reg<local, 1x32x!pto.tcore.rcpE6M2>)
+    pto.tcore.tstore ins(%tile : !pto.tcore.tile_reg<local, 1x32x!pto.tcore.rcpE6M2>) outs(%out : !pto.tcore.partition_tensor_view<1x32x!pto.tcore.rcpE6M2>)
+    return
+  }
+
+  // CHECK-LABEL: void m16_store_f32(
+  // IR-LABEL: func.func @m16_store_f32(
+  // CHECK: TLOAD
+  // CHECK: TSTORE
+  func.func @m16_store_f32(%in: !pto.tcore.partition_tensor_view<9x10xf32>, %out: !pto.tcore.partition_tensor_view<9x10xf32>) {
+    %tile = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 10x12xf32, valid=9x10, blayout=m16>
+    pto.tcore.tload ins(%in : !pto.tcore.partition_tensor_view<9x10xf32>) outs(%tile : !pto.tcore.tile_reg<local, 10x12xf32, valid=9x10, blayout=m16>)
+    pto.tcore.tstore ins(%tile : !pto.tcore.tile_reg<local, 10x12xf32, valid=9x10, blayout=m16>) outs(%out : !pto.tcore.partition_tensor_view<9x10xf32>)
+    return
+  }
+
+  // CHECK-LABEL: void m16_store_f16(
+  // IR-LABEL: func.func @m16_store_f16(
+  // CHECK: TLOAD
+  // CHECK: TSTORE
+  func.func @m16_store_f16(%in: !pto.tcore.partition_tensor_view<9x10xf16>, %out: !pto.tcore.partition_tensor_view<9x10xf16>) {
+    %tile = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 10x12xf16, valid=9x10, blayout=m16>
+    pto.tcore.tload ins(%in : !pto.tcore.partition_tensor_view<9x10xf16>) outs(%tile : !pto.tcore.tile_reg<local, 10x12xf16, valid=9x10, blayout=m16>)
+    pto.tcore.tstore ins(%tile : !pto.tcore.tile_reg<local, 10x12xf16, valid=9x10, blayout=m16>) outs(%out : !pto.tcore.partition_tensor_view<9x10xf16>)
+    return
+  }
+
+  // CHECK-LABEL: void store_reinterpreted_tile(
+  // IR-LABEL: func.func @store_reinterpreted_tile(
+  // CHECK: TLOAD
+  // CHECK: pto::reinterpret_tile
+  // CHECK: TSTORE
+  func.func @store_reinterpreted_tile(%input: !pto.tcore.partition_tensor_view<2x4xi32>,
+                                     %output: !pto.tcore.partition_tensor_view<2x4xf32>) {
+    %tile = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 2x4xi32>
+    pto.tcore.tload ins(%input : !pto.tcore.partition_tensor_view<2x4xi32>) outs(%tile : !pto.tcore.tile_reg<local, 2x4xi32>)
+    %alias = pto.tcore.reinterpret_tile %tile : !pto.tcore.tile_reg<local, 2x4xi32> -> !pto.tcore.reinterpret_view<!pto.tcore.tile_reg<local, 2x4xi32>, f32>
+    pto.tcore.tstore ins(%alias : !pto.tcore.reinterpret_view<!pto.tcore.tile_reg<local, 2x4xi32>, f32>) outs(%output : !pto.tcore.partition_tensor_view<2x4xf32>)
+    return
+  }
+
+  // CHECK-LABEL: void m16_copy(
+  // IR-LABEL: func.func @m16_copy(
+  // CHECK: TLOAD
+  // CHECK: TMOV
+  // CHECK: TSTORE
+  func.func @m16_copy(%in: !pto.tcore.partition_tensor_view<7x5xf32>, %out: !pto.tcore.partition_tensor_view<7x5xf32>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 16x8xf32, valid=7x5, blayout=m16>
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 16x8xf32, valid=7x5, blayout=m16>
+    pto.tcore.tload ins(%in : !pto.tcore.partition_tensor_view<7x5xf32>) outs(%src : !pto.tcore.tile_reg<local, 16x8xf32, valid=7x5, blayout=m16>)
+    pto.tcore.tmov ins(%src : !pto.tcore.tile_reg<local, 16x8xf32, valid=7x5, blayout=m16>) outs(%dst : !pto.tcore.tile_reg<local, 16x8xf32, valid=7x5, blayout=m16>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_reg<local, 16x8xf32, valid=7x5, blayout=m16>) outs(%out : !pto.tcore.partition_tensor_view<7x5xf32>)
+    return
+  }
+
+  // CHECK-LABEL: void m32_i64_copy(
+  // IR-LABEL: func.func @m32_i64_copy(
+  // CHECK: TLOAD
+  // CHECK: TMOV
+  // CHECK: TSTORE
+  func.func @m32_i64_copy(%in: !pto.tcore.partition_tensor_view<32x8xi64>, %out: !pto.tcore.partition_tensor_view<32x8xi64>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x8xi64, blayout=m32>
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x8xi64, blayout=m32>
+    pto.tcore.tload ins(%in : !pto.tcore.partition_tensor_view<32x8xi64>) outs(%src : !pto.tcore.tile_reg<local, 32x8xi64, blayout=m32>)
+    pto.tcore.tmov ins(%src : !pto.tcore.tile_reg<local, 32x8xi64, blayout=m32>) outs(%dst : !pto.tcore.tile_reg<local, 32x8xi64, blayout=m32>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_reg<local, 32x8xi64, blayout=m32>) outs(%out : !pto.tcore.partition_tensor_view<32x8xi64>)
+    return
+  }
+
+  // CHECK-LABEL: void m32_f64_copy(
+  // IR-LABEL: func.func @m32_f64_copy(
+  // CHECK: TLOAD
+  // CHECK: TMOV
+  // CHECK: TSTORE
+  func.func @m32_f64_copy(%in: !pto.tcore.partition_tensor_view<32x8xf64>, %out: !pto.tcore.partition_tensor_view<32x8xf64>) {
+    %src = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x8xf64, blayout=m32>
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x8xf64, blayout=m32>
+    pto.tcore.tload ins(%in : !pto.tcore.partition_tensor_view<32x8xf64>) outs(%src : !pto.tcore.tile_reg<local, 32x8xf64, blayout=m32>)
+    pto.tcore.tmov ins(%src : !pto.tcore.tile_reg<local, 32x8xf64, blayout=m32>) outs(%dst : !pto.tcore.tile_reg<local, 32x8xf64, blayout=m32>)
+    pto.tcore.tstore ins(%dst : !pto.tcore.tile_reg<local, 32x8xf64, blayout=m32>) outs(%out : !pto.tcore.partition_tensor_view<32x8xf64>)
+    return
+  }
+
+  // CHECK-LABEL: void prefetch_full_f16(
+  // IR-LABEL: func.func @prefetch_full_f16(
+  // CHECK: ptoas_tcore::
+  func.func @prefetch_full_f16(%in: !pto.tcore.partition_tensor_view<4x8xf16>) {
+    %cols = arith.constant 8 : i32
+    %rows = arith.constant 4 : i32
+    pto.tcore.tprefetch ins(%in, %cols, %rows : !pto.tcore.partition_tensor_view<4x8xf16>, i32, i32)
+    return
+  }
+
+  // CHECK-LABEL: void prefetch_f64(
+  // IR-LABEL: func.func @prefetch_f64(
+  // CHECK: ptoas_tcore::
+  func.func @prefetch_f64(%in: !pto.tcore.partition_tensor_view<2x5xf64>) {
+    pto.tcore.tprefetch ins(%in : !pto.tcore.partition_tensor_view<2x5xf64>)
+    return
+  }
+
+  // CHECK-LABEL: void prefetch_wide_partial(
+  // IR-LABEL: func.func @prefetch_wide_partial(
+  // CHECK: ptoas_tcore::
+  func.func @prefetch_wide_partial(%in: !pto.tcore.partition_tensor_view<2x131072xui8>, %cols: i32, %rows: i32) {
+    pto.tcore.tprefetch ins(%in, %cols, %rows : !pto.tcore.partition_tensor_view<2x131072xui8>, i32, i32)
+    return
+  }
+
+}

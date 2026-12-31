@@ -402,8 +402,8 @@ llvm::cl::opt<bool> mlir::pto::emitMlirIR(
 
 llvm::cl::opt<std::string> mlir::pto::ptoTargetArch(
     "pto-arch",
-    llvm::cl::desc("Target architecture: a2, a3, a5, or linx (default: a3)"),
-    llvm::cl::value_desc("a2|a3|a5|linx"),
+    llvm::cl::desc("Target architecture: a2, a3, a5, or tcore (default: a3)"),
+    llvm::cl::value_desc("a2|a3|a5|tcore"),
     llvm::cl::init("a3"));
 
 llvm::cl::opt<std::string> ptoBuildLevel(

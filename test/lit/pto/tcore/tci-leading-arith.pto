@@ -1,0 +1,26 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=tcore %s -o - | FileCheck %s
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %s -o %t.pto
+// RUN: ptoas --pto-arch=tcore %t.pto -o - | FileCheck %s
+
+// Generic assembly puts the target attribute after the region. Parsing the
+// first arith.constant must work before any PTO type, op, or module attribute.
+"builtin.module"() ({
+  func.func @local_sequence() {
+    %start = arith.constant 7 : i32
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 1x9xi32>
+    pto.tcore.tci ins(%start : i32) outs(%dst : !pto.tcore.tile_reg<local, 1x9xi32>)
+    return
+  }
+}) {pto.target_arch = "tcore"} : () -> ()
+
+// CHECK-LABEL: extern "C" void local_sequence()
+// CHECK: int32_t [[START:v[0-9]+]] = 7;
+// CHECK: TCI({{v[0-9]+}}, [[START]]);

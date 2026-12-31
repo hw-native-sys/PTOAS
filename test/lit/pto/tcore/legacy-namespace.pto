@@ -1,0 +1,28 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/op.pto -o - 2>&1 | FileCheck %s --check-prefix=OP
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/type.pto -o - 2>&1 | FileCheck %s --check-prefix=TYPE
+
+//--- op.pto
+module attributes {pto.target_arch = "tcore"} {
+  func.func @legacy() {
+    %a = "tcore.alloc_tile"() : () -> !pto.tcore.tile_reg<local, 16x128xf32>
+    return
+  }
+}
+// OP: operation being parsed with an unregistered dialect
+
+//--- type.pto
+module attributes {pto.target_arch = "tcore"} {
+  func.func @legacy(%a: !tcore.partition_tensor_view<16x128xf32>) {
+    return
+  }
+}
+// TYPE: type created with unregistered dialect

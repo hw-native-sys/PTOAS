@@ -1,0 +1,74 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %s -o %t.pto
+// RUN: ptoas --pto-arch=tcore %t.pto -o - | FileCheck %s
+
+!T = !pto.tcore.tile_reg<local, 4x8xi32, valid=3x5, distribution=split>
+!G = !pto.tcore.partition_tensor_view<3x5xi32>
+module attributes {pto.target_arch = "tcore"} {
+  // CHECK-LABEL: void sequence(
+  // CHECK: PTOAS_TCORE_BANK(Split)
+  // CHECK: TCI([[D:v[0-9]+]]);
+  // CHECK: TCI([[D]], {{v[0-9]+}});
+  // CHECK: TCI([[D]], {{v[0-9]+}}, {{v[0-9]+}});
+  // CHECK: TSTORE(
+  func.func @sequence(%out: !G, %start: i32, %steps: ui64) {
+    %d = pto.tcore.alloc_tile : !T
+    pto.tcore.tci outs(%d : !T)
+    pto.tcore.tci ins(%start : i32) outs(%d : !T)
+    pto.tcore.tci ins(%start, %steps : i32, ui64) outs(%d : !T)
+    pto.tcore.tstore ins(%d : !T) outs(%out : !G)
+    return
+  }
+  // CHECK-LABEL: void sequence_i8(
+  // CHECK: 4294967295ULL
+  // CHECK: TCI(
+  func.func @sequence_i8(%start: i8) {
+    %step = arith.constant 4294967295 : i64
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 1x8xi8>
+    pto.tcore.tci ins(%start, %step : i8, i64) outs(%d : !pto.tcore.tile_reg<local, 1x8xi8>)
+    return
+  }
+  // CHECK-LABEL: void sequence_i16(
+  // CHECK: 4294967295ULL
+  // CHECK: TCI(
+  func.func @sequence_i16(%start: i16) {
+    %step = arith.constant 4294967295 : i64
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 1x8xi16>
+    pto.tcore.tci ins(%start, %step : i16, i64) outs(%d : !pto.tcore.tile_reg<local, 1x8xi16>)
+    return
+  }
+  // CHECK-LABEL: void sequence_f16(
+  // CHECK: 4294967295ULL
+  // CHECK: TCI(
+  func.func @sequence_f16(%start: f16) {
+    %step = arith.constant 4294967295 : i64
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 1x8xf16>
+    pto.tcore.tci ins(%start, %step : f16, i64) outs(%d : !pto.tcore.tile_reg<local, 1x8xf16>)
+    return
+  }
+  // CHECK-LABEL: void sequence_bf16(
+  // CHECK: 4294967295ULL
+  // CHECK: TCI(
+  func.func @sequence_bf16(%start: bf16) {
+    %step = arith.constant 4294967295 : i64
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 1x8xbf16>
+    pto.tcore.tci ins(%start, %step : bf16, i64) outs(%d : !pto.tcore.tile_reg<local, 1x8xbf16>)
+    return
+  }
+  // CHECK-LABEL: void sequence_f32(
+  // CHECK: 4294967295ULL
+  // CHECK: TCI(
+  func.func @sequence_f32(%start: f32) {
+    %step = arith.constant 4294967295 : i64
+    %d = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 1x8xf32>
+    pto.tcore.tci ins(%start, %step : f32, i64) outs(%d : !pto.tcore.tile_reg<local, 1x8xf32>)
+    return
+  }
+}

@@ -1,0 +1,27 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=tcore --emit-pto-ir %s -o %t.pto
+// RUN: not ptoas --pto-arch=tcore %t.pto -o - 2>&1 | FileCheck %s
+// CHECK: PTO-C 0.60 Local matrix registers support at most 32 rows
+!AB = !pto.tcore.tile_reg<local, 64x64xf16>
+!D = !pto.tcore.tile_reg<local, 64x64xf32>
+!G = !pto.tcore.partition_tensor_view<64x64xf16>
+!O = !pto.tcore.partition_tensor_view<64x64xf32>
+module attributes {pto.target_arch = "tcore"} {
+  func.func @matmul_64(%x: !G, %y: !G, %out: !O) {
+    %a = pto.tcore.alloc_tile : !AB
+    %b = pto.tcore.alloc_tile : !AB
+    %d = pto.tcore.alloc_tile : !D
+    pto.tcore.tload ins(%x : !G) outs(%a : !AB)
+    pto.tcore.tload ins(%y : !G) outs(%b : !AB)
+    pto.tcore.tmatmul ins(%a, %b : !AB, !AB) outs(%d : !D)
+    pto.tcore.tstore ins(%d : !D) outs(%out : !O)
+    return
+  }
+}

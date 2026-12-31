@@ -1,0 +1,57 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: split-file %s %t
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/split-pad.pto -o - 2>&1 | FileCheck %t/split-pad.pto
+// RUN: not ptoas --pto-arch=tcore %t/n8.pto -o - 2>&1 | FileCheck %t/n8.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/lea-backing.pto -o - 2>&1 | FileCheck %t/lea-backing.pto
+// RUN: not ptoas --pto-arch=tcore --emit-pto-ir %t/nonfinite.pto -o - 2>&1 | FileCheck %t/nonfinite.pto
+
+//--- split-pad.pto
+// CHECK: Split TLOAD requires zero padding
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !pto.tcore.partition_tensor_view<4x8xf32>) {
+    %t = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 4x8xf32, blayout=m4, distribution=split>
+    pto.tcore.tload ins(%gm : !pto.tcore.partition_tensor_view<4x8xf32>) outs(%t : !pto.tcore.tile_reg<local, 4x8xf32, blayout=m4, distribution=split>) {pad = #pto.tcore<max>}
+    return
+  }
+}
+
+//--- n8.pto
+// CHECK: PTO-C 0.60 transfers require row_major or M layout
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad(%gm: !pto.tcore.partition_tensor_view<4x8xf32>) {
+    %t = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 4x8xf32, blayout=n8>
+    pto.tcore.tload ins(%gm : !pto.tcore.partition_tensor_view<4x8xf32>) outs(%t : !pto.tcore.tile_reg<local, 4x8xf32, blayout=n8>)
+    return
+  }
+}
+
+//--- lea-backing.pto
+// CHECK: TLEA index dtype must match its backing tile
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %t = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 4x8xf32>
+    %idx = pto.tcore.reinterpret_tile %t : !pto.tcore.tile_reg<local, 4x8xf32> -> !pto.tcore.reinterpret_view<!pto.tcore.tile_reg<local, 4x8xf32>, i32>
+    %dst = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 32x8xui64, valid=4x8>
+    %bits = arith.constant 32 : i32
+    pto.tcore.tlea ins(%idx, %bits : !pto.tcore.reinterpret_view<!pto.tcore.tile_reg<local, 4x8xf32>, i32>, i32) outs(%dst : !pto.tcore.tile_reg<local, 32x8xui64, valid=4x8>)
+    return
+  }
+}
+
+//--- nonfinite.pto
+// CHECK: TCore scalar constant must be finite
+module attributes {pto.target_arch = "tcore"} {
+  func.func @bad() {
+    %start = arith.constant 0x7F800000 : f32
+    %t = pto.tcore.alloc_tile : !pto.tcore.tile_reg<local, 1x8xf32>
+    pto.tcore.tci ins(%start : f32) outs(%t : !pto.tcore.tile_reg<local, 1x8xf32>)
+    return
+  }
+}
