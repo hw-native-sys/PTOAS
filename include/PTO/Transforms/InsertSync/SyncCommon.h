@@ -712,7 +712,7 @@ bool insertConservativeBarriersForMxCFG(func::FuncOp func, bool inspectHelperBod
 
 /// Returns the first explicit intra-core synchronization op under `root`, or
 /// nullptr if none exists. Includes static and dynamic buffer and flag ops,
-/// event ops, pipeline barriers, and tsync. Cross-core sync, GM visibility
+/// event ops and pipeline barriers. Cross-core sync, GM visibility
 /// fences, and vecscope/SIMT thread synchronization are excluded.
 Operation *findExplicitIntraCoreSyncOp(Operation *root);
 

@@ -1436,7 +1436,7 @@ Operation* findExplicitIntraCoreSyncOp(Operation* root)
     root->walk([&](Operation* op) {
         if (isa<pto::GetBufOp, pto::RlsBufOp, pto::GetBufDynOp, pto::RlsBufDynOp, pto::SetFlagOp, pto::WaitFlagOp,
                 pto::SetFlagDynOp, pto::WaitFlagDynOp, pto::RecordEventOp, pto::WaitEventOp, pto::BarrierOp,
-                pto::BarrierSyncOp, pto::TSyncOp>(op)) {
+                pto::BarrierSyncOp>(op)) {
             found = op;
             return WalkResult::interrupt();
         }

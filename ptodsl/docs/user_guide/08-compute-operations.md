@@ -258,18 +258,21 @@ pto.tile.mov(p_tile, p_mat)
 
 #### `pto.tile.prefetch(src: PartitionTensorView, dst: Tile) -> None`
 
-**Description**: `pto.tprefetch ins(src) outs(dst)` – prefetches global data
-described by the partition view `src` into the local tile buffer `dst`.
-Unlike most PTO intrinsics, TPREFETCH does not carry implicit
-`TSYNC(wait_events...)` semantics, so pair it with an explicit
-`pto.tile.sync` when the consumer must wait.
+Prefetches the global-memory partition `src` using `dst` as temporary
+storage. The contents of `dst` after prefetch are target-dependent. Use
+`pto.tile.load` to obtain the data for computation.
+
+`TPREFETCH` does not wait for events implicitly. In the default `mode="auto"`,
+the JIT enables automatic synchronization. In `mode="explicit"`, order
+accesses to the temporary tile with [pipeline events](10-sync-ops.md)
+unless you enable `insert_sync=True`.
 
 **Parameters**:
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `src` | `PartitionTensorView` | Global-memory partition view to prefetch from |
-| `dst` | `Tile` | Local tile buffer that receives the data (DPS destination) |
+| `dst` | `Tile` | Temporary local tile used for prefetch |
 
 **Returns**: None.
 
@@ -513,12 +516,16 @@ the two-source form (`src1`) de-interleaves a matching pair of source tiles.
 
 #### `pto.tile.concatidx(src0: Tile, src1: Tile, src0_idx: Tile, src1_idx: Tile, dst: Tile) -> None`
 
-**Description**: Concatenates `src0` and `src1` along the column dimension
-with per-row index control: the `i32` index tiles (`[rows, 1]` valid shape)
-carry, per row, how many columns to copy from each source.
+Concatenates the start of each row of `src0` with the start of the same row
+of `src1`, up to the valid width of `dst`. The first column of each index tile
+holds a **byte count** for that row. Both index tiles pass unchanged to PTO-C.
+
+To request `N` columns, multiply `N` by the **index** element size in bytes
+(1 for `i8`, 2 for `i16`, 4 for `i32`). Use the same index type for both tiles
+and keep each request within the source's valid width.
 
 ```python
-# copy up to idx0/r and idx1/r columns per row r from a_tile and b_tile
+# With i32 indices, load 64 into each index row to copy 16 columns per source.
 pto.tile.concatidx(a_tile, b_tile, idx0_tile, idx1_tile, out_tile)
 ```
 
@@ -2050,7 +2057,6 @@ pto.tile.store(dst_tile, out_view)
 | Tile movement | `tile.mov`, `tile.concat`, `tile.prefetch` |
 | Dequantize | `tile.dequant` |
 | Quantize | `tile.quant`, `tile.quant_mx` |
-| Synchronization | `tile.sync` |
 | Debug print | `tile.print` |
 | Tile matmul | `tile.matmul`, `tile.matmul_acc`, `tile.matmul_mx`, `tile.matmul_mx_acc`, `tile.matmul_mx_bias` |
 | Tile gemv | `tile.gemv_mx`, `tile.gemv_mx_acc`, `tile.gemv_mx_bias` |
@@ -2168,32 +2174,7 @@ axis 1), and `interleave`.
 
 ---
 
-### 8.1.19 Tile synchronization
-
-#### `pto.tile.sync(*events: Tile) -> None`
-
-**Description**: `pto.tsync ins(events...)` – direct TSYNC mapping. A thin
-bridge for explicit synchronization over the given tile operands; lowers to a
-`TSYNC(...)` intrinsic call with the same operand list. Unlike other tile ops
-it has no DPS destination — pass at least one tile whose producers the
-consumer pipe must wait for.
-
-**Parameters**:
-
-| Parameter | Type | Description |
-|-----------|------|-------------|
-| `*events` | `Tile` | One or more tiles to synchronize on (at least one is required) |
-
-**Returns**: None.
-
-```python
-pto.tile.sync(ev_tile)
-pto.tile.sync(ev_tile, ev_tile2)
-```
-
----
-
-### 8.1.20 Debug Print
+### 8.1.19 Debug Print
 
 #### `pto.tile.print(src: Tile, tmp: PartitionTensorView | None = None, *, print_format: str | None = None) -> None`
 

@@ -44,8 +44,6 @@
 // RUN:   | FileCheck %s --check-prefix=REJECT -DOP=pto.barrier
 // RUN: not ptoas --pto-arch=a5 --pto-level=level2 --enable-bufid_sync --emit-pto-ir %t/barrier_sync.pto -o - 2>&1 \
 // RUN:   | FileCheck %s --check-prefix=REJECT -DOP=pto.barrier_sync
-// RUN: not ptoas --pto-arch=a5 --pto-level=level2 --enable-bufid_sync --emit-pto-ir %t/tsync.pto -o - 2>&1 \
-// RUN:   | FileCheck %s --check-prefix=REJECT -DOP=pto.tsync
 
 // RUN: not pto-test-opt --pto-bufid-sync %t/mixeddynamic.pto 2>&1 | FileCheck %s --check-prefix=PASS
 // RUN: ptoas --pto-arch=a5 --pto-level=level2 --enable-bufid_sync --emit-pto-ir %t/automatic.pto -o - \
@@ -216,15 +214,6 @@ module {
 module {
   func.func @probe() {
     pto.barrier_sync [<TVEC>]
-    return
-  }
-}
-
-//--- tsync.pto
-!view = !pto.partition_tensor_view<32x32xf32>
-module {
-  func.func @probe(%src0: !view, %src1: !view) {
-    pto.tsync ins(%src0, %src1 : !view, !view)
     return
   }
 }

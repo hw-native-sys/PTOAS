@@ -84,7 +84,7 @@ static bool isForbiddenPipeOperation(Operation *op) {
              SetFlagOp, WaitFlagOp, SetFlagDynOp, WaitFlagDynOp, GetBufOp,
              RlsBufOp, SyncSetOp, SyncWaitOp, SetCrossBlockOp, WaitCrossBlockOp,
              SetIntraBlockOp, WaitIntraBlockOp, BarrierOp, FenceBarrierAllOp,
-             TSyncOp, SyncAllOp, DsbOp>(op);
+             SyncAllOp, DsbOp>(op);
 }
 
 static bool isMteDataMovementOperation(Operation *op) {

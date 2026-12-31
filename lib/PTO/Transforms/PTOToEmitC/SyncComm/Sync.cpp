@@ -115,26 +115,6 @@ struct PTOFlagToEmitC : public OpConversionPattern<FlagOp> {
 using PTOSetFlagToEmitC = PTOFlagToEmitC<mlir::pto::SetFlagOp>;
 using PTOWaitFlagToEmitC = PTOFlagToEmitC<mlir::pto::WaitFlagOp>;
 
-struct PTOSyncToEmitC : public OpConversionPattern<mlir::pto::TSyncOp> {
-  using OpConversionPattern<mlir::pto::TSyncOp>::OpConversionPattern;
-
-  LogicalResult matchAndRewrite(mlir::pto::TSyncOp op, OpAdaptor adaptor,
-                                ConversionPatternRewriter &rewriter) const override {
-    SmallVector<Value> operands;
-    operands.reserve(adaptor.getEvents().size());
-    for (Value event : adaptor.getEvents())
-      operands.push_back(peelUnrealized(event));
-
-    rewriter.create<emitc::CallOpaqueOp>(
-        op.getLoc(), TypeRange{}, "TSYNC",
-        /*args=*/ArrayAttr{},
-        /*templateArgs=*/ArrayAttr{},
-        /*operands=*/ValueRange(operands));
-    rewriter.eraseOp(op);
-    return success();
-  }
-};
-
 struct PTOSyncAllToEmitC : public OpConversionPattern<mlir::pto::SyncAllOp> {
   using OpConversionPattern<mlir::pto::SyncAllOp>::OpConversionPattern;
 
@@ -468,7 +448,6 @@ void populateSyncCommSyncPatterns(RewritePatternSet &patterns,
   patterns.add<PTOSyncFlagDynToEmitC>(typeConverter, ctx, "pto.wait_flag_d",
                                       "wait_flag");
   patterns.add<PTOWaitFlagToEmitC>(typeConverter, ctx, "wait_flag");
-  patterns.add<PTOSyncToEmitC>(typeConverter, ctx);
   patterns.add<PTOSyncAllToEmitC>(typeConverter, ctx);
   patterns.add<PTOSetFFTsToEmitC>(typeConverter, ctx);
   patterns.add<PTOSyncSetToEmitC>(typeConverter, ctx, targetArch);

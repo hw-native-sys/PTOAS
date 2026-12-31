@@ -851,8 +851,9 @@ def TPrefetchOp : PTO_TOp<"tprefetch", [
   let summary = "Prefetch global data into a local tile buffer.";
   let description = [{
     Prefetches data from a global partition view into a temporary local tile
-    buffer. Unlike most PTO intrinsics, TPREFETCH does not carry implicit
-    TSYNC(wait_events...) semantics in PTO-ISA.
+    buffer. TPREFETCH does not wait for events implicitly. Use a separate
+    tload when the computation needs the input data. The contents of the
+    temporary buffer after prefetch are target-dependent.
 
     DPS form:
       pto.tprefetch ins(%src) outs(%dst)
@@ -3482,21 +3483,6 @@ def FenceBarrierAllOp : PTO_Op<"fence.barrier_all"> {
   let assemblyFormat = "$scope attr-dict";
 }
 
-def TSyncOp : PTO_TOp<"tsync"> {
-  let summary = "Direct TSYNC mapping (variadic operands).";
-  let description = [{
-    Lowers directly to a `TSYNC(...)` intrinsic call with the same operand list.
-    This op is intentionally a thin bridge for explicit synchronization usage.
-  }];
-
-  let arguments = (ins Variadic<PTODpsType>:$events);
-  let results = (outs);
-
-  let assemblyFormat = [{
-    `ins` `(` $events `:` type($events) `)` attr-dict
-  }];
-}
-
 def SyncAllOp : PTO_Op<"syncall", [AttrSizedOperandSegments]> {
   let summary = "Cross-core all-participant synchronization.";
   let description = [{
@@ -4167,16 +4153,21 @@ def TConcatidxOp: PTO_TOp<"tconcatidx", [
   OpPipeInterface,
   DeclareOpInterfaceMethods<MemoryEffectsOpInterface>
 ]> {
-  let summary = "TCONCAT (indexed): Concatenate two tiles along the column dimension with per-row index control.";
+  let summary = "Concatenate two tiles using per-row byte counts, as in indexed TCONCAT.";
   let description = [{
-    Indexed form of tconcat. Takes two additional index tiles (src0Idx, src1Idx)
-    that specify the number of columns to copy from each source on a per-row basis.
+    Maps directly to `TCONCAT(dst, src0, src1, src0Idx, src1Idx)`. Each index
+    tile stores a byte count in the first column of each row. To request N
+    columns, store N times the size in bytes of the index element. For example,
+    16 columns require a count of 64 with i32 indices, even for f16 data.
 
-    Semantics (per row):
-      idx0_num = src0Idx[row, 0]
-      idx1_num = src1Idx[row, 0]
-      copy from src0: min(idx0_num, src0_valid_col, dst_valid_col) columns
-      copy from src1: min(idx1_num, src1_valid_col, dst_valid_col - copied_from_src0) columns
+    Let B be the index element size in bytes. For each row, copy the first
+    n0 columns of src0 followed by the first n1 columns of src1, where
+
+      n0 = min(src0Idx[row, 0] / B, dst_valid_col)
+      n1 = min(src1Idx[row, 0] / B, dst_valid_col - n0)
+
+    Division is integer division. Callers must keep each requested count
+    within the corresponding source's valid columns.
   }];
 
   let arguments = (ins

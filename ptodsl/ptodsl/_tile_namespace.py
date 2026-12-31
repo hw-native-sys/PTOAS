@@ -264,7 +264,5 @@ class _TileNamespace:
 
     fillpad = staticmethod(_ops.tfillpad)
 
-    sync = staticmethod(_ops.tsync)
-
 
 tile = _TileNamespace()

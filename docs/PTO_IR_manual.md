@@ -1510,8 +1510,10 @@ above; attribute construction rejects invalid integers.
 TPREFETCH(dst, src)
 ```
 
-The detailed caching / hint behavior is target-defined by PTO-ISA. In PTOAS the
-op is modeled as writing the prefetched data into `dst`.
+PTOAS models a read of `src` and a write to `dst` on `PIPE_MTE2` so that
+automatic synchronization can order accesses to the temporary buffer.
+PTO-ISA leaves caching and the final contents of `dst` target-dependent.
+Use `pto.tload` when the computation needs the data from `src`.
 
 **Arguments:**
 
@@ -7932,14 +7934,27 @@ pto.tconcat ins(%a, %b : !pto.tile_buf<...>, !pto.tile_buf<...>)
 
 ##### `pto.tconcatidx` - Indexed Tile Concatenation
 
-**Summary:** Concatenates two source tiles along the column dimension with per-row index control, where two additional index tiles specify the number of columns to copy from each source on a per-row basis.
+**Summary:** Concatenates two source tiles along the column dimension using per-row byte counts.
 
 **Semantics:**
 
-For each row \(i\):
-- Read `idx0_num = src0Idx[i, 0]` and `idx1_num = src1Idx[i, 0]` as element counts
-- Copy the first `min(idx0_num, src0_valid_col, dst_valid_col)` columns from `src0` to `dst`
-- Copy the first `min(idx1_num, src1_valid_col, dst_valid_col - copied_from_src0)` columns from `src1` to `dst`
+PTOAS passes both index tiles unchanged to `TCONCAT(dst, src0, src1, src0Idx, src1Idx)`.
+The first element of each index row stores a byte count. To request `N` columns,
+store `N * B`, where `B` is the size of the **index element** in bytes
+(1 for `i8`, 2 for `i16`, 4 for `i32`). For example, with `i32` indices,
+a value of `64` requests 16 columns even when the source data is `f16`.
+
+For each row `i`, the ISA uses integer division to decode the counts and
+limits the result to the available space in `dst`.
+
+```text
+n0 = min(src0Idx[i, 0] / B, dst_valid_col)
+n1 = min(src1Idx[i, 0] / B, dst_valid_col - n0)
+```
+
+The row starts with the first `n0` columns of `src0`, followed by the first
+`n1` columns of `src1`. Callers must ensure each requested length fits the
+corresponding source's valid columns.
 
 **Arguments:**
 
@@ -7947,8 +7962,8 @@ For each row \(i\):
 |------|------|-------------|
 | `src0` | `pto.tile_buf` | First source tile |
 | `src1` | `pto.tile_buf` | Second source tile |
-| `src0Idx` | `pto.tile_buf` | Per-row index for `src0` (column count to copy) |
-| `src1Idx` | `pto.tile_buf` | Per-row index for `src1` (column count to copy) |
+| `src0Idx` | `pto.tile_buf` | Per-row byte count for `src0` |
+| `src1Idx` | `pto.tile_buf` | Per-row byte count for `src1` |
 | `dst` | `pto.tile_buf` | Destination tile |
 
 **Results:** None. Writes into `dst` via DPS pattern.

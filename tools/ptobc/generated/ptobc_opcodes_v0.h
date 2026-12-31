@@ -195,6 +195,7 @@ inline constexpr OpInfo kOpTable[] = {
   {0x107A, "pto.trowargmin", 0, 0x00, 0x00, 3, 0, 0, 0x00},
   {0x107B, "pto.tcolargmax", 0, 0x00, 0x00, 3, 0, 0, 0x00},
   {0x107C, "pto.tcolargmin", 0, 0x00, 0x00, 3, 0, 0, 0x00},
+  // Retired. Preserve the original v0 decode schema and reserve this opcode.
   {0x107D, "pto.tsync", 0, 0x00, 0x02, 0, 0, 0, 0x00},
   {0x107E, "pto.reserve_buffer", 0, 0x01, 0x00, 0, 1, 0, 0x00},
   {0x107F, "pto.import_reserved_buffer", 0, 0x01, 0x00, 0, 1, 0, 0x00},
@@ -299,7 +300,8 @@ inline constexpr VariantName kVariantNameTable[] = {
 inline std::optional<OpcodeAndVariant> lookupOpcodeAndVariantByFullName(llvm::StringRef fullName)
 {
     // Exclude unregistered placeholder and decode-only names from compact encoding.
-    if (fullName == "pto.section" || fullName == "pto.tscatter.maskpattern" || fullName == "pto.tget_scale_addr") {
+    if (fullName == "pto.section" || fullName == "pto.tscatter.maskpattern" ||
+        fullName == "pto.tget_scale_addr" || fullName == "pto.tsync") {
         return std::nullopt;
     }
     for (const OpInfo& entry : kOpTable) {

@@ -61,12 +61,16 @@ class TileNativeOpsTest(unittest.TestCase):
             "partsel", "partargmax", "partargmin",
             "mgather", "mscatter",
             "quant", "quant_mx",
-            "sync", "prefetch",
+            "prefetch",
         ]
 
         for name in preferred_names:
             with self.subTest(name=name):
                 self.assertTrue(hasattr(pto.tile, name), name)
+
+    def test_retired_tile_sync_is_not_exposed(self):
+        self.assertFalse(hasattr(pto.tile, "sync"))
+        self.assertFalse(hasattr(_ops, "tsync"))
 
     def test_tile_native_compute_wrappers_dispatch_to_generated_ops(self):
         a, b, c, d = (object() for _ in range(4))
@@ -88,7 +92,6 @@ class TileNativeOpsTest(unittest.TestCase):
             ("tpartargmin", (a, b, idx0, idx1, c, d), {}, (a, b, idx0, idx1, c, d)),
             ("tpartsel", (a, b, c, d), {}, (a, b, c, d)),
             ("tprefetch", (a, d), {}, (a, d)),
-            ("tsync", (a, b), {}, ([a, b],)),
             ("tquant", (a, b, d, "INT8_SYM"), {}, (a, b, d, "attr:INT8_SYM")),
             ("tquant_mx", (a, d, b, c, d, "MXFP8"), {}, (a, d, b, c, d, "attr:MXFP8")),
             ("mgather", (a, idx0, d), {"coalesce": "row"}, (a, idx0, d, "attr:row")),

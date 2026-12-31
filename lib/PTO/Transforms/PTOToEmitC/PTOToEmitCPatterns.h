@@ -223,7 +223,6 @@ struct PTOSubSToEmitC;
 struct PTOSyncAllToEmitC;
 struct PTOSyncFlagDynToEmitC;
 struct PTOSyncSetToEmitC;
-struct PTOSyncToEmitC;
 struct PTOSyncWaitToEmitC;
 struct PTOTAbsToTABS;
 struct PTOTAddCToTADDC;

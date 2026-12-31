@@ -1549,12 +1549,7 @@ def tile_native_quant_probe():
 
 
 @pto.jit(target="a5")
-def tile_native_sync_prefetch_probe(src_ptr: pto.ptr(pto.f16, "gm")):
-    ev = pto.alloc_tile(shape=[8, 16], dtype=pto.f32, valid_shape=[8, 16])
-    ev2 = pto.alloc_tile(shape=[8, 16], dtype=pto.f32, valid_shape=[8, 16])
-    pto.tile.sync(ev)
-    pto.tile.sync(ev, ev2)
-
+def tile_native_prefetch_probe(src_ptr: pto.ptr(pto.f16, "gm")):
     view = pto.make_tensor_view(
         src_ptr,
         shape=[pto.const(16), pto.const(16)],
@@ -6498,7 +6493,7 @@ def main() -> None:
         "partsel", "partargmax", "partargmin",
         "mgather", "mscatter",
         "quant", "quant_mx",
-        "sync", "prefetch",
+        "prefetch",
     ):
         expect(
             hasattr(pto.tile, _tile_native_name),
@@ -7586,10 +7581,9 @@ def main() -> None:
     )
     expect("pto.tquant.mx ins(" in tile_native_quant_text, "pto.tile.quant_mx should lower to pto.tquant.mx")
 
-    tile_native_sync_prefetch_text = tile_native_sync_prefetch_probe.compile().mlir_text()
-    expect_parse_roundtrip_and_verify(tile_native_sync_prefetch_text, "tile native sync/prefetch specialization")
-    expect("pto.tsync ins(" in tile_native_sync_prefetch_text, "pto.tile.sync should lower to pto.tsync")
-    expect("pto.tprefetch ins(" in tile_native_sync_prefetch_text, "pto.tile.prefetch should lower to pto.tprefetch")
+    tile_native_prefetch_text = tile_native_prefetch_probe.compile().mlir_text()
+    expect_parse_roundtrip_and_verify(tile_native_prefetch_text, "tile native prefetch specialization")
+    expect("pto.tprefetch ins(" in tile_native_prefetch_text, "pto.tile.prefetch should lower to pto.tprefetch")
 
     tile_native_gather_scatter_text = tile_native_gather_scatter_probe.compile().mlir_text()
     expect_parse_roundtrip_and_verify(tile_native_gather_scatter_text, "tile native gather/scatter specialization")

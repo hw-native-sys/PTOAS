@@ -11,6 +11,8 @@
 // RUN:   | FileCheck %s --check-prefix=NATIVE
 // RUN: ptoas --pto-level=level3 --pto-arch=a3 --enable-insert-sync %s \
 // RUN:   | FileCheck %s --check-prefix=EMITC
+// RUN: ptoas --pto-level=level3 --pto-arch=a5 --enable-insert-sync %s \
+// RUN:   | FileCheck %s --check-prefix=EMITC
 
 module {
   func.func private @tconcat_arg(
@@ -40,7 +42,15 @@ module {
 // NATIVE: pto.tconcatidx ins(%arg0, %arg1, %arg2, %arg3 : !pto.tile_buf<vec, 8x16xf32>, !pto.tile_buf<vec, 8x16xf32>, !pto.tile_buf<vec, 8x1xi32>, !pto.tile_buf<vec, 8x1xi32>) outs(%arg4 : !pto.tile_buf<vec, 8x16xf32>)
 // NATIVE-NOT: memref<
 
+// Each op maps to one TCONCAT overload. Forward the original byte-count tiles.
 // EMITC-LABEL: tconcat_arg(
-// EMITC: TCONCAT(
+// EMITC-SAME: > [[A:v[0-9]+]], {{[^>]*}}> [[B:v[0-9]+]], {{[^>]*}}> [[D:v[0-9]+]])
+// EMITC-NOT: TCONCAT(
+// EMITC: TCONCAT([[D]], [[A]], [[B]]);
+// EMITC-NEXT: return;
 // EMITC-LABEL: tconcatidx_arg(
-// EMITC: TCONCAT(
+// EMITC-SAME: > [[X:v[0-9]+]], {{[^>]*}}> [[Y:v[0-9]+]],
+// EMITC-SAME: > [[I:v[0-9]+]], {{[^>]*}}> [[J:v[0-9]+]], {{[^>]*}}> [[OUT:v[0-9]+]])
+// EMITC-NOT: {{T[A-Z0-9_]+[(]}}
+// EMITC: TCONCAT([[OUT]], [[X]], [[Y]], [[I]], [[J]]);
+// EMITC-NEXT: return;

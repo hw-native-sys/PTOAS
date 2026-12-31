@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Huawei Technologies Co., Ltd.
+// This program is free software, you can redistribute it and/or modify it under the terms and conditions of
+// CANN Open Software License Agreement Version 2.0 (the "License").
+// Please refer to the License for details. You may not use this file except in compliance with the License.
+// THIS SOFTWARE IS PROVIDED ON AN "AS IS" BASIS, WITHOUT WARRANTIES OF ANY KIND, EITHER EXPRESS OR IMPLIED,
+// INCLUDING BUT NOT LIMITED TO NON-INFRINGEMENT, MERCHANTABILITY, OR FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE in the root of the software repository for the full text of the License.
+
+// RUN: ptoas --pto-arch=a5 --enable-insert-sync %s | FileCheck %s --implicit-check-not='TSYNC('
+
+// Check ordering of accesses to the temporary tile, independent of its contents.
+!view = !pto.partition_tensor_view<8x32xi32>
+!tile = !pto.tile_buf<vec, 8x32xi32>
+
+module {
+  func.func @prefetch_to_store(%src: !view, %dst: !view) {
+    %buf = pto.alloc_tile : !tile
+    %init = pto.constant -1 : i32
+    pto.texpands ins(%init : i32) outs(%buf : !tile)
+    pto.tprefetch ins(%src : !view) outs(%buf : !tile)
+    pto.tstore ins(%buf : !tile) outs(%dst : !view)
+    return
+  }
+}
+
+// CHECK-LABEL: void prefetch_to_store(
+// CHECK: TEXPANDS([[BUF:v[0-9]+]],
+// CHECK: set_flag(PIPE_V, PIPE_MTE2, [[WRITE:EVENT_ID[0-9]+]]);
+// CHECK: wait_flag(PIPE_V, PIPE_MTE2, [[WRITE]]);
+// CHECK: TPREFETCH([[BUF]],
+// CHECK: set_flag(PIPE_MTE2, PIPE_MTE3, [[READ:EVENT_ID[0-9]+]]);
+// CHECK: wait_flag(PIPE_MTE2, PIPE_MTE3, [[READ]]);
+// CHECK: TSTORE({{v[0-9]+}}, [[BUF]]);

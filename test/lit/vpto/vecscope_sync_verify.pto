@@ -22,7 +22,6 @@
 // RUN: not pto-test-opt %t/barrier.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=BARRIER
 // RUN: not pto-test-opt %t/cmo.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=CMO
 // RUN: not pto-test-opt %t/fence.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=FENCE
-// RUN: not pto-test-opt %t/tsync.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=TSYNC
 // RUN: not pto-test-opt %t/syncall.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=SYNCALL
 // RUN: not pto-test-opt %t/dsb.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=DSB
 // RUN: not pto-test-opt %t/dcci.pto -o /dev/null 2>&1 | FileCheck %s --check-prefix=DCCI
@@ -47,7 +46,6 @@
 // BARRIER: error: 'pto.barrier' op must be outside 'pto.vecscope'
 // CMO: error: 'pto.cmo.cacheinvalid' op must be outside 'pto.vecscope'
 // FENCE: error: 'pto.fence.barrier_all' op must be outside 'pto.vecscope'
-// TSYNC: error: 'pto.tsync' op must be outside 'pto.vecscope'
 // SYNCALL: error: 'pto.syncall' op must be outside 'pto.vecscope'
 // DSB: error: 'pto.dsb' op must be outside 'pto.vecscope'
 // DCCI: error: 'pto.dcci' op must be outside 'pto.vecscope'
@@ -177,16 +175,6 @@ module {
   func.func @fence() {
     pto.vecscope {
       pto.fence.barrier_all #pto.fence_scope<gm>
-    }
-    return
-  }
-}
-
-//--- tsync.pto
-module {
-  func.func @tsync(%event: !pto.partition_tensor_view<32x32xf32>) {
-    pto.vecscope {
-      pto.tsync ins(%event : !pto.partition_tensor_view<32x32xf32>)
     }
     return
   }

@@ -726,7 +726,7 @@ def tstore(tile, part, *, fp=None):
 
 
 def tprefetch(src, dst):
-    """``pto.tprefetch ins(src) outs(dst)`` – prefetch global data into a local tile buffer."""
+    """Prefetch ``src`` using ``dst`` as temporary storage. Use ``tile.load`` for data access."""
     _pto.tprefetch(
         unwrap_surface_value(src),
         unwrap_surface_value(dst),
@@ -802,8 +802,9 @@ def tconcat(src0, src1, dst):
 def tconcatidx(src0, src1, src0_idx, src1_idx, dst):
     """``pto.tconcatidx ins(src0, src1, src0Idx, src1Idx) outs(dst)``.
 
-    Concatenates ``src0`` and ``src1`` along the column dimension with the
-    per-row copy counts carried by the ``src0_idx`` / ``src1_idx`` tiles.
+    Concatenates rows using the byte counts in the first column of
+    ``src0_idx`` and ``src1_idx``. To request N columns, store N times the
+    index element size in bytes. Both index tiles pass unchanged to TCONCAT.
     """
     _pto.tconcatidx(
         unwrap_surface_value(src0),
@@ -2551,17 +2552,6 @@ def tpartargmin(src0, src1, src0_idx, src1_idx, dst, dst_idx):
         unwrap_surface_value(dst),
         unwrap_surface_value(dst_idx),
     )
-
-
-def tsync(*events):
-    """``pto.tsync ins(events...)`` – direct TSYNC mapping.
-
-    A thin bridge for explicit synchronization over the given tile operands;
-    lowers to a ``TSYNC(...)`` intrinsic call with the same operand list.
-    """
-    if not events:
-        raise ValueError("pto.tsync requires at least one event operand")
-    _pto.tsync([unwrap_surface_value(event) for event in events])
 
 
 def tfillpad(src, dst):

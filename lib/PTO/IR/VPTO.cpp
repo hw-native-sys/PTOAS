@@ -1030,7 +1030,7 @@ bool isForbiddenSynchronizationInsideVecScope(Operation *op) {
   // Intra-block, cross-core, system, cache, and SIMT synchronization likewise
   // delimit vector intervals. MemBarOp is intentionally not in this list.
   return isa<SyncSetOp, SyncWaitOp, CmoCacheInvalidOp, FenceBarrierAllOp,
-             TSyncOp, SyncAllOp, DsbOp, DcciOp, SyncthreadsOp, ThreadfenceOp,
+             SyncAllOp, DsbOp, DcciOp, SyncthreadsOp, ThreadfenceOp,
              ThreadfenceBlockOp>(op);
 }
 
