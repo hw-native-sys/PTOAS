@@ -98,6 +98,15 @@ static bool collectTf32Region(Operation *op, Attribute &mode,
     if (isa<scf::ForOp, scf::IfOp>(op)) {
         return collectNestedTf32Regions(op, mode, matmuls);
     }
+    if (auto extract = dyn_cast<pto::TExtractOp>(op)) {
+        // Only the plain L1-to-L0A refill can keep the current HF32 mode.
+        auto src = dyn_cast<pto::TileBufType>(extract.getSrc().getType());
+        auto dst = dyn_cast<pto::TileBufType>(extract.getDst().getType());
+        return src && dst && getAddressSpaceOrGM(src.getMemorySpace()) == pto::AddressSpace::MAT &&
+               getAddressSpaceOrGM(dst.getMemorySpace()) == pto::AddressSpace::LEFT &&
+               !extract.getFp() && !extract.getPreQuantScalar() && !extract.getAccToVecModeAttr() &&
+               extract.getReluPreMode() == pto::ReluPreMode::NoRelu;
+    }
     StringRef name = op->getName().getStringRef();
     if (isa<func::CallOp, pto::GetCtrlOp, pto::SetCtrlOp>(op)) {
         return false;
